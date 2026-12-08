@@ -259,15 +259,15 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
     }
     for dir in &claims.reserved {
         lines.push(format!(
-            "  {dir}: refused: a reserved name; no domain may be called `general` or `project`"
+            "  {dir}: refused: a reserved name; no domain may be called `system` or `project`"
         ));
     }
     match &claims.global_files {
         GlobalFiles::NotHeld => lines.push(
-            "  global agent files: not written; the repository holds no docs/general/".to_owned(),
+            "  global agent files: not written; the repository holds no docs/system/".to_owned(),
         ),
         GlobalFiles::OwnedElsewhere(owner) => lines.push(format!(
-            "  global agent files: not written; docs/general/ is owned by project `{owner}`"
+            "  global agent files: not written; docs/system/ is owned by project `{owner}`"
         )),
         GlobalFiles::Rendered { files, targets } => {
             if files.is_empty() && targets.is_empty() {
@@ -660,6 +660,7 @@ fn submit(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ownership.as_ref(),
         ctx.clock.now(),
     )?;
+    ctx.activity_ref = Some(submitted.submission_id.to_string());
     instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
     ctx.out.line(&format!(
         "submitted {} {} {} ({})",
@@ -785,6 +786,7 @@ fn commit(args: CommitArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         &request,
     ) {
         Ok(sha) => {
+            ctx.activity_ref = Some(sha.as_str().to_owned());
             ctx.out.line(sha.as_str())?;
             Ok(ExitCode::SUCCESS)
         }
@@ -794,6 +796,7 @@ fn commit(args: CommitArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             basis,
             cause,
         }) => {
+            ctx.activity_ref = Some(commit.as_str().to_owned());
             ctx.out.line(commit.as_str())?;
             Err(RepositoryError::ExemptionNotRecorded {
                 commit,

@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/eval-query.rs
+expression: "other_json[\"limitations\"]"
+---
+[
+  "Runtime activity is unavailable on this computer's selected runtime; runtime-act measures are omitted."
+]

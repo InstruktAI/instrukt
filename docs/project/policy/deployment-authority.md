@@ -53,7 +53,7 @@ repository or on a machine running `instrukt`.
 
 ## See Also
 
-- [general/policy/commits](../../general/policy/commits.md)
+- [general/policy/commits](../../domain/general/policy/commits.md)
 - [project/instrukt/spec/feature/runner/module-installation](../spec/feature/runner/module-installation.md)
 - [project/instrukt/spec/feature/configuration/owned-files](../spec/feature/configuration/owned-files.md)
 - [project/instrukt/spec/feature/work/state-database](../spec/feature/work/state-database.md)

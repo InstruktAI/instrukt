@@ -366,7 +366,10 @@ comes from the configuration owner's inspection API.
 The workspace command family enters with side-effect-free owned-configuration
 and state inspection. Reads retain that mode through completion, including
 diagnostics, with no file logger, configuration conversion, lock creation or
-database write. Refused admission retains it as well. Admitted mutations
+database write other than their governed-activity entry in the activity store
+(`project/instrukt/spec/feature/work/governed-activity`), which never opens
+the state database or takes its writer lock. Refused admission retains it as
+well, recording its refusal the same way. Admitted mutations
 transition only the home to writing, and an older machine-owned document
 refuses them through its owner before they take the workspace lock; they do not converge the
 invoking checkout's layer or open a writing work-record session. The CLI
@@ -562,7 +565,7 @@ This context emits no events.
   and CI company-skill rendering. Publication is refused by configuration, with
   the `instrukt install` door, while the machine-owned global document is older;
   that check is a callable contract, not a configuration key. What a project
-  publishes follows from its `docs/general/` and `docs/domain/<x>/` positions,
+  publishes follows from its `docs/system/` and `docs/domain/<x>/` positions,
   never from a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.

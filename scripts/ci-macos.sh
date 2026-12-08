@@ -1,6 +1,6 @@
 #!/bin/sh
-# CI's macOS check (project/instrukt/policy/testing), run every night on the
-# head of main, by hand, and on every tagged release
+# CI's macOS check (project/instrukt/policy/testing), run inside the edge
+# refresh on a green head of main, by hand, and on every tagged release
 # (.github/workflows/macos.yml): workspace clippy, the full workspace suite and
 # the doctests. Formatting, document, configuration, coverage, Python and
 # shell checks are OS-independent and run on Linux alone.

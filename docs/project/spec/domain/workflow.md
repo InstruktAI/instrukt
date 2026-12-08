@@ -68,6 +68,7 @@ is stated by the integration gate's rule
 (`project/instrukt/spec/feature/workflow/integration-gate`, Review coverage of
 a candidate).
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 The current assignment workflow derives for a todo also names the session holding
 its execution claim, states whether the todo waits on a person, and reports the
 todo's current autostart phase (`prep` or `work`) and whether an automatic
@@ -81,6 +82,24 @@ of the todo is live: a workspace or child attempt neither released nor
 declared not started. The runner consumes these for phase-gated pickup
 (`project/instrukt/spec/feature/runner/work-dispatch`) and execution observation
 (`project/instrukt/spec/feature/runner/session-continuity`).
+<!-- change:hold-records-who-it-waits-on -->
+The current assignment workflow derives for a todo also names the session holding
+its execution claim, states whether the todo is held and whether it waits on a
+person, and reports the
+todo's current autostart phase (`prep` or `work`) and whether an automatic
+build-entry hold has been released for the current preparation. Work decides
+both: the hold from the todo's record
+(`project/instrukt/spec/feature/work/dependencies-and-holds`), and the person
+wait by the rule it owns for its `Needs you` marker
+(`project/instrukt/spec/feature/work/github-record`); workflow answers only
+whether an approval gate currently waits for a human, as it does for that
+marker, and relays work's decisions and the claim's session from the evidence of
+the same derivation. From that evidence it also states whether a role attempt
+of the todo is live: a workspace or child attempt neither released nor
+declared not started. The runner consumes these for phase-gated pickup
+(`project/instrukt/spec/feature/runner/work-dispatch`) and execution observation
+(`project/instrukt/spec/feature/runner/session-continuity`).
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 Workflow also derives the standing of each todo worktree git lists for a
 project on a computer: delivered, idle or under way. It is derived on request

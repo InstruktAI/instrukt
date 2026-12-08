@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/module-installation.rs
+expression: findings
+---
+[
+  "store: the activity store at [ACTIVITY_DB] is at schema version 99, newer than the 1 this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`"
+]

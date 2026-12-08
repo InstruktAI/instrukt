@@ -9,8 +9,8 @@ visibility: public
 ## Required reads
 
 - [sdlc/policy/live-verification](../policy/live-verification.md)
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md)
-- [general/policy/shared-machine-resources](../../../general/policy/shared-machine-resources.md)
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md)
+- [general/policy/shared-machine-resources](../../general/policy/shared-machine-resources.md)
 
 ## Goal
 
@@ -175,9 +175,16 @@ Following `general/procedure/doc-snippet-authoring`,
      `instrukt docs render --check`.
    - **Tracked repository todo lifecycle:** The creating/filing session writes
      the fills ahead (`sdlc/policy/todo-creation-discipline`):
+     <!-- planned-change:hold-records-who-it-waits-on -->
      1. Creates `<slug>` held (`instrukt todo create <slug> --kind change --hold --reason ...`,
         carrying zero mixed application changes), the reason naming the
         one-off branch below and its merge onto main.
+     <!-- change:hold-records-who-it-waits-on -->
+     1. Creates `<slug>` held with `instrukt todo create` (kind `change`,
+        carrying zero mixed application changes), the reason naming the
+        one-off branch below and its merge onto main, and the hold stating
+        whether it waits on a person (`sdlc/policy/todo-creation-discipline`).
+     <!-- /planned-change:hold-records-who-it-waits-on -->
      2. In a one-off worktree (`general/policy/commits`), authors both fills as
         pending documentation (`delivered_by: [<slug>]` for new fills, omitted
         from `docs/project/index.yaml` while pending per

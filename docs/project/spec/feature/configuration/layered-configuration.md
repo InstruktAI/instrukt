@@ -1052,7 +1052,7 @@ Then validation reports the offending setting and configuration writes refuse it
 ## Known caveats
 
 - An unknown key is a validation finding. There is no `publishes` key: what a
-  project publishes follows from its `docs/general/` and `docs/domain/<x>/`
+  project publishes follows from its `docs/system/` and `docs/domain/<x>/`
   positions, and a leftover `publishes` is an unknown key, never migrated.
 - The project layer carries the `yaml-language-server` modeline naming its
   editor schema; it is a comment and never a setting

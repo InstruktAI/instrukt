@@ -344,10 +344,13 @@ hook publishes documentation and, whenever `modules.todos` is enabled
 (blueprint implicitly active), hands the revision to blueprint. This runs for
 considered projects whenever `modules.todos` is enabled or the host has
 `runner.runtime` configured. Equal heads require no merge. Dirty checkouts, a
-checkout on another branch, failed fetches and non-fast-forward history are
-reported; no checkout is forced, switched, stashed or discarded. A later tick
-retries. The integrator promotes remote main; it no longer synchronizes other
-checkouts.
+checkout on another branch, non-fast-forward history and remote observation
+defects are preserved untouched — no checkout is forced, switched, stashed or
+discarded — and persistent obstructions wake the project's standing integrator
+through `project/instrukt/spec/feature/runner/maintenance-attention`. A later
+tick retries. Routine synchronization stays with the runner; the integrator
+promotes remote main and clears only provably zero-loss checkout obstructions,
+preserving unique work for the host operator.
 
 `runner.main_failing` wakes the integrator for revert-first recovery. The
 existing recovery obligation keeps subsequent deliveries from building on the
@@ -444,6 +447,6 @@ Then a candidate containing that head is judged by its coverage as before
 
 ## See Also
 
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md) — admission protects the shared work object.
-- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md) — the integrator interprets failures and selects remediation.
+- [general/principle/trust-and-guardrails](../../../../domain/general/principle/trust-and-guardrails.md) — admission protects the shared work object.
+- [general/principle/intelligence-boundaries](../../../../domain/general/principle/intelligence-boundaries.md) — the integrator interprets failures and selects remediation.
 - [project/instrukt/spec/domain/workflow](../../domain/workflow.md)

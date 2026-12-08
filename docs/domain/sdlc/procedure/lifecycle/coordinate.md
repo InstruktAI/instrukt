@@ -11,11 +11,12 @@ subscription_home: project
 
 ## Required reads
 
-- [general/procedure/event-handling/interruptible](../../../../general/procedure/event-handling/interruptible.md)
-- [general/principle/origin-routing](../../../../general/principle/origin-routing.md)
-- [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
+- general
+- [general/procedure/event-handling/interruptible](../../../general/procedure/event-handling/interruptible.md)
+- [general/principle/origin-routing](../../../general/principle/origin-routing.md)
+- [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [general/policy/conflict-resolution](../../../../general/policy/conflict-resolution.md)
+- [general/policy/conflict-resolution](../../../general/policy/conflict-resolution.md)
 
 ## Goal
 
@@ -34,6 +35,7 @@ you rest.
 
 ### What you resolve and what you return
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 - **Operational conditions are yours to resolve.** A raced or failed launch, a
   stale thread of delivered or withdrawn work, agents confused about who does
   what, compatible todos that touch the same subsystem, unrelated todos
@@ -42,6 +44,17 @@ you rest.
   project's todos is met, a defect of the platform itself: resolve each with
   the owning command or by pointing its owner, under
   `sdlc/concept/coordination-cases`.
+<!-- change:hold-records-who-it-waits-on -->
+- **Operational conditions are yours to resolve.** A raced or failed launch, a
+  stale thread of delivered or withdrawn work, agents confused about who does
+  what, compatible todos that touch the same subsystem, unrelated todos
+  contending for the same code, a session stalled on a prompt, the same thing
+  filed twice by agents, a held todo whose stated condition outside the
+  project's todos is met, a hold that states wrongly whether it waits on a
+  person, a defect of the platform itself: resolve each with
+  the owning command or by pointing its owner, under
+  `sdlc/concept/coordination-cases`.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 - **What belongs to a person goes back to the work's origin.** A decision a
   person owns, separately commissioned work that converges or conflicts, and an
   existing solution found while work is under way return to the conversation the
@@ -160,11 +173,20 @@ owns it.
 4. **Wait without watching.** The origin's message points you at its record;
    the condition needs nothing more from you until then.
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 When the operator is the origin, ask the question with its recommendation and
 source references in this thread, and hold the todo it concerns (unless already
 held for this return) with a reason that names the question and this thread, so
 the work record shows that todo waiting on a person. The operator's answer here
 is the settlement.
+<!-- change:hold-records-who-it-waits-on -->
+When the operator is the origin, ask the question with its recommendation and
+source references in this thread, and hold the todo it concerns as waiting on a
+person (unless already held that way for this return) with a reason that names
+the question and this thread, so the work record shows that todo waiting on a
+person. The operator's answer here
+is the settlement.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ### 4. Apply a settlement
 
@@ -215,12 +237,22 @@ is the settlement.
 
 ### 6. Rest
 
+<!-- planned-change:hold-records-who-it-waits-on -->
 Before resting, read each held todo of the project whose manual hold waits on
 a stated condition outside the project's todos, and release every one whose
 condition the evidence its reason names shows met, under
 `sdlc/concept/coordination-cases`. While you are
 parked, whoever satisfies such a condition releases the hold or messages this
 thread, and either wakes you.
+<!-- change:hold-records-who-it-waits-on -->
+Before resting, read each held todo of the project. Release every manual hold
+that waits on a stated condition outside the project's todos once the evidence
+its reason names shows the condition met, and correct each hold that states
+wrongly whether it waits on a person, both under
+`sdlc/concept/coordination-cases`. While you are
+parked, whoever satisfies such a condition releases the hold or messages this
+thread, and either wakes you.
+<!-- /planned-change:hold-records-who-it-waits-on -->
 
 At the end of every turn, read `instrukt todo list`. While a todo of the project
 is active, unheld and not a structural holder, that fleet is your active watch:

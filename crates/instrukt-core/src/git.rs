@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub use _worktrees::{
-    MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept, WorktreeMoveError,
-    canonical_path, delete_local_branch_cas, delete_origin_branch_safe, move_aside_and_remove,
-    parse_worktrees, path_exists, ref_tip, staging_path, worktree_kept, worktrees,
+    MoveAsideKeep, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept,
+    WorktreeMoveError, canonical_path, delete_local_branch_cas, delete_origin_branch_safe,
+    move_aside_and_remove, parse_worktrees, path_exists, ref_tip, staging_path, worktree_kept,
+    worktrees,
 };
 
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);

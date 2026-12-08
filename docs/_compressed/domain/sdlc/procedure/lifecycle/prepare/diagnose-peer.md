@@ -1,5 +1,5 @@
 ---
-source_sha256: 220d0e33d6143682692817f5fe7e10407a491e0a1a0cc56d30e68d887facc468
+source_sha256: 6ab67136546e701d1bed031fad85abdf7a9efecd7085aafa36893a8a74885f15
 model: gemini-4-neon
 ---
 - entry = `todo-orchestrator` | `diagnosis-driver` dispatched recorded `diagnoser` for `bug` needing root cause; `instrukt todo artifacts read {slug} input` holds symptom and discovery context. Dispatcher retains execution claim; peer independently owns investigation and every `diagnosis` revision.

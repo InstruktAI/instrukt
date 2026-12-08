@@ -42,7 +42,8 @@ changes this map in the same delivery.
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
-| Keeping durable state | Two-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions) and optional `state/history.db` for searchable history indexing; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping durable state | Three-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions), optional `state/history.db` for searchable history indexing, and `state/activity.db` for evaluation evidence; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping evaluation evidence: what agents and people did, read later and reacted to by no one | Work's activity store `state/activity.db`, appended by the acting process at the CLI boundary, by session attribution at the runner's start, and by runtime-activity capture in runner maintenance. Not the event log, which is for facts others react to. | `project/instrukt/design/architecture/evaluation-evidence`, `project/instrukt/spec/domain/work` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
@@ -60,7 +61,8 @@ changes this map in the same delivery.
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
-| Keeping durable state | Two-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions) and optional `state/history.db` for searchable history indexing; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping durable state | Three-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions), optional `state/history.db` for searchable history indexing, and `state/activity.db` for evaluation evidence; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Keeping evaluation evidence: what agents and people did, read later and reacted to by no one | Work's activity store `state/activity.db`, appended by the acting process at the CLI boundary, by session attribution at the runner's start, and by runtime-activity capture in runner maintenance. Not the event log, which is for facts others react to. | `project/instrukt/design/architecture/evaluation-evidence`, `project/instrukt/spec/domain/work` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
@@ -79,7 +81,6 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 ## Invariants
 
-<!-- planned-change:github-events-replace-minute-polling -->
 - One home per concern. A second table, queue, schedule or module for a
   concern in the map is a defect, also when a spec prescribes it.
 - A fact reaches a standing agent from outside its own thread as an event
@@ -98,46 +99,12 @@ A change that needs one of these returns it to its dispatcher as an architecture
   confirm a write it just made or to settle one whose outcome it does
   not know. It writes again when the record differs from what it last
   wrote, or when a source's own read shows that someone else changed it.
+<!-- planned-change:github-events-replace-minute-polling -->
 - The round's cadence and its sources' conditional reads are how
   instrukt learns what others changed. Where a webhook names a thing a
   source reads, it may bring that read forward; it never replaces the
   read, and no source is rebuilt onto webhooks.
-- No round checks an outside system for damage to what instrukt set up
-  there. Damage is met by the write that runs into it, and a check for
-  it belongs at the runner service's start and on a slow schedule in
-  the home for running something at a time.
-- External handoffs go directly through the third-party service's SDK, CLI,
-  or broker without local pre-effect intent stores (`sdlc/policy/state-storage`).
-- Local SQLite storage stays within the two-store ceiling (`state/instrukt.db`
-  for authoritative operational state and optional `state/history.db` for
-  searchable history indexing); no feature introduces a dedicated SQLite
-  database or lock file per concern.
-- Transient requests, live runner diagnostics, and CLI-to-runner command or
-  status handoffs stay ephemeral (`sdlc/policy/state-storage`) and never
-  introduce SQLite tables, durable receipt protocols, or disk-file IPC.
-- NATS JetStream is the single messaging spine for reactive `instrukt-runner`
-  features: external connectors translate protocol traffic to and from internal
-  NATS events without maintaining feature-local queues, retry loops, or
-  pre-effect outboxes.
 <!-- change:github-events-replace-minute-polling -->
-- One home per concern. A second table, queue, schedule or module for a
-  concern in the map is a defect, also when a spec prescribes it.
-- A fact reaches a standing agent from outside its own thread as an event
-  (always active whenever `runner.runtime` is configured). A fact for a todo's
-  orchestrator reaches it as an event on a runner-enabled host, or through the
-  runner's pickup and input log for `modules.todos`-local inputs (an admitted
-  GitHub mention or the runner's one recovery input), posting GitHub replies
-  directly through the GitHub SDK without a local outbox, pre-effect intent
-  table, feature-owned queue, or retry schedule.
-- The orchestrator and its workers use the runtime. Events do not carry what
-  the runtime already carries inside a todo.
-- A home is used through its published contract. A feature does not write
-  another home's tables.
-- instrukt does not read an outside system to check what it wrote there
-  itself. What it last wrote is in its own record; it reads back only to
-  confirm a write it just made or to settle one whose outcome it does
-  not know. It writes again when the record differs from what it last
-  wrote, or when a source's own read shows that someone else changed it.
 - What others changed in an outside system reaches instrukt as a signed
   event through the ingress receiver, and the source that reads the named
   thing reads it at its next round. A sweep at the runner service's start
@@ -149,16 +116,18 @@ A change that needs one of these returns it to its dispatcher as an architecture
   round.
 - Every call to an outside service is counted where it leaves, per caller,
   charged and uncharged apart (`sdlc/policy/outside-call-cost`).
+<!-- /planned-change:github-events-replace-minute-polling -->
 - No round checks an outside system for damage to what instrukt set up
   there. Damage is met by the write that runs into it, and a check for
   it belongs at the runner service's start and on a slow schedule in
   the home for running something at a time.
 - External handoffs go directly through the third-party service's SDK, CLI,
   or broker without local pre-effect intent stores (`sdlc/policy/state-storage`).
-- Local SQLite storage stays within the two-store ceiling (`state/instrukt.db`
-  for authoritative operational state and optional `state/history.db` for
-  searchable history indexing); no feature introduces a dedicated SQLite
-  database or lock file per concern.
+- Local SQLite storage stays within the three-store ceiling (`state/instrukt.db`
+  for authoritative operational state, optional `state/history.db` for
+  searchable history indexing, and `state/activity.db` for evaluation
+  evidence); no feature introduces a dedicated SQLite database or lock file
+  per concern.
 - Transient requests, live runner diagnostics, and CLI-to-runner command or
   status handoffs stay ephemeral (`sdlc/policy/state-storage`) and never
   introduce SQLite tables, durable receipt protocols, or disk-file IPC.
@@ -166,7 +135,6 @@ A change that needs one of these returns it to its dispatcher as an architecture
   features: external connectors translate protocol traffic to and from internal
   NATS events without maintaining feature-local queues, retry loops, or
   pre-effect outboxes.
-<!-- /planned-change:github-events-replace-minute-polling -->
 
 ## Primary flows
 
@@ -210,3 +178,6 @@ listed here is reported to the dispatcher.
 
 - `project/instrukt/adr/0003-two-store-sqlite-ceiling`
 - `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`
+
+- `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence`
+- `project/instrukt/design/architecture/evaluation-evidence`

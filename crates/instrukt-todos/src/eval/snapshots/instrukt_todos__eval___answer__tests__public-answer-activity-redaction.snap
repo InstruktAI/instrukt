@@ -1,0 +1,67 @@
+---
+source: crates/instrukt-todos/src/eval/_answer.rs
+expression: answered
+---
+{
+  "format": 1,
+  "limitations": [],
+  "projects": [
+    {
+      "project": "demo",
+      "limitations": [],
+      "sets": [
+        {
+          "fingerprint": "fp-demo",
+          "changed_by": [],
+          "order_unknown": false,
+          "models": [
+            {
+              "model": {
+                "kind": "unknown"
+              },
+              "first": "2030-03-17T17:46:52Z",
+              "last": "2030-03-17T17:46:52Z",
+              "tally": {
+                "todos": 0,
+                "stamps": 0,
+                "approved": 0,
+                "not_approved": 0,
+                "reviews": 0,
+                "rounds": 0,
+                "findings": 0,
+                "returns": 0,
+                "human": 0
+              },
+              "behavior": {
+                "governed_actions": 1,
+                "refused_actions": 0,
+                "failed_actions": 0,
+                "runtime_sessions": 0,
+                "ungoverned_first_sessions": 0
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "lens_counts": {
+    "activity": [
+      {
+        "scope": {
+          "kind": "project",
+          "slug": "demo"
+        },
+        "counts": [
+          {
+            "action": "docs.get",
+            "completed": 1,
+            "refused": 0,
+            "failed": 0,
+            "total": 1
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -4,3 +4,4 @@ expression: records
 ---
 [TIME] level=WARNING logger=instrukt msg="logging to stderr" event=file_logging_unavailable
 [TIME] level=INFO logger=instrukt_core::publication::_sync msg="" commit=[SHA] event=docs_published project=demo
+[TIME] level=INFO logger=instrukt_core::state_db msg="a store moved to a new schema version" event=state_db_migrated path=[TMP]/home/.instrukt/state/activity.db store="the activity store" version=1

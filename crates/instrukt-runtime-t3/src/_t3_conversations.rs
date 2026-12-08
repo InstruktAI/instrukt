@@ -320,15 +320,19 @@ pub(crate) struct T3Conversations {
     pass: RefCell<Option<Pass>>,
 }
 
+pub(crate) fn source_identity(location: &T3Home) -> String {
+    let descriptor = location.descriptor();
+    format!(
+        "t3:{}",
+        hex::encode(Sha256::digest(descriptor.to_string_lossy().as_bytes()))
+    )
+}
+
 impl T3Conversations {
     pub(crate) fn new(home: &Home, env: &Env) -> Self {
         let location = T3Home::discover(home, env);
         let path = location.database();
-        let descriptor = location.descriptor();
-        let identity = format!(
-            "t3:{}",
-            hex::encode(Sha256::digest(descriptor.to_string_lossy().as_bytes()))
-        );
+        let identity = source_identity(&location);
         Self {
             location,
             path,

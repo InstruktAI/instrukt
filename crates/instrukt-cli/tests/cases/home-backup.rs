@@ -294,7 +294,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     // Excluded caches, docs, rendered, blueprint, locks, stray recovery files.
     for (rel, data) in [
         ("cache/git/repo.bin", b"cached".as_slice()),
-        ("docs/general/rule.md", b"published"),
+        ("docs/system/rule.md", b"published"),
         ("rendered/AGENTS.md", b"rendered"),
         ("state/index.yaml", b"index"),
         ("state/blueprint/p/g.json", b"graph"),
@@ -419,7 +419,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "cache/git/repo.bin",
         "cache/git/code.example/team/source/README.md",
         "workspaces/global/research/research.lock",
-        "docs/general/rule.md",
+        "docs/system/rule.md",
         "rendered/AGENTS.md",
         "state/index.yaml",
         "state/blueprint/p/g.json",
@@ -809,6 +809,53 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
             @"
         instrukt: clock overridden to 2030-01-06T03:00:00Z
         instrukt: cannot restore into live instrukt home while <home>/state/workspace.lock is held; stop instrukt services first, or pass `--into <dir>` to extract beside the live home for inspection or selective recovery
+        "
+        );
+    }
+
+    // 5b. Live-home restore also refuses while state/activity.lock is held even
+    //     when state/activity.db does not exist yet.
+    {
+        let home_obj = instrukt_core::home::Home::at_user_home(fx.env.home().to_path_buf());
+        for side in [
+            "activity.db",
+            "activity.db-wal",
+            "activity.db-shm",
+            "activity.lock",
+        ] {
+            let p = home_obj.state_dir().join(side);
+            if p.exists() {
+                std::fs::remove_file(p).unwrap();
+            }
+        }
+        assert!(!home_obj.activity_db_file().exists());
+        let _held = LockGuard::try_acquire(&home_obj.activity_lock_file())
+            .unwrap()
+            .unwrap();
+        let busy = fx
+            .env
+            .run(
+                fx.env.home(),
+                [
+                    "backup",
+                    "restore",
+                    "--identity",
+                    fx.identity_file.to_str().unwrap(),
+                    "--yes",
+                ],
+            )
+            .failure();
+        let busy_stderr = String::from_utf8_lossy(&busy.get_output().stderr);
+        let canonical_home = home.canonicalize().unwrap();
+        let normalized_busy = busy_stderr
+            .trim()
+            .replace(&canonical_home.display().to_string(), "<home>")
+            .replace(&home.display().to_string(), "<home>");
+        insta::assert_snapshot!(
+            normalized_busy,
+            @"
+        instrukt: clock overridden to 2030-01-06T03:00:00Z
+        instrukt: cannot restore into live instrukt home while <home>/state/activity.lock is held; stop instrukt services first, or pass `--into <dir>` to extract beside the live home for inspection or selective recovery
         "
         );
     }
