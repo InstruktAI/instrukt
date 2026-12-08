@@ -1696,7 +1696,6 @@ pub struct ReviewIdentities {
     pub reviewer: instrukt_core::github::Bot,
 }
 
-/// The active integration candidate whose coverage the runner asks work to
 /// What triggered verdict publication, candidate status verification, and
 /// cold-computer recognition for one project's pass
 /// (`github-apps`, Verdict publication).
