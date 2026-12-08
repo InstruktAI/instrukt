@@ -11,6 +11,7 @@ mod _nats;
 mod _package;
 mod _proposals;
 mod _services;
+mod _transcription;
 pub(crate) mod _upgrade;
 use crate::install::{Scheduler, WakeUp};
 use _demand::Demand;
@@ -335,8 +336,11 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         report.finding("earlier registrations", error);
     }
     // Before admission is judged: installation may write the `nats` entry
-    // that event responses and company connectors need.
+    // that event responses and company connectors need, and on macOS the local
+    // speech-to-text server's `llm.transcription` entry before the runner
+    // service restarts.
     _nats::converge(request, &demand, &mut report);
+    _transcription::converge(request, &demand, &mut report);
     if request.scope == InstallScope::All {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);

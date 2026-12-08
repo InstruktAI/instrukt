@@ -524,6 +524,26 @@ fn replace_others(
     Ok(())
 }
 
+/// Caller-provided health or repair signal folded into [`reconcile_with`] so
+/// `_services` stays the single owner of unit check/write/restart/report
+/// mechanics without exposing its private lifecycle helpers.
+pub(super) enum ReconcileAdjustment {
+    /// Default reconciliation: restart only when the definition changed or the
+    /// service is not running.
+    Normal,
+    /// Under writing `install`, restart the unit even when its definition is
+    /// unchanged and already loaded (e.g. program, model, or work directory was
+    /// placed/recreated, or the pre-probe failed).
+    RestartRequired,
+    /// Under writing `install`, keep an unchanged active unit running while
+    /// reporting `Disposition::Repaired` because an external dependency (such
+    /// as global `llm.transcription`) was repaired in this run.
+    ExternalRepair,
+    /// Under `install --check`, mark the single resource row `Unmet` and emit
+    /// this finding even when the unit file and manager registration look intact.
+    Unmet(String),
+}
+
 /// Reconciles one service: its definition files are written and the service
 /// registered or restarted when a file or its registration is missing or
 /// differs. `--check` reports what an installation would repair.
@@ -541,6 +561,38 @@ pub(super) fn reconcile(
     if desired.name == ResourceKind::Receiver {
         return receiver_resource(request, desired, complete, projects, report);
     }
+    reconcile_unit(
+        request,
+        desired,
+        complete,
+        projects,
+        ReconcileAdjustment::Normal,
+        report,
+    )?;
+    Ok(())
+}
+
+/// Reconciles a required unit with caller-supplied health or repair context.
+/// Returns `true` when the unit was started or restarted.
+pub(super) fn reconcile_with(
+    request: &Request<'_>,
+    desired: &Definition,
+    complete: bool,
+    projects: &[String],
+    adjustment: ReconcileAdjustment,
+    report: &mut Report,
+) -> anyhow::Result<bool> {
+    reconcile_unit(request, desired, complete, projects, adjustment, report)
+}
+
+fn reconcile_unit(
+    request: &Request<'_>,
+    desired: &Definition,
+    complete: bool,
+    projects: &[String],
+    adjustment: ReconcileAdjustment,
+    report: &mut Report,
+) -> anyhow::Result<bool> {
     let others = withdraw_others(request, desired)?;
     let changed = desired.changed()?;
     let active = running(desired)?;
@@ -575,15 +627,23 @@ pub(super) fn reconcile(
             projects,
             "file_only: not registered",
         );
-        return Ok(());
+        return Ok(false);
     }
     if request.check {
-        let unmet = changed || !active || !others.is_empty();
-        if unmet {
+        let unit_unmet = changed || !active || !others.is_empty();
+        let extra_unmet = match &adjustment {
+            ReconcileAdjustment::Unmet(cause) => Some(cause.as_str()),
+            _ => None,
+        };
+        let unmet = unit_unmet || extra_unmet.is_some();
+        if unit_unmet {
             report.finding(
                 desired.name,
                 "missing/broken registration; run instrukt install after resolving prerequisites",
             );
+        }
+        if let Some(cause) = extra_unmet {
+            report.finding(desired.name, cause);
         }
         report.resource(
             desired.name,
@@ -599,18 +659,26 @@ pub(super) fn reconcile(
                 desired.label()
             ),
         );
-        return Ok(());
+        return Ok(false);
     }
     replace_others(&others, complete, report)?;
-    if !changed && active {
-        report.resource(
-            desired.name,
-            Disposition::Reused,
-            paths,
-            projects,
-            format!("{}: working registration unchanged", desired.label()),
-        );
-        return Ok(());
+    let force_restart = matches!(adjustment, ReconcileAdjustment::RestartRequired);
+    if !changed && active && !force_restart {
+        let (disposition, detail) = match adjustment {
+            ReconcileAdjustment::ExternalRepair => (
+                Disposition::Repaired,
+                format!(
+                    "{}: registration unchanged; configuration repaired",
+                    desired.label()
+                ),
+            ),
+            _ => (
+                Disposition::Reused,
+                format!("{}: working registration unchanged", desired.label()),
+            ),
+        };
+        report.resource(desired.name, disposition, paths, projects, detail);
+        return Ok(false);
     }
     let existed = desired.present()?;
     desired.write(request.home)?;
@@ -619,8 +687,8 @@ pub(super) fn reconcile(
     } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
         crate::install::register_crontab_line(None, marker(&desired.unit), &desired.unit)?;
     } else {
-        // A changed NATS server, runner, or backup timer registration reloads so
-        // the written configuration is the one active.
+        // A changed NATS server, speech-to-text server, runner, or backup timer
+        // registration reloads so the written configuration is the one active.
         if active {
             stop(desired)?;
         }
@@ -637,7 +705,7 @@ pub(super) fn reconcile(
         projects,
         format!("{}: registered with the service manager", desired.label()),
     );
-    Ok(())
+    Ok(true)
 }
 
 /// The receiver's definition at `port`: its socket and service, and the
@@ -1504,6 +1572,86 @@ pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> D
     )
 }
 
+/// The local speech-to-text server running `executable` on loopback `port`
+/// with `model` and owned writable `work_dir`. `WorkingDirectory` ensures
+/// whisper-server's default `.` temp directory for `--convert` is writable
+/// under launchd, whose default working directory is `/`.
+pub(super) fn transcription(
+    request: &Request<'_>,
+    executable: &Path,
+    port: u16,
+    model: &Path,
+    work_dir: &Path,
+) -> Definition {
+    native(
+        request,
+        TRANSCRIPTION,
+        &[
+            executable.display().to_string(),
+            "--host".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+            "-m".into(),
+            model.display().to_string(),
+            "-l".into(),
+            "auto".into(),
+            "--convert".into(),
+            "--inference-path".into(),
+            "/v1/audio/transcriptions".into(),
+        ],
+        None,
+        Some(work_dir),
+    )
+}
+
+/// The loopback port the owned launchd speech-to-text unit runs on, read
+/// strictly from that unit's own plist (never from `llm.transcription`),
+/// refusing plists owned by another home or symlinks.
+pub(super) fn transcription_port(request: &Request<'_>) -> anyhow::Result<Option<u16>> {
+    if request.scheduler != Scheduler::Launchd {
+        return Ok(None);
+    }
+    let unit = native(request, TRANSCRIPTION, &[], None, None);
+    let Some(file) = unit.files.keys().next() else {
+        return Ok(None);
+    };
+    let Some(contents) = read(file)? else {
+        return Ok(None);
+    };
+    match unit.owner(request.home)? {
+        Owner::This => {}
+        Owner::Other(other) => anyhow::bail!(
+            "{} runs the instrukt home {other}; nothing was changed. Install from that home moves it to that home's own name",
+            unit.label()
+        ),
+        Owner::Unknown(why) => anyhow::bail!(
+            "{} is left in place: {why}, so whose it is cannot be established; nothing was changed",
+            unit.label()
+        ),
+    }
+    Ok(parse_plist_port(&contents))
+}
+
+fn parse_plist_port(contents: &str) -> Option<u16> {
+    let (_, after_key) = contents.split_once("<key>ProgramArguments</key>")?;
+    let (_, after_array) = after_key.split_once("<array>")?;
+    let (array_body, _) = after_array.split_once("</array>")?;
+    let mut expect_port = false;
+    let mut rest = array_body;
+    while let Some((_, after_open)) = rest.split_once("<string>") {
+        let (value, tail) = after_open.split_once("</string>")?;
+        if expect_port {
+            return value.trim().parse::<u16>().ok().filter(|&port| port != 0);
+        }
+        if value.trim() == "--port" {
+            expect_port = true;
+        }
+        rest = tail;
+    }
+    None
+}
+
 /// The receiver's invocation file as the receiver reads it at its boundary:
 /// a regular, owner-only file, or `None` when there is none.
 pub(super) fn receiver_file(file: &Path) -> anyhow::Result<Option<String>> {
@@ -1683,19 +1831,66 @@ mod tests {
             defer_runner_restart: false,
         };
         let work_dir = dir.path().join("work&dir");
-        let stt = native(
+        let stt = transcription(
             &request,
-            TRANSCRIPTION,
-            &["/opt/homebrew/bin/whisper-server".into()],
-            None,
-            Some(&work_dir),
+            Path::new("/opt/homebrew/bin/whisper-server"),
+            8178,
+            Path::new("/tmp/model.bin"),
+            &work_dir,
         );
         assert_eq!(stt.name, ResourceKind::Transcription);
-        let stt_plist = stt.files.values().next().unwrap();
+        let (stt_path, stt_plist) = stt.files.iter().next().unwrap();
         assert!(stt_plist.contains(&format!(
             "<key>WorkingDirectory</key><string>{}</string>",
             xml(&work_dir.display().to_string())
         )));
+        assert!(stt_plist.contains("<string>--host</string><string>127.0.0.1</string>"));
+        assert!(stt_plist.contains("<string>--port</string><string>8178</string>"));
+        assert!(stt_plist.contains("<string>--convert</string>"));
+        assert!(stt_plist.contains(
+            "<string>--inference-path</string><string>/v1/audio/transcriptions</string>"
+        ));
+        assert!(!stt_plist.contains("StandardOutPath"));
+        assert!(!stt_plist.contains("StandardErrorPath"));
+
+        // transcription_port extracts the port from this home's owned plist.
+        assert_eq!(transcription_port(&request).unwrap(), None);
+        std::fs::create_dir_all(stt_path.parent().unwrap()).unwrap();
+        std::fs::write(stt_path, stt_plist).unwrap();
+        assert_eq!(transcription_port(&request).unwrap(), Some(8178));
+
+        // Missing, non-numeric, or zero port returns None.
+        assert_eq!(
+            parse_plist_port("<key>ProgramArguments</key><array><string>--host</string></array>"),
+            None
+        );
+        assert_eq!(
+            parse_plist_port(
+                "<key>ProgramArguments</key><array><string>--port</string><string>abc</string></array>"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_plist_port(
+                "<key>ProgramArguments</key><array><string>--port</string><string>0</string></array>"
+            ),
+            None
+        );
+
+        // A plist naming another home is refused.
+        let foreign = stt_plist.replace(
+            &xml(&home.root().display().to_string()),
+            "/tmp/foreign-instrukt-home",
+        );
+        std::fs::write(stt_path, foreign).unwrap();
+        assert!(transcription_port(&request).is_err());
+
+        // A symlink at the plist location is refused.
+        std::fs::remove_file(stt_path).unwrap();
+        let target = dir.path().join("target.plist");
+        std::fs::write(&target, stt_plist).unwrap();
+        std::os::unix::fs::symlink(&target, stt_path).unwrap();
+        assert!(transcription_port(&request).is_err());
 
         let nats_def = nats(
             &request,
