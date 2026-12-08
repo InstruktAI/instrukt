@@ -16,7 +16,10 @@ use crate::events::{EmissionContext, EventHomeOwner, EventRef, occurrence_id};
 use crate::state::RunnerState;
 use crate::transport::EventScope;
 
-pub use _areas::{classify_graph_handoff, classify_publication, observe_project_hooks};
+pub use _areas::{
+    classify_graph_handoff, classify_publication, classify_reclamation, observe_project_hooks,
+    observe_reclamation,
+};
 pub use _checkout::{
     checkout_stuck_state, observe_checkout_remote_defect, observe_checkout_sync_error,
     remote_holds_paths, unique_local_commits,

@@ -16,8 +16,8 @@ use crate::self_update::_state::redact_error;
 use crate::sources::CANONICAL_REMOTE;
 
 use super::{
-    EvalContext, GraphHandoffStalled, PublicationOutcome, PublicationStalled, UpkeepArea,
-    UpkeepFact, UpkeepObservation, evaluate, stuck_state_digest,
+    EvalContext, GraphHandoffStalled, PublicationOutcome, PublicationStalled, ReclamationOwedItem,
+    ReclamationStalled, UpkeepArea, UpkeepFact, UpkeepObservation, evaluate, stuck_state_digest,
 };
 
 /// Observes `publication` and `graph_handoff` upkeep for one considered project
@@ -186,6 +186,50 @@ pub fn classify_graph_handoff(project: &ProjectSlug, runs: &[&HookRunRecord]) ->
             )
         }
         Some(GenerationOutcome::Started { .. }) | None => UpkeepObservation::Clear,
+    }
+}
+
+/// Pure classifier for one complete, non-incomplete reclamation pass of
+/// `project`. Returns `None` when `incomplete` is true so partial or transient
+/// failures never shrink or falsely clear an open obstruction.
+pub fn classify_reclamation(
+    project: &ProjectSlug,
+    mut owed: Vec<ReclamationOwedItem>,
+    incomplete: bool,
+) -> Option<UpkeepObservation> {
+    if incomplete {
+        return None;
+    }
+    owed.sort();
+    owed.dedup();
+    if owed.is_empty() {
+        return Some(UpkeepObservation::Clear);
+    }
+    let mut parts: Vec<&str> = Vec::with_capacity(owed.len() * 2);
+    for item in &owed {
+        parts.push(item.what.as_str());
+        parts.push(item.cause.as_str());
+    }
+    let stuck_state = stuck_state_digest(&parts);
+    Some(UpkeepObservation::stuck(
+        stuck_state.clone(),
+        UpkeepFact::ReclamationStalled(ReclamationStalled {
+            project: project.clone(),
+            stuck_state,
+            owed,
+        }),
+    ))
+}
+
+/// Evaluates a completed project's `reclamation` pass against the event log.
+pub fn observe_reclamation(
+    cx: &EvalContext<'_>,
+    project: &ProjectSlug,
+    owed: Vec<ReclamationOwedItem>,
+    incomplete: bool,
+) {
+    if let Some(obs) = classify_reclamation(project, owed, incomplete) {
+        evaluate(cx, UpkeepArea::Reclamation, Some(project), obs);
     }
 }
 
@@ -376,5 +420,41 @@ mod tests {
             classify_graph_handoff(&project, &[]),
             UpkeepObservation::Clear
         );
+    }
+
+    #[test]
+    fn reclamation_incomplete_is_unobserved_and_owed_set_is_order_invariant() {
+        use super::super::ReclamationCause;
+
+        let project = slug();
+        let a = ReclamationOwedItem {
+            what: "wt-a".into(),
+            cause: ReclamationCause::Locked,
+        };
+        let b = ReclamationOwedItem {
+            what: "wt-b".into(),
+            cause: ReclamationCause::Uncommitted,
+        };
+
+        assert_eq!(classify_reclamation(&project, vec![a.clone()], true), None);
+        assert_eq!(classify_reclamation(&project, vec![], true), None);
+        assert_eq!(
+            classify_reclamation(&project, vec![], false),
+            Some(UpkeepObservation::Clear)
+        );
+
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: s1, ..
+        }) = classify_reclamation(&project, vec![b.clone(), a.clone(), a.clone()], false)
+        else {
+            panic!("expected stuck");
+        };
+        let Some(UpkeepObservation::Stuck {
+            stuck_state: s2, ..
+        }) = classify_reclamation(&project, vec![a, b], false)
+        else {
+            panic!("expected stuck");
+        };
+        assert_eq!(s1, s2);
     }
 }

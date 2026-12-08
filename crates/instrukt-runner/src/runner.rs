@@ -281,8 +281,16 @@ pub fn tick(
     }
     drop(invocation);
     let mut staged = crate::reclamation::Reported::default();
-    let standings = crate::reclamation::read_standings(&considered, cx.wiring, &mut staged);
-    crate::reclamation::stage_idle(&considered, &standings, cx.wiring, &mut staged);
+    let mut observations = crate::reclamation::PassObservations::default();
+    let standings =
+        crate::reclamation::read_standings(&considered, cx.wiring, &mut staged, &mut observations);
+    crate::reclamation::stage_idle(
+        &considered,
+        &standings,
+        cx.wiring,
+        &mut staged,
+        &mut observations,
+    );
     let deferred = crate::reclamation::Deferred::prepare(
         cx.home,
         cx.env,
@@ -290,13 +298,14 @@ pub fn tick(
         &considered,
         standings,
         cx.wiring,
+        observations,
     );
     // Deleting staged output and releasing delivered worktrees runs once the
     // runner lock is released, so the next invocation and every command are
     // not held up by it; this tick itself returns only once it is done.
     drop(runner);
     if let Some(deferred) = deferred {
-        deferred.run(&mut crate::reclamation::Reported::default());
+        deferred.run(&mut crate::reclamation::Reported::default(), now);
     }
     crate::self_update::tick_pass(cx.home, admitted.global(), cx.env, clock());
     // The CLI arranges finite retention work in a private process; a tick
@@ -572,13 +581,12 @@ pub fn run(
                 }
                 drop(invocation);
                 deferred = reclaim(
-                    cx.home,
-                    cx.env,
+                    cx,
                     &admitted,
                     &considered,
-                    cx.wiring,
                     &mut reclaimed,
                     deferred,
+                    woke_at,
                 );
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
             }
@@ -740,30 +748,37 @@ impl<R: Default + Send + 'static> DeferredPass<R> {
 /// the other observed. A thread that ended by a panic is logged and its
 /// report is lost; the next one starts.
 fn reclaim(
-    home: &Home,
-    env: &Env,
+    cx: &RunnerContext<'_>,
     admitted: &Admitted,
     considered: &[Considered],
-    wiring: &RunnerWiring,
     staged: &mut crate::reclamation::Reported,
     pass: DeferredPass<crate::reclamation::Reported>,
+    now: Timestamp,
 ) -> DeferredPass<crate::reclamation::Reported> {
-    let standings = crate::reclamation::read_standings(considered, wiring, staged);
-    crate::reclamation::stage_idle(considered, &standings, wiring, staged);
+    let mut observations = crate::reclamation::PassObservations::default();
+    let standings =
+        crate::reclamation::read_standings(considered, cx.wiring, staged, &mut observations);
+    crate::reclamation::stage_idle(considered, &standings, cx.wiring, staged, &mut observations);
     let reported = match pass.settled("worktree_reclamation_thread_ended") {
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(deferred) =
-        crate::reclamation::Deferred::prepare(home, env, admitted, considered, standings, wiring)
-    else {
+    let Some(deferred) = crate::reclamation::Deferred::prepare(
+        cx.home,
+        cx.env,
+        admitted,
+        considered,
+        standings,
+        cx.wiring,
+        observations,
+    ) else {
         return DeferredPass::Idle(reported);
     };
     DeferredPass::start(
         "worktree-reclamation",
         "worktree_reclamation_unstarted",
         reported,
-        move |carried| deferred.run(carried),
+        move |carried| deferred.run(carried, now),
     )
 }
 
