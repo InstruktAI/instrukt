@@ -956,6 +956,7 @@ status or recorded cause.
 
 **`mcp_registrations`** — one registration of a client. Key: `return_id`.
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 | Column | Meaning |
 | --- | --- |
 | `company`, `server`, `issuer` | The company home, the server and the authorization server it was made for; `company` and `server` are `NULL` for a host-level shared OAuth client (`mcp_clients.<name>`), which shares one `return_id` across every company referencing it. |
@@ -965,6 +966,18 @@ status or recorded cause.
 | `client_secret`, `secret_digest` | A registered client's secret, `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
 | `return_address` | The return address the client was registered with. |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
+<!-- change:verified-mcp-issuer-profiles -->
+| Column | Meaning |
+| --- | --- |
+| `company`, `server`, `issuer` | The company home, the server and the authorization server it was made for; `company` and `server` are `NULL` for a host-level shared OAuth client (`mcp_clients.<name>`), which shares one `return_id` across every company referencing it. |
+| `host_client` | The global `mcp_clients.<name>` key for a shared host client registration; `NULL` for a company-scoped registration. |
+| `declared` | `1` for a client declared under `sign_in.client` or global `mcp_clients.<name>`, whose secret is read from its owning secrets file; `0` for a client instrukt registered dynamically. |
+| `client_id` | The client's identifier, for a declared client as it was declared when the registration was made. |
+| `client_secret`, `secret_digest` | A registered client's secret, `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
+| `return_address` | The return address the client was registered with. |
+| `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
+| `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 **`company_issuers`** — dropped by version 46.
 
@@ -990,6 +1003,7 @@ for that server.
 the state. At most one row per company, person and server is `open` or
 `exchanging`.
 
+<!-- planned-change:verified-mcp-issuer-profiles -->
 | Column | Meaning |
 | --- | --- |
 | `company`, `person`, `server` | Whose sign-in it is, and to which server. |
@@ -1003,6 +1017,23 @@ the state. At most one row per company, person and server is `open` or
 | `link_sent_at`, `told_at` | When the connector accepted the link, and the closing direct message; `NULL` while outstanding. |
 | `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
 | `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+<!-- change:verified-mcp-issuer-profiles -->
+| Column | Meaning |
+| --- | --- |
+| `company`, `person`, `server` | Whose sign-in it is, and to which server. |
+| `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
+| `generation` | The generation of that company, person and server when it was made. |
+| `connector`, `conversation`, `message`, `recipient` | The addressed message whose call started it, and the person's identity on that connector, to whom its direct messages go. |
+| `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
+| `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the asymmetric algorithms that metadata listed for ID tokens, space-separated; `NULL` otherwise. |
+| `code_verifier`, `nonce` | The PKCE verifier and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
+| `link` | The link while the connector has not accepted it; `NULL` afterwards. |
+| `created_at`, `expires_at` | When it was made, and ten minutes after. |
+| `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
+| `link_sent_at`, `told_at` | When the connector accepted the link, and the closing direct message; `NULL` while outstanding. |
+| `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
+| `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+<!-- /planned-change:verified-mcp-issuer-profiles -->
 
 **`mcp_sign_in_waiters`** — the calls waiting on a sign-in. Key:
 `(state_digest, waiter)`. Column: `waiting_until`, the end of that call's own
