@@ -1598,7 +1598,7 @@ pub(super) fn transcription(
             "auto".into(),
             "--convert".into(),
             "--inference-path".into(),
-            "/v1/audio/transcriptions".into(),
+            super::_transcription::INFERENCE_PATH.into(),
         ],
         None,
         Some(work_dir),
