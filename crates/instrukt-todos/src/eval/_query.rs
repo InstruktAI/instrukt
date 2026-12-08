@@ -19,9 +19,7 @@ use super::_query_lenses::{
 pub use super::_query_types::*;
 use super::_read::read;
 use super::{ChangePoints, Model, Tally, change_points, model_of, tally};
-use crate::activity::{
-    ActionOutcome, ActivitySnapshot, ActivityStore, GovernedActionRow, RuntimeActRow,
-};
+use crate::activity::{ActionOutcome, ActivitySnapshot, ActivityStore, GovernedActionRow};
 use crate::evidence::StampRecord;
 use crate::work::{TodoRecord, Work};
 
@@ -251,18 +249,9 @@ pub(crate) struct LocalBehaviorSlice {
     pub counts: BehaviorCounts,
 }
 
-pub(crate) fn compute_local_behavior(
-    snap: &ActivitySnapshot,
-    sessions: &BTreeMap<String, SessionMeta>,
-    runtime_supported: bool,
-    since: Option<Timestamp>,
-    filter: Option<&QueryFilter>,
-) -> BTreeMap<(QueryScope, Option<String>, Model), LocalBehaviorSlice> {
-    let mut slices: BTreeMap<(QueryScope, Option<String>, Model), LocalBehaviorSlice> =
-        BTreeMap::new();
-
-    // Index earliest governed action timestamp per session (strictly from governed_actions,
-    // NEVER from session_attributions).
+/// Indexes the earliest governed action timestamp per session (strictly from
+/// `governed_actions`, NEVER from `session_attributions`).
+pub(super) fn earliest_governed_by_session(snap: &ActivitySnapshot) -> BTreeMap<&str, Timestamp> {
     let mut earliest_governed: BTreeMap<&str, Timestamp> = BTreeMap::new();
     for row in &snap.governed_actions {
         if let Some(sid) = row.session_id.as_deref() {
@@ -272,6 +261,67 @@ pub(crate) fn compute_local_behavior(
                 .or_insert(row.occurred_at);
         }
     }
+    earliest_governed
+}
+
+/// Computes `(first_act, last_act)` per session across runtime acts at or after `since`.
+pub(super) fn runtime_session_spans(
+    snap: &ActivitySnapshot,
+    since: Option<Timestamp>,
+) -> BTreeMap<&str, (Timestamp, Timestamp)> {
+    let mut spans: BTreeMap<&str, (Timestamp, Timestamp)> = BTreeMap::new();
+    for act in &snap.runtime_acts {
+        if since.is_some_and(|s| act.occurred_at < s) {
+            continue;
+        }
+        spans
+            .entry(act.session_id.as_str())
+            .and_modify(|(first, last)| {
+                *first = (*first).min(act.occurred_at);
+                *last = (*last).max(act.occurred_at);
+            })
+            .or_insert((act.occurred_at, act.occurred_at));
+    }
+    spans
+}
+
+/// Returns whether a session's earliest runtime act occurred before any governed
+/// action of that session (or with no governed action at all).
+pub(super) fn is_ungoverned_first(
+    earliest_governed: &BTreeMap<&str, Timestamp>,
+    session_id: &str,
+    first_act: Timestamp,
+) -> bool {
+    earliest_governed
+        .get(session_id)
+        .is_none_or(|g_at| *g_at > first_act)
+}
+
+/// Resolves `(scope, eval_fingerprint, model)` for a runtime session from `sessions`.
+pub(super) fn session_slice_identity(
+    sessions: &BTreeMap<String, SessionMeta>,
+    session_id: &str,
+) -> (QueryScope, Option<String>, Model) {
+    match sessions.get(session_id) {
+        Some(meta) => (
+            meta.scope.clone(),
+            meta.eval_fingerprint.clone(),
+            meta.model.clone(),
+        ),
+        None => (QueryScope::Global, None, Model::Unknown),
+    }
+}
+
+pub(crate) fn compute_local_behavior(
+    snap: &ActivitySnapshot,
+    sessions: &BTreeMap<String, SessionMeta>,
+    runtime_supported: bool,
+    since: Option<Timestamp>,
+    filter: Option<&QueryFilter>,
+) -> BTreeMap<(QueryScope, Option<String>, Model), LocalBehaviorSlice> {
+    let mut slices: BTreeMap<(QueryScope, Option<String>, Model), LocalBehaviorSlice> =
+        BTreeMap::new();
+    let earliest_governed = earliest_governed_by_session(snap);
 
     for row in &snap.governed_actions {
         if since.is_some_and(|s| row.occurred_at < s) {
@@ -303,32 +353,8 @@ pub(crate) fn compute_local_behavior(
     }
 
     if runtime_supported {
-        // Group runtime acts by session_id within the time range.
-        let mut acts_by_session: BTreeMap<&str, Vec<&RuntimeActRow>> = BTreeMap::new();
-        for act in &snap.runtime_acts {
-            if since.is_some_and(|s| act.occurred_at < s) {
-                continue;
-            }
-            acts_by_session
-                .entry(act.session_id.as_str())
-                .or_default()
-                .push(act);
-        }
-        for (sid, acts) in acts_by_session {
-            let Some(first_act) = acts.iter().map(|a| a.occurred_at).min() else {
-                continue;
-            };
-            let Some(last_act) = acts.iter().map(|a| a.occurred_at).max() else {
-                continue;
-            };
-            let (scope, fp, model) = match sessions.get(sid) {
-                Some(meta) => (
-                    meta.scope.clone(),
-                    meta.eval_fingerprint.clone(),
-                    meta.model.clone(),
-                ),
-                None => (QueryScope::Global, None, Model::Unknown),
-            };
+        for (sid, (first_act, last_act)) in runtime_session_spans(snap, since) {
+            let (scope, fp, model) = session_slice_identity(sessions, sid);
             if let Some(f) = filter
                 && (!f.allows_scope(&scope)
                     || !f.allows_window(fp.as_deref())
@@ -340,11 +366,8 @@ pub(crate) fn compute_local_behavior(
             update_span(slice, first_act);
             update_span(slice, last_act);
             *slice.counts.runtime_sessions.get_or_insert(0) += 1;
-            let ungoverned_first = earliest_governed
-                .get(sid)
-                .is_none_or(|g_at| *g_at > first_act);
             let slot = slice.counts.ungoverned_first_sessions.get_or_insert(0);
-            if ungoverned_first {
+            if is_ungoverned_first(&earliest_governed, sid, first_act) {
                 *slot += 1;
             }
         }
@@ -557,7 +580,10 @@ fn build_summary(
     }
 }
 
-fn changed_by_for(fp: Option<&str>, changes: &ChangePoints) -> Vec<(ProjectSlug, CommitSha)> {
+pub(super) fn changed_by_for(
+    fp: Option<&str>,
+    changes: &ChangePoints,
+) -> Vec<(ProjectSlug, CommitSha)> {
     fp.and_then(|f| changes.by_fingerprint.get(f))
         .map(|points| {
             points

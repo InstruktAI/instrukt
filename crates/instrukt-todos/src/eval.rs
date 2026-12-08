@@ -467,17 +467,8 @@ fn collect_activity_events(
     since: Option<Timestamp>,
 ) -> BTreeMap<QueryScope, Vec<ActivityEvent>> {
     let sessions = _query::index_sessions(snap);
+    let earliest_governed = _query::earliest_governed_by_session(snap);
     let mut by_scope: BTreeMap<QueryScope, Vec<ActivityEvent>> = BTreeMap::new();
-
-    let mut earliest_governed: BTreeMap<&str, Timestamp> = BTreeMap::new();
-    for row in &snap.governed_actions {
-        if let Some(sid) = row.session_id.as_deref() {
-            earliest_governed
-                .entry(sid)
-                .and_modify(|ts| *ts = (*ts).min(row.occurred_at))
-                .or_insert(row.occurred_at);
-        }
-    }
 
     for row in &snap.governed_actions {
         if since.is_some_and(|s| row.occurred_at < s) {
@@ -497,31 +488,9 @@ fn collect_activity_events(
     }
 
     if runtime_supported {
-        let mut acts_by_session: BTreeMap<&str, (Timestamp, Timestamp)> = BTreeMap::new();
-        for act in &snap.runtime_acts {
-            if since.is_some_and(|s| act.occurred_at < s) {
-                continue;
-            }
-            acts_by_session
-                .entry(act.session_id.as_str())
-                .and_modify(|(first, last)| {
-                    *first = (*first).min(act.occurred_at);
-                    *last = (*last).max(act.occurred_at);
-                })
-                .or_insert((act.occurred_at, act.occurred_at));
-        }
-        for (sid, (first_act, last_act)) in acts_by_session {
-            let (scope, fp, model) = match sessions.get(sid) {
-                Some(meta) => (
-                    meta.scope.clone(),
-                    meta.eval_fingerprint.clone(),
-                    meta.model.clone(),
-                ),
-                None => (QueryScope::Global, None, Model::Unknown),
-            };
-            let ungoverned_first = earliest_governed
-                .get(sid)
-                .is_none_or(|g_at| *g_at > first_act);
+        for (sid, (first_act, last_act)) in _query::runtime_session_spans(snap, since) {
+            let (scope, fp, model) = _query::session_slice_identity(&sessions, sid);
+            let ungoverned_first = _query::is_ungoverned_first(&earliest_governed, sid, first_act);
             by_scope
                 .entry(scope)
                 .or_default()
