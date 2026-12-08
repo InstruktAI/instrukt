@@ -21,7 +21,7 @@ Or tell any coding agent **"install instrukt"**. It runs those two commands, the
   ```sh
   curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
   ```
-- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 and ARM64). Linux binaries statically link musl.
+- Prebuilt for Apple Silicon macOS and 64-bit Linux (x86-64 statically linked with musl; ARM64 dynamically linked with GNU/glibc against a Debian 12 / glibc 2.36 baseline).
 - `instrukt -h` lists every command. `instrukt status` shows what instrukt sees on this machine and in this repository.
 
 [![Rust 2024 · MSRV 1.94.1](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.94.1-orange.svg)](Cargo.toml)
@@ -121,7 +121,7 @@ Around that sits a tight validation toolchain: `instrukt docs validate` checks e
 
 Progressive disclosure keeps task-specific docs out of startup context, and **compressed units** keep the always-on baseline compact without dropping rules.
 
-Each documentation position (`docs/general/index.yaml`, `docs/domain/<name>/index.yaml`, `docs/project/index.yaml`) chooses a `compression:` scope: `off`, `baseline` (the default, covering `expanded` snippets — plus `agents` entries in `docs/general/index.yaml` — and their transitive required reads), `listed`, or `everything`. Each in-scope source gets a dense plain-ASCII counterpart committed under `docs/_compressed/` at the same relative path, carrying every behavioral rule and its brief rationale beneath a single shared notation legend line.
+Each documentation position (`docs/system/index.yaml`, `docs/domain/<name>/index.yaml`, `docs/project/index.yaml`) chooses a `compression:` scope: `off`, `baseline` (the default, covering `expanded` snippets — plus `agents` entries in `docs/system/index.yaml` — and their transitive required reads), `listed`, or `everything`. Each in-scope source gets a dense plain-ASCII counterpart committed under `docs/_compressed/` at the same relative path, carrying every behavioral rule and its brief rationale beneath a single shared notation legend line.
 
 - **Digest-bound currency and fail-closed gates.** Every unit declares the `source_sha256` of the prose it was written from. `instrukt repo commit`, `instrukt sync`, and `instrukt docs render` fail closed whenever an in-scope unit is stale, missing, orphaned, or structurally invalid — preserving the last valid published files untouched.
 - **Full prose stays one command away.** Agents and humans can read any snippet's full prose anytime with `instrukt docs get <id>`, and every sync also writes a full-prose reference copy to `~/.instrukt/rendered/<runtime>.uncompressed.md` (which no runtime loads automatically).
@@ -134,7 +134,7 @@ $ instrukt docs budget   # measure capped global entrypoints against declared ru
 
 ### Doctrine is a repository you adopt
 
-Docs live in three places: `docs/project/` holds one repository's own specs and designs; `docs/general/` holds principles that apply everywhere; and `docs/domain/<name>/` holds a reusable body of domain knowledge. instrukt ships no built-in doctrine of its own — you adopt a domain by cloning the repository that publishes it:
+Docs live in three places: `docs/project/` holds one repository's own specs and designs; `docs/system/` holds the minimal always-on bootstrap policies that load in every session; and `docs/domain/<name>/` holds reusable on-demand domains (including `general` and `sdlc`). instrukt ships no built-in doctrine of its own — you adopt a domain by cloning the repository that publishes it:
 
 ```console
 $ git clone https://github.com/InstruktAI/erpnext-ops && cd erpnext-ops
@@ -144,13 +144,13 @@ $ instrukt sync    # publishes its committed docs/domain/erpnext/ to ~/.instrukt
 
 From that moment every project and every company on your machine can retrieve `erpnext/…`. The domain appears in each agent's instruction file as one line plus its triggered procedures, and `git pull` on `main` republishes updates automatically. Each domain has one owner per machine: a second repository claiming `erpnext` is refused, and the error names the current owner.
 
-This repository publishes our own doctrine: `general` (working principles for agents) and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/InstruktAI/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
+This repository publishes our own doctrine: `system` (minimal always-on bootstrap policies), `general` (on-demand operating principles for agents), and `sdlc` (a full software delivery lifecycle). Use them as-is, fork them, or write your own. Two other public domains running beside them today are [`erpnext`](https://github.com/InstruktAI/erpnext-ops), which teaches agents how to keep a company's books, and [`itsup`](https://github.com/InstruktAI/itsUP), which teaches them the safe GitOps sequence for changing container-host deployments. [How docs repositories work →](docs/project/spec/feature/publication/docs-repositories.md)
 
 ---
 
 ## 2. One doctrine across every agent, plus history and blast radius
 
-When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/general/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
+When you connect [T3](https://github.com/pingdotgg/t3code), syncing the repository that owns `docs/system/` asks T3 which agent CLIs you have configured and writes each tool's global instruction file from one source: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.cursor/rules/instrukt.mdc` and the rest. No copy-pasting rules across tools.
 
 ### Codex entrypoint budget and setup
 
@@ -210,6 +210,7 @@ You can let it run hands-off or step in at any point:
 
 - **Open any thread.** Every orchestrator, builder and reviewer is a live T3 thread — watch it think, or type straight into it to steer.
 - **Collaborate on GitHub by `@mention`.** Mention the configured author GitHub App handle (such as `@instruktai-author`) on a todo's reflected issue, linked pull request, PR review, or inline review thread to ask questions, steer the work, or respond to an approval gate in plain language. Repository admins and listed `github.approvers` with write access can approve or request changes on a waiting PRD or task plan in plain language (the orchestrator records the verified GitHub comment directly, with the author and complete edit history verified live). Add or remove the `on-hold` label on the issue to pause or resume work; mentions from non-collaborators or on non-waking states (held, iceboxed, waiting on prerequisites, withheld by `runner.autostart`, approved scheduled tasks, finalized, or structural holders) receive a fixed project-App reply without waking an agent.
+- **Co-review pull requests directly in GitHub.** Leave a native PR review, inline diff comment, thread reply, or `@instruktai-reviewer` mention on any reviewed pull request (todo or automatic) — no `@mention` needed on inline comments or review threads. The independent reviewer reads admitted collaborator feedback (`instrukt review read`), replies in-thread as the reviewer bot (`instrukt review reply`), and can revise its verdict (including turning a prior approval into a change request) at any time before the commit reaches `main`, holding back integration automatically until a later head is approved. Once a repository owner joins the review (or the reviewer asks them with `--ask-owner`, or the project sets `review.owner_approval: true`), the pull request stays held at `pending` until an owner approves that head or the reviewer carries an owner's approval to a minor follow-up (`instrukt review owner-approve`).
 - **Control when work starts.** Pickup stays manual (`instrukt todo work <slug>`) until you opt in with `runner.autostart.enabled: true` (and you can gate `prep` and `work` independently per kind).
 - **Evolve the process in git.** Want a new review check or a different workflow? Edit the markdown procedure; nothing is hard-coded into the binary.
 

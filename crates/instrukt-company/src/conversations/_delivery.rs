@@ -17,6 +17,7 @@ use instrukt_runner::sessions::SessionsError;
 use instrukt_runner::state::{self, RunnerState};
 use jiff::{SignedDuration, Timestamp};
 
+use super::_attachments::PreparedAttachment;
 use super::_cold_history::packet_for;
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
@@ -149,6 +150,7 @@ pub(super) fn frame_delivery(
     incoming: &Incoming,
     sender: &Sender,
     captured: &Captured,
+    attachments: &[PreparedAttachment],
 ) -> Result<FramedDelivery, ConversationError> {
     let (boundary, base_content) = framed(&FramedInput {
         connector: &c.connector,
@@ -159,6 +161,7 @@ pub(super) fn frame_delivery(
         is_direct: incoming.is_direct,
         written_at: incoming.written_at,
         text: &captured.text,
+        attachments,
         accompanying: &captured.accompanying,
     })?;
     let display_label = captured.display.as_ref().map(|display| match display {
@@ -169,8 +172,9 @@ pub(super) fn frame_delivery(
         c.company.as_str(),
         captured.display.as_ref(),
         &captured.text,
+        &incoming.attachments,
     );
-    let default_title = conversation_title(c.company.as_str(), None, "");
+    let default_title = conversation_title(c.company.as_str(), None, "", &[]);
     let company_title = format!("{} · {}", c.company, c.connector);
     set_binding_display_title(
         state,
@@ -304,7 +308,7 @@ pub(super) fn is_misplaced_idle(error: &ConversationError) -> bool {
 fn display_title_for(state: &RunnerState, c: &Conversation) -> Result<String, ConversationError> {
     let default_title = match c.session_scope {
         SessionScope::Company => format!("{} · {}", c.company, c.connector),
-        SessionScope::Conversation => conversation_title(c.company.as_str(), None, ""),
+        SessionScope::Conversation => conversation_title(c.company.as_str(), None, "", &[]),
     };
     Ok(state
         .read(|conn, path| {

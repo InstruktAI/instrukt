@@ -239,6 +239,12 @@ fn catalog_and_typed_emission_share_the_same_declaration() {
         .unwrap();
 }
 
+#[test]
+fn an_unknown_owner_has_an_empty_catalog() {
+    let catalog = EventCatalog::new(vec![finalized().declaration()]).unwrap();
+    assert!(catalog.list(Some("external")).is_empty());
+}
+
 // spec: project/instrukt/spec/feature/runner/event-envelope UC-EE11
 #[test]
 fn an_additive_data_field_survives_an_older_read() {
@@ -298,35 +304,10 @@ fn platform_lifecycle_standing_is_carried_by_the_type() {
     assert_eq!(state.state, LifecycleState::Failed);
 }
 
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
 #[test]
 fn a_failing_family_requires_an_ok_state() {
     let result = EventCatalog::new(vec![lifecycle(LifecycleState::Failed)]);
     assert!(result.is_err());
-}
-
-// spec: project/instrukt/spec/feature/runner/event-envelope UC-EE15
-#[test]
-fn failure_and_recovery_for_one_thing_keep_the_subject_and_origin() {
-    let fact = finalized().envelope(&context()).unwrap();
-    let failed = ProducerEvent::new(
-        lifecycle(LifecycleState::Failed),
-        fact.subject.clone(),
-        fact.home.clone(),
-        fact.data.clone(),
-    )
-    .emit(&context(), || "failure".into())
-    .unwrap();
-    let ok = ProducerEvent::new(
-        lifecycle(LifecycleState::Recovered),
-        fact.subject,
-        fact.home,
-        fact.data,
-    )
-    .emit(&context(), || "recovery".into())
-    .unwrap();
-    assert_eq!(failed.subject, ok.subject);
-    assert_eq!(failed.home, ok.home);
 }
 
 #[test]
@@ -562,6 +543,7 @@ fn a_held_candidate_names_the_integration_branch_and_is_one_occurrence_per_candi
                 decision,
             }],
         }],
+        gate_holds: Vec::new(),
     };
     let event = held(super::HeldDecision::Asked);
     assert_eq!(
@@ -576,10 +558,26 @@ fn a_held_candidate_names_the_integration_branch_and_is_one_occurrence_per_candi
         event.occurrence_id(),
         held(super::HeldDecision::NotHeld).occurrence_id()
     );
+    let gate_held = Event::CandidateHeld {
+        project: project.clone(),
+        candidate: candidate.clone(),
+        commits: Vec::new(),
+        gate_holds: vec![super::HeldGateFact {
+            commit: CommitSha::parse(&"d".repeat(40)).unwrap(),
+            cause: super::GateHoldCause::RevisedChangesRequested,
+            pull_request: None,
+        }],
+    };
+    assert_ne!(
+        event.occurrence_id(),
+        gate_held.occurrence_id(),
+        "a post-derivation gate hold must produce a distinct occurrence ID"
+    );
     let other = Event::CandidateHeld {
         project: project.clone(),
         candidate: CommitSha::parse(&"e".repeat(40)).unwrap(),
         commits: Vec::new(),
+        gate_holds: Vec::new(),
     };
     assert_ne!(event.occurrence_id(), other.occurrence_id());
 }

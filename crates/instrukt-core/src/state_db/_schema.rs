@@ -71,6 +71,58 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Step(migrate_v49_github_mentions),
         Migration::Step(consolidate_review_schema),
         Migration::StepWithContext(migrate_v51_company_inbound_nats),
+        Migration::Step(migrate_v52_approval_source_action),
+        Migration::Sql(
+            "CREATE TABLE review_gates (
+                 project      TEXT NOT NULL,
+                 pull_request INTEGER NOT NULL,
+                 cause        TEXT NOT NULL CHECK (cause IN ('owner_asked', 'owner_involved')),
+                 asked_by     TEXT,
+                 owner_actor  TEXT,
+                 source_ref   TEXT NOT NULL,
+                 head_commit  TEXT NOT NULL,
+                 involved_at  TEXT NOT NULL,
+                 todo_id      TEXT,
+                 PRIMARY KEY (project, pull_request)
+             );
+             CREATE TABLE review_owner_approvals (
+                 id                 INTEGER PRIMARY KEY,
+                 project            TEXT NOT NULL,
+                 pull_request       INTEGER NOT NULL,
+                 head_commit        TEXT NOT NULL,
+                 owner_actor        TEXT NOT NULL,
+                 source_kind        TEXT NOT NULL CHECK (source_kind IN ('native_review', 'comment_words', 'carried')),
+                 source_ref         TEXT NOT NULL,
+                 source_url         TEXT,
+                 writers            TEXT NOT NULL,
+                 decision_words     TEXT,
+                 carried_from_head  TEXT,
+                 carried_by_session TEXT,
+                 recorded_at        TEXT NOT NULL,
+                 UNIQUE (project, pull_request, head_commit)
+             );
+             CREATE TABLE review_pull_heads (
+                 project      TEXT NOT NULL,
+                 pull_request INTEGER NOT NULL,
+                 head_commit  TEXT NOT NULL,
+                 todo_id      TEXT,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, pull_request, head_commit)
+             );
+             CREATE INDEX review_pull_heads_head
+                 ON review_pull_heads (project, head_commit);
+             CREATE INDEX review_pull_heads_todo
+                 ON review_pull_heads (project, todo_id)
+                 WHERE todo_id IS NOT NULL;
+             CREATE TABLE review_input_cursors (
+                 project          TEXT NOT NULL,
+                 pull_request     INTEGER NOT NULL,
+                 scope_key        TEXT NOT NULL,
+                 last_comment_key TEXT NOT NULL,
+                 last_comment_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, pull_request, scope_key)
+             );",
+        ),
     ],
 };
 
@@ -637,5 +689,37 @@ fn migrate_v51_company_inbound_nats(
          DROP TABLE conversation_missed_identities;
          DROP TABLE connector_read_back_seed;
          DROP TABLE conversation_relay;",
+    )
+}
+
+/// Version 52: normalize pre-v52 `approval` stamp `evidence` JSON rows in place
+/// with `"source_action": null` for strict `StampFact::Approval` deserialization,
+/// and add `reflections.sign_off_reflected` bookkeeping for mid-flight
+/// `workflow.irreversible_sign_off` issue synchronization.
+fn migrate_v52_approval_source_action(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT rowid, evidence FROM stamps WHERE fact = 'approval'")?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    {
+        let mut update = tx.prepare("UPDATE stamps SET evidence = ?1 WHERE rowid = ?2")?;
+        for (rowid, evidence) in rows {
+            let mut value: serde_json::Value = serde_json::from_str(&evidence).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.entry("source_action")
+                    .or_insert(serde_json::Value::Null);
+            }
+            update.execute(params![value.to_string(), rowid])?;
+        }
+    }
+    tx.execute_batch(
+        "ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;",
     )
 }

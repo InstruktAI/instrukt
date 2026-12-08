@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+assertion_line: 452
 expression: "stderr(&env, &refused)"
 ---
-instrukt: [TMP]/future/instrukt.yaml has schema_version 9, newer than this instrukt supports (8); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+instrukt: [TMP]/future/instrukt.yaml has schema_version 10, newer than this instrukt supports (9); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`

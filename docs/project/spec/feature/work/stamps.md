@@ -77,23 +77,38 @@ holder accepts completion or replay of its own bound attempt through
 | Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
 | --- | --- |
 | `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. |
-| `--verdict approve\|changes_requested --phase build_review` | Exact commit and current `review-findings` digest. Approval requires an independent session. |
+| `--verdict approve\|changes_requested --phase build_review [--commit <sha>]` | Exact commit and current `review-findings` digest. Both `approve` and `changes_requested` require an independent session; `--commit <sha>` admits post-attempt co-review revisions while the canonical branch does not contain `<sha>` under revision-order and non-no-op rules below. |
 | `--architecture-skipped <reason>` | Applicable item and recorded reason. |
 | `--diagnosis-settled` | Current diagnosis digest. |
 | `--diagnosis-unresolved --reason <text>` | Current diagnosis and the unresolved reason. Establishes the dispatch hold. |
 | `--drift-reviewed <artifact> cosmetic\|substantive <reason>` | Artifact, classification, reason, digest and current grounding. |
 | `--intent-checked [--conversation <runtime:id>]` | Current `input` digest, checking actor and supplied conversation when present. |
+| `--irreversible <true\|false> --reason <text>` | Per-todo irreversibility classification (`true` or `false`) and non-blank reason, attributed to the recording actor. Refused on `kind: task` and on blank reason. Does not release an open attempt; latest stamp determines current classification. |
+| `--irreversible-sign-off --by human [--session <runtime:id>]` | Current preparation digest, recorded as a human irreversibility sign-off from a local session (`approvals`, Command boundary). Refused on `kind: task`, when unclassified as irreversible, or on a GitHub-mention turn. Never carried (`--carry-from` refused). |
 | `--kickback --reason <text>` | Current input, invalidated plan and affected review evidence. |
-| `--build-started` | Original base commit and current plan digest. Requires human PRD approval where applicable. |
+| `--build-started` | Original base commit and current plan digest. Requires human PRD approval and, when `workflow.irreversible_sign_off` is on and the todo is classified irreversible, a current human irreversibility sign-off; on a plan-less fast-tracked `change` or `bug` lacking sign-off, records an internal `irreversibility_wait` stamp bound to the current preparation digest before refusing. |
 | `--build-complete` | Current commit. A later build-completion stamp clears recorded finalize readiness. |
 | `--role-complete` | Completion, with role and attempt number when bound and Git coordinates when the bound attempt has a workspace. |
 | `--deferrals-processed` | Current deferrals digest. |
-| `--finalize-ready` | Exact integration candidate. Appends `workflow.finalized` in the same transaction. |
+| `--finalize-ready` | Exact integration candidate. Requires the three integrity checks (including current human irreversibility sign-off when `workflow.irreversible_sign_off` is on and the todo is classified irreversible) and appends `workflow.finalized` in the same transaction. |
 | `--verification pass\|fail\|blocked\|tier_0_skip\|hotfix_deferred [--follow-up <slug>]` | Exact commit and current `verification-findings` digest. A pass requires an independent session. |
 | `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
-| `--prd-approved\|--task-approved --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest, GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
-| `--request-changes <prd\|task> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+| `--prd-approved\|--task-approved\|--irreversible-sign-off --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (preparation digest for `--irreversible-sign-off`), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
+| `--request-changes <prd\|task\|irreversibility> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+
+### Preparation digest
+
+An irreversibility sign-off binds the todo's current preparation digest: the
+SHA-256 content digest computed over the ordered `name=digest\n` lines of every
+present preparation artifact in the fixed canonical order `input`, `prd`,
+`diagnosis`, `architecture`, `implementation-plan`. A sign-off stamp counts as
+current only when its bound target equals the todo's current preparation digest
+and its stamp sequence is strictly greater than the highest sequence number of
+every preparation artifact version on that todo, so revising any preparation
+artifact — even reverting its text to an earlier version — leaves an earlier
+sign-off stale, while build commits and build-lane artifacts (`review-findings`,
+`verification-findings`, `deferrals`, `log`) leave the sign-off intact.
 
 Approval and intent-check attribution are specified in
 `project/instrukt/spec/feature/work/approvals`. Reflection and GitHub replay are
@@ -108,10 +123,19 @@ When `instrukt` places an automatic build-entry hold because
 transaction as the automatic hold. When `--release` or authorized removal of
 the GitHub `on-hold` label releases a hold while an unmatched `work_gate_held`
 stamp stands, `instrukt` records an internal `work_gate_released` stamp bound
-to that same preparation evidence in the same transaction. Neither stamp is a
-direct `instrukt todo stamp` CLI flag; both render in `instrukt todo show` so
-the release of a build-entry gate stays auditable and bound to the preparation
-that earned it.
+to that same preparation evidence in the same transaction.
+
+When `--build-started` is refused for missing irreversibility sign-off on a
+plan-less fast-tracked `change` or `bug` todo not yet in active build,
+`instrukt` records an internal `irreversibility_wait` stamp bound to the
+current preparation digest (idempotently when one is already current) before
+returning the refusal, placing the todo into `waiting_for_human_approval`. An
+`irreversibility_wait` stamp is current only while its target matches the
+current preparation digest and its sequence exceeds the latest preparation
+artifact version, so any later preparation revision clears it automatically.
+None of `work_gate_held`, `work_gate_released`, or `irreversibility_wait` is a
+direct `instrukt todo stamp` CLI flag; all render in `instrukt todo show` so
+build-entry gates stay auditable and bound to the preparation that earned them.
 
 ### Build start, completion and review rounds
 
@@ -125,6 +149,37 @@ Finalize readiness requires the three integrity checks in
 `project/instrukt/spec/feature/workflow/delivery-cycle`. Its stamp and
 `workflow.finalized` event commit together, with event identity keyed by
 project, todo and commit. The execution claim stays held.
+
+While the canonical branch does not contain a reviewed commit `<sha>`,
+`instrukt todo stamp <slug> --verdict approve|changes_requested --phase
+build_review --commit <sha>` admits a post-attempt co-review revision on an
+active todo when `<sha>` already carries a prior `build_review` verdict stamp
+(`project/instrukt/spec/feature/work/review-conversation`, Revision of the
+verdict):
+
+- **Independence on every verdict:** the calling session must satisfy
+  independence (distinct from claimant, driver and commit writers) for both
+  `approve` and `changes_requested` revisions.
+- **Canonical-branch window:** refused once the canonical branch contains
+  `<sha>`.
+- **Revision order:** admitted for the session that recorded the latest
+  `build_review` verdict on `<sha>`, or for an independent successor session
+  only when the runner's session-presence check confirms that prior recording
+  session is `NotHeld` (absent, archived or misplaced), failing closed on
+  `Held` or `CannotSay`.
+- **Non-no-op revision:** refused when `(verdict, review-findings digest)`
+  equals the latest `build_review` verdict on `<sha>`.
+- **Return from integration:** a `changes_requested` revision clears any
+  earlier recorded finalize readiness for the todo without invalidating
+  `plan_review`, so work returns to `todo-orchestrator` and the revised review
+  reflects over the earlier approval on the todo's pull request
+  (`project/instrukt/spec/feature/workflow/delivery-cycle`).
+- **Reviewer role attribution for reflection:** when a standing
+  `commit-reviewer` successor (holding no todo `session_bindings` row) records
+  a post-attempt `build_review` revision, `stamp.role` resolves from the
+  caller's recorded assignment role (`commit-reviewer` / `build-reviewer`), so
+  GitHub reflection selects the reviewer App rather than falling back to
+  `github.project_app` (`project/instrukt/spec/feature/work/github-apps`).
 
 ### Verification dispositions
 

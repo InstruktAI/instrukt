@@ -103,7 +103,7 @@ pub(crate) fn record_status(record: &TodoRecord) -> ShownStatus {
 }
 
 /// The issue of `record`.
-pub(crate) fn issue(record: &TodoRecord) -> IssueFields {
+pub(crate) fn issue(record: &TodoRecord, irreversible_sign_off: bool) -> IssueFields {
     let mut lines = vec![format!("{ISSUE_MARKER}{}{COMMENT_CLOSE}", record.id)];
     // The record's status, never a workflow phase.
     let status = record_status(record).as_str();
@@ -111,7 +111,10 @@ pub(crate) fn issue(record: &TodoRecord) -> IssueFields {
     if let Some(hold) = &record.hold {
         lines.push(format!("**On hold:** {}", hold.reason));
     }
-    for (gate, digest) in open_gates(record) {
+    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+    let waiting_sign_off =
+        crate::workflow::waiting_for_irreversibility_sign_off(&evidence, irreversible_sign_off);
+    for (gate, digest) in open_gates(record, &evidence, waiting_sign_off) {
         let shown = shown_digest(&digest);
         lines.push(format!("**Awaiting approval:** {gate} `{shown}`"));
     }
@@ -142,6 +145,9 @@ pub(crate) fn issue(record: &TodoRecord) -> IssueFields {
     ];
     if record.hold.is_some() {
         labels.push("on-hold".to_owned());
+    }
+    if waiting_sign_off {
+        labels.push(super::_reflect::NEEDS_SIGN_OFF_LABEL.to_owned());
     }
     let (closed, state_reason) = match record.status {
         TodoStatus::Delivered => (true, "completed"),
@@ -177,8 +183,12 @@ pub(crate) fn artifact_type(name: &str) -> &'static str {
 }
 
 /// The approval gates whose current evidence no approval binds yet: a
-/// prd's, and a task's plan.
-fn open_gates(record: &TodoRecord) -> Vec<(&'static str, crate::evidence::ContentDigest)> {
+/// prd's, a task's plan, and (while waiting) irreversibility sign-off.
+fn open_gates(
+    record: &TodoRecord,
+    evidence: &crate::evidence::TodoEvidence,
+    waiting_sign_off: bool,
+) -> Vec<(&'static str, crate::evidence::ContentDigest)> {
     use crate::evidence::{ApprovalGate, StampFact};
     let approved = |gate: ApprovalGate, digest: &crate::evidence::ContentDigest| {
         record.stamps.iter().any(|s| {
@@ -199,6 +209,11 @@ fn open_gates(record: &TodoRecord) -> Vec<(&'static str, crate::evidence::Conten
         && !approved(ApprovalGate::Task, plan)
     {
         open.push(("task", plan.clone()));
+    }
+    if waiting_sign_off
+        && let Some(digest) = crate::evidence::preparation_digest(&evidence.artifacts)
+    {
+        open.push(("irreversibility", digest));
     }
     open
 }
@@ -272,7 +287,7 @@ mod tests {
     #[test]
     fn an_issue_body_names_the_identity_it_reflects() {
         let record = record();
-        assert_eq!(issue_identity(&issue(&record).body), Some(record.id));
+        assert_eq!(issue_identity(&issue(&record, false).body), Some(record.id));
         assert_eq!(issue_identity("no marker"), None);
     }
 
@@ -280,12 +295,107 @@ mod tests {
     fn withdrawn_and_delivered_work_closes_its_issue_with_its_reason() {
         let mut record = record();
         record.status = TodoStatus::Removed;
-        let removed = issue(&record);
+        let removed = issue(&record, false);
         assert!(removed.closed);
         assert_eq!(removed.state_reason, "not_planned");
         record.status = TodoStatus::Delivered;
-        assert_eq!(issue(&record).state_reason, "completed");
+        assert_eq!(issue(&record, false).state_reason, "completed");
         record.status = TodoStatus::Active;
-        assert!(!issue(&record).closed);
+        assert!(!issue(&record, false).closed);
+    }
+
+    #[test]
+    fn waiting_irreversibility_sign_off_emits_label_and_open_gate_digest() {
+        use super::super::_model::{Artifact, Version};
+        use crate::evidence::{
+            ArtifactName, ContentDigest, Grounding, ModelProvenance, PreparationReview,
+            ReviewVerdict, StampFact, StampRecord,
+        };
+
+        let mut record = record();
+        let plan_digest = ContentDigest::of("plan v1");
+        let report_digest = ContentDigest::of("ok");
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
+            address: None,
+            versions: vec![Version {
+                digest: plan_digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: "2026-11-03T10:01:00Z".parse().unwrap(),
+                derived_from: Vec::new(),
+                sequence: 1,
+                grounding: Grounding::default(),
+                remote: None,
+                content: Some("plan v1".into()),
+            }],
+        });
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::PLAN_REVIEW_FINDINGS),
+            address: None,
+            versions: vec![Version {
+                digest: report_digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: "2026-11-03T10:01:30Z".parse().unwrap(),
+                derived_from: Vec::new(),
+                sequence: 2,
+                grounding: Grounding::default(),
+                remote: None,
+                content: Some("ok".into()),
+            }],
+        });
+        record.stamps.push(StampRecord {
+            sequence: 3,
+            fact: StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: plan_digest,
+                report: report_digest,
+            },
+            at: "2026-11-03T10:02:00Z".parse().unwrap(),
+            actor: Actor::Person { name: "dev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        record.stamps.push(StampRecord {
+            sequence: 4,
+            fact: StampFact::Irreversibility {
+                irreversible: true,
+                reason: "drops column".into(),
+            },
+            at: "2026-11-03T10:03:00Z".parse().unwrap(),
+            actor: Actor::Person { name: "dev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        record.sequence = 4;
+
+        let off = issue(&record, false);
+        assert!(!off.labels.contains(&"needs-sign-off".to_owned()));
+        insta::assert_snapshot!(off.body, @"
+        <!-- instrukt:todo:abababababababababababababababab -->
+        **Kind:** bug · **Status:** active
+        ");
+
+        let on = issue(&record, true);
+        let evidence = super::super::_ports::to_evidence(record.clone(), Vec::new());
+        let expected_digest = crate::evidence::preparation_digest(&evidence.artifacts).unwrap();
+        assert_eq!(
+            open_gates(&record, &evidence, true),
+            vec![("irreversibility", expected_digest)]
+        );
+        assert!(on.labels.contains(&"needs-sign-off".to_owned()));
+        insta::assert_snapshot!(on.body, @"
+        <!-- instrukt:todo:abababababababababababababababab -->
+        **Kind:** bug · **Status:** active
+        **Awaiting approval:** irreversibility `88b4311694cd`
+        ");
     }
 }

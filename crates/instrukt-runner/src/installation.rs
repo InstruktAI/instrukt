@@ -829,7 +829,7 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
     let global = Configuration::load_global(request.home)?;
     let mut projects = Vec::new();
     let mut ingress_port = None;
-    let mut health_route = None;
+    let mut health_probe = None;
     for record in &demand.sources {
         let config = &record.config;
         // Ingress is a machine setting: a company document carries none.
@@ -844,10 +844,9 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
             continue;
         }
         for (domain, source) in config.webhooks()? {
-            health_route = Some(format!(
-                "/hooks/inbound/{}/{}/{domain}",
-                record.kind, record.slug
-            ));
+            health_probe = Some(_launch::ReceiverProbe::SignedWebhook {
+                route: format!("/hooks/inbound/{}/{}/{domain}", record.kind, record.slug),
+            });
             source
                 .resolve(request.home, &record.secrets)
                 .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
@@ -872,7 +871,7 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         );
         if machine.trim() == ingress.computer.as_str() {
             ingress_port = Some(ingress.port);
-            health_route = Some("/hooks/inbound/sign-in/00000000000000000000000000000000".into());
+            health_probe = Some(_launch::ReceiverProbe::SignInReturn);
             projects.push("ingress:url".into());
         }
     }
@@ -886,15 +885,12 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
             request.scheduler != Scheduler::Crontab,
             "receiver requires launchd or systemd user socket custody; cron supplies ticks only"
         );
-        let route = health_route
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("receiver has no valid health route"))?;
-        let receiver = _services::receiver_definition(request, port, route)?;
+        let probe =
+            health_probe.ok_or_else(|| anyhow::anyhow!("receiver has no valid health route"))?;
+        let receiver = _services::receiver_definition(request, port, probe.clone())?;
         _services::reconcile(request, &receiver, true, demand.complete, &projects, report)?;
-        if !request.check
-            && let Some(route) = health_route
-        {
-            receiver_health(port, &route)?;
+        if !request.check {
+            _launch::receiver_health(port, &probe)?;
         }
     } else {
         _services::withdraw_named(request, ResourceKind::Receiver, demand.complete, report)?;
@@ -975,22 +971,4 @@ pub fn dead_letters(request: &Request<'_>) -> Result<Vec<serde_json::Value>, Ins
         .map_err(anyhow::Error::from)
         .and_then(|config| crate::consumers::dead_letters(&config))
         .map_err(|e| inspection_error("dead letters", e))
-}
-
-fn receiver_health(port: u16, route: &str) -> anyhow::Result<()> {
-    use std::io::{BufRead, Read, Write};
-    let timeout = std::time::Duration::from_secs(3);
-    let mut connection=std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127,0,0,1],port)),timeout).map_err(|_|anyhow::anyhow!("receiver loopback socket is unavailable; inspect the owned service and rerun instrukt install"))?;
-    connection.set_read_timeout(Some(timeout))?;
-    connection.set_write_timeout(Some(timeout))?;
-    // Rejection exercises the real receiver without publishing a business event.
-    connection.write_all(format!("POST {route} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())?;
-    let mut response = std::io::BufReader::new(connection).take(128);
-    let mut status = String::new();
-    response.read_line(&mut status).map_err(|_|anyhow::anyhow!("receiver health timed out or failed; inspect the owned receiver and rerun instrukt install"))?;
-    anyhow::ensure!(
-        status.split_whitespace().nth(1) == Some("401"),
-        "receiver health did not reject an unsigned request; inspect placement, source secrets and the owned service before rerunning instrukt install"
-    );
-    Ok(())
 }

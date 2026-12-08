@@ -12,12 +12,13 @@ parameters:
 
 ## Required reads
 
-- [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
-- [general/principle/intelligence-boundaries](../../../../../general/principle/intelligence-boundaries.md)
+- general
+- [general/principle/agent-boundaries](../../../../general/principle/agent-boundaries.md)
+- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 
 ## Goal
 
@@ -226,6 +227,8 @@ read it. Neither restates the other; live contracts are not decision journals:
 | **Prior art & adopt-vs-build** | For every external system the design depends on, its primitives inventory from step 1a; and when the design introduces infrastructure or a security boundary of its own: the reference implementations, current vendor documentation, and at least one comparable production architecture surveyed, and the adopt-vs-build decision with its reason. Bespoke infrastructure or a custom security mechanism with no prior-art evidence is a blocking finding (`general/principle/grounding`). |
 | **Decomposition** | If the work is non-trivial, a decomposition into architectural units. Each unit is something a plan task can hang off. |
 | **Open architectural questions** | Resolve technical uncertainty through evidence and independent challenge; route only human-owned consequences to the human (`general/policy/human-contract`). An unresolved product-intent gap returns to intake. |
+
+**Irreversibility and mitigation analysis (repository todos).** Re-evaluate whether the concrete technical design crosses a one-way door whose harm reverting a commit cannot undo, or resolves one feared earlier (`general/principle/intelligence-boundaries`). Record or revise the irreversibility classification and technical basis through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`). Whenever the todo is classified irreversible, document concrete mitigation mechanisms, blast-radius containment, and rollback/recovery design across affected surfaces and storage so planning and independent review can verify every crossing (`general/policy/leadership`).
 
 ### 3. Brownfield blast radius
 

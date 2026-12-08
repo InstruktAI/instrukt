@@ -16,6 +16,7 @@ instrukt-outside.workspace = true
 instrukt-runner.workspace = true
 instrukt-runtime.workspace = true
 jiff.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
@@ -23,9 +24,11 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 tempfile.workspace = true

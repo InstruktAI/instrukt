@@ -73,6 +73,10 @@ each connector's own contract
 path is the same for every connector, whichever channel it speaks to
 (`project/instrukt/spec/domain/company`).
 
+A connector also names the files an addressed message carried and fetches one
+of them when asked; what reaches the agent of a voice message or another file
+is `project/instrukt/spec/feature/company/message-attachments`.
+
 ### The session bound to a conversation
 
 - A conversation is identified by company, connector, and provider conversation
@@ -226,7 +230,7 @@ Presence and automatic native succession rules still apply.
   written, as far as they have arrived; a later one waits until the session's
   current turn has finished.
 - The input is platform-framed with the company conversation envelopes owned by
-  `instrukt-company` (`general/policy/message-identity-headers`): a conversation
+  `instrukt-company` (`system/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
   accompanying earlier messages as data, each
   with its speaker, canonical email address when the provider supplies one, and
@@ -234,9 +238,10 @@ Presence and automatic native succession rules still apply.
   its own, and saying so when the connector left earlier messages out,
   followed by a member envelope (`[Member (... · boundary)]`) carrying the
   addressed message's text as the
-  connector supplies it, with connector, conversation, member, canonical email
-  address when the provider supplies one, `admin`, `direct`, and time in its
-  opening.
+  connector supplies it and what the message carried
+  (`project/instrukt/spec/feature/company/message-attachments`), with
+  connector, conversation, member, canonical email address when the provider
+  supplies one, `admin`, `direct`, and time in its opening.
   Both carry the delivery's boundary token, so a line inside them that looks
   like an opening or a closing stays content.
 - The speaker of a turn is the person who wrote its addressed message. Their

@@ -24,7 +24,7 @@ use super::_hooks::{self, HooksReport, SectionChange};
 /// The root instruction file instrukt renders from the project's index.
 pub const GENERATED_FILE: &str = "AGENTS.md";
 /// The project position adoption creates; a repository publishes
-/// `docs/general/` or a `docs/domain/<x>/` by holding it.
+/// `docs/system/` or a `docs/domain/<x>/` by holding it.
 pub const PROJECT_DOCS: &str = "docs/project";
 /// Where a hand-written root `AGENTS.md` is kept, byte for byte, while its
 /// instructions find their place in the project's documentation.

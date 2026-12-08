@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/inbound-webhook-endpoint-framework.rs
+expression: diagnostic
+---
+project fork: `${HOOK_KEY}` machine-local secrets.env: missing or unreadable file

@@ -106,6 +106,9 @@ command installs.
   Skills format and the `skills` command.
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
+  `scripts/release-linux-arm64-baseline.env`,
+  `scripts/build-linux-arm64-gnu.sh`,
+  `scripts/verify-linux-arm64-gnu-archive.sh`,
   `scripts/check-release-version.sh`, `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,

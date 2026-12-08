@@ -111,7 +111,7 @@ impl Workflow {
     pub fn ledger(&self, cwd: &Path, todo: &TodoSlug) -> Result<TodoLedger, WorkflowError> {
         let reading = self.read_project_for_ledger(cwd)?;
         let evidence = self.todo_evidence(&reading.project, todo)?;
-        self.build_ledger(&reading.project, &evidence)
+        self.build_ledger(&reading.project, &evidence, reading.irreversible_sign_off)
     }
 
     /// Read-only factual ledger derived directly from an already-loaded
@@ -129,7 +129,7 @@ impl Workflow {
             view.record.clone(),
             view.expanded_prerequisites.clone(),
         );
-        self.build_ledger(&reading.project, &evidence)
+        self.build_ledger(&reading.project, &evidence, reading.irreversible_sign_off)
     }
 
     /// Deliberate pickup (`instrukt todo work <slug>`): records the calling
@@ -160,7 +160,8 @@ impl Workflow {
             Pickup::ReadOnly(_) => evidence,
             _ => self.todo_evidence(&reading.project, todo)?,
         };
-        let ledger = self.build_ledger(&reading.project, &evidence)?;
+        let irreversible_sign_off = reading.config.workflow_irreversible_sign_off()?;
+        let ledger = self.build_ledger(&reading.project, &evidence, irreversible_sign_off)?;
         tracing::debug!(
             event = "workflow_pickup",
             project = %reading.project.slug,
@@ -206,11 +207,13 @@ impl Workflow {
         let slug = config.project()?.ok_or_else(|| WorkflowError::NoProject {
             root: primary.clone(),
         })?;
+        let irreversible_sign_off = config.workflow_irreversible_sign_off()?;
         Ok(LedgerProject {
             project: ProjectRef {
                 slug,
                 root: primary,
             },
+            irreversible_sign_off,
         })
     }
 
@@ -254,18 +257,25 @@ impl Workflow {
         &self,
         project: &ProjectRef,
         evidence: &TodoEvidence,
+        irreversible_sign_off: bool,
     ) -> Result<TodoLedger, WorkflowError> {
         let others = related_evidence(self.evidence.as_ref(), project, evidence)?;
         let observed = observe(&self.home, &project.root, evidence, &others)?;
         let prereqs = standings(&evidence.prerequisites, |slug| {
             self.evidence.evidence(project, slug)
         })?;
-        Ok(derive_ledger(evidence, &observed, prereqs))
+        Ok(derive_ledger(
+            evidence,
+            &observed,
+            prereqs,
+            irreversible_sign_off,
+        ))
     }
 }
 
 struct LedgerProject {
     project: ProjectRef,
+    irreversible_sign_off: bool,
 }
 
 impl WorktreeStandings for Workflow {
@@ -316,7 +326,14 @@ impl WorkflowAssignments for Workflow {
         {
             return Ok(None);
         }
-        let Some(published) = published(&evidence, holder) else {
+        let irreversible_sign_off =
+            reading
+                .config
+                .workflow_irreversible_sign_off()
+                .map_err(|err| WorkflowInterfaceError::Flavor {
+                    message: err.to_string(),
+                })?;
+        let Some(published) = published(&evidence, holder, irreversible_sign_off) else {
             return Ok(None);
         };
         let others = related_evidence(self.evidence.as_ref(), project, &evidence)?;
@@ -398,7 +415,17 @@ impl WorkflowAssignments for Workflow {
         if finalize_handoff_pending(&evidence, &observed) {
             return Ok(Some(WorkflowMentionStanding::FinalizedAwaitingIntegration));
         }
-        let waiting = waiting_for_human_approval(&evidence);
+        let config = Configuration::load(&self.home, Some(&project.root)).map_err(|err| {
+            WorkflowInterfaceError::Flavor {
+                message: err.to_string(),
+            }
+        })?;
+        let irreversible_sign_off = config.workflow_irreversible_sign_off().map_err(|err| {
+            WorkflowInterfaceError::Flavor {
+                message: err.to_string(),
+            }
+        })?;
+        let waiting = waiting_for_human_approval(&evidence, irreversible_sign_off);
         if waiting || evidence.claim.is_some() {
             return Ok(Some(WorkflowMentionStanding::InOrchestratorHands {
                 waiting_for_human_approval: waiting,
@@ -444,10 +471,14 @@ fn record_admits(evidence: &TodoEvidence, holder: Option<&SessionRef>) -> bool {
 /// re-dispatch until the approval arrives. An admitted unclaimed record is
 /// never held, so its person wait is exactly that approval gate; a held
 /// record's wait is decided by the hold without reading approval history.
-fn published(evidence: &TodoEvidence, holder: Option<SessionRef>) -> Option<Published> {
+fn published(
+    evidence: &TodoEvidence,
+    holder: Option<SessionRef>,
+    irreversible_sign_off: bool,
+) -> Option<Published> {
     let shown = crate::work::ShownStatus::of(evidence.status, evidence.hold.is_some());
     let Ok(waits_on_person) = crate::work::waits_on_person(shown, || {
-        Ok::<_, Infallible>(waiting_for_human_approval(evidence))
+        Ok::<_, Infallible>(waiting_for_human_approval(evidence, irreversible_sign_off))
     });
     if evidence.claim.is_none() && waits_on_person {
         return None;
@@ -668,7 +699,7 @@ mod tests {
         let admit = |evidence: &TodoEvidence| {
             let holder = claim_holder(evidence);
             record_admits(evidence, holder.as_ref())
-                .then(|| published(evidence, holder))
+                .then(|| published(evidence, holder, false))
                 .flatten()
         };
         let holder = Some(session("orchestrator"));
@@ -787,6 +818,7 @@ mod tests {
                 decision_words: None,
                 source_comment_url: None,
                 writers: None,
+                source_action: None,
             },
             2,
         ));

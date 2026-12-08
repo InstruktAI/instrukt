@@ -120,7 +120,7 @@ mod tests {
         (root, home, revision)
     }
 
-    const MACHINE: &str = "schema_version: 13\n";
+    const MACHINE: &str = "schema_version: 14\n";
 
     fn admit(
         home: &Home,
@@ -207,7 +207,7 @@ mod tests {
 
     /// A machine layer that declares `homes`, and a lookup that would
     /// refuse any owner it were asked about.
-    const DECLARED: &str = "schema_version: 13\ngithub: {org: homes}\n";
+    const DECLARED: &str = "schema_version: 14\ngithub: {org: homes}\n";
     const REFUSING: Stub = Stub(Ok(AccountKind::Personal));
 
     #[test]

@@ -162,7 +162,6 @@ fn stopped_clean_failure_preserves_commits_and_dirty_work_stays_outstanding() {
     assert!(successor.path.join("retained.txt").is_file());
     assert_eq!(successor.assignment["attempt"].as_u64(), Some(2));
 }
-// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC1
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC6
 #[test]
 fn finalizer_release_precedes_independent_current_review_and_readiness() {
@@ -255,7 +254,11 @@ fn interrupted_native_binding_reuses_its_reservation_until_no_start_is_recorded(
     let retry: serde_json::Value = serde_json::from_slice(&reserve().get_output().stdout).unwrap();
     assert_eq!(first["attempt"], retry["attempt"]);
     assert_eq!(first["semantic_key"], retry["semantic_key"]);
+    assert_eq!(first["dispatch_allowed"].as_bool(), Some(true));
     assert_eq!(retry["dispatch_allowed"].as_bool(), Some(false));
+    let mut expected = first.clone();
+    expected["dispatch_allowed"] = false.into();
+    assert_eq!(retry, expected);
     crew.project
         .env
         .instrukt(crew.root())
@@ -276,6 +279,7 @@ fn interrupted_native_binding_reuses_its_reservation_until_no_start_is_recorded(
     let retry: serde_json::Value = serde_json::from_slice(&reserve().get_output().stdout).unwrap();
     assert_eq!(retry["attempt"], first["attempt"]);
     assert_eq!(retry["dispatch_allowed"].as_bool(), Some(true));
+    assert_eq!(retry, first);
     assert_eq!(crew.runtime.calls().len(), calls);
 }
 
@@ -570,6 +574,35 @@ fn ledger(crew: &Crew) -> serde_json::Value {
     let shown: serde_json::Value =
         serde_json::from_str(&crew.todo(["show", SLUG, "--json"])).unwrap();
     shown["ledger"].clone()
+}
+
+// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC1
+#[test]
+fn readiness_stamp_and_finalized_event_identify_the_approved_head() {
+    let crew = prepared();
+    let builder = approved_candidate(&crew);
+    crew.tier_0_skip(SLUG);
+    let head = crew.project.env.git(&builder.path, ["rev-parse", "HEAD"]);
+    assert!(
+        crew.project
+            .env
+            .git(&builder.path, ["status", "--porcelain"])
+            .is_empty()
+    );
+
+    lead(&crew, &["--finalize-ready"]).success();
+    let recorded = ledger(&crew);
+    assert_eq!(recorded["finalize_ready_commit"], head.as_str());
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        crew.project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let revision: String = db.query_row(
+        "SELECT json_extract(payload, '$.revision') FROM events WHERE name = 'workflow.finalized' AND json_extract(payload, '$.todo') = ?1",
+        [SLUG],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(recorded["finalize_ready_commit"], revision.as_str());
 }
 
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC10

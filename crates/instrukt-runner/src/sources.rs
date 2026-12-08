@@ -464,6 +464,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabling_dependency_observation_needs_no_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(dependency_heads(dir.path(), &[]).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_sample_that_cannot_be_fetched_is_retaken_then_given_up_at_the_bound() {
         assert_eq!(after_sample(1, true), Sampling::Observed);
         assert_eq!(after_sample(1, false), Sampling::Resample);

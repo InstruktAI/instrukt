@@ -12,8 +12,8 @@ parameters:
 
 ## Required reads
 
-- [general/policy/human-involvement-recording](../../../../../general/policy/human-involvement-recording.md)
-- [general/concept/failure-modes](../../../../../general/concept/failure-modes.md)
+- [general/policy/human-involvement-recording](../../../../general/policy/human-involvement-recording.md)
+- [general/concept/failure-modes](../../../../general/concept/failure-modes.md)
 
 ## Goal
 
@@ -101,6 +101,9 @@ another session, prescribe a fix, stamp the diagnosis, or drive preparation.
      (`sdlc/concept/defect-evidence`, family site).
    - **Attack record** — initially empty or marked pending; the peer updates it when the
      prepare-driving session later challenges the written mechanism.
+
+   When the diagnosed mechanism or its remediation crosses a one-way door whose harm reverting a commit cannot undo, record the irreversible boundary and recovery constraints inside **Observations** and **Root cause** (without prescribing a fix or recording a stamp yourself) so the driving session classifies the todo and downstream planning carries mitigation and rollback analysis (`general/principle/intelligence-boundaries`, `general/policy/leadership`).
+
 5. Write the `diagnosis` artifact, then go idle for the prepare-driving session's response. If the prepare-driving session returns an evidence gap or
    challenge, gather the missing evidence, revise the artifact yourself, and update the
    Attack record with the challenged transition, evidence, and resulting movement. The peer

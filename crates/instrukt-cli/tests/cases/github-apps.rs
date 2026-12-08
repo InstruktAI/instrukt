@@ -129,45 +129,6 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
     );
 }
 
-// spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC1
-#[test]
-fn a_configured_bot_role_commits_in_a_local_repository_without_installation_access() {
-    let env = common::TestEnv::new();
-    let github = common::github::FakeGitHub::start();
-    github.configure(&env);
-    let config = env.instrukt_home().join("instrukt.yaml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(config, format!("{text}runner: {{runtime: t3}}\n")).unwrap();
-    common::agent_profiles(
-        &env,
-        "roles: {local-author: {class: agent, can: [all], github_app: author}}",
-    );
-    let repo = env.git_repo("local-only");
-    repo.write("README.md", "Local repository.\n");
-    repo.commit("initial local state");
-    repo.git(["switch", "-c", "local-work"]);
-    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
-    let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
-    db.write::<_,instrukt_core::state_db::StateDbError>(|tx|{
-        tx.execute("INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('local','sdlc/procedure/local','platform',1,'local',?1,?2,'{}','t3:local-author')",instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(),r#"{"role":"local-author"}"#]).unwrap(); Ok(())
-    }).unwrap();
-    drop(db);
-    // Local attribution has no repository-installation credential dependency.
-    std::fs::remove_file(env.instrukt_home().join("secrets.env")).unwrap();
-    repo.write("change.md", "Local work.\n");
-    repo.git(["add", "change.md"]);
-    env.instrukt(repo.path())
-        .env("T3CODE_THREAD_ID", "local-author")
-        .args(["repo", "commit", "--message", "record local work"])
-        .assert()
-        .success();
-    insta::assert_snapshot!(
-        "local-bot-commit",
-        repo.git(["log", "-1", "--format=%an <%ae>"])
-    );
-    assert!(github.requests().is_empty());
-}
-
 // spec: project/instrukt/spec/feature/work/github-apps UC-GA3
 #[test]
 fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {

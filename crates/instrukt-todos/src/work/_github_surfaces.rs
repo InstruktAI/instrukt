@@ -80,6 +80,22 @@ pub struct CollaboratorRole {
     pub is_bot: bool,
 }
 
+/// Whether `role` for `login` holds project-owner standing: a non-bot
+/// repository admin, or a non-bot collaborator with write access listed in
+/// `github.approvers` (`github-record`, `approvals`).
+pub(crate) fn is_project_owner(
+    role: &CollaboratorRole,
+    login: &str,
+    configured_approvers: &[String],
+) -> bool {
+    !role.is_bot
+        && (role.permission.is_admin()
+            || (role.permission.can_write()
+                && configured_approvers
+                    .iter()
+                    .any(|approver| approver.eq_ignore_ascii_case(login))))
+}
+
 /// One writer (original author or editor) recorded in GitHub's edit history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentWriter {
@@ -125,6 +141,11 @@ pub struct FetchedComment {
     pub created_at: String,
     pub updated_at: String,
     pub top_level_comment_id: Option<u64>,
+    pub diff_path: Option<String>,
+    pub diff_line: Option<u64>,
+    pub review_state: Option<String>,
+    pub in_reply_to_id: Option<u64>,
+    pub pull_request_review_id: Option<u64>,
 }
 
 const WRITERS_QUERY: &str = r#"
@@ -619,6 +640,19 @@ fn decode_fetched_comment(
         .or_else(|| value["submitted_at"].as_str())
         .unwrap_or(&created_at)
         .to_owned();
+    let diff_path = value["path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let diff_line = value["line"]
+        .as_u64()
+        .or_else(|| value["original_line"].as_u64());
+    let review_state = value["state"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let in_reply_to_id = value["in_reply_to_id"].as_u64();
+    let pull_request_review_id = value["pull_request_review_id"].as_u64();
     Ok(FetchedComment {
         key,
         target_number,
@@ -631,6 +665,11 @@ fn decode_fetched_comment(
         created_at,
         updated_at,
         top_level_comment_id,
+        diff_path,
+        diff_line,
+        review_state,
+        in_reply_to_id,
+        pull_request_review_id,
     })
 }
 
@@ -919,5 +958,40 @@ mod tests {
         .unwrap();
         assert!(!same_name_user.is_bot);
         assert_eq!(same_name_user.login, "instruktai");
+    }
+
+    #[test]
+    fn is_project_owner_admits_only_non_bot_admins_or_listed_write_approvers() {
+        let approvers = vec!["Bob".to_owned(), "Reader".to_owned()];
+        let role = |login: &str, permission: RepoPermission, is_bot: bool| CollaboratorRole {
+            login: login.to_owned(),
+            permission,
+            is_bot,
+        };
+        assert!(is_project_owner(
+            &role("alice", RepoPermission::Admin, false),
+            "alice",
+            &approvers
+        ));
+        assert!(is_project_owner(
+            &role("bob", RepoPermission::Write, false),
+            "bob",
+            &approvers
+        ));
+        assert!(!is_project_owner(
+            &role("reader", RepoPermission::Read, false),
+            "reader",
+            &approvers
+        ));
+        assert!(!is_project_owner(
+            &role("carol", RepoPermission::Write, false),
+            "carol",
+            &approvers
+        ));
+        assert!(!is_project_owner(
+            &role("bot[bot]", RepoPermission::Admin, true),
+            "bot[bot]",
+            &approvers
+        ));
     }
 }

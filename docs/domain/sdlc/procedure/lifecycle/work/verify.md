@@ -14,8 +14,8 @@ parameters:
 
 - [sdlc/policy/live-verification](../../../policy/live-verification.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
-- [general/principle/parallel-work](../../../../../general/principle/parallel-work.md)
-- [general/policy/shared-machine-resources](../../../../../general/policy/shared-machine-resources.md)
+- [general/principle/parallel-work](../../../../general/principle/parallel-work.md)
+- [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
 
 ## Goal
 

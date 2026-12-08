@@ -1,10 +1,10 @@
 //! Closure rendering (`instrukt docs get <id> --closure`) with compressed-unit
-//! substitution and ambient `docs/general/` baseline deduplication.
+//! substitution and ambient `docs/system/` baseline deduplication.
 
 use std::collections::BTreeSet;
 
 use super::super::_identity::Taxonomy;
-use super::super::_position::GENERAL;
+use super::super::_position::SYSTEM;
 use super::super::DocsError;
 use super::{
     Expansion, GetRequest, Loaded, Reached, Reader, Reading, Strictness, finish, slugs, unit_error,
@@ -55,19 +55,19 @@ pub(super) fn closure<'i>(
     let graph = reader.follow(std::slice::from_ref(&root), strictness)?;
 
     let units = HomeUnitResolver::new(reader.home, reader.index);
-    // Non-general closures omit already-ambient `docs/general/` baseline
-    // snippets (those expanded by `docs/general/index.yaml` and their
-    // transitive general closure); explicit `general/...` closures omit nothing.
-    let (general_index, ambient_general) = if entry.domain != GENERAL
-        && let Ok(general_domain) = DomainName::parse(GENERAL)
-        && let Some(index) = units.index(&general_domain).map_err(unit_error)?
+    // Non-system closures omit already-ambient `docs/system/` baseline
+    // snippets (those expanded by `docs/system/index.yaml` and their
+    // transitive system closure); explicit `system/...` closures omit nothing.
+    let (system_index, ambient_system) = if entry.domain != SYSTEM
+        && let Ok(system_domain) = DomainName::parse(SYSTEM)
+        && let Some(index) = units.index(&system_domain).map_err(unit_error)?
     {
         let mut ambient = Expansion::default();
         reader.expand(index.expanded(), &mut ambient)?;
         let ids: BTreeSet<SnippetId> = ambient
             .order
             .into_iter()
-            .filter(|loaded| loaded.entry.domain == GENERAL)
+            .filter(|loaded| loaded.entry.domain == SYSTEM)
             .map(|loaded| loaded.entry.id.clone())
             .collect();
         (Some(index), ids)
@@ -81,7 +81,7 @@ pub(super) fn closure<'i>(
     for item in &graph.items {
         match item {
             Reached::Snippet(loaded) => {
-                if ambient_general.contains(&loaded.entry.id) {
+                if ambient_system.contains(&loaded.entry.id) {
                     omitted_ambient.push(loaded.entry.id.as_str().to_owned());
                 } else {
                     included.push(loaded.entry.id.as_str().to_owned());
@@ -89,9 +89,8 @@ pub(super) fn closure<'i>(
                 }
             }
             Reached::Domain(domain) => {
-                if domain.as_str() == GENERAL && entry.domain != GENERAL && general_index.is_some()
-                {
-                    // Bare `general` expands exclusively into ambient baseline
+                if domain.as_str() == SYSTEM && entry.domain != SYSTEM && system_index.is_some() {
+                    // Bare `system` expands exclusively into ambient baseline
                     // snippets already accounted for in `omitted_ambient`.
                     continue;
                 }
@@ -133,7 +132,7 @@ pub(super) fn closure<'i>(
     }
     if !omitted_ambient.is_empty() {
         out.push(format!(
-            "# Ambient general reads (omitted): {}",
+            "# Ambient system reads (omitted): {}",
             omitted_ambient.join(", ")
         ));
     }

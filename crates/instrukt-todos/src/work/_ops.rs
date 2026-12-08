@@ -81,6 +81,14 @@ pub enum Selection {
     Delivered,
 }
 
+/// Optional caller role and session-presence override passed to
+/// [`Work::stamp_with`].
+#[derive(Default)]
+pub struct StampOptions<'a> {
+    pub caller_role: Option<&'a RoleName>,
+    pub presence: Option<&'a dyn instrukt_runner::review::SessionPresence>,
+}
+
 /// A change's result and where its reflection stands.
 #[derive(Debug, Clone)]
 pub struct Outcome<T> {
@@ -664,6 +672,27 @@ impl Work {
         cwd: &Path,
         events: Option<&dyn EventLog>,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        self.stamp_with(
+            project,
+            slug,
+            request,
+            cwd,
+            events,
+            &StampOptions::default(),
+        )
+    }
+
+    /// Record a stamp with optional caller assignment role and session-presence
+    /// override (used by post-attempt `build_review --commit <sha>` revisions).
+    pub fn stamp_with(
+        &self,
+        project: &ProjectRef,
+        slug: &TodoSlug,
+        request: &StampRequest,
+        cwd: &Path,
+        events: Option<&dyn EventLog>,
+        options: &StampOptions<'_>,
+    ) -> Result<Outcome<StampRecord>, WorkError> {
         // Check active-turn provenance outside `writer.lock` before admitting
         // local human approvals (`--by human`) or `--carry-from` (`approvals`).
         if matches!(
@@ -695,8 +724,30 @@ impl Work {
             request,
             StampRequest::BuildStarted | StampRequest::FinalizeReady
         ) {
+            let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
             if matches!(request, StampRequest::FinalizeReady) {
-                ready_head = _attempts::readiness(&record, cwd, &project.root)?;
+                ready_head =
+                    _attempts::readiness(&record, cwd, &project.root, irreversible_sign_off)?;
+                let owner_approval_required = s.config.review_owner_approval()?;
+                if let Some(pull_number) = s.items[index].reflection.pull {
+                    let lacks_owner = super::review::_coreview_store::head_lacks_owner_approval(
+                        self.home(),
+                        &project.slug,
+                        pull_number,
+                        &ready_head,
+                        owner_approval_required,
+                    )
+                    .map_err(|error| WorkError::refused(error.to_string()))?;
+                    if lacks_owner {
+                        return Err(WorkError::refused(format!(
+                            "pull request #{pull_number} on `{slug}` requires owner approval on head {ready_head} before finalizing"
+                        )));
+                    }
+                } else if owner_approval_required {
+                    return Err(WorkError::refused(format!(
+                        "`{slug}` requires owner approval on head {ready_head} before finalizing (`review.owner_approval: true`), and no owner-approved pull request head is recorded yet"
+                    )));
+                }
                 workspace_head = Some(&ready_head);
             } else {
                 _attempts::require_prd_approval(&record)?;
@@ -705,8 +756,52 @@ impl Work {
                         "`{slug}` is on hold; release the hold before starting build"
                     )));
                 }
-                let autostart = s.config.runner_autostart()?;
                 let histories = artifact_histories(&record);
+                let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+                if crate::workflow::irreversibility_sign_off_owed(&evidence, irreversible_sign_off)
+                {
+                    if !crate::evidence::in_active_build(&record.stamps, &histories)
+                        && record
+                            .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+                            .is_none()
+                        && !crate::evidence::current_irreversibility_wait(
+                            &record.stamps,
+                            &histories,
+                        )
+                        && let Some(prep_digest) = crate::evidence::preparation_digest(&histories)
+                    {
+                        let actor = s.actor()?;
+                        let (model, model_provenance) = s.model_of(&actor);
+                        let role = role_of(&record, &actor);
+                        let eval_fingerprint =
+                            EvalFingerprint::current(self.home())?.map(|f| f.fingerprint);
+                        let now = s.now;
+                        s.commit("irreversibility wait", |s| {
+                            let rec = &mut s.items[index].record;
+                            let sequence = rec.next_sequence();
+                            rec.stamps.push(StampRecord {
+                                source_comment_key: None,
+                                fact: StampFact::IrreversibilityWait {
+                                    target: prep_digest,
+                                },
+                                at: now,
+                                actor,
+                                model,
+                                eval_fingerprint,
+                                role,
+                                human_involved: None,
+                                sequence,
+                                model_provenance,
+                            });
+                            Ok(())
+                        })?;
+                    }
+                    _attempts::require_irreversibility_sign_off(
+                        &s.items[index].record,
+                        irreversible_sign_off,
+                    )?;
+                }
+                let autostart = s.config.runner_autostart()?;
                 if !crate::evidence::in_active_build(&record.stamps, &histories)
                     && !crate::evidence::work_gate_released(&record.stamps, &histories)
                     && should_gate_build_entry(&autostart, &record)
@@ -751,6 +846,7 @@ impl Work {
             &record,
             &StampInputs {
                 cwd,
+                project_root: &project.root,
                 base_branch: &base,
                 session: session.as_ref(),
                 now: s.now,
@@ -764,11 +860,114 @@ impl Work {
             None => s.actor()?,
         };
         if let StampFact::BuildVerdict {
-            verdict: crate::evidence::BuildVerdict::Approve,
+            verdict,
             target: commit,
-            ..
-        }
-        | StampFact::VerificationDisposition {
+            report,
+        } = &resolved.fact
+        {
+            if *verdict == crate::evidence::BuildVerdict::Approve
+                && let (Some(index), Some(head)) = (completion, completed_head.as_ref())
+                && record.bindings[index].attempt.base_head.as_ref() != Some(head)
+            {
+                return Err(WorkError::refused(
+                    "approval and verification pass require a session that did not change the workspace head",
+                ));
+            }
+            crate::workflow::require_independent(&record, &project.root, commit, &actor)?;
+            if let StampRequest::BuildVerdict {
+                commit: Some(sha), ..
+            } = request
+            {
+                if record
+                    .bindings
+                    .iter()
+                    .any(|b| b.is_open_role_attempt() && b.role.as_str() == "build-reviewer")
+                {
+                    return Err(WorkError::refused(
+                        "`--commit` is for post-attempt revisions after `build-reviewer` completes; complete the open `build-reviewer` attempt without `--commit`",
+                    ));
+                }
+                let prior = record.stamps.iter().rev().find(|prior| {
+                    matches!(
+                        &prior.fact,
+                        StampFact::BuildVerdict { target, .. } if target == sha
+                    )
+                });
+                let Some(prior) = prior else {
+                    return Err(WorkError::refused(format!(
+                        "`--commit {sha}` requires an existing `build_review` verdict on {sha}"
+                    )));
+                };
+                let remote_canonical = format!("refs/remotes/origin/{base}");
+                let canonical = if git::succeeds(
+                    &project.root,
+                    [
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        remote_canonical.as_str(),
+                    ],
+                )? {
+                    remote_canonical
+                } else {
+                    base.clone()
+                };
+                if git::succeeds(
+                    &project.root,
+                    [
+                        "merge-base",
+                        "--is-ancestor",
+                        sha.as_str(),
+                        canonical.as_str(),
+                    ],
+                )? {
+                    return Err(WorkError::refused(format!(
+                        "canonical branch {canonical} already contains {sha}; a `build_review` revision is admitted only before the commit reaches the canonical branch"
+                    )));
+                }
+                if let StampFact::BuildVerdict {
+                    verdict: prior_verdict,
+                    report: prior_report,
+                    ..
+                } = &prior.fact
+                    && prior_verdict == verdict
+                    && prior_report == report
+                {
+                    return Err(WorkError::refused(format!(
+                        "revision of {sha} changes neither verdict nor `review-findings` report; answers and rejected co-review points use `instrukt review reply` without recording a new stamp"
+                    )));
+                }
+                if let Actor::Session(prior_session) = &prior.actor
+                    && prior.actor != actor
+                {
+                    let state = instrukt_runner::state::RunnerState::new(self.home());
+                    let fallback_presence = instrukt_runner::review::RuntimePresence::new(
+                        self.home(),
+                        self.env(),
+                        self.runtimes(),
+                        &state,
+                        Some(self),
+                        &project.slug,
+                        s.now,
+                    );
+                    let presence: &dyn instrukt_runner::review::SessionPresence =
+                        options.presence.unwrap_or(&fallback_presence);
+                    match presence.presence(&prior_session.to_string()) {
+                        instrukt_runner::review::PresenceAnswer::NotHeld => {}
+                        instrukt_runner::review::PresenceAnswer::Held => {
+                            return Err(WorkError::refused(format!(
+                                "{sha}'s latest `build_review` verdict was recorded by session {prior_session}, which is still held by the runtime; only that session may revise it"
+                            )));
+                        }
+                        instrukt_runner::review::PresenceAnswer::CannotSay => {
+                            return Err(WorkError::refused(format!(
+                                "cannot confirm whether prior reviewer session {prior_session} is absent; failing closed on revision order for {sha}"
+                            )));
+                        }
+                    }
+                }
+            }
+        } else if let StampFact::VerificationDisposition {
             disposition: VerificationDisposition::Pass,
             commit,
             ..
@@ -808,7 +1007,8 @@ impl Work {
             at: s.now,
             role: completion
                 .map(|index| record.bindings[index].role.clone())
-                .or_else(|| role_of(&record, &actor)),
+                .or_else(|| role_of(&record, &actor))
+                .or_else(|| options.caller_role.cloned()),
             actor: actor.clone(),
             model,
             eval_fingerprint: EvalFingerprint::current(self.home())?.map(|f| f.fingerprint),
@@ -893,6 +1093,7 @@ impl Work {
         }
         let now = s.now;
         let autostart = s.config.runner_autostart()?;
+        let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
         let events = handoff
             .as_ref()
             .map(|(log, events)| (*log, events.as_slice()));
@@ -943,15 +1144,20 @@ impl Work {
                 attempt.completed_head = completed_head;
                 attempt.released_at = Some(now);
             }
-            let plan_approved = match &stamp.fact {
+            let may_place_work_gate = matches!(
+                &stamp.fact,
                 StampFact::PreparationVerdict {
                     phase: PreparationReview::PlanReview,
                     verdict: ReviewVerdict::Approve,
-                    target,
                     ..
-                } => Some(target.clone()),
-                _ => None,
-            };
+                } | StampFact::Approval {
+                    gate: crate::evidence::ApprovalGate::Irreversibility,
+                    ..
+                } | StampFact::Irreversibility {
+                    irreversible: false,
+                    ..
+                }
+            );
             let gate_meta = WorkGateMeta {
                 actor: actor.clone(),
                 now,
@@ -962,19 +1168,14 @@ impl Work {
             };
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
-            if let Some(plan_target) = plan_approved {
-                let histories = artifact_histories(record);
-                let prd_ok = crate::workflow::prd_approval_satisfied(
-                    &super::_ports::to_evidence(record.clone(), Vec::new()),
+            if may_place_work_gate {
+                maybe_place_work_gate_hold(
+                    record,
+                    &autostart,
+                    irreversible_sign_off,
+                    was_in_active_build,
+                    &gate_meta,
                 );
-                if record.hold.is_none()
-                    && prd_ok
-                    && !was_in_active_build
-                    && !crate::evidence::work_gate_released(&record.stamps, &histories)
-                    && should_gate_build_entry(&autostart, record)
-                {
-                    place_work_gate_hold(record, Some(plan_target), &gate_meta);
-                }
             }
             Ok(())
         },|tx|{
@@ -1997,6 +2198,46 @@ pub(super) fn should_gate_build_entry(autostart: &AutostartConfig, record: &Todo
         b.attempt.assignment == AssignmentKind::Driver && b.attempt.released_at.is_none()
     });
     active_driver.is_some_and(|b| b.attempt.native_placement.is_none())
+}
+
+/// Places an automatic build-entry hold (`WorkGateHeld` + `on-hold`) on
+/// `record` when build entry is ready (plan approved or fast-track wait
+/// standing, PRD satisfied, irreversibility sign-off not owed, not already
+/// held, not in active build, not already released) and `runner.autostart.work`
+/// disables automatic work pickup for the todo's kind (`UC-RD5`).
+pub(super) fn maybe_place_work_gate_hold(
+    record: &mut TodoRecord,
+    autostart: &AutostartConfig,
+    irreversible_sign_off: bool,
+    was_in_active_build: bool,
+    meta: &WorkGateMeta,
+) -> bool {
+    if record.hold.is_some() || was_in_active_build {
+        return false;
+    }
+    let histories = artifact_histories(record);
+    let plan_approved = record
+        .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+        .is_some_and(|plan| {
+            _stamps::supporting_review(record, PreparationReview::PlanReview, plan).is_ok()
+        });
+    let fast_track_wait = crate::evidence::current_irreversibility_wait(&record.stamps, &histories);
+    if !(plan_approved || fast_track_wait) {
+        return false;
+    }
+    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+    if !crate::workflow::prd_approval_satisfied(&evidence)
+        || crate::workflow::irreversibility_sign_off_owed(&evidence, irreversible_sign_off)
+        || crate::evidence::work_gate_released(&record.stamps, &histories)
+        || !should_gate_build_entry(autostart, record)
+    {
+        return false;
+    }
+    let plan = record
+        .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+        .cloned();
+    place_work_gate_hold(record, plan, meta);
+    true
 }
 
 /// Places an automatic build-entry hold on `record`, records `WorkGateHeld`,
@@ -3039,6 +3280,133 @@ mod tests {
         assert!(matches!(
             view.record.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateHeld { plan: None })
+        ));
+    }
+
+    #[test]
+    fn maybe_place_work_gate_hold_defers_while_irreversibility_sign_off_owed_and_places_once_cleared()
+     {
+        let mut autostart = AutostartConfig {
+            enabled: true,
+            ..AutostartConfig::default()
+        };
+        autostart.work.enabled = false;
+        let meta = WorkGateMeta {
+            actor: Actor::Person { name: "dev".into() },
+            now: jiff::Timestamp::UNIX_EPOCH,
+            role: None,
+            eval_fingerprint: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+        };
+
+        let mut rec = record("gate-item", 1, &[]);
+        let plan_digest = ContentDigest::of("Plan v1");
+        let report_digest = ContentDigest::of("Looks good");
+        rec.artifacts.push(super::super::_model::Artifact {
+            name: crate::evidence::ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
+            address: None,
+            versions: vec![super::super::_model::Version {
+                digest: plan_digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: jiff::Timestamp::UNIX_EPOCH,
+                derived_from: Vec::new(),
+                sequence: 1,
+                grounding: crate::evidence::Grounding::default(),
+                remote: None,
+                content: Some("Plan v1".into()),
+            }],
+        });
+        rec.artifacts.push(super::super::_model::Artifact {
+            name: crate::evidence::ArtifactName::new(artifact_names::PLAN_REVIEW_FINDINGS),
+            address: None,
+            versions: vec![super::super::_model::Version {
+                digest: report_digest.clone(),
+                writer: Actor::Person { name: "dev".into() },
+                created: jiff::Timestamp::UNIX_EPOCH,
+                derived_from: Vec::new(),
+                sequence: 2,
+                grounding: crate::evidence::Grounding::default(),
+                remote: None,
+                content: Some("Looks good".into()),
+            }],
+        });
+        rec.stamps.push(StampRecord {
+            sequence: 3,
+            fact: StampFact::PreparationVerdict {
+                phase: PreparationReview::PlanReview,
+                verdict: ReviewVerdict::Approve,
+                target: plan_digest,
+                report: report_digest,
+            },
+            at: jiff::Timestamp::UNIX_EPOCH,
+            actor: Actor::Person { name: "rev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        rec.stamps.push(StampRecord {
+            sequence: 4,
+            fact: StampFact::Irreversibility {
+                irreversible: true,
+                reason: "drops column".into(),
+            },
+            at: jiff::Timestamp::UNIX_EPOCH,
+            actor: Actor::Person { name: "dev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        rec.sequence = 4;
+
+        // While irreversibility sign-off is owed, WorkGateHeld must be suppressed.
+        assert!(!maybe_place_work_gate_hold(
+            &mut rec, &autostart, true, false, &meta
+        ));
+        assert!(rec.hold.is_none());
+
+        // Once human sign-off is recorded, maybe_place_work_gate_hold places WorkGateHeld + Automatic hold.
+        let prep_digest = crate::evidence::preparation_digest(&artifact_histories(&rec)).unwrap();
+        rec.stamps.push(StampRecord {
+            sequence: 5,
+            fact: StampFact::Approval {
+                gate: crate::evidence::ApprovalGate::Irreversibility,
+                by: crate::evidence::ApprovedBy::Human,
+                target: prep_digest,
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            at: jiff::Timestamp::UNIX_EPOCH,
+            actor: Actor::Person { name: "dev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        rec.sequence = 5;
+
+        assert!(maybe_place_work_gate_hold(
+            &mut rec, &autostart, true, false, &meta
+        ));
+        assert_eq!(
+            rec.hold.as_ref().map(|h| &h.source),
+            Some(&HoldSource::Automatic)
+        );
+        assert!(matches!(
+            rec.stamps.last().map(|s| &s.fact),
+            Some(StampFact::WorkGateHeld { plan: Some(_) })
         ));
     }
 }

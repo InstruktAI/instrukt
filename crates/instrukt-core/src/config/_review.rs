@@ -17,6 +17,10 @@ use crate::subscription::{SubscriptionHome, subscriber_patterns};
 /// The key that opts a project in.
 pub const REVIEW_AUTOMATIC_KEY: &str = "review.automatic";
 
+/// The key that requires an owner's approval on every reviewed pull request
+/// (`layered-configuration`, "Owner-review setting").
+pub const REVIEW_OWNER_APPROVAL_KEY: &str = "review.owner_approval";
+
 /// The event type that asks for a review (`pull-request-review`, "Review
 /// requests").
 pub const REVIEW_NEEDED_EVENT: &str = "runner.review_needed";
