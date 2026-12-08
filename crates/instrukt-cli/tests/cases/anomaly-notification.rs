@@ -352,16 +352,11 @@ fn unattended_anomalies_deliver_through_company_slack_connector() {
     assert_eq!(messages[0]["metadata"]["event_type"], "instrukt_private");
     let dm_text = messages[0]["text"].as_str().unwrap();
     let native_id = project.rt.native_id("s1");
-    assert!(
-        dm_text.contains(&format!("Ref: t3:{native_id}")),
-        "DM text missing session ref: {dm_text}"
-    );
-    assert!(
-        dm_text.contains(&format!("Link: https://example.test/threads/{native_id}")),
-        "DM text missing thread deep link: {dm_text}"
-    );
-    assert!(!dm_text.contains(crate::fixtures::slack::BOT_TOKEN));
-    assert!(!dm_text.contains("SLACK_BOT_TOKEN"));
+    insta::assert_snapshot!(dm_text.replace(&native_id, "[SESSION]"), @"
+    Instrukt anomaly alert
+    Ref: t3:[SESSION]
+    Link: https://example.test/threads/[SESSION]
+    ");
     assert_eq!(slack.conversations_open_calls(), 0);
 }
 
@@ -452,10 +447,16 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
         .assert()
         .success();
     let first_stdout = String::from_utf8_lossy(&first.get_output().stdout);
-    assert!(
-        first_stdout.starts_with("alerted "),
-        "unexpected stdout: {first_stdout}"
-    );
+    let event_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT id FROM events WHERE name = 'runner.operator_attention_needed' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(first_stdout, format!("alerted {event_id}\n"));
     env.computer.tick();
 
     let messages = env.slack.stored_messages();
@@ -463,25 +464,12 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
     assert_eq!(messages[0]["channel"], "D_OPERATOR");
     assert_eq!(messages[0]["metadata"]["event_type"], "instrukt_private");
     let text = messages[0]["text"].as_str().unwrap();
-    assert!(
-        text.contains("installation-inspector") && text.contains("platform"),
-        "alert missing role/home: {text}"
-    );
-    assert!(
-        text.contains("Host binary upgrade required"),
-        "alert missing summary: {text}"
-    );
-    assert!(
-        text.contains(&format!("Ref: t3:{}", env.session_id)),
-        "alert missing session ref: {text}"
-    );
-    assert!(
-        text.contains(&format!(
-            "Link: https://example.test/threads/{}",
-            env.session_id
-        )),
-        "alert missing deep link: {text}"
-    );
+    insta::assert_snapshot!(text.replace(&env.session_id, "[SESSION]"), @"
+    Instrukt operator attention needed (installation-inspector · platform)
+    Host binary upgrade required
+    Ref: t3:[SESSION]
+    Link: https://example.test/threads/[SESSION]
+    ");
 
     // (b) Repeating the same `(session, episode)` deduplicates with zero duplicate Slack posts.
     let repeat = env
@@ -500,10 +488,7 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
         .assert()
         .success();
     let repeat_stdout = String::from_utf8_lossy(&repeat.get_output().stdout);
-    assert!(
-        repeat_stdout.starts_with("already alerted "),
-        "unexpected repeat stdout: {repeat_stdout}"
-    );
+    assert_eq!(repeat_stdout, format!("already alerted {event_id}\n"));
     env.computer.tick();
     assert_eq!(env.slack.stored_messages().len(), 1);
 
@@ -587,21 +572,12 @@ fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_
     assert_eq!(messages[0]["channel"], "D_OPERATOR");
     assert_eq!(messages[0]["metadata"]["event_type"], "instrukt_private");
     let wait_text = messages[0]["text"].as_str().unwrap();
-    assert!(
-        wait_text.contains("Standing session is waiting for operator input."),
-        "wait alert missing summary: {wait_text}"
-    );
-    assert!(
-        wait_text.contains(&format!("Ref: t3:{}", env.session_id)),
-        "wait alert missing session ref: {wait_text}"
-    );
-    assert!(
-        wait_text.contains(&format!(
-            "Link: https://example.test/threads/{}",
-            env.session_id
-        )),
-        "wait alert missing deep link: {wait_text}"
-    );
+    insta::assert_snapshot!(wait_text.replace(&env.session_id, "[SESSION]"), @"
+    Instrukt operator attention needed (installation-inspector · platform)
+    Standing session is waiting for operator input.
+    Ref: t3:[SESSION]
+    Link: https://example.test/threads/[SESSION]
+    ");
 
     // (b) Move to a fresh run, alert explicitly first, then enter `needs-input` on that same run:
     // the explicit alert delivers once and the safety net suppresses any duplicate for that run.
