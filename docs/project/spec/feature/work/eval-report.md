@@ -87,6 +87,7 @@ A change of fingerprint starts a distinct comparison window. Model and version
 remain separate dimensions, so a model change is distinguishable from a
 process-document change.
 
+<!-- planned-change:domain-event-ledger-and-behavioral-evals -->
 The report aggregates recorded work by project and evaluation window. It
 shows the available review verdicts, rounds and findings, returns for repair,
 and human intervention over time. Over time means the windows in order, each
@@ -98,6 +99,21 @@ restored it. Process changes are annotated with the commits that changed the
 eval set; where the order of the recorded fingerprints cannot be established,
 the report names no commit and shows the order as unknown. Missing evidence and incomplete history remain visible limitations
 on a comparison.
+<!-- change:domain-event-ledger-and-behavioral-evals -->
+The report aggregates recorded work and activity by project and evaluation
+window. Governed activity carries the fingerprint in force, so activity
+without stamps forms a window too. It
+shows the available review verdicts, rounds and findings, returns for repair,
+and human intervention over time. Over time means the windows in order, each
+with the time of its first and last stamp or activity entry; the report adds no finer time
+buckets. Windows follow time order, not fingerprint identity: a set that
+changes and is later restored yields a window for each period, and the
+restoration is a process change of its own, annotated with the commit that
+restored it. Process changes are annotated with the commits that changed the
+eval set; where the order of the recorded fingerprints cannot be established,
+the report names no commit and shows the order as unknown. Missing evidence and incomplete history remain visible limitations
+on a comparison.
+<!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 Human acts stand outside the model dimension: each window has a row of its
 own for them. A human approval given with `--session` is attributed to the
@@ -207,9 +223,10 @@ records one, the window carries the limitation that the commit setting it is
 unknown. A todo's
 record is held on one computer only
 (`project/instrukt/spec/feature/work/state-database`); no todo, review or
-findings report is counted twice. Stamps that copied no eval fingerprint form
-one window per project, with the limitation that their process-document set is
-unknown. The windows are listed by earliest stamp, and the report names no
+findings report is counted twice. Stamps that copied no eval fingerprint, and
+activity recorded without one, form one window per project, with the
+limitation that their process-document set is unknown. The windows are listed
+by earliest stamp or activity time, and the report names no
 process change and no restoration between them; a restored eval set's periods
 form its one window. Model and version remain rows within each window, so a
 model change stays distinguishable from a process-document change.
