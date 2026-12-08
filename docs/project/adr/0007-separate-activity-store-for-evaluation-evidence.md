@@ -78,9 +78,10 @@ its own.
   without affecting operational state.
 - **Negative:** a third store joins the upgrade boundary's migrations and
   pre-migration backup, and is one more file the home backup carries. Its
-  writers — every invoking process and the runner's capture — share SQLite's
-  own write lock, so each write must stay a short local transaction. A
-  question joining evidence with the work record reads two files and has no
-  cross-file transaction, which every such reader must accept.
+  writers — every invoking process and the runner's capture — serialize
+  through `state/activity.lock`, so each write must stay a short local
+  transaction. A question joining evidence with the work record reads two
+  files and has no cross-file transaction, which every such reader must
+  accept.
 - **Precluded:** placing evaluation evidence in `state/instrukt.db`,
   `state/history.db` or a per-feature store.
