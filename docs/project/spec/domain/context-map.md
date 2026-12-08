@@ -242,10 +242,12 @@ their answers pool.
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
 | runner → work | Customer / Supplier | Session attribution at the runner's start or wake of a session for a role, and the maintenance pass asking work to capture runtime activity, through interfaces the runner declares, work implements and the CLI wires |
 | work → runner | Customer / Supplier | The behavioral-extraction completion answer thread retention reads for the exact execution revisions of a loss set |
-| runtime → work | Customer / Supplier | Optional non-live behavioral activity: compact acts per session with the execution revision examined (`project/instrukt/spec/feature/runtime/adapter`) |
+| runtime → work | Customer / Supplier | Optional non-live behavioral activity: compact acts per session with the checkout it belongs to and the execution revision examined (`project/instrukt/spec/feature/runtime/adapter`) |
 | workspace → work | Customer / Supplier | Each living workspace's recorded extractions and storage location through workspace's typed listing, read by the `workspaces` lens |
 | publication → work | Customer / Supplier | The snippets currently published, read by the `docs` lens |
 | configuration → work | Customer / Supplier | Admission of `eval query` and `eval report`, keeping a company-assigned caller to its own company's evidence |
+| company → runner | Customer / Supplier | The home's scope, operator or a company's, through the interface history's fleet search already reads; in a company environment the runner neither answers evaluation requests nor keeps the computer on the fleet membership record |
+| company → work | Customer / Supplier | The same home scope, supplied by the CLI to the evaluation report and lenses; in a company environment they ask no other computer |
 <!-- /planned-change:domain-event-ledger-and-behavioral-evals -->
 
 Automatic review publication and held-candidate author asks

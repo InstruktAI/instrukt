@@ -133,8 +133,9 @@ the retired database, sidecar and lock files after refusing symlinks.
 Work declares its activity store `state/activity.db` to this upgrade boundary
 in the same way: `instrukt install --check` reports an older or newer store
 without changing it, and `instrukt install` and live `instrukt backup restore`
-back it up with the other stores before migrating it
-(`project/instrukt/spec/domain/work`, Activity store). A home without the
+back it up with the other stores before migrating it under its own lock,
+`state/activity.lock` (`project/instrukt/spec/domain/work`, Activity store).
+A home without the
 store has nothing to migrate.
 <!-- /planned:domain-event-ledger-and-behavioral-evals -->
 
