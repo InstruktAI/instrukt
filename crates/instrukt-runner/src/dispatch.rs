@@ -3,7 +3,8 @@
 //! schedule"), against the interfaces work and workflow implement.
 //!
 //! Per project with `todos` on, each tick: purge expired retained records,
-//! start a reflection pass, read inbound GitHub controls before pickup,
+//! start a reflection pass, read noticed or swept inbound GitHub controls
+//! before pickup,
 //! then — for the kinds `runner.autostart` enables — take work's pickup
 //! candidates in order and ask workflow for each one's assignment, and
 //! finish the reflection pass after pickup. A lane is dispatched into the

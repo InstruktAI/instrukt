@@ -554,7 +554,9 @@ pub fn run(
                     cause = "transport settings changed"
                 );
                 readers = None;
-                platform = None;
+                if let Some(old) = platform.take() {
+                    owed.retain_mailbox(&old.notices);
+                }
                 handover_pending = false;
                 crate::state::worker_state(cx.home, consumers::RUNNER_TRANSITION, None);
             } else {
@@ -1010,6 +1012,8 @@ pub(crate) struct ProjectOwedSources {
     pub(crate) review_listing: bool,
     pub(crate) coreview_pulls: std::collections::BTreeSet<u64>,
     pub(crate) proposals: bool,
+    pub(crate) sweep: bool,
+    pub(crate) review_readiness_unmet: bool,
 }
 
 impl ProjectOwedSources {
@@ -1018,13 +1022,37 @@ impl ProjectOwedSources {
             && !self.review_listing
             && self.coreview_pulls.is_empty()
             && !self.proposals
+            && !self.sweep
+            && !self.review_readiness_unmet
+    }
+
+    pub(crate) fn retain_review_notices(
+        &mut self,
+        notices: &consumers::ProjectNotices,
+        sweep: bool,
+    ) {
+        if !notices.pull_requests.is_empty() {
+            self.review_listing = true;
+            self.proposals = true;
+        }
+        self.coreview_pulls
+            .extend(notices.review_pulls.iter().copied());
+        self.coreview_pulls.extend(notices.issues.iter().copied());
+        if sweep {
+            self.sweep = true;
+        }
+    }
+
+    pub(crate) fn retain_notices(&mut self, notices: &consumers::ProjectNotices, sweep: bool) {
+        self.ci_commits.extend(notices.commits.iter().cloned());
+        self.retain_review_notices(notices, sweep);
     }
 }
 
 /// Process-local owed GitHub reads keyed by project.
 ///
-/// Reflection numbers are held in their own lock because `dispatch_project`
-/// runs concurrently with `EventWake` in `wake`.
+/// Reflection numbers and reflection sweep flags are held in their own locks
+/// because `dispatch_project` runs concurrently with `EventWake` in `wake`.
 #[derive(Debug, Default)]
 struct OwedSources {
     github: std::sync::Mutex<
@@ -1036,6 +1064,7 @@ struct OwedSources {
             std::collections::BTreeSet<u64>,
         >,
     >,
+    reflection_sweep: std::sync::Mutex<std::collections::BTreeSet<instrukt_core::ids::ProjectSlug>>,
 }
 
 impl OwedSources {
@@ -1055,6 +1084,19 @@ impl OwedSources {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(project, owed);
+    }
+
+    fn retain_mailbox(&self, mailbox: &consumers::ChangeNoticeBox) {
+        for (project, notices) in mailbox.take_all() {
+            let mut owed = self.take_project(&project);
+            owed.retain_notices(&notices, false);
+            self.put_project(project.clone(), owed);
+            let mut reflection = std::collections::BTreeSet::new();
+            reflection.extend(notices.issues.iter().copied());
+            reflection.extend(notices.pull_requests.iter().copied());
+            reflection.extend(notices.review_pulls.iter().copied());
+            self.put_reflection(project, reflection);
+        }
     }
 
     fn take_reflection(
@@ -1082,6 +1124,20 @@ impl OwedSources {
             .entry(project)
             .or_default()
             .extend(numbers);
+    }
+
+    fn take_reflection_sweep(&self, project: &instrukt_core::ids::ProjectSlug) -> bool {
+        self.reflection_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project)
+    }
+
+    fn put_reflection_sweep(&self, project: instrukt_core::ids::ProjectSlug) {
+        self.reflection_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(project);
     }
 }
 
@@ -1234,7 +1290,8 @@ fn wake(
         );
     }
     let mut todo_events_appended = false;
-    std::thread::scope(|threads| -> Result<(), RunnerError> {
+    let mut reflection_sweeps_completed = true;
+    let event_sweeps_completed = std::thread::scope(|threads| -> Result<bool, RunnerError> {
         let events = threads.spawn(|| {
             EventWake {
                 cx,
@@ -1255,12 +1312,14 @@ fn wake(
             let project = &considered.project;
             if considered.todos && code_on_github(cx.home, considered) {
                 let mut noticed = owed.take_reflection(&project.slug);
+                let reflection_sweep_owed = owed.take_reflection_sweep(&project.slug);
                 if let Some(project_notices) = round_notices.get(&project.slug) {
                     noticed.extend(project_notices.issues.iter().copied());
                     noticed.extend(project_notices.pull_requests.iter().copied());
                     noticed.extend(project_notices.review_pulls.iter().copied());
                 }
-                let scope = if sweep {
+                let run_reflection_sweep = sweep || reflection_sweep_owed;
+                let scope = if run_reflection_sweep {
                     crate::interfaces::ReflectionScope::Sweep
                 } else {
                     crate::interfaces::ReflectionScope::Notices(noticed.clone())
@@ -1274,6 +1333,10 @@ fn wake(
                 );
                 if outcome.reflection_incomplete {
                     owed.put_reflection(project.slug.clone(), noticed);
+                    if run_reflection_sweep {
+                        owed.put_reflection_sweep(project.slug.clone());
+                        reflection_sweeps_completed = false;
+                    }
                 }
                 todo_events_appended |= outcome.events_appended > 0;
             }
@@ -1282,7 +1345,8 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
-    if sweep {
+    let sweep_completed = sweep && event_sweeps_completed && reflection_sweeps_completed;
+    if sweep_completed {
         ticks::record_sweep(state, now)?;
     }
     if todo_events_appended && let Some(platform) = platform {
@@ -1295,8 +1359,8 @@ fn wake(
         }
     }
     deliver(cx, state, now, invocation)?;
-    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep);
-    Ok(sweep)
+    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep, sweep_completed);
+    Ok(sweep_completed)
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and
@@ -1367,13 +1431,16 @@ struct EventWake<'a, 'cx> {
 }
 
 impl EventWake<'_, '_> {
-    fn run(self) -> Result<(), RunnerError> {
+    fn run(self) -> Result<bool, RunnerError> {
         let log = DbEventLog::new(self.state.clone(), self.now);
         let ready = self
             .platform
             .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
+        let mut all_sweeps_completed = true;
         for project in self.considered.iter().filter(|project| project.events) {
-            self.read_sources(&log, project);
+            if !self.read_sources(&log, project) {
+                all_sweeps_completed = false;
+            }
         }
         if let Some(platform) = self.platform {
             if ready {
@@ -1383,22 +1450,24 @@ impl EventWake<'_, '_> {
                 platform.runtime.drain_scope(EventScope::Local, self.now);
             }
         }
-        Ok(())
+        Ok(all_sweeps_completed)
     }
 
-    /// Reads one project's event sources and appends what they found.
-    fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
+    /// Reads one project's event sources and appends what they found. Returns
+    /// `true` when any GitHub sweep work for this project completed cleanly.
+    fn read_sources(&self, log: &DbEventLog, considered: &Considered) -> bool {
         read_upstream(self.state, log, considered, self.now);
-        if let Some(observed) = self.mains.get(&considered.project.slug) {
+        let empty_notices = consumers::ProjectNotices::default();
+        let notices = self
+            .notices
+            .get(&considered.project.slug)
+            .unwrap_or(&empty_notices);
+        let mut owed = self.owed.take_project(&considered.project.slug);
+        let effective_sweep = self.sweep || std::mem::take(&mut owed.sweep);
+        let completed = if let Some(observed) = self.mains.get(&considered.project.slug) {
             let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
-            let empty_notices = consumers::ProjectNotices::default();
-            let notices = self
-                .notices
-                .get(&considered.project.slug)
-                .unwrap_or(&empty_notices);
-            let mut owed = self.owed.take_project(&considered.project.slug);
             let mut trigger = _github_pass::RoundTrigger {
-                sweep: self.sweep,
+                sweep: effective_sweep,
                 notices,
                 owed: &mut owed,
             };
@@ -1413,9 +1482,18 @@ impl EventWake<'_, '_> {
                 },
                 &mut trigger,
                 self.clock,
-            );
-            self.owed.put_project(considered.project.slug.clone(), owed);
+            )
+        } else {
+            // Main observation was Waiting or Defect: keep any taken notices
+            // and unfinished sweep owed for the next round.
+            owed.retain_notices(notices, effective_sweep);
+            false
+        };
+        if effective_sweep && !completed {
+            owed.sweep = true;
         }
+        self.owed.put_project(considered.project.slug.clone(), owed);
+        completed
     }
 }
 
