@@ -435,6 +435,9 @@ fn run() -> ExitCode {
             code
         }
         Err(err) => {
+            if let Err(flush_err) = ctx.out.flush() {
+                tracing::debug!(event = "stdout_flush_before_error_failed", error = %flush_err);
+            }
             if let Some(cmd) = &governed
                 && !authorization::is_version_refusal(&err)
             {
