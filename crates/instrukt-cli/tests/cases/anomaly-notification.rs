@@ -597,15 +597,29 @@ fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_
     }
     "#);
 
-    // (b) Move to a fresh run, alert explicitly first, then enter `needs-input` on that same run:
-    // the explicit alert delivers once and the safety net suppresses any duplicate for that run.
-    let next_run = format!("run:{}:2", env.session_id);
-    env.t3
-        .change(&env.session_id, "activeRunId", next_run.clone().into());
-    env.t3
-        .change(&env.session_id, "latestRunId", next_run.into());
-    env.t3.set_status(&env.session_id, "running");
+    let first_wait_run_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT json_extract(payload, '$.run_id') FROM events
+             WHERE name = 'runner.operator_attention_needed'
+             ORDER BY seq ASC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // (b) End the first turn and open a fresh run via a real user message, alert explicitly first,
+    // then enter `needs-input` on that same new run: the explicit alert delivers once and the
+    // safety net suppresses any duplicate for that run.
     env.t3.set_pending(&env.session_id, 0);
+    env.t3
+        .finish(&env.session_id, "idle", "Answered first wait");
+    env.t3.person_sends(
+        &env.computer.env,
+        &env.session_id,
+        "Proceed with cutover check",
+    );
 
     env.computer
         .env
@@ -621,12 +635,40 @@ fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_
         ])
         .assert()
         .success();
+    let explicit_run_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT json_extract(payload, '$.run_id') FROM events
+             WHERE name = 'runner.operator_attention_needed'
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(
+        explicit_run_id, first_wait_run_id,
+        "fresh turn must advance the projected run_id so same-run suppression is non-vacuous"
+    );
     env.computer.tick();
     assert_eq!(env.slack.stored_messages().len(), 2);
 
-    // Now the standing session pauses in `needs-input` on the exact same run.
+    // Now the standing session pauses in `needs-input` on the exact same new run.
     env.t3.set_pending(&env.session_id, 1);
     env.computer.tick();
+    let total_attention_events: i64 = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE name = 'runner.operator_attention_needed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        total_attention_events, 2,
+        "safety net must suppress a duplicate wait event for the already-alerted run"
+    );
     assert_eq!(
         env.slack.stored_messages().len(),
         2,
