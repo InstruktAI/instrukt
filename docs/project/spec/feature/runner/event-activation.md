@@ -175,8 +175,10 @@ opened — is read once when it is found, in a long-lived service and across
 bounded ticks alike, because the runner records the head it last read for
 each such subject (`project/instrukt/spec/domain/runner`, Change notices and
 the sweep). Its later changes arrive as events. A read a round could not
-finish stays owed to the next round, after any wait the outside gate set:
-its notice is delivered again, or its head is still unrecorded.
+finish stays owed to a later round of the same runner process, after any
+wait the outside gate set. A Git-found subject whose head is not yet recorded
+is read again by any later round. An owed read lost when its process ends is
+caught by the next sweep.
 
 A sweep is the safety net for a missed delivery
 (`sdlc/policy/outside-call-cost`). It runs when the runner service starts and
