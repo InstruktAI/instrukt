@@ -558,8 +558,7 @@ impl PendingSignIn {
         let verified = _http::run_async(key_set, async {
             _id_token::fetch_and_verify_signed_return(id_token, key_set, &expect).await
         })
-        .map_err(|err| err.to_string())?
-        .map_err(str::to_owned)?;
+        .map_err(|err| err.to_string())??;
         Ok(Some(verified))
     }
 
