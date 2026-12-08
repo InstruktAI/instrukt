@@ -431,6 +431,8 @@ pub fn run(
     // Thread retention: the thread its passes run on, carrying what they
     // reported across wakes.
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
+    // Runtime-activity capture: bounded background pass off the command path.
+    let mut activity_capture = DeferredPass::Idle(());
     // Self-update: periodic GitHub Releases polling and verified binary updates.
     let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
     let (self_update_restart_tx, mut self_update_restart_rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -570,6 +572,8 @@ pub fn run(
                     &mut reclaimed,
                     deferred,
                 );
+                activity_capture =
+                    capture_activity(cx.home, cx.env, &admitted, cx.wiring, activity_capture);
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
             }
             Err(error) => {
@@ -757,6 +761,97 @@ fn reclaim(
         "worktree_reclamation_unstarted",
         reported,
         move |carried| deferred.run(carried),
+    )
+}
+
+/// Time budget for one background runtime-activity capture pass.
+const ACTIVITY_CAPTURE_BUDGET: Duration = Duration::from_secs(60);
+
+/// Session cap per background runtime-activity capture pass.
+const ACTIVITY_CAPTURE_MAX_SESSIONS: usize = 256;
+
+/// Collects every registered project checkout and hosted company home on this
+/// computer as runtime-activity capture targets.
+pub fn activity_capture_targets(admitted: &Admitted) -> Vec<crate::interfaces::CaptureTarget> {
+    let mut targets = Vec::with_capacity(admitted.projects().len() + admitted.companies().len());
+    for project in admitted.projects() {
+        targets.push(crate::interfaces::CaptureTarget {
+            checkout: project.checkout.clone(),
+            scope: crate::interfaces::AttributionScope::Project(project.slug.clone()),
+        });
+    }
+    for company in admitted.companies() {
+        targets.push(crate::interfaces::CaptureTarget {
+            checkout: company.dir.clone(),
+            scope: crate::interfaces::AttributionScope::Company(company.name.clone()),
+        });
+    }
+    targets
+}
+
+/// Runs one bounded background runtime-activity capture pass, logging via
+/// `tracing` only (no persisted worker failure files under `state/runner-workers/`).
+pub fn run_activity_capture(home: &Home, env: &Env, admitted: &Admitted, wiring: &RunnerWiring) {
+    let targets = activity_capture_targets(admitted);
+    if !targets.is_empty() {
+        run_activity_capture_targets(home, env, wiring, &targets);
+    }
+}
+
+fn run_activity_capture_targets(
+    home: &Home,
+    env: &Env,
+    wiring: &RunnerWiring,
+    targets: &[crate::interfaces::CaptureTarget],
+) {
+    let budget = crate::interfaces::CaptureBudget {
+        max_sessions: ACTIVITY_CAPTURE_MAX_SESSIONS,
+        deadline: std::time::Instant::now() + ACTIVITY_CAPTURE_BUDGET,
+    };
+    match wiring
+        .behavioral_extraction
+        .capture(home, env, &wiring.runtimes, targets, budget)
+    {
+        Ok(crate::interfaces::CaptureSummary::Completed { sessions, acts }) => {
+            if sessions > 0 {
+                tracing::info!(event = "runtime_activity_captured", sessions, acts);
+            } else {
+                tracing::debug!(event = "runtime_activity_up_to_date");
+            }
+        }
+        Ok(crate::interfaces::CaptureSummary::Unsupported) => {
+            tracing::debug!(event = "runtime_activity_capture_unsupported");
+        }
+        Err(error) => {
+            tracing::warn!(event = "runtime_activity_capture_failed", %error);
+        }
+    }
+}
+
+/// Background runtime-activity capture after a run-loop wake: starts on its own
+/// thread once the previous pass has settled.
+fn capture_activity(
+    home: &Home,
+    env: &Env,
+    admitted: &Admitted,
+    wiring: &RunnerWiring,
+    pass: DeferredPass<()>,
+) -> DeferredPass<()> {
+    if let Err(running) = pass.settled("activity_capture_thread_ended") {
+        return running;
+    }
+    let targets = activity_capture_targets(admitted);
+    if targets.is_empty() {
+        return DeferredPass::Idle(());
+    }
+    let home = home.clone();
+    let env = env.clone();
+    let wiring = wiring.clone();
+    DeferredPass::start(
+        "activity-capture",
+        "activity_capture_unstarted",
+        (),
+        move |()| run_activity_capture_targets(&home, &env, &wiring, &targets),
     )
 }
 

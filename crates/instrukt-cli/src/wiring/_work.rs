@@ -141,6 +141,21 @@ pub(super) fn session_attribution(
     ))
 }
 
+/// Work's behavioral extraction owner for background runtime-activity capture
+/// and exact-revision retention completion.
+pub(super) fn behavioral_extraction(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::BehavioralExtraction>> {
+    Ok(Arc::new(
+        instrukt_todos::activity::WorkBehavioralExtraction::new(
+            ctx.home.clone(),
+            super::environment(ctx)?,
+            ctx.clock.shared(),
+            crate::runtimes::registry(),
+        ),
+    ))
+}
+
 /// Work's answers to other computers' evaluation requests, read from this
 /// home with the process environment and this invocation's clock.
 pub(super) fn evaluation(

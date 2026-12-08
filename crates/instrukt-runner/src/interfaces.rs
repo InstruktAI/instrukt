@@ -1180,11 +1180,43 @@ pub enum BehavioralCompletion {
     },
 }
 
-/// Read-only owner query. Completed means durable, revision-specific work,
-/// including an explicit examined-empty result; absence never means completion.
-/// The owner returns within its bounded local inspection and starts no work.
+/// One registered project or company checkout targeted by background
+/// runtime-activity capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureTarget {
+    pub checkout: PathBuf,
+    pub scope: AttributionScope,
+}
+
+/// Bounded pass budget for background runtime-activity capture.
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureBudget {
+    pub max_sessions: usize,
+    pub deadline: std::time::Instant,
+}
+
+/// Outcome of one background runtime-activity capture pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSummary {
+    Completed { sessions: usize, acts: usize },
+    Unsupported,
+}
+
+/// Read-only owner query plus background capture entry point. Completed means
+/// durable, revision-specific work, including an explicit examined-empty
+/// result; absence never means completion. `completion` returns within its
+/// bounded local inspection and starts no work.
 pub trait BehavioralExtraction: Send + Sync {
     fn completion(&self, request: &ExecutionCoverage) -> BehavioralCompletion;
+
+    fn capture(
+        &self,
+        home: &instrukt_core::home::Home,
+        env: &instrukt_core::config::Env,
+        runtimes: &crate::runtime::RuntimeRegistry,
+        targets: &[CaptureTarget],
+        budget: CaptureBudget,
+    ) -> Result<CaptureSummary, String>;
 }
 
 #[derive(Clone, Default)]
@@ -1198,6 +1230,20 @@ impl BehavioralExtractionPort {
         match self {
             Self::Unavailable => BehavioralCompletion::Unavailable,
             Self::Owner(owner) => owner.completion(request),
+        }
+    }
+
+    pub fn capture(
+        &self,
+        home: &instrukt_core::home::Home,
+        env: &instrukt_core::config::Env,
+        runtimes: &crate::runtime::RuntimeRegistry,
+        targets: &[CaptureTarget],
+        budget: CaptureBudget,
+    ) -> Result<CaptureSummary, String> {
+        match self {
+            Self::Unavailable => Ok(CaptureSummary::Unsupported),
+            Self::Owner(owner) => owner.capture(home, env, runtimes, targets, budget),
         }
     }
 }
