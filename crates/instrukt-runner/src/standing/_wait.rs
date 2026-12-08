@@ -1,11 +1,7 @@
-//! Automatic waiting-session safety net for bound standing sessions
-//! (`project/instrukt/spec/feature/runner/anomaly-notification`, `UC-AN4`).
-//!
-//! When a bound standing session enters `SessionState::NeedsInput` without
-//! having explicitly run `instrukt events alert` during the same turn
-//! (`run_id`), the runner records a local `runner.operator_attention_needed`
-//! occurrence so the retained `operator-alert` consumer alerts the operator
-//! once per waiting turn.
+//! Standing-session operator alerting (`anomaly-notification`, `UC-AN3` & `UC-AN4`):
+//! owns both explicit `instrukt events alert` recording and the automatic
+//! `SessionState::NeedsInput` waiting-session safety net for bound standing
+//! sessions, sharing one `runner.operator_attention_needed` emission boundary.
 
 use instrukt_core::config::{Configuration, Env};
 use instrukt_core::home::Home;
@@ -18,9 +14,151 @@ use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
 use crate::transport::EventScope;
 
+/// Maximum length in ASCII graphic characters for a standing alert episode key.
+const MAX_EPISODE_CHARS: usize = 128;
+
 /// Concise summary emitted when the runner detects a waiting standing session
 /// that did not emit an explicit alert during its current turn.
 const WAITING_SUMMARY: &str = "Standing session is waiting for operator input.";
+
+/// Caller identity and raw arguments for an explicit standing operator alert.
+pub struct StandingAlertRequest<'a> {
+    pub session: SessionRef,
+    pub role: RoleName,
+    pub procedure: String,
+    pub home: super::BindingHome,
+    pub episode: &'a str,
+    pub summary: &'a str,
+}
+
+fn validate_episode(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--episode must not be empty");
+    }
+    if trimmed.len() > MAX_EPISODE_CHARS {
+        return Err("--episode must be at most 128 characters");
+    }
+    if !trimmed.chars().all(|ch| ch.is_ascii_graphic()) {
+        return Err("--episode must contain only printable non-whitespace ASCII characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_summary(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--summary must not be empty");
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("--summary must be a single line without control characters");
+    }
+    if trimmed.chars().count() > crate::anomaly::MAX_SUMMARY_CHARS {
+        return Err("--summary must be at most 240 characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn record_attention_fact(
+    state: &RunnerState,
+    source: String,
+    now: Timestamp,
+    caller_session: Option<String>,
+    fact: OperatorAttentionNeeded,
+    suppress_same_run: bool,
+) -> Result<(String, AppendOutcome), SessionsError> {
+    let session = fact.session.clone();
+    let run_id = fact.run_id.clone();
+    let context = EmissionContext {
+        source,
+        time: now,
+        project_owner: EventHomeOwner::Unresolved,
+        caller_session,
+    };
+    let envelope = fact
+        .envelope(&context)
+        .map_err(|error| SessionsError::Refused(error.to_string()))?;
+    let outcome = state.write::<_, StateError>(|tx| {
+        if suppress_same_run
+            && let Some(run_id) = run_id.as_deref()
+            && crate::event_log::has_operator_alert_for_run(tx, &session, run_id)?
+        {
+            return Ok(AppendOutcome::AlreadyLogged);
+        }
+        crate::event_log::record_on(tx, &envelope, EventScope::Local, now)
+    })?;
+    Ok((envelope.id, outcome))
+}
+
+/// Record an explicit `runner.operator_attention_needed` fact from a bound
+/// standing session: validates episode and summary, best-effort enriches
+/// `deep_link` and `run_id` from the runtime adapter, and appends once per
+/// `(session, episode)` to the local event log.
+pub fn alert(
+    home: &Home,
+    env: &Env,
+    runtimes: &RuntimeRegistry,
+    request: StandingAlertRequest<'_>,
+    now: Timestamp,
+) -> Result<(String, AppendOutcome), SessionsError> {
+    let episode =
+        validate_episode(request.episode).map_err(|msg| SessionsError::Refused(msg.into()))?;
+    let summary =
+        validate_summary(request.summary).map_err(|msg| SessionsError::Refused(msg.into()))?;
+    let (deep_link, run_id) = match runtimes.adapter(request.session.runtime.as_str(), env) {
+        Ok(adapter) => {
+            let deep_link =
+                crate::anomaly::best_effort_thread_link(adapter.as_ref(), &request.session);
+            // Proceeding without run_id: operator alert delivery must not be
+            // blocked when runtime state cannot be read to populate same-run
+            // suppression metadata.
+            let run_id = match adapter.read_state(&request.session) {
+                Ok(thread) => thread.run_id.filter(|id| !id.trim().is_empty()),
+                Err(error) => {
+                    tracing::warn!(
+                        event = "operator_alert_run_id_lookup_failed",
+                        session = %request.session,
+                        error = %error,
+                        "continuing operator alert without runtime run_id"
+                    );
+                    None
+                }
+            };
+            (deep_link, run_id)
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "operator_alert_run_id_lookup_failed",
+                session = %request.session,
+                error = %error,
+                "runtime adapter unavailable while enriching operator alert"
+            );
+            (None, None)
+        }
+    };
+    let source = instrukt_core::machine::machine_id(home)
+        .map_err(|error| SessionsError::Refused(error.to_string()))?
+        .to_string();
+    let caller_session = Some(request.session.to_string());
+    let fact = OperatorAttentionNeeded {
+        session: request.session,
+        role: request.role,
+        procedure: Some(request.procedure),
+        home: request.home,
+        episode,
+        summary,
+        run_id,
+        deep_link,
+    };
+    record_attention_fact(
+        &RunnerState::new(home),
+        source,
+        now,
+        caller_session,
+        fact,
+        false,
+    )
+}
 
 struct BoundStanding {
     session: SessionRef,
@@ -155,32 +293,16 @@ fn observe_waiting_with_adapter(
         let episode = waiting_episode(run_id.as_deref());
         let deep_link = crate::anomaly::best_effort_thread_link(adapter, &row.session);
         let fact = OperatorAttentionNeeded {
-            session: row.session.clone(),
+            session: row.session,
             role: row.role,
             procedure: Some(row.procedure),
             home: row.exact_home,
             episode,
             summary: WAITING_SUMMARY.into(),
-            run_id: run_id.clone(),
+            run_id,
             deep_link,
         };
-        let context = EmissionContext {
-            source,
-            time: now,
-            project_owner: EventHomeOwner::Unresolved,
-            caller_session: None,
-        };
-        let envelope = fact
-            .envelope(&context)
-            .map_err(|error| SessionsError::Refused(error.to_string()))?;
-        let outcome = state.write::<_, StateError>(|tx| {
-            if let Some(run_id) = run_id.as_deref()
-                && crate::event_log::has_operator_alert_for_run(tx, &row.session, run_id)?
-            {
-                return Ok(AppendOutcome::AlreadyLogged);
-            }
-            crate::event_log::record_on(tx, &envelope, EventScope::Local, now)
-        })?;
+        let (_, outcome) = record_attention_fact(state, source, now, None, fact, true)?;
         if outcome == AppendOutcome::Appended {
             appended += 1;
         }
@@ -190,11 +312,61 @@ fn observe_waiting_with_adapter(
 
 #[cfg(test)]
 mod tests {
-    use super::waiting_episode;
+    use super::{validate_episode, validate_summary, waiting_episode};
 
     #[test]
-    fn waiting_episode_scopes_by_run_id_or_active_fallback() {
+    fn waiting_episode_uses_run_id_when_present() {
         assert_eq!(waiting_episode(Some("run-1")), "runtime-needs-input:run-1");
+    }
+
+    #[test]
+    fn waiting_episode_falls_back_to_active_when_run_id_absent() {
         assert_eq!(waiting_episode(None), "runtime-needs-input:active");
+    }
+
+    #[test]
+    fn validate_episode_trims_valid_ascii_key() {
+        assert_eq!(
+            validate_episode(" host-upgrade:0.2.0 "),
+            Ok("host-upgrade:0.2.0".into())
+        );
+    }
+
+    #[test]
+    fn validate_episode_rejects_empty_input() {
+        assert!(validate_episode("   ").is_err());
+    }
+
+    #[test]
+    fn validate_episode_rejects_whitespace_inside_key() {
+        assert!(validate_episode("has space").is_err());
+    }
+
+    #[test]
+    fn validate_episode_rejects_over_128_chars() {
+        assert!(validate_episode(&"a".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn validate_summary_trims_valid_single_line() {
+        assert_eq!(
+            validate_summary(" Host binary upgrade required "),
+            Ok("Host binary upgrade required".into())
+        );
+    }
+
+    #[test]
+    fn validate_summary_rejects_empty_input() {
+        assert!(validate_summary("   ").is_err());
+    }
+
+    #[test]
+    fn validate_summary_rejects_control_characters() {
+        assert!(validate_summary("line1\nline2").is_err());
+    }
+
+    #[test]
+    fn validate_summary_rejects_over_max_chars() {
+        assert!(validate_summary(&"x".repeat(241)).is_err());
     }
 }

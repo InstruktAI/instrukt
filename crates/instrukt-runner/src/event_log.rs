@@ -138,18 +138,6 @@ pub(crate) fn record_on(
 }
 
 /// Records `event`, emitted on this computer, as a fact pending publication
-/// to `scope`, once by its occurrence ID, returning whether it was newly
-/// appended or already logged.
-pub fn record_outcome(
-    state: &RunnerState,
-    event: &EventEnvelope,
-    scope: EventScope,
-    now: Timestamp,
-) -> Result<AppendOutcome, StateError> {
-    state.write(|tx| record_on(tx, event, scope, now))
-}
-
-/// Records `event`, emitted on this computer, as a fact pending publication
 /// to `scope`, once by its occurrence ID; the publication round publishes it
 /// until it is accepted.
 pub(crate) fn record(
@@ -158,7 +146,9 @@ pub(crate) fn record(
     scope: EventScope,
     now: Timestamp,
 ) -> Result<(), StateError> {
-    record_outcome(state, event, scope, now).map(|_| ())
+    state
+        .write(|tx| record_on(tx, event, scope, now))
+        .map(|_| ())
 }
 
 /// Whether a `runner.operator_attention_needed` event was already recorded for
