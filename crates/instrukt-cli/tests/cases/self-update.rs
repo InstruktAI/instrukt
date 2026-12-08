@@ -608,6 +608,17 @@ fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_hea
         Some(&notify_script),
     )?;
     let active = instrukt_core::BUILD_VERSION;
+    let dummy_log = env.path("unused.log");
+    let (archive_name, archive_bytes, archive_sha) =
+        build_release_archive(active, &stub_binary(active, &dummy_log))?;
+    publish_release(
+        &fake,
+        &format!("v{active}"),
+        archive_name.clone(),
+        archive_bytes,
+        format!("{archive_sha}  {archive_name}\n"),
+        Some("2030-01-01T10:00:00Z"),
+    );
     let healthy_flag = env.path("healthy");
     std::fs::write(
         &target_bin,
