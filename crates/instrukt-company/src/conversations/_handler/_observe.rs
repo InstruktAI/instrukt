@@ -357,6 +357,32 @@ impl ConversationHandler {
         (recorded, claimed)
     }
 
+    fn prepare_anomaly_notification(
+        &self,
+        admitted: &Admitted,
+        reference: &str,
+        now: jiff::Timestamp,
+    ) -> PendingAnomalyNotification {
+        let config = admitted.global().clone();
+        let session_lookup = notify_configured(&config)
+            .then(|| instrukt_core::ids::SessionRef::parse(reference).ok())
+            .flatten()
+            .and_then(|session| {
+                self.adapter(admitted)
+                    .ok()
+                    .map(|adapter| (adapter, session))
+            });
+        PendingAnomalyNotification {
+            home: self.home.clone(),
+            config,
+            env: self.env.clone(),
+            alert_ports: self.alert_ports.clone(),
+            session_lookup,
+            reference: reference.to_owned(),
+            now,
+        }
+    }
+
     pub(super) fn finish_terminal_settlement(
         &self,
         admitted: &Admitted,
@@ -370,26 +396,8 @@ impl ConversationHandler {
         let (recorded, claimed) =
             self.record_terminal_settlement(k, incoming, cause, post_err, now);
         if claimed {
-            let deep_link = notify_configured(admitted.global())
-                .then(|| instrukt_core::ids::SessionRef::parse(reference).ok())
-                .flatten()
-                .and_then(|session| {
-                    self.adapter(admitted).ok().and_then(|adapter| {
-                        instrukt_runner::anomaly::best_effort_thread_link(
-                            adapter.as_ref(),
-                            &session,
-                        )
-                    })
-                });
-            instrukt_runner::anomaly::notify(
-                &self.home,
-                admitted.global(),
-                &self.env,
-                self.alert_ports.as_deref(),
-                reference,
-                deep_link.as_deref(),
-                now,
-            );
+            self.prepare_anomaly_notification(admitted, reference, now)
+                .deliver();
         }
         recorded
     }
@@ -424,34 +432,8 @@ impl ConversationHandler {
         let (recorded, claimed) =
             self.record_terminal_settlement(k, incoming, cause, post_err, now);
         if claimed {
-            let home = self.home.clone();
-            let config = admitted.global().clone();
-            let env = self.env.clone();
-            let alert_ports = self.alert_ports.clone();
-            let session_lookup = notify_configured(&config)
-                .then(|| instrukt_core::ids::SessionRef::parse(&reference).ok())
-                .flatten()
-                .and_then(|session| {
-                    self.adapter(&admitted)
-                        .ok()
-                        .map(|adapter| (adapter, session))
-                });
-            if let Err(error) = tokio::task::spawn_blocking(move || {
-                let deep_link = session_lookup.and_then(|(adapter, session)| {
-                    instrukt_runner::anomaly::best_effort_thread_link(adapter.as_ref(), &session)
-                });
-                instrukt_runner::anomaly::notify(
-                    &home,
-                    &config,
-                    &env,
-                    alert_ports.as_deref(),
-                    &reference,
-                    deep_link.as_deref(),
-                    now,
-                );
-            })
-            .await
-            {
+            let pending = self.prepare_anomaly_notification(&admitted, &reference, now);
+            if let Err(error) = tokio::task::spawn_blocking(move || pending.deliver()).await {
                 // Terminal settlement is already committed in SQLite; log a panicked
                 // or cancelled blocking notification task rather than discarding it.
                 tracing::warn!(
@@ -466,6 +448,36 @@ impl ConversationHandler {
             }
         }
         recorded
+    }
+}
+
+struct PendingAnomalyNotification {
+    home: instrukt_core::home::Home,
+    config: instrukt_core::config::Configuration,
+    env: instrukt_core::config::Env,
+    alert_ports: Option<Arc<dyn instrukt_runner::interfaces::CompanyPorts>>,
+    session_lookup: Option<(
+        Arc<dyn instrukt_runner::runtime::RuntimeAdapter>,
+        instrukt_core::ids::SessionRef,
+    )>,
+    reference: String,
+    now: jiff::Timestamp,
+}
+
+impl PendingAnomalyNotification {
+    fn deliver(self) {
+        let deep_link = self.session_lookup.and_then(|(adapter, session)| {
+            instrukt_runner::anomaly::best_effort_thread_link(adapter.as_ref(), &session)
+        });
+        instrukt_runner::anomaly::notify(
+            &self.home,
+            &self.config,
+            &self.env,
+            self.alert_ports.as_deref(),
+            &self.reference,
+            deep_link.as_deref(),
+            self.now,
+        );
     }
 }
 
