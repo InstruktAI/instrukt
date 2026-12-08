@@ -188,6 +188,19 @@ impl<'a> Publication<'a> {
         self.recorded.borrow_mut().insert(key, row);
     }
 
+    fn forget_recorded(&self, key: &PublicationKey) {
+        if self.recorded.borrow_mut().remove(key).is_none() {
+            return;
+        }
+        if let Err(error) = _publication_store::delete_destination(self.home, self.project, key) {
+            tracing::warn!(
+                event = "review_publication_invalidate_failed",
+                project = %self.project,
+                error = %error
+            );
+        }
+    }
+
     fn recorded_get(&self, key: &PublicationKey) -> Option<PublicationRecord> {
         self.recorded.borrow().get(key).cloned()
     }
@@ -514,25 +527,23 @@ impl<'a> Publication<'a> {
                 PublicationRecord::PullReview(r) => Some(r),
                 PublicationRecord::CommitStatus(_) => None,
             });
-            let foreign = trigger.sweep
-                || trigger.notice_commits.contains(commit)
-                || trigger.notice_pulls.contains(&number);
-            let already_matches = recorded
-                .as_ref()
-                .is_some_and(|row| row.matches(&target.published));
-
-            if already_matches && !foreign {
+            let need = _publication_store::pull_review_need(
+                recorded.as_ref(),
+                &target.published,
+                commit,
+                number,
+                trigger,
+            );
+            if !need.is_owed() {
                 if let Some(link) = recorded.and_then(|row| row.review_url) {
                     links.push((number, link));
                 }
                 continue;
             }
-
-            // Read GitHub conditionally whenever no local record exists (first
-            // write or retry after an unknown outcome) or on a foreign-change
-            // trigger; skip the read when an existing record differs.
-            let should_read_first = recorded.is_none() || foreign;
-            if should_read_first {
+            let already_matches = recorded
+                .as_ref()
+                .is_some_and(|row| row.matches(&target.published));
+            if need.read_first() {
                 let latest = match self.latest_review(number, commit, true) {
                     Ok(latest) => latest,
                     Err(error) => {
@@ -624,6 +635,7 @@ impl<'a> Publication<'a> {
                         error = %error
                     );
                     if transient {
+                        self.forget_recorded(&key);
                         return Ok(());
                     }
                 }
@@ -661,23 +673,24 @@ impl<'a> Publication<'a> {
             PublicationRecord::CommitStatus(r) => Some(r),
             PublicationRecord::PullReview(_) => None,
         });
-        let foreign = trigger.sweep || trigger.notice_commits.contains(commit);
+        let need = _publication_store::commit_status_need(
+            recorded.as_ref(),
+            target,
+            link,
+            commit,
+            trigger,
+        );
+        if !need.is_owed() {
+            return Ok(());
+        }
         let already_matches = recorded
             .as_ref()
             .is_some_and(|row| row.matches(target, link));
 
-        if already_matches && !foreign {
-            return Ok(());
-        }
-
         let wanted_link = link.and_then(|l| parse_link(l, self.repository));
         let (desired_state, desired_desc) = target.desired_status();
 
-        // Read GitHub conditionally whenever no local record exists (first
-        // write or retry after an unknown outcome) or on a foreign-change
-        // trigger; write directly without reading when an existing record differs.
-        let should_read_first = recorded.is_none() || foreign;
-        if should_read_first {
+        if need.read_first() {
             let newest = self.newest_status(commit, true)?;
             if let Some(status) = newest
                 .as_ref()
@@ -709,7 +722,12 @@ impl<'a> Publication<'a> {
         if let Some(link) = link {
             status["target_url"] = json!(link);
         }
-        self.gh()?.post(&format!("/statuses/{commit}"), &status)?;
+        if let Err(error) = self.gh()?.post(&format!("/statuses/{commit}"), &status) {
+            if is_transient(&error, true) {
+                self.forget_recorded(&key);
+            }
+            return Err(error);
+        }
         self.record_written(PublicationRecord::CommitStatus(CommitStatusRecord {
             commit_id: commit.clone(),
             source: target.source(),

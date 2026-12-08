@@ -488,35 +488,121 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
             .any(|s| s["context"] == "instrukt/review" && s["state"] == "success")
     );
 
-    // Remove local state/instrukt.db completely to simulate a cold second
-    // computer observing GitHub fresh with zero local review evidence.
-    let state_dir = project.env.instrukt_home().join("state");
-    for suffix in ["instrukt.db", "instrukt.db-wal", "instrukt.db-shm"] {
-        let _ = std::fs::remove_file(state_dir.join(suffix));
-    }
+    // A genuinely separate second computer (`cold_env` + `cold_rt`) shares the
+    // same GitHub repository and origin remote, holding zero local review evidence.
+    let mut cold_env = common::TestEnv::new();
+    let cold_rt = crate::fixtures::runtime::FakeRuntime::new(&cold_env, "rt", false);
+    crate::fixtures::runtime::global_layer_with(&cold_env, "", &[&cold_rt], "ticks: off\n");
+    project.github.configure(&cold_env);
+    cold_env.set_env("GITHUB_TOKEN", "test-token");
+    let origin_url = project
+        .repo
+        .git(["remote", "get-url", "origin"])
+        .trim()
+        .to_owned();
+    let cold_checkout = cold_env.path("demo");
+    cold_env.git(
+        &cold_env.path(""),
+        [
+            "clone",
+            "--quiet",
+            &origin_url,
+            cold_checkout.to_str().unwrap(),
+        ],
+    );
+    cold_env.run(&cold_checkout, ["sync"]).success();
 
-    // On sweep (+31m): the cold computer recognises the bot-published verdict
-    // from GitHub and starts NO second review session.
-    let starts_before = project.rt.started_count();
-    project.tick_at(t0 + jiff::SignedDuration::from_mins(31));
+    let run_cold_tick = |env: &mut common::TestEnv, at: jiff::Timestamp| {
+        env.set_env("INSTRUKT_NOW", &at.to_string());
+        env.run(env.home(), ["tick"]).success();
+        env.remove_env("INSTRUKT_NOW");
+    };
+
+    // On initial sweep (+31m): the cold computer recognises the bot-published
+    // verdict from GitHub and starts NO second review session.
+    run_cold_tick(&mut cold_env, t0 + jiff::SignedDuration::from_mins(31));
     assert_eq!(
-        project.rt.started_count(),
-        starts_before,
+        cold_rt.started_count(),
+        0,
         "cold computer must recognise existing bot verdict and start no new review"
     );
 
     // On the next idle round between sweeps (+36m): the head stays unasked for
     // review from cached validators with ZERO GitHub requests.
     let reqs_before_idle = project.github.requests().len();
-    project.tick_at(t0 + jiff::SignedDuration::from_mins(36));
+    run_cold_tick(&mut cold_env, t0 + jiff::SignedDuration::from_mins(36));
     assert_eq!(
-        project.rt.started_count(),
-        starts_before,
+        cold_rt.started_count(),
+        0,
         "recognised verdict must stay unasked for review on idle rounds between sweeps"
     );
     assert_eq!(
         project.github.requests().len(),
         reqs_before_idle,
         "idle round after cold recognition must make 0 GitHub requests"
+    );
+}
+
+#[test]
+fn unknown_outcome_revision_reads_conditionally_before_writing_and_leaves_no_duplicate() {
+    use crate::common::github::CannedResponse;
+    use crate::fixtures::reviewed::Reviewed;
+
+    let mut project = Reviewed::opted_in();
+    let head = project.push("feature", "one.txt");
+    let pull = project.open("feature", false);
+    let t0: jiff::Timestamp = "2030-04-06T12:00:00Z".parse().unwrap();
+
+    // Publish initial approving verdict so `review_publications` records it.
+    project.tick_at(t0);
+    let reviewer = project.rt.native_id("s1");
+    project
+        .record_at(&reviewer, &head, "approve", Some("2030-04-06T12:01:00Z"))
+        .success();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
+    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 1);
+
+    // Revise verdict to `needs_work`, and simulate an unknown-outcome transient
+    // write failure (502) on POST /pulls/{pull}/reviews so the prior row is
+    // invalidated.
+    project
+        .record_at(&reviewer, &head, "needs_work", Some("2030-04-06T12:03:00Z"))
+        .success();
+    project.github.respond_once(
+        "POST",
+        &format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"),
+        CannedResponse {
+            status: 502,
+            headers: vec![],
+            body: serde_json::json!({"message": "Bad Gateway"}),
+        },
+    );
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
+    assert_eq!(
+        project.github.reviews(REPOSITORY, pull).len(),
+        1,
+        "failed POST must not have published a review"
+    );
+
+    // Next round between sweeps (+6m, no sweep, no notice): must read
+    // GET /pulls/{pull}/reviews conditionally BEFORE writing POST so an
+    // interrupted write whose outcome was unknown never blindly duplicates.
+    let reqs_before = project.github.requests().len();
+    project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
+    let retry_reqs = &project.github.requests()[reqs_before..];
+    let get_idx = retry_reqs
+        .iter()
+        .position(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews")));
+    let post_idx = retry_reqs
+        .iter()
+        .position(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")));
+    assert!(
+        matches!((get_idx, post_idx), (Some(g), Some(p)) if g < p),
+        "retry after unknown-outcome revision must GET reviews before POSTing: {retry_reqs:?}"
+    );
+    assert_eq!(
+        project.github.reviews(REPOSITORY, pull).len(),
+        2,
+        "retry must publish the revised review once with no duplicate"
     );
 }
