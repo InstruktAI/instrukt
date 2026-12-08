@@ -4697,46 +4697,75 @@ fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_local_speech_to_text_refuses_oversize_model_foreign_or_symlink_plist_and_cleans_stale_models()
- {
+fn macos_local_speech_to_text_refuses_oversize_model_stream() {
     use crate::fixtures::conversing::Company;
 
     let mut c = Company::new("");
     let _manager = ServiceManager::new(&mut c.env);
     let stt = TranscriptionStandIn::attach(&mut c.env);
     let model_path = TranscriptionStandIn::model_path(&c.env);
-    let work_dir = TranscriptionStandIn::work_dir(&c.env);
-    let plist_path = TranscriptionStandIn::plist_path(&c.env);
     let home = c.env.home().to_path_buf();
 
-    // 1. Oversize model stream is refused and leaves the destination absent.
     stt.set_oversize_model();
     c.env.run(&home, ["install"]).failure();
     assert!(!model_path.exists());
+}
 
-    // 2. Valid download places the pinned model, removes stale model copies, and preserves work/.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_cleans_stale_models_preserving_work_dir() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let work_dir = TranscriptionStandIn::work_dir(&c.env);
     let stale = model_path.parent().unwrap().join("ggml-old-model.bin");
+    let home = c.env.home().to_path_buf();
+
     std::fs::create_dir_all(&work_dir).unwrap();
     std::fs::write(&stale, b"stale-model").unwrap();
-    stt.set_corrupt_model(false);
     c.env.run(&home, ["install"]).success();
     assert!(model_path.is_file());
     assert!(!stale.exists());
     assert!(work_dir.is_dir());
+}
 
-    // 3. A plist owned by another home is refused without modifying it.
-    let owned_plist = std::fs::read_to_string(&plist_path).unwrap();
-    let foreign_plist = owned_plist.replace(
-        &c.env.instrukt_home().display().to_string(),
-        "/tmp/foreign-instrukt-home",
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_refuses_foreign_home_plist() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    let unit = TranscriptionStandIn::unit_name(&c.env);
+    let home = c.env.home().to_path_buf();
+
+    let foreign_plist = format!(
+        "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{unit}</string><key>ProgramArguments</key><array><string>/bin/true</string><string>--port</string><string>8178</string></array><key>EnvironmentVariables</key><dict><key>INSTRUKT_HOME</key><string>/tmp/foreign-instrukt-home</string></dict></dict></plist>\n"
     );
+    std::fs::create_dir_all(plist_path.parent().unwrap()).unwrap();
     std::fs::write(&plist_path, &foreign_plist).unwrap();
     c.env.run(&home, ["install"]).failure();
     assert_eq!(std::fs::read_to_string(&plist_path).unwrap(), foreign_plist);
+}
 
-    // 4. A symlink at the plist path is refused without touching the link or its target.
-    std::fs::remove_file(&plist_path).unwrap();
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_speech_to_text_refuses_symlinked_plist() {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let plist_path = TranscriptionStandIn::plist_path(&c.env);
     let target = c.env.path("outside-target.plist");
+    let home = c.env.home().to_path_buf();
+
+    std::fs::create_dir_all(plist_path.parent().unwrap()).unwrap();
     std::fs::write(&target, b"target-plist").unwrap();
     std::os::unix::fs::symlink(&target, &plist_path).unwrap();
     c.env.run(&home, ["install"]).failure();
