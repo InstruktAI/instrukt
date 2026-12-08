@@ -60,6 +60,8 @@ mod github_apps;
 mod github_record;
 #[path = "cases/github-webhook-normalization.rs"]
 mod github_webhook_normalization;
+#[path = "cases/governed-activity.rs"]
+mod governed_activity;
 #[path = "cases/graph-engine.rs"]
 mod graph_engine;
 #[path = "cases/graph-generation.rs"]

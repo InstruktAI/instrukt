@@ -294,11 +294,40 @@ fn run() -> ExitCode {
             Err(error) => return report(&error),
         }
     }
+    let governed = authorization::governed_classification(&matches);
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
+    let (caller_session, caller_recorded) = match authorization::caller_identity(&ctx) {
+        Ok(identity) => identity,
+        Err(error) if authorization::strict_inspection(&matches) => {
+            tracing::debug!(event = "inspection_caller_undetermined", %error);
+            (None, None)
+        }
+        Err(error) => {
+            if let Some(cmd) = &governed
+                && !authorization::is_version_refusal(&error)
+            {
+                let (outcome, code) = authorization::classify_error(&error);
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: None,
+                    caller_recorded: None,
+                }
+                .record(cmd, outcome, Some(code));
+            }
+            return report(&error);
+        }
+    };
     let admission = match &workspace_scope {
-        Some(scope) => authorization::check_workspace(&ctx, &matches, scope),
-        None => authorization::check(&ctx, &matches),
+        Some(scope) => authorization::check_workspace_with_caller(
+            &ctx,
+            &matches,
+            scope,
+            caller_recorded.as_ref(),
+        ),
+        None => authorization::check_with_caller(&ctx, &matches, caller_recorded.as_ref()),
     };
     match admission {
         Ok(()) => {}
@@ -308,7 +337,22 @@ fn run() -> ExitCode {
         {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
         }
-        Err(error) => return report(&error),
+        Err(error) => {
+            if let Some(cmd) = &governed
+                && !authorization::is_version_refusal(&error)
+            {
+                let (outcome, code) = authorization::classify_error(&error);
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: caller_session.as_ref(),
+                    caller_recorded: caller_recorded.as_ref(),
+                }
+                .record(cmd, outcome, Some(code));
+            }
+            return report(&error);
+        }
     }
     if matches!(&cli.command, Command::Workspace(args) if args.writes()) {
         ctx.home = ctx.home.opened(Opening::Write);
@@ -369,8 +413,94 @@ fn run() -> ExitCode {
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
     };
     match outcome.and_then(|code| ctx.out.flush().map(|()| code)) {
-        Ok(code) => code,
-        Err(err) => report(&err),
+        Ok(code) => {
+            if let Some(cmd) = &governed {
+                let (act_outcome, act_code) = if code == ExitCode::SUCCESS {
+                    (instrukt_todos::activity::ActionOutcome::Completed, None)
+                } else {
+                    (
+                        instrukt_todos::activity::ActionOutcome::Failed,
+                        Some(instrukt_todos::activity::OutcomeCode::Unknown),
+                    )
+                };
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: caller_session.as_ref(),
+                    caller_recorded: caller_recorded.as_ref(),
+                }
+                .record(cmd, act_outcome, act_code);
+            }
+            code
+        }
+        Err(err) => {
+            if let Some(cmd) = &governed
+                && !authorization::is_version_refusal(&err)
+            {
+                let (act_outcome, act_code) = authorization::classify_error(&err);
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: caller_session.as_ref(),
+                    caller_recorded: caller_recorded.as_ref(),
+                }
+                .record(cmd, act_outcome, Some(act_code));
+            }
+            report(&err)
+        }
+    }
+}
+
+struct RecordContext<'a> {
+    ctx: &'a Ctx,
+    matches: &'a clap::ArgMatches,
+    workspace_scope: Option<&'a instrukt_core::workspace::Scope>,
+    caller_session: Option<&'a instrukt_core::ids::SessionRef>,
+    caller_recorded: Option<&'a authorization::Recorded>,
+}
+
+impl RecordContext<'_> {
+    fn record(
+        &self,
+        cmd: &authorization::GovernedCommand,
+        outcome: instrukt_todos::activity::ActionOutcome,
+        code: Option<instrukt_todos::activity::OutcomeCode>,
+    ) {
+        let machine_id = instrukt_core::machine::existing_machine_id(&self.ctx.home)
+            .ok()
+            .flatten()
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let eval_fingerprint = instrukt_core::publication::EvalFingerprint::current(&self.ctx.home)
+            .ok()
+            .flatten()
+            .map(|fp| fp.fingerprint);
+        let scope = authorization::resolve_entry_scope(
+            self.ctx,
+            self.matches,
+            self.workspace_scope,
+            self.caller_recorded,
+        );
+        let role = self
+            .caller_recorded
+            .map(|(assignment, _)| assignment.role.to_string());
+        let entry = instrukt_todos::activity::GovernedEntry {
+            occurred_at: self.ctx.clock.now(),
+            machine_id,
+            session_id: self.caller_session.map(ToString::to_string),
+            role,
+            human_involved: cmd.human_involved,
+            scope,
+            eval_fingerprint,
+            action: cmd.action,
+            subject: cmd.subject.clone(),
+            outcome,
+            code,
+            result_ref: self.ctx.activity_ref.clone(),
+        };
+        instrukt_todos::activity::record_best_effort(&self.ctx.home, entry);
     }
 }
 
