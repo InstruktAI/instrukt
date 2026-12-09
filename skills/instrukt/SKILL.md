@@ -1,7 +1,7 @@
 ---
 name: instrukt
 description: Install, set up, extend or change instrukt, or inspect what instrukt is doing on this computer, including before it is installed or configured. Read current state first; instrukt -h lists commands.
-license: MIT
+license: FSL-1.1-ALv2
 compatibility: Requires the instrukt binary (installed below when absent) and a POSIX shell; skill installation uses npx.
 metadata:
   version: "0.1.0"
