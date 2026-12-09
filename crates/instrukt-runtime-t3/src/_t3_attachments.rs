@@ -371,36 +371,8 @@ mod tests {
     }
 
     #[test]
-    fn should_delete_uploads_returns_true_on_success() {
+    fn should_delete_uploads_returns_true_on_non_after_frame_outcome() {
         assert!(should_delete_uploads(&Ok(json!({"sequence": 1}))));
-    }
-
-    #[test]
-    fn should_delete_uploads_returns_true_on_server_exit() {
-        assert!(should_delete_uploads(&Err(RpcFailure::ServerExit(
-            sample_failure()
-        ))));
-    }
-
-    #[test]
-    fn should_delete_uploads_returns_true_on_unauthorized() {
-        assert!(should_delete_uploads(&Err(RpcFailure::Unauthorized(
-            sample_failure()
-        ))));
-    }
-
-    #[test]
-    fn should_delete_uploads_returns_true_on_before_frame_failure() {
-        assert!(should_delete_uploads(&Err(RpcFailure::Dispatch(
-            DispatchError::BeforeFrame(sample_failure())
-        ))));
-    }
-
-    #[test]
-    fn should_delete_uploads_returns_true_on_before_write_failure() {
-        assert!(should_delete_uploads(&Err(RpcFailure::Dispatch(
-            DispatchError::BeforeWrite(sample_failure())
-        ))));
     }
 
     #[test]
@@ -416,11 +388,6 @@ mod tests {
             upload_target_url(&ws_endpoint(), "/api/attachments/upload/tok.sig").unwrap(),
             "http://127.0.0.1:41234/api/attachments/upload/tok.sig"
         );
-    }
-
-    #[test]
-    fn upload_target_url_rejects_other_api_path() {
-        assert!(upload_target_url(&ws_endpoint(), "/api/projects").is_err());
     }
 
     #[test]

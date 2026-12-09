@@ -995,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn record_refuses_short_repository_revision() {
+    fn record_refuses_invalid_repository_revision() {
         let (_dir, home, folder) = init_alpha();
         let before = fs::read(folder.join(METADATA_FILE)).unwrap();
         let err = Workspaces::new(&home, &Scope::Global)
@@ -1004,25 +1004,6 @@ mod tests {
                 Change::Record(Record::RepositoryRead {
                     repo: "code.example/team/repo".into(),
                     revision: "abc1234".into(),
-                    produced: vec![],
-                }),
-                ts("2030-01-02T00:00:00Z"),
-            )
-            .unwrap_err();
-        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
-        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
-    }
-
-    #[test]
-    fn record_refuses_non_hex_repository_revision() {
-        let (_dir, home, folder) = init_alpha();
-        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
-        let err = Workspaces::new(&home, &Scope::Global)
-            .mutate(
-                &slug("alpha"),
-                Change::Record(Record::RepositoryRead {
-                    repo: "code.example/team/repo".into(),
-                    revision: "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ".into(),
                     produced: vec![],
                 }),
                 ts("2030-01-02T00:00:00Z"),

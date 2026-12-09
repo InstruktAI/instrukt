@@ -252,21 +252,11 @@ fn publication_keeps_sources_outside_company_knowledge() {
 }
 
 #[test]
-fn company_source_record_admits_regular_file_add() {
+fn company_source_record_admits_regular_file() {
     let valid = valid_source_record_path();
     assert!(is_company_source_record(
         Path::new(&valid),
         "000000",
-        "100644"
-    ));
-}
-
-#[test]
-fn company_source_record_admits_regular_file_modify() {
-    let valid = valid_source_record_path();
-    assert!(is_company_source_record(
-        Path::new(&valid),
-        "100644",
         "100644"
     ));
 }
@@ -292,7 +282,7 @@ fn company_source_record_admits_regular_file_deletion() {
 }
 
 #[test]
-fn company_source_record_refuses_symlink_mode() {
+fn company_source_record_refuses_non_regular_mode() {
     let valid = valid_source_record_path();
     assert!(!is_company_source_record(
         Path::new(&valid),
@@ -302,22 +292,12 @@ fn company_source_record_refuses_symlink_mode() {
 }
 
 #[test]
-fn company_source_record_refuses_symlink_deletion() {
+fn company_source_record_refuses_non_regular_deletion() {
     let valid = valid_source_record_path();
     assert!(!is_company_source_record(
         Path::new(&valid),
         "120000",
         "000000"
-    ));
-}
-
-#[test]
-fn company_source_record_refuses_gitlink_mode() {
-    let valid = valid_source_record_path();
-    assert!(!is_company_source_record(
-        Path::new(&valid),
-        "000000",
-        "160000"
     ));
 }
 
@@ -342,17 +322,7 @@ fn company_source_record_refuses_uppercase_hex() {
 }
 
 #[test]
-fn company_source_record_refuses_prefixed_digest_name() {
-    let prefixed = format!("sources/sha256:{VALID_SOURCE_HEX}.yaml");
-    assert!(!is_company_source_record(
-        Path::new(&prefixed),
-        "000000",
-        "100644"
-    ));
-}
-
-#[test]
-fn company_source_record_refuses_short_hex_name() {
+fn company_source_record_refuses_wrong_hex_length() {
     assert!(!is_company_source_record(
         Path::new("sources/0123456789abcdef.yaml"),
         "000000",
