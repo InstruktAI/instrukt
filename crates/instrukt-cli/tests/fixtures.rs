@@ -5,6 +5,8 @@
 )]
 #[path = "support/conversing.rs"]
 pub mod conversing;
+#[path = "support/conversing_evidence.rs"]
+pub mod conversing_evidence;
 #[path = "support/documented.rs"]
 pub mod documented;
 #[path = "support/event_transport.rs"]
