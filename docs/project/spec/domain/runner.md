@@ -838,6 +838,21 @@ domain event reaches a conversation session
 (`project/instrukt/spec/feature/company/conversations`,
 `project/instrukt/spec/feature/runner/event-transport`).
 
+<!-- planned:restore-company-analysis -->
+A conversation turn's files travel with the turn's text, in memory, on every
+path that delivers that text, and on no other. Keyed start takes them with the
+assignment it is called with, beside the request, and hands them to the
+runtime's start both on the first try and when it replays the request it
+captured. They are never part of that captured request, a retired generation
+or any other runner state, so the captured request stays the launch input a
+retry replays unchanged. A successor generation starts from the conversation
+assignment alone and carries no turn files; a turn it has not received reaches
+it as a send, which carries that turn's files
+(`project/instrukt/spec/domain/company`,
+`project/instrukt/spec/feature/company/message-attachments`).
+
+<!-- /planned:restore-company-analysis -->
+
 ### Event-platform boundary
 
 Event facts retain the complete project, company, person, none and unknown origin
@@ -2126,6 +2141,7 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 
 ## Context map position
 
+<!-- planned-change:restore-company-analysis -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | runtime → runner | Customer / Supplier | Universal live adapter spine, structured active/recent turn observations with zero live runtime-database reads, and declared optional progressive capabilities (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
@@ -2139,6 +2155,21 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 | company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
 | runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
+<!-- change:restore-company-analysis -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| runtime → runner | Customer / Supplier | Universal live adapter spine (its start taking a keyed start's in-memory turn files beside the captured request), structured active/recent turn observations with zero live runtime-database reads, declared optional progressive capabilities, and each runtime's declared turn-file limits (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
+| configuration → runner | Customer / Supplier | Runtime mapping, module switches, runner settings, and company homes with their settings and secrets |
+| workflow → runner | Customer / Supplier; Published language | Computed state, transitions and finalize-ready event used for dispatch |
+| work → runner | Customer / Supplier | Work reads and command-contract writes: claims and reflection flushes, last-fired stamps, automatic holds, expired-record purge and per-role session bindings |
+| runner → work | Customer / Supplier | Event-log append used when the finalize-ready stamp records `workflow.finalized` |
+| docs → runner | Customer / Supplier | Procedures and their event subscriptions |
+| publication → runner | Customer / Supplier | Project checkout paths recorded in publication state |
+| work → runner | Customer / Supplier | The state database's file, writer lock and migrations, holding the runner's tables |
+| company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start (which hands an opening turn's in-memory files to the runtime start on its first try and its replay, never persisting them) and present-idle rollover orchestration, identity envelopes and the state database handle |
+| runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
+<!-- /planned-change:restore-company-analysis -->
 
 Learning GitHub's changes as events and counting outside calls add these
 crossings:
