@@ -934,44 +934,4 @@ mod tests {
             @"GitHub answered GET /repos/o/r with 500: rejected <credential>"
         );
     }
-
-    #[tokio::test]
-    async fn map_octocrab_error_marks_connect_refusal_known_not_written() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-
-        let client = instrukt_outside::http::shared_no_redirect_client().unwrap();
-        let crab = octocrab_builder(&format!("http://{addr}"))
-            .unwrap()
-            .build_with_reqwest(client)
-            .unwrap();
-        let err = crab._get("/repos/o/r").await.unwrap_err();
-        let mapped = map_octocrab_error(err, "POST", "/repos/o/r", at(NOW), "tok");
-        assert!(matches!(mapped, GitHubError::Unreachable(_)));
-        assert!(!mapped.write_outcome_unknown());
-    }
-
-    #[tokio::test]
-    async fn map_octocrab_error_marks_post_send_eof_outcome_unknown() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf).await.unwrap();
-            drop(stream);
-        });
-
-        let client = instrukt_outside::http::shared_no_redirect_client().unwrap();
-        let crab = octocrab_builder(&format!("http://{addr}"))
-            .unwrap()
-            .build_with_reqwest(client)
-            .unwrap();
-        let err = crab._get("/repos/o/r").await.unwrap_err();
-        server.await.unwrap();
-        let mapped = map_octocrab_error(err, "POST", "/repos/o/r", at(NOW), "tok");
-        assert!(matches!(mapped, GitHubError::TransportInterrupted(_)));
-        assert!(mapped.write_outcome_unknown());
-    }
 }

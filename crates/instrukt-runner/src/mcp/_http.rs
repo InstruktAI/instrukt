@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use http::header::ACCEPT;
 pub(crate) use instrukt_outside::http::redact_url;
-use instrukt_outside::http::{ClientConfig, build_client};
+use instrukt_outside::http::{ClientConfig, build_client, origin_scope};
 use instrukt_outside::runtime::block_on;
 use rmcp::transport::auth::{
     AuthError, OAuthHttpClient, OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRequest,
@@ -141,12 +141,6 @@ pub(crate) async fn read_bounded_body(
     instrukt_outside::http::read_bounded_body(response, max_bytes)
         .await
         .map_err(|error| error.to_string())
-}
-
-/// Extracts origin-only (`scheme://host[:port]`) scope from a URL so
-/// path-embedded tokens can never appear in outside-call status standing.
-pub(crate) fn origin_scope(url: &str) -> String {
-    instrukt_outside::http::origin_scope(url)
 }
 
 /// Non-secret failure class for bounded OAuth/OIDC HTTP text fetches.

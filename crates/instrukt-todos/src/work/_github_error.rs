@@ -461,3 +461,21 @@ fn redact(text: &str, token: &str) -> String {
         text.replace(token, "<credential>")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_errors_distinguish_known_not_written_from_outcome_unknown() {
+        let pre_wire = transport_error(false, "connect refused".into());
+        assert!(matches!(pre_wire, GitHubError::Unreachable(_)));
+        assert!(!pre_wire.write_outcome_unknown());
+        assert!(pre_wire.is_transport());
+
+        let post_send = transport_error(true, "connection closed".into());
+        assert!(matches!(post_send, GitHubError::TransportInterrupted(_)));
+        assert!(post_send.write_outcome_unknown());
+        assert!(post_send.is_transport());
+    }
+}

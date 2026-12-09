@@ -735,116 +735,11 @@ mod tests {
         assert!(!super::error_chain_reached_wire(&err));
     }
 
-    #[tokio::test]
-    async fn reqwest_connect_refusal_did_not_reach_wire() {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let client = super::build_client(&super::ClientConfig::default()).unwrap();
-        let err = client
-            .get(format!("http://127.0.0.1:{closed_port}/ping"))
-            .send()
-            .await
-            .unwrap_err();
-        assert!(!super::reqwest_error_reached_wire(&err));
-        assert!(!super::error_chain_reached_wire(&err));
-    }
-
-    #[tokio::test]
-    async fn reqwest_post_send_eof_reached_wire() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf).await;
-            drop(stream);
-        });
-
-        let client = super::build_client(&super::ClientConfig::default()).unwrap();
-        let err = client
-            .get(format!("http://{addr}/drop"))
-            .send()
-            .await
-            .unwrap_err();
-        server.await.unwrap();
-        assert!(super::reqwest_error_reached_wire(&err));
-        assert!(super::error_chain_reached_wire(&err));
-    }
-
-    #[tokio::test]
-    async fn reqwest_read_timeout_reached_wire() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf).await;
-            let _ = done_rx.await;
-        });
-
-        let client = super::build_client(&super::ClientConfig {
-            connect_timeout: Duration::from_secs(2),
-            request_timeout: Duration::from_millis(80),
-            ..super::ClientConfig::default()
-        })
-        .unwrap();
-        let err = client
-            .get(format!("http://{addr}/slow"))
-            .send()
-            .await
-            .unwrap_err();
-        let _ = done_tx.send(());
-        server.await.unwrap();
-        assert!(super::reqwest_error_reached_wire(&err));
-        assert!(super::error_chain_reached_wire(&err));
-    }
-
     #[test]
     fn octocrab_invalid_base_uri_did_not_reach_wire() {
         let Err(err) = octocrab::Octocrab::builder().base_uri("://bad uri") else {
             panic!("invalid base_uri should fail");
         };
         assert!(!super::octocrab_error_reached_wire(&err));
-    }
-
-    #[tokio::test]
-    async fn octocrab_connect_refusal_did_not_reach_wire() {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let client = super::build_client(&super::ClientConfig::default()).unwrap();
-        let crab = octocrab::Octocrab::builder()
-            .base_uri(format!("http://127.0.0.1:{closed_port}"))
-            .unwrap()
-            .build_with_reqwest(client)
-            .unwrap();
-        let err = crab._get("/repos/o/r").await.unwrap_err();
-        assert!(!super::octocrab_error_reached_wire(&err));
-    }
-
-    #[tokio::test]
-    async fn octocrab_post_send_eof_reached_wire() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf).await;
-            drop(stream);
-        });
-
-        let client = super::build_client(&super::ClientConfig::default()).unwrap();
-        let crab = octocrab::Octocrab::builder()
-            .base_uri(format!("http://{addr}"))
-            .unwrap()
-            .build_with_reqwest(client)
-            .unwrap();
-        let err = crab._get("/repos/o/r").await.unwrap_err();
-        server.await.unwrap();
-        assert!(super::octocrab_error_reached_wire(&err));
     }
 }

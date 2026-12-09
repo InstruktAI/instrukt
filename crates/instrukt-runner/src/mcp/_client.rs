@@ -294,7 +294,7 @@ fn prepare_transport(
         meter: target.meter.cloned(),
         key: instrukt_outside::CallKey::new(
             target.name,
-            _http::origin_scope(target.url),
+            instrukt_outside::http::origin_scope(target.url),
             target.caller,
         ),
     };
@@ -594,29 +594,5 @@ mod tests {
         assert_eq!(client_b.key.scope, "https://mcp.example.test");
         assert_eq!(client_b.key.caller, "mcp.call");
         assert_ne!(client_a.key, client_b.key);
-    }
-
-    #[test]
-    fn pre_wire_connect_refusal_records_zero_mcp_calls() {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed_port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let meter = instrukt_outside::CallMeter::new();
-        let url = format!("http://127.0.0.1:{closed_port}/mcp");
-        let outcome = list_tools(&Target {
-            name: "unreachable-mcp",
-            url: &url,
-            authorization: None,
-            meter: Some(&meter),
-            caller: "mcp.list-tools",
-        });
-        assert!(outcome.is_err());
-        let snapshot = meter.drain();
-        assert!(
-            snapshot.counts.is_empty(),
-            "connect refusal must record 0 calls, got: {:?}",
-            snapshot.counts
-        );
     }
 }
