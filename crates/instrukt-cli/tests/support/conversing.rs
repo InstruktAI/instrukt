@@ -119,11 +119,28 @@ pub struct Company {
 /// did not come. A wait that runs out fails with what the fixtures on this
 /// thread show of how far their runner got.
 pub fn wait(what: &str, condition: impl FnMut() -> bool) {
+    wait_until(what, Duration::from_secs(45), condition);
+}
+
+/// Waits up to `bound` at the default polling interval, failing with what the
+/// fixtures on this thread show of how far their runner got.
+pub fn wait_until(what: &str, bound: Duration, condition: impl FnMut() -> bool) {
+    wait_until_with_interval(what, bound, common::DEFAULT_WAIT_INTERVAL, condition);
+}
+
+/// Waits up to `bound` at `interval`, failing with what the fixtures on this
+/// thread show of how far their runner got.
+pub fn wait_until_with_interval(
+    what: &str,
+    bound: Duration,
+    interval: Duration,
+    condition: impl FnMut() -> bool,
+) {
     let _guard = crate::common::stt_timings::time_wait(what);
     common::wait_until_with_context(
         what,
-        Duration::from_secs(45),
-        common::DEFAULT_WAIT_INTERVAL,
+        bound,
+        interval,
         condition,
         conversing_evidence::collect,
     );
