@@ -450,9 +450,10 @@ knowledge and never published.
   file to its turn as a runtime turn file, in message order, within code-owned
   per-file and per-message byte caps that never exceed the selected runtime's
   declared turn-file limits, classifying before the turn starts every file
-  outside those limits (including an empty file and a name or media type
-  longer than the runtime takes) as not delivered so a permanent limit never
-  becomes a retry, member-envelope transcript and attachment framing that
+  outside those limits (including an empty file, a blank name or media type,
+  one longer than the runtime takes, and, in message order, a file that would
+  carry a declared per-turn byte total past its limit) as not delivered so a
+  permanent limit never becomes a retry, member-envelope transcript and attachment framing that
   marks each file delivered or not delivered with its cause, and bounded
   JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
   transient attachment fetch, runtime upload or transcription unavailability.
