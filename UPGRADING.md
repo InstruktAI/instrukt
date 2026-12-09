@@ -207,7 +207,7 @@ type.
 repository (`company-<key>`) at schema version `8` (up from `7`), alongside
 `instrukt.yaml`, while `secrets.env`, `projects/`, and `.instrukt/` remain
 strictly machine-local and gitignored. Every `connectors.<name>` entry now
-requires a non-blank single-line `handle` (such as `@agent` or `@coder`) and
+requires a non-blank single-line `handle` (such as `@office` or `@tech`) and
 accepts an optional non-blank `purpose`. Both root `AGENTS.md` and CI-published
 `skills/<company-key>/SKILL.md` now project a computed `## Company Capabilities`
 section directly from committed `company.yaml`, and fail closed without mutating

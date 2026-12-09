@@ -97,7 +97,8 @@ pub static SLACK_DECLARATION: Declaration = Declaration {
     key: SLACK,
     message_chars: SLACK_MESSAGE_LIMIT,
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
-    setup: "Each company's workspace has its own Slack app, named `agent`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
+    setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
+A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
 The agent hears a channel only once it has been invited to it.",

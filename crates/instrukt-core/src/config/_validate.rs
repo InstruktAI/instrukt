@@ -1013,7 +1013,7 @@ mod tests {
         crate::config::_runtime::install_fixture();
         let company = current_document(
             LayerKind::Company,
-            "company: acme\nconnectors: {slack: {handle: '@agent', app_token: '${A}', bot_token: '${B}'}}",
+            "company: acme\nconnectors: {slack: {handle: '@office', app_token: '${A}', bot_token: '${B}'}}",
         );
         let found = |global: &Value| {
             judge(&company, LayerKind::Company, Some(global), None)
@@ -1053,12 +1053,12 @@ mod tests {
             r#"company: acme
 connectors:
   slack:
-    handle: '@agent'
+    handle: '@office'
     app_token: '${APP_A}'
     bot_token: '${BOT_A}'
   second:
     kind: slack
-    handle: '@coder'
+    handle: '@tech'
     purpose: Coding assistance
     role: company-agent
     admit: admins_only
@@ -1075,7 +1075,7 @@ connectors:
         [
             DeclaredConnector {
                 key: "slack",
-                handle: "@agent",
+                handle: "@office",
                 purpose: None,
                 kind: "slack",
                 role: RoleName(
@@ -1084,14 +1084,14 @@ connectors:
                 admit: Members,
                 session_scope: Conversation,
                 entry: Mapping {
-                    "handle": String("@agent"),
+                    "handle": String("@office"),
                     "app_token": String("${APP_A}"),
                     "bot_token": String("${BOT_A}"),
                 },
             },
             DeclaredConnector {
                 key: "second",
-                handle: "@coder",
+                handle: "@tech",
                 purpose: Some(
                     "Coding assistance",
                 ),
@@ -1103,7 +1103,7 @@ connectors:
                 session_scope: Company,
                 entry: Mapping {
                     "kind": String("slack"),
-                    "handle": String("@coder"),
+                    "handle": String("@tech"),
                     "purpose": String("Coding assistance"),
                     "role": String("company-agent"),
                     "admit": String("admins_only"),
@@ -1188,7 +1188,7 @@ company: acme
 connectors:
   second:
     kind: slack
-    handle: '@coder'
+    handle: '@tech'
     role: nonexistent-role
     app_token: '${{MISSING_APP}}'
     bot_token: '${{MISSING_BOT}}'

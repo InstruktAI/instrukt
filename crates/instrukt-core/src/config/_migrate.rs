@@ -810,7 +810,7 @@ connectors:
             err.to_string().replace(path.to_str().unwrap(), "[COMPANY]"),
             @r"
         refused; nothing was written:
-        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@office`)
         "
         );
 
@@ -824,7 +824,7 @@ connectors:
             migrate_err.to_string().replace(path.to_str().unwrap(), "[COMPANY]"),
             @r"
         refused; nothing was written:
-        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+        [COMPANY]: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@office`)
         "
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);

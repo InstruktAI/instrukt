@@ -197,7 +197,7 @@ pub(super) fn connectors_schema() -> serde_json::Value {
             serde_json::json!({
                 "type": "string",
                 "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
-                "description": "channel handle people address for this connector (for example `@agent` or `@coder`); one non-blank line",
+                "description": "channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line",
             }),
         );
         required.push("handle");
@@ -502,7 +502,7 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
             out.push(finding(
                 &join(&at, "handle"),
                 FindingKind::Missing,
-                "missing; the channel handle people address for this connector (for example `@agent`)",
+                "missing; the channel handle people address for this connector (for example `@office`)",
             ));
         }
         for field in kind.fields {
@@ -785,7 +785,7 @@ mod tests {
         // Handle and both references suffice; optional non-blank purpose is accepted.
         assert_eq!(
             judged(
-                "slack: {handle: '@agent', app_token: '${A}', bot_token: '${B}'}\n",
+                "slack: {handle: '@office', app_token: '${A}', bot_token: '${B}'}\n",
                 check_connectors,
                 "connectors"
             ),
@@ -793,7 +793,7 @@ mod tests {
         );
         assert_eq!(
             judged(
-                "slack: {handle: '@agent', purpose: 'General company support', app_token: '${A}', bot_token: '${B}'}\n",
+                "slack: {handle: '@office', purpose: 'General company support', app_token: '${A}', bot_token: '${B}'}\n",
                 check_connectors,
                 "connectors"
             ),
@@ -802,14 +802,14 @@ mod tests {
         // Blank or multiline handle and blank purpose are refused.
         assert_eq!(
             judged(
-                "slack: {handle: '   ', purpose: '  ', app_token: '${A}', bot_token: '${B}'}\ncoder: {kind: slack, handle: \"@coder\\nextra\", app_token: '${A}', bot_token: '${B}'}\n",
+                "slack: {handle: '   ', purpose: '  ', app_token: '${A}', bot_token: '${B}'}\ntech: {kind: slack, handle: \"@tech\\nextra\", app_token: '${A}', bot_token: '${B}'}\n",
                 check_connectors,
                 "connectors"
             ),
             [
                 ("connectors.slack.handle".to_owned(), InvalidValue),
                 ("connectors.slack.purpose".to_owned(), InvalidValue),
-                ("connectors.coder.handle".to_owned(), InvalidValue),
+                ("connectors.tech.handle".to_owned(), InvalidValue),
             ]
         );
     }

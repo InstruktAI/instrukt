@@ -118,7 +118,7 @@ pub(crate) fn install_fixture() {
         key: "slack",
         message_chars: 12_000,
         setup: "Create the app from the manifest below; its tokens' references go into `app_token` and `bot_token`.",
-        manifest: Some("display_information:\n  name: agent\n"),
+        manifest: Some("display_information:\n  name: office\n"),
         fields: &[
             Field {
                 name: "app_token",

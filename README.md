@@ -438,7 +438,7 @@ The same path handles bookkeeping. *"The bank kept a €12 fee on the Turner pay
 
 ### What else a company gets
 
-- **More than one agent in the chat.** A company can declare several named connectors, for example a general assistant and a technical one with the handle `@coder`, each with its own rules for who it answers.
+- **More than one agent in the chat.** A company can declare several named connectors, for example a general assistant and a technical one with the handle `@tech`, each with its own rules for who it answers.
 - **Only deliberate replies reach the chat.** An agent answers with `instrukt company reply` and can show a short working status. Its reasoning and raw output stay in its session.
 - **Voice messages.** A voice message reaches the agent as the member's words. On macOS, `instrukt install` sets up a local speech-to-text server; elsewhere you configure an endpoint. Other attached files are named to the agent but not read. [Message attachments →](docs/project/spec/feature/company/message-attachments.md)
 - **Connecting a tool by asking.** A workspace administrator can ask the agent in a direct message to connect a new tool. The agent inspects the tool's MCP endpoint and adds it to that company's settings.
