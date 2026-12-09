@@ -326,8 +326,11 @@ async fn probe_post_initialize_challenge(
         .json(&init_body);
     let response = match meter {
         Some(meter) => {
-            let key =
-                instrukt_outside::CallKey::new(service, super::_http::origin_scope(url), caller);
+            let key = instrukt_outside::CallKey::new(
+                service,
+                instrukt_outside::http::origin_scope(url),
+                caller,
+            );
             instrukt_outside::http::send_metered(
                 request,
                 meter,

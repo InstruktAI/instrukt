@@ -4592,6 +4592,75 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn install_counts_transcription_model_download_and_skips_connect_refusal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+    let live_addr = stt
+        .server
+        .server_addr()
+        .to_ip()
+        .ok_or("expected loopback IP address for transcription stand-in")?;
+    let live_scope = format!("http://{live_addr}");
+    let live_url = format!("{live_scope}/{}", TranscriptionStandIn::MODEL_FILE);
+
+    // 1. Pre-wire connect refusal on the model download records zero huggingface calls.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = probe.local_addr()?.port();
+    drop(probe);
+    c.env.set_env(
+        "INSTRUKT_TRANSCRIPTION_MODEL_URL",
+        &format!(
+            "http://127.0.0.1:{closed_port}/{}",
+            TranscriptionStandIn::MODEL_FILE
+        ),
+    );
+    c.env.run(&home, ["install"]).failure();
+
+    let refusal_status = c.env.run(&home, ["status", "--json"]).success();
+    let refusal_json: serde_json::Value =
+        serde_json::from_slice(&refusal_status.get_output().stdout)?;
+    let refusal_hf = refusal_json["outside_calls"]["services"]
+        .as_array()
+        .ok_or("expected outside_calls.services array")?
+        .iter()
+        .find(|entry| entry["service"].as_str() == Some("huggingface"));
+    assert!(
+        refusal_hf.is_none(),
+        "pre-wire connect refusal must record 0 huggingface calls: {refusal_json}"
+    );
+
+    // 2. Successful model download records exactly 1 charged call under huggingface / install.
+    c.env.set_env("INSTRUKT_TRANSCRIPTION_MODEL_URL", &live_url);
+    c.env.run(&home, ["install"]).success();
+
+    let status = c.env.run(&home, ["status", "--json"]).success();
+    let status_json: serde_json::Value = serde_json::from_slice(&status.get_output().stdout)?;
+    let hf = status_json["outside_calls"]["services"]
+        .as_array()
+        .ok_or("expected outside_calls.services array")?
+        .iter()
+        .find(|entry| entry["service"].as_str() == Some("huggingface"))
+        .ok_or_else(|| format!("expected huggingface outside_calls entry in {status_json}"))?;
+    assert_eq!(hf["scope"].as_str(), Some(live_scope.as_str()));
+    assert_eq!(hf["last_hour_charged"].as_u64(), Some(1));
+    assert_eq!(hf["last_hour_uncharged"].as_u64(), Some(0));
+    let callers = hf["top_callers"]
+        .as_array()
+        .ok_or("expected top_callers array")?;
+    assert_eq!(callers.len(), 1, "{hf}");
+    assert_eq!(callers[0]["caller"].as_str(), Some("install"));
+    assert_eq!(callers[0]["charged"].as_u64(), Some(1));
+    assert_eq!(callers[0]["uncharged"].as_u64(), Some(0));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn macos_local_speech_to_text_converges_config_and_withdraws_on_demand_loss() {
     use crate::fixtures::conversing::{Company, patch_global};
     use instrukt_core::config::{LlmAdmission, inspect_global_transcription};

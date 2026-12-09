@@ -254,3 +254,156 @@ fn nearing_allowance_notifies_once_per_window_and_notifies_again_in_next_window(
     assert_eq!(after_next_window.len(), 2);
     Ok(())
 }
+
+fn backup_config(endpoint: &str) -> Result<instrukt_core::config::BackupConfig, Box<dyn Error>> {
+    let identity = age::x25519::Identity::generate();
+    Ok(instrukt_core::config::BackupConfig {
+        endpoint: url::Url::parse(endpoint)?,
+        region: "auto".into(),
+        bucket: "test-bucket".into(),
+        access_key_id: instrukt_core::config::SecretValue::new("AKIA_MOCK_KEY".into()),
+        secret_access_key: instrukt_core::config::SecretValue::new("SECRET_MOCK_VAL".into()),
+        age_recipient: identity.to_public(),
+        prefix: Some("hosts".into()),
+        keep: std::num::NonZeroU32::new(2).ok_or("non-zero keep")?,
+        time: instrukt_core::config::BackupTime::default(),
+    })
+}
+
+#[test]
+fn s3_meter_skips_pre_wire_connect_refusal() -> TestResult {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = probe.local_addr()?.port();
+    drop(probe);
+
+    let cfg = backup_config(&format!("http://127.0.0.1:{closed_port}"))?;
+    let meter = instrukt_outside::CallMeter::new();
+    let storage =
+        instrukt_runner::backup::S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
+
+    assert!(storage.head_object("missing-key").is_err());
+    let snapshot = meter.drain();
+    assert!(
+        snapshot.counts.is_empty(),
+        "connect refusal must record 0 calls, got: {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn s3_meter_counts_post_send_connection_drop_after_request_reaches_wire() -> TestResult {
+    use std::io::Read as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_server = Arc::clone(&accepted);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_server = Arc::clone(&stop);
+    let drop_thread = std::thread::spawn(move || {
+        loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            if stop_server.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            accepted_server.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+
+    let cfg = backup_config(&format!("http://{addr}"))?;
+    let meter = instrukt_outside::CallMeter::new();
+    let storage =
+        instrukt_runner::backup::S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
+
+    assert!(storage.head_object("missing-key").is_err());
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = drop_thread.join();
+
+    let attempts = accepted.load(Ordering::SeqCst) as u64;
+    assert!(
+        attempts >= 2,
+        "AWS standard retry must issue multiple wire attempts, got {attempts}"
+    );
+    let snapshot = meter.drain();
+    let total: u64 = snapshot
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert_eq!(
+        total, attempts,
+        "every post-send attempt must be counted once (expected {attempts}, got {total}): {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn s3_meter_counts_wire_response() -> TestResult {
+    use std::io::{Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+
+    let cfg = backup_config(&format!("http://{addr}"))?;
+    let meter = instrukt_outside::CallMeter::new();
+    let storage =
+        instrukt_runner::backup::S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
+
+    // 404 from S3 is still a real HTTP wire response and counts once.
+    assert!(storage.head_object("absent").is_err());
+    let _ = server.join();
+    let snapshot = meter.drain();
+    let total: u64 = snapshot
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert_eq!(total, 1, "expected 1 wire call, got: {:?}", snapshot.counts);
+    Ok(())
+}
+
+#[test]
+fn mcp_pre_wire_connect_refusal_records_zero_calls() -> TestResult {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = probe.local_addr()?.port();
+    drop(probe);
+
+    let meter = instrukt_outside::CallMeter::new();
+    let url = format!("http://127.0.0.1:{closed_port}/mcp");
+    let outcome = instrukt_runner::mcp::list_tools(&instrukt_runner::mcp::Target {
+        name: "unreachable-mcp",
+        url: &url,
+        authorization: None,
+        meter: Some(&meter),
+        caller: "mcp.list-tools",
+    });
+    assert!(outcome.is_err());
+    let snapshot = meter.drain();
+    assert!(
+        snapshot.counts.is_empty(),
+        "connect refusal must record 0 calls, got: {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}

@@ -847,3 +847,111 @@ fn non_rate_limit_401_evicts_and_reissues_installation_credential()
     );
     Ok(())
 }
+
+#[test]
+fn octocrab_connect_refusal_leaves_reflection_pending_and_records_zero_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+
+    // Pass 1 caches the App installation credential so Pass 2 talks directly
+    // through octocrab without hitting Apps::issue.
+    let alpha = TodoSlug::parse("connect-refusal-seed")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let _ = meter.drain();
+
+    // Create a second todo, then drop FakeGitHub so its loopback port refuses
+    // TCP connections before any HTTP bytes leave.
+    let beta = TodoSlug::parse("connect-refusal-beta")?;
+    fixture.create(&work, &beta)?;
+    let Fixture {
+        _dir,
+        home: _,
+        project,
+        github,
+    } = fixture;
+    drop(github);
+
+    let mut pass = work.begin_pass(&project)?;
+    pass.pull_inbound(&Default::default(), &ReflectionScope::Sweep)?;
+    let _report = pass.sync_reflection()?;
+    let ReflectionStatus::Pending(reason) = work
+        .show(
+            &project,
+            &TodoAddress {
+                slug: beta,
+                identity: None,
+            },
+        )?
+        .reflection
+    else {
+        return Err("expected pending reflection after connect refusal".into());
+    };
+    let description = describe(&reason);
+    assert!(
+        description.contains("GitHub is unreachable"),
+        "connect refusal must leave reflection pending as unreachable, got: {description}"
+    );
+    let snapshot = meter.drain();
+    assert!(
+        snapshot.counts.is_empty(),
+        "pre-wire connect refusal must record 0 calls, got: {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn octocrab_post_send_eof_leaves_reflection_pending_and_records_charged_call()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+
+    // Pass 1 caches the App installation credential so Pass 2 talks directly
+    // through octocrab.
+    let alpha = TodoSlug::parse("post-send-eof-seed")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let _ = meter.drain();
+
+    // Stop FakeGitHub so it accepts TCP and closes the connection before
+    // answering (post-send EOF).
+    let beta = TodoSlug::parse("post-send-eof-beta")?;
+    fixture.create(&work, &beta)?;
+    fixture.github.stop();
+
+    let _report = fixture.reflect(&work)?;
+    let ReflectionStatus::Pending(reason) = work
+        .show(
+            &fixture.project,
+            &TodoAddress {
+                slug: beta,
+                identity: None,
+            },
+        )?
+        .reflection
+    else {
+        return Err("expected pending reflection after post-send EOF".into());
+    };
+    let description = describe(&reason);
+    assert!(
+        description.contains("GitHub is unreachable"),
+        "post-send EOF must leave reflection pending as unreachable, got: {description}"
+    );
+    let snapshot = meter.drain();
+    let charged: u64 = snapshot
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert!(
+        charged >= 1,
+        "post-send EOF must record at least 1 charged wire call, got: {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}
