@@ -170,12 +170,17 @@ impl TestEnv {
         let tmp = base.join("tmp");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&tmp).unwrap();
+        // Disable automatic background git maintenance/gc so commits and pushes
+        // in ephemeral test repos never spawn a detached `git maintenance run
+        // --auto` that races with repository snapshots
+        // (`.git/objects/maintenance.lock`) or fixture teardown.
         std::fs::write(
             home.join(".gitconfig"),
             format!(
                 "[user]\n\tname = {DEVELOPER_NAME}\n\temail = {DEVELOPER_EMAIL}\n\
                  [init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n\
-                 [tag]\n\tgpgsign = false\n"
+                 [tag]\n\tgpgsign = false\n\
+                 [maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"
             ),
         )
         .unwrap();
