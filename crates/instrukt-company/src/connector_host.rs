@@ -380,12 +380,14 @@ pub struct Connections {
 }
 
 impl Connections {
-    /// Open one connection per admitted connector. `supervise` tells the run
+    /// Prepare hosted company connector supervision without opening outward
+    /// connections yet; callers invoke [`Self::check`] once the conversation
+    /// stream and durable consumer are prepared. `supervise` tells the run
     /// loop that a connection task ended.
     pub fn start(args: StartConnections<'_>) -> Result<Self, conversations::ConversationError> {
         let runtime = instrukt_outside::runtime::runtime()
             .map_err(|error| ConnectorError::new(error.to_string()))?;
-        let mut connections = Self {
+        Ok(Self {
             runtime,
             home: args.home.clone(),
             current: args.current.clone(),
@@ -398,9 +400,7 @@ impl Connections {
             meter: args.meter,
             hosted: Vec::new(),
             published: Vec::new(),
-        };
-        connections.check();
-        Ok(connections)
+        })
     }
 
     fn spawn(&self, company: ProjectSlug, key: String, identity: ConnectorIdentity) -> Hosted {
