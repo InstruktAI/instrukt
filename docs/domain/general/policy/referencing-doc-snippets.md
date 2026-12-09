@@ -158,4 +158,6 @@ visibility: internal
 
 ## Exceptions
 
-- None.
+- The domain entry rule of `system/policy/context-retrieval` names the
+  `general` domain and its read command. It is the instruction that loads
+  `general`, so its reader acts on it holding `system` alone.

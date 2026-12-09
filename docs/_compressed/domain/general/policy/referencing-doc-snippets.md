@@ -1,5 +1,5 @@
 ---
-source_sha256: a324a8813ebce76e0ce810cf60f490349dbbc456dc459b1d099cac2e181d9dff
+source_sha256: 6eebe7df1bfc28303d2401fce173827312655255491022b9fd7bfefe0b12258b
 model: claude-fable-5-2
 ---
 - MUST cite snippet by id (`general/policy/leadership`, `<domain>/spec/<name>`, `project/<slug>/spec/domain/<context>`) in `## Required reads`, See Also and prose; never file path or home location; CLI resolves id; code reference stays repository-relative path.
@@ -28,4 +28,5 @@ model: claude-fable-5-2
 - MUST reviewers replace restatement with owner citation only within permitted boundary.
 - MUST changing snippet author checks all its citations before commit, reviewer rechecks all (touched or not); fixes limited to citations not own content.
 - MUST when changed what owner establishes, author finds citing snippets by id; reviewer checks each citation still holds.
-- inline citation vs example vs placeholder = reading judgment, no scanner (`general/principle/intelligence-boundaries`); no exceptions.
+- inline citation vs example vs placeholder = reading judgment, no scanner (`general/principle/intelligence-boundaries`).
+- exception = domain entry rule of `system/policy/context-retrieval` names `general` domain and its read command -- it is the instruction that loads `general`, reader acts on it holding `system` alone.
