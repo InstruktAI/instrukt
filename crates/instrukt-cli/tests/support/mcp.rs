@@ -370,6 +370,8 @@ struct OAuthState {
     dcr_calls: usize,
     dcr_requests: Vec<Value>,
     dcr_grant_signed_return: bool,
+    dcr_client_secret: Option<String>,
+    dcr_issued_clients: std::collections::BTreeMap<String, String>,
     total_token_requests: usize,
     refresh_delay_ms: u64,
     expires_in: i64,
@@ -435,6 +437,8 @@ impl FakeOAuthMcp {
             dcr_calls: 0,
             dcr_requests: Vec::new(),
             dcr_grant_signed_return: opts.signed_return_supported,
+            dcr_client_secret: None,
+            dcr_issued_clients: std::collections::BTreeMap::new(),
             total_token_requests: 0,
             refresh_delay_ms: 0,
             expires_in: 3600,
@@ -560,14 +564,16 @@ impl FakeOAuthMcp {
                         request.as_reader().read_to_string(&mut body).unwrap();
                         let req_doc: Value =
                             serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
-                        let (client_id, grant_signed) = {
+                        let (client_id, grant_signed, dcr_secret) = {
                             let mut s = state.lock().unwrap();
                             s.dcr_calls += 1;
                             s.dcr_requests.push(req_doc.clone());
-                            (
-                                format!("dyn-client-{}", s.dcr_calls),
-                                s.dcr_grant_signed_return,
-                            )
+                            let cid = format!("dyn-client-{}", s.dcr_calls);
+                            let secret = s.dcr_client_secret.clone();
+                            if let Some(ref sec) = secret {
+                                s.dcr_issued_clients.insert(cid.clone(), sec.clone());
+                            }
+                            (cid, s.dcr_grant_signed_return, secret)
                         };
                         let redirect_uris = req_doc
                             .get("redirect_uris")
@@ -595,13 +601,16 @@ impl FakeOAuthMcp {
                                     json!(["authorization_code", "refresh_token"]),
                                 )
                             };
-                        let resp_doc = json!({
+                        let mut resp_doc = json!({
                             "client_id": client_id,
                             "redirect_uris": redirect_uris,
                             "response_types": resp_types,
                             "grant_types": resp_grants,
-                            "token_endpoint_auth_method": "none",
+                            "token_endpoint_auth_method": if dcr_secret.is_some() { "client_secret_basic" } else { "none" },
                         });
+                        if let Some(secret) = dcr_secret {
+                            resp_doc["client_secret"] = json!(secret);
+                        }
                         request
                             .respond(
                                 tiny_http::Response::from_string(resp_doc.to_string())
@@ -682,24 +691,38 @@ impl FakeOAuthMcp {
                                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                                 .collect();
                         let grant = params.get("grant_type").map(String::as_str).unwrap_or("");
-                        if grant == "refresh_token" {
-                            if let Some((exp_id, exp_sec)) = &opts.expected_client {
+                        let allowed_clients: Vec<(String, String)> =
+                            if let Some(pair) = opts.expected_client.clone() {
+                                vec![pair]
+                            } else {
+                                state
+                                    .lock()
+                                    .unwrap()
+                                    .dcr_issued_clients
+                                    .iter()
+                                    .map(|(id, sec)| (id.clone(), sec.clone()))
+                                    .collect()
+                            };
+                        let client_auth_ok = allowed_clients.is_empty()
+                            || allowed_clients.iter().any(|(exp_id, exp_sec)| {
                                 let expected_basic = format!(
                                     "Basic {}",
                                     base64::engine::general_purpose::STANDARD
                                         .encode(format!("{exp_id}:{exp_sec}"))
                                 );
-                                if auth_header.as_deref() != Some(expected_basic.as_str()) {
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(
-                                                r#"{"error":"invalid_client"}"#,
-                                            )
-                                            .with_status_code(401),
+                                auth_header.as_deref() == Some(expected_basic.as_str())
+                            });
+                        if grant == "refresh_token" {
+                            if !client_auth_ok {
+                                request
+                                    .respond(
+                                        tiny_http::Response::from_string(
+                                            r#"{"error":"invalid_client"}"#,
                                         )
-                                        .unwrap();
-                                    continue;
-                                }
+                                        .with_status_code(401),
+                                    )
+                                    .unwrap();
+                                continue;
                             }
                             let (delay_ms, forced_err, expires_in) = {
                                 let s = state.lock().unwrap();
@@ -763,23 +786,16 @@ impl FakeOAuthMcp {
                             continue;
                         }
                         if grant == "authorization_code" {
-                            if let Some((exp_id, exp_sec)) = &opts.expected_client {
-                                let expected_basic = format!(
-                                    "Basic {}",
-                                    base64::engine::general_purpose::STANDARD
-                                        .encode(format!("{exp_id}:{exp_sec}"))
-                                );
-                                if auth_header.as_deref() != Some(expected_basic.as_str()) {
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(
-                                                r#"{"error":"invalid_client"}"#,
-                                            )
-                                            .with_status_code(401),
+                            if !client_auth_ok {
+                                request
+                                    .respond(
+                                        tiny_http::Response::from_string(
+                                            r#"{"error":"invalid_client"}"#,
                                         )
-                                        .unwrap();
-                                    continue;
-                                }
+                                        .with_status_code(401),
+                                    )
+                                    .unwrap();
+                                continue;
                             }
                             let code = params.get("code").cloned().unwrap_or_default();
                             let verifier = params.get("code_verifier").cloned().unwrap_or_default();
@@ -1180,6 +1196,10 @@ impl FakeOAuthMcp {
 
     pub fn set_token_endpoint_sub_override(&self, sub: Option<String>) {
         self.state.lock().unwrap().token_endpoint_sub_override = sub;
+    }
+
+    pub fn set_dcr_client_secret(&self, secret: Option<String>) {
+        self.state.lock().unwrap().dcr_client_secret = secret;
     }
 
     /// Mint a valid OIDC `code id_token` signed-return payload bound to `auth_link`'s

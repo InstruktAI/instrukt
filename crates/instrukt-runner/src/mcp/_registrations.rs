@@ -18,7 +18,9 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_core::state_db::{
+    CredentialAad, StateCredentialKey, StateDb, StateDbError, StateRead,
+};
 use jiff::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
@@ -640,21 +642,46 @@ fn register_dynamic_signed_return(
         .map_err(|cause| dynamic_registration_failed(server, cause))
 }
 
+/// Parameters for [`ensure_dynamic_registration`].
+pub(crate) struct DynamicRegistrationRequest<'a> {
+    pub(crate) home: &'a Home,
+    pub(crate) company: &'a ProjectSlug,
+    pub(crate) server: &'a ProjectSlug,
+    pub(crate) auth: &'a DiscoveredAuth,
+    pub(crate) ingress_url: &'a str,
+    pub(crate) ask_signed_return: bool,
+    pub(crate) has_cached_login: bool,
+    pub(crate) now: Timestamp,
+}
+
 /// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
+///
+/// When an active confidential registration's `client_secret` cannot be read
+/// under `INSTRUKT_STATE_KEY`: fails closed when `has_cached_login` is true;
+/// when `has_cached_login` is false (fresh interactive sign-in, e.g. after
+/// `instrukt mcp sign-out`), validates or provisions `INSTRUKT_STATE_KEY` via
+/// [`StateCredentialKey::ensure`] before any external DCR request (still
+/// failing closed on malformed keys or unsafe `secrets.env` permissions), logs
+/// a warning without secret material, and registers a fresh dynamic client that
+/// retires the unreadable registration in the same write transaction.
 ///
 /// When `ask_signed_return` is false, delegates unchanged to
 /// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
 /// posts the RFC 7591 JSON registration asking for `code id_token` alongside
 /// `implicit` directly so the server's grant is verified and persisted.
 pub(crate) fn ensure_dynamic_registration(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &ProjectSlug,
-    auth: &DiscoveredAuth,
-    ingress_url: &str,
-    ask_signed_return: bool,
-    now: Timestamp,
+    req: DynamicRegistrationRequest<'_>,
 ) -> Result<Registration, McpError> {
+    let DynamicRegistrationRequest {
+        home,
+        company,
+        server,
+        auth,
+        ingress_url,
+        ask_signed_return,
+        has_cached_login,
+        now,
+    } = req;
     let existing = if let Some(read) = StateRead::open(home)? {
         read.conn()
             .query_row(
@@ -681,11 +708,43 @@ pub(crate) fn ensure_dynamic_registration(
         None
     };
 
-    if let Some(reg) = existing {
+    if let Some(mut reg) = existing {
         let expected_addr = return_address_for(Some(ingress_url), &reg.return_id);
         let signed_return_ready = !ask_signed_return || reg.signed_return.is_some();
         if reg.issuer == auth.issuer && reg.return_address == expected_addr && signed_return_ready {
-            return Ok(reg);
+            if let Some(raw_secret) = reg.client_secret {
+                let decrypted = StateCredentialKey::load(home).and_then(|key| {
+                    key.decrypt(
+                        CredentialAad::McpRegistrationClientSecret {
+                            return_id: &reg.return_id,
+                        },
+                        &raw_secret,
+                    )
+                });
+                match decrypted {
+                    Ok(secret) => {
+                        reg.client_secret = Some(secret);
+                        return Ok(reg);
+                    }
+                    Err(err) if has_cached_login => return Err(err.into()),
+                    Err(err) => {
+                        // Validate or provision INSTRUKT_STATE_KEY before contacting the
+                        // authorization server so malformed keys or unsafe secrets.env
+                        // permissions fail closed without making an external DCR request.
+                        let _ = StateCredentialKey::ensure(home)?;
+                        tracing::warn!(
+                            event = "mcp_dynamic_registration_secret_unreadable",
+                            company = %company,
+                            server = %server,
+                            return_id = %reg.return_id,
+                            reason = %err,
+                            "retiring unreadable dynamic client registration before fresh sign-in"
+                        );
+                    }
+                }
+            } else {
+                return Ok(reg);
+            }
         }
     }
 
@@ -727,6 +786,19 @@ pub(crate) fn ensure_dynamic_registration(
         (registered.client_id, registered.client_secret, None)
     };
     let signed_return_col = signed_return.map(i64::from);
+    // Encrypt confidential dynamic client secret outside state/writer.lock.
+    let encrypted_secret = match client_secret.as_deref() {
+        Some(secret) => {
+            let key = StateCredentialKey::ensure(home)?;
+            Some(key.encrypt(
+                CredentialAad::McpRegistrationClientSecret {
+                    return_id: &return_id,
+                },
+                secret,
+            )?)
+        }
+        None => None,
+    };
 
     let mut db = StateDb::open(home)?;
     let path = db.path().to_path_buf();
@@ -754,7 +826,7 @@ pub(crate) fn ensure_dynamic_registration(
                 server.as_str(),
                 auth.issuer,
                 client_id,
-                client_secret,
+                encrypted_secret,
                 return_address,
                 now.to_string(),
                 signed_return_col,
@@ -783,34 +855,47 @@ pub(crate) fn find_active_dynamic_registration(
     return_id: &str,
     issuer: &str,
 ) -> Result<Option<Registration>, McpError> {
-    let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))? else {
+    let row = {
+        let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))? else {
+            return Ok(None);
+        };
+        read.conn()
+            .query_row(
+                "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
+                 FROM mcp_registrations
+                 WHERE company = ?1 AND server = ?2 AND return_id = ?3
+                   AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
+                   AND issuer = ?4
+                 LIMIT 1",
+                params![company.as_str(), server.as_str(), return_id, issuer],
+                |r| {
+                    let sr: Option<i64> = r.get(5)?;
+                    Ok(Registration {
+                        return_id: r.get(0)?,
+                        issuer: r.get(1)?,
+                        client_id: r.get(2)?,
+                        client_secret: r.get(3)?,
+                        return_address: r.get(4)?,
+                        signed_return: sr.map(|v| v != 0),
+                    })
+                },
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(read.path()))?
+    };
+    let Some(mut reg) = row else {
         return Ok(None);
     };
-    let row = read
-        .conn()
-        .query_row(
-            "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
-             FROM mcp_registrations
-             WHERE company = ?1 AND server = ?2 AND return_id = ?3
-               AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
-               AND issuer = ?4
-             LIMIT 1",
-            params![company.as_str(), server.as_str(), return_id, issuer],
-            |r| {
-                let sr: Option<i64> = r.get(5)?;
-                Ok(Registration {
-                    return_id: r.get(0)?,
-                    issuer: r.get(1)?,
-                    client_id: r.get(2)?,
-                    client_secret: r.get(3)?,
-                    return_address: r.get(4)?,
-                    signed_return: sr.map(|v| v != 0),
-                })
+    if let Some(raw_secret) = reg.client_secret {
+        let key = StateCredentialKey::load(home)?;
+        reg.client_secret = Some(key.decrypt(
+            CredentialAad::McpRegistrationClientSecret {
+                return_id: &reg.return_id,
             },
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(read.path()))?;
-    Ok(row)
+            &raw_secret,
+        )?);
+    }
+    Ok(Some(reg))
 }
 
 fn retire_registration(

@@ -575,9 +575,19 @@ request closes it as `failed`.
 
 A login is kept in the state database for the company, the person's address
 and the server, with the resource it was issued for (the server's `url` at
-sign-in), its registration, the access token and when it runs out, the refresh token and the scopes. It is never written to
-the company home. No value of it is shown to the agent: the output rule below
-removes it from everything a server returns.
+sign-in), its registration, the access token and when it runs out, the refresh
+token and the scopes. Access tokens, refresh tokens, confidential dynamic
+client secrets, and active sign-in PKCE verifiers are encrypted at rest under
+the machine-local `INSTRUKT_STATE_KEY`
+(`project/instrukt/spec/feature/work/state-database`,
+`project/instrukt/spec/feature/configuration/owned-files`); neither the tokens
+nor their encryption key are ever written to the company home. A call whose
+stored login cannot be decrypted fails closed naming `INSTRUKT_STATE_KEY` and
+recovery (`instrukt mcp sign-out`) without disclosing ciphertext or key bytes;
+`instrukt mcp sign-out` still deletes an undecryptable login and skips
+best-effort revocation so the person or operator can recover and sign in again.
+No value of it is shown to the agent: the output rule below removes it from
+everything a server returns.
 
 A login is used only for the resource it was issued for, and renewed only at
 its own authorization server with its own client.
@@ -902,6 +912,19 @@ But when the return of that sign-in carries no signed proof, or a proof that is 
 Then the code is not exchanged, no login is kept, and the agent's call learns that the sign-in failed
 ```
 
+### UC-MA18: Stored MCP sign-in credentials are encrypted at rest and fail closed without their key
+
+```gherkin
+Given a company member signs in to an MCP server (including renewal and confidential dynamic client registration)
+When instrukt persists the resulting access token, refresh token, dynamic client secret, or active PKCE verifier in `state/instrukt.db`
+Then the raw SQLite rows and database bytes hold authenticated ciphertext under `INSTRUKT_STATE_KEY` in machine-local `secrets.env` and never plaintext tokens or secrets
+And neither the tokens nor `INSTRUKT_STATE_KEY` is written to the company home
+And subsequent calls and token renewals decrypt and use the login transparently
+But when `INSTRUKT_STATE_KEY` is missing, malformed, or replaced, or a stored ciphertext is tampered with or unencrypted
+Then a call using that login fails closed naming `INSTRUKT_STATE_KEY` without disclosing ciphertext or key material
+And `instrukt mcp sign-out` still removes the unusable login so the member can sign in again
+```
+
 ## Known caveats
 
 - Only servers reached over the network are supported. A server that runs as a
@@ -950,13 +973,16 @@ Then the code is not exchanged, no login is kept, and the agent's call learns th
 - A person who can no longer reach the agent keeps their logins in the state
   database until they sign out, the operator removes them, or the
   authorization server refuses a renewal.
-- Logins lie in the state database, where any process of the same
-  operating-system user can read them; an isolated company guest holds no other
-  company's logins
-  (`project/instrukt/design/architecture/company-hosting`). With a person's own login the agent
-  holds that person's rights at the server, and in a channel text of other
-  people accompanies the speaker's message and can steer what happens under
-  the speaker's name.
+- Stored logins, dynamic client secrets, and active PKCE verifiers are
+  encrypted at rest in `state/instrukt.db` under `INSTRUKT_STATE_KEY` in
+  machine-local `secrets.env` (`project/instrukt/spec/feature/work/state-database`);
+  any process of the same operating-system user that can read both files shares
+  that OS-user trust boundary, while an isolated company guest holds no other
+  company's logins or key
+  (`project/instrukt/design/architecture/company-hosting`). With a person's own
+  login the agent holds that person's rights at the server, and in a channel
+  text of other people accompanies the speaker's message and can steer what
+  happens under the speaker's name.
 - The agent program's own MCP settings are untouched and unknown to instrukt:
   a server configured there is reached by that program, without these rules.
 - A speaker's logins are found by the email address the connector's provider
@@ -988,6 +1014,8 @@ Then the code is not exchanged, no login is kept, and the agent's call learns th
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md) — where logins, clients and pending sign-ins are kept.
 
 - [project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration](../../../adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration.md) — why the signed return is verified on `jsonwebtoken` and registered by a direct RFC 7591 request rather than through `openidconnect`.
+
+- [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md) — why stored state-database credentials use application-level `ring` AES-256-GCM AEAD with `INSTRUKT_STATE_KEY` in `secrets.env` rather than SQLCipher or per-column `age`.
 - https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization — MCP authorization: protected resource metadata, authorization server discovery order, client registration, PKCE with `S256` required, `resource` in authorization and token requests, scope selection, the bearer header.
 - https://www.rfc-editor.org/rfc/rfc6749 — OAuth 2.0: the authorization code grant, `state`, optional refresh tokens, the refresh token grant and replacing a refresh token, `invalid_grant`; a code lifetime of at most ten minutes is recommended. The ten minutes of a pending sign-in are instrukt's own.
 - https://www.rfc-editor.org/rfc/rfc7636 — PKCE: a verifier of 43 to 128 unreserved characters with at least 256 bits of entropy, and `S256`, the base64url form of the verifier's SHA-256 digest.
