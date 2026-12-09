@@ -265,6 +265,14 @@ Then the connection is rejected without downgrading to plaintext or silently fal
 And the failure is reported visibly while unrelated local messaging work continues
 ```
 
+### UC-ET10: Retain and deliver an early conversation message received during runner startup
+
+```gherkin
+Given an operator starts the runner on a computer with a declared company connector against a fresh local messaging server
+When an addressed conversation message arrives immediately after the connector connects
+Then the message is retained in the local conversation stream, acknowledged by the connector, and delivered through the durable conversation reader
+```
+
 ## Known caveats
 
 - The stream and SQLite share no transaction. A side effect before an acknowledgement can be repeated after a crash, and requires owner idempotency.
