@@ -83,13 +83,18 @@ pub enum WindowRefusal {
     Policy,
 }
 
+/// Shared prose description of the whole-unit duration grammar.
+pub(super) const WHOLE_UNIT_SPAN_GRAMMAR: &str =
+    "a whole number from 1 followed by s, m, h, d or w";
+
+/// Shared refusal text when a parsed duration exceeds representable range.
+pub(super) const UNREPRESENTABLE_SPAN_REASON: &str = "expected a span instrukt can represent";
+
 impl WindowRefusal {
     pub(super) fn reason(self) -> String {
         match self {
-            Self::Grammar => {
-                "expected `off` or a whole number from 1 followed by s, m, h, d or w".into()
-            }
-            Self::Unrepresentable => "expected a span instrukt can represent".into(),
+            Self::Grammar => format!("expected `off` or {WHOLE_UNIT_SPAN_GRAMMAR}"),
+            Self::Unrepresentable => UNREPRESENTABLE_SPAN_REASON.into(),
             Self::Policy => format!(
                 "destructive retention requires the shared {days}-day policy; explicitly set {days}d or off",
                 days = POLICY.days
@@ -98,13 +103,20 @@ impl WindowRefusal {
     }
 }
 
-/// The window `text` names, or why it names none.
-pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
-    if text == OFF {
-        return Ok(RetentionWindow::Off);
-    }
+/// Shared refusal for the whole-unit duration grammar shared by
+/// [`WINDOW_PATTERN`] and `runner.sweep`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpanRefusal {
+    Grammar,
+    Unrepresentable,
+}
+
+/// Parses a whole-unit duration span matching the shared grammar (see
+/// [`WINDOW_PATTERN`]), enforcing representability as a [`SignedDuration`]
+/// within [`Timestamp`] range.
+pub(super) fn parse_whole_unit_span(text: &str) -> Result<SignedDuration, SpanRefusal> {
     let Some(unit) = text.chars().last() else {
-        return Err(WindowRefusal::Grammar);
+        return Err(SpanRefusal::Grammar);
     };
     let digits = &text[..text.len() - unit.len_utf8()];
     let seconds_per_unit: i64 = match unit {
@@ -113,20 +125,31 @@ pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
         'h' => 60 * 60,
         'd' => 24 * 60 * 60,
         'w' => 7 * 24 * 60 * 60,
-        _ => return Err(WindowRefusal::Grammar),
+        _ => return Err(SpanRefusal::Grammar),
     };
     if !digits.starts_with(|c: char| ('1'..='9').contains(&c))
         || !digits.chars().all(|c| c.is_ascii_digit())
     {
-        return Err(WindowRefusal::Grammar);
+        return Err(SpanRefusal::Grammar);
     }
-    let span = digits
+    digits
         .parse::<i64>()
         .ok()
         .and_then(|count| count.checked_mul(seconds_per_unit))
         .map(SignedDuration::from_secs)
         .filter(|span| *span <= Timestamp::MAX.duration_since(Timestamp::MIN))
-        .ok_or(WindowRefusal::Unrepresentable)?;
+        .ok_or(SpanRefusal::Unrepresentable)
+}
+
+/// The window `text` names, or why it names none.
+pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
+    if text == OFF {
+        return Ok(RetentionWindow::Off);
+    }
+    let span = parse_whole_unit_span(text).map_err(|refusal| match refusal {
+        SpanRefusal::Grammar => WindowRefusal::Grammar,
+        SpanRefusal::Unrepresentable => WindowRefusal::Unrepresentable,
+    })?;
     if span != POLICY.window() {
         return Err(WindowRefusal::Policy);
     }

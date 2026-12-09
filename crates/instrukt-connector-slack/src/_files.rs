@@ -2,9 +2,9 @@
 //! private-file downloads (`project/instrukt/spec/feature/company/slack-connector`).
 use instrukt_connector::{Attachment, AttachmentFetchError, ConnectorError, FetchedAttachment};
 use instrukt_outside::http::{
-    BodyReadError, Judgment, judge_reqwest_error, judge_response, read_bounded_body,
+    BodyReadError, Judgment, judge_reqwest_error, judge_response, read_bounded_body, send_metered,
 };
-use instrukt_outside::{Attempted, Settings, Tried};
+use instrukt_outside::{Attempted, ChargeRule, Settings, Tried};
 use serde_json::Value;
 use url::Url;
 
@@ -150,12 +150,17 @@ pub(crate) async fn fetch_attachment(
     let settings = Settings::default();
     let attempted = gate
         .attempt_async(&key, &settings, || async {
-            let response = match api
+            let request = api
                 .download_client
                 .get(&url)
-                .bearer_auth(&api.bot_token.token_value.0)
-                .send()
-                .await
+                .bearer_auth(&api.bot_token.token_value.0);
+            let response = match send_metered(
+                request,
+                &api.endpoint.meter,
+                &api.call_key(),
+                ChargeRule::AllCharged,
+            )
+            .await
             {
                 Ok(response) => response,
                 Err(error) => {

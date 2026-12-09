@@ -27,8 +27,8 @@ description: How an agent understands what the human wants, what it decides on i
 - When the human explicitly directs a process or procedure change in a session
   whose role permits authoring — including an orchestrator supervising active
   work — autonomous-agent conflict rules do not block carrying out that
-  direction; placement, isolation, and review follow the process authority
-  contract (`sdlc/policy/process-change-authority`). A session whose role
+  direction; placement, isolation, and review follow
+  `general/policy/commits`. A session whose role
   forbids authoring refuses with the door to one that can.
 - A question to the human asks for the new intent itself — never for
   confirmation of what is settled, never for a technical choice.
@@ -56,8 +56,7 @@ description: How an agent understands what the human wants, what it decides on i
   to the originating conversation, or to the platform operator when no origin
   is reachable (`general/principle/origin-routing`). Each work lane's own entry
   contract governs how that check is recorded and how unavailable sources are
-  handled (`sdlc/policy/todo-creation-discipline` for todos;
-  `general/procedure/living-workspace` for living workspaces).
+  handled (`general/procedure/living-workspace` for living workspaces).
 - After that entry check, later recipients take the recorded behavioral intent
   as given and carry it unchanged — never re-interpreting it, repeating the
   source comparison, or silently rewriting it. Naming the human adds no

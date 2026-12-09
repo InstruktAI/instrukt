@@ -21,6 +21,39 @@ fn page_key(page: usize) -> String {
     format!("{PULLS_PREFIX}{page}")
 }
 
+/// Loads the last observed open pull-request listing pages directly from
+/// `request_validators` (`review:pulls:page:*`) without making any GitHub
+/// request (`pull-request-review`, Observation).
+pub(crate) fn load_cached_open_pulls(
+    state: &RunnerState,
+    project: &ProjectSlug,
+) -> Result<Vec<Value>, CiError> {
+    let validators = RequestValidators::new(state.clone());
+    let cached_pages = validators
+        .load_prefix(project, PULLS_PREFIX)
+        .map_err(|error| CiError::Body {
+            url: state.home().state_db_file().display().to_string(),
+            message: error.to_string(),
+        })?;
+    let mut numbered: Vec<(usize, &str)> = cached_pages
+        .iter()
+        .filter_map(|(key, entry)| {
+            let page = key.strip_prefix(PULLS_PREFIX)?.parse::<usize>().ok()?;
+            Some((page, entry.body.as_str()))
+        })
+        .collect();
+    numbered.sort_unstable_by_key(|(page, _)| *page);
+    let mut pulls = Vec::new();
+    for (page, body) in numbered {
+        let items: Vec<Value> = serde_json::from_str(body).map_err(|error| CiError::Body {
+            url: page_key(page),
+            message: error.to_string(),
+        })?;
+        pulls.extend(items);
+    }
+    Ok(pulls)
+}
+
 /// Every open pull request of `repository`, oldest first, read page by
 /// page until a short page ends the listing. `interval` takes any poll
 /// interval GitHub sent.
@@ -35,6 +68,7 @@ pub(crate) fn open_pulls(
     repository: &str,
     token: &str,
     interval: &mut Option<i64>,
+    meter: &instrukt_outside::CallMeter,
 ) -> Result<Vec<Value>, CiError> {
     let validators = RequestValidators::new(state.clone());
     let cached_pages = validators
@@ -59,7 +93,14 @@ pub(crate) fn open_pulls(
             etag: entry.etag.clone(),
             body: entry.body.clone(),
         });
-        let body = match conditional_get(&url, token, cached.as_ref(), interval)? {
+        let body = match conditional_get(
+            &url,
+            token,
+            cached.as_ref(),
+            interval,
+            Some(meter),
+            "runner.review.observe",
+        )? {
             Fetched::Unchanged { body } => body,
             Fetched::Fresh { etag, body } => {
                 updates.insert(

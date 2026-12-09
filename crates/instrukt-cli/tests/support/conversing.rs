@@ -114,6 +114,7 @@ pub struct Company {
 /// call (30 seconds), so a post slow under load is never taken for one that
 /// did not come.
 pub fn wait(what: &str, condition: impl FnMut() -> bool) {
+    let _guard = crate::common::stt_timings::time_wait(what);
     common::wait_until(what, Duration::from_secs(45), condition);
 }
 

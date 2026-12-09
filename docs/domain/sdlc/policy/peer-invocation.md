@@ -46,7 +46,7 @@ visibility: internal
 ## Enforcement
 
 - An orchestrator that observes a dispatched session consulting another session
-  stops it under `general/procedure/orchestration`.
+  stops it under `sdlc/procedure/orchestration`.
 
 ## Exceptions
 

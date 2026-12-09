@@ -33,8 +33,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     bounded dispatched brief or an original explicit authoring request supplies
     authority for its scope. Finding a bounded documentation-only fix to an
     existing snippet supplies authority to make it at once in a short-lived
-    one-off worktree (`sdlc/policy/todo-creation-discipline`, Fix bounded
-    findings in context); a company's agent reports instead, and a fix whose
+    one-off worktree (`general/policy/commits`); a company's agent reports instead, and a fix whose
     correctness is contested goes to the lifecycle. When the current human conversation began as
     exploration or design, authoring starts only after every active participant
     agrees the outcome and the human releases it for materialization. Silence,
@@ -57,29 +56,28 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     change is consequential enough to be challenged before it is materialized
     from the scratchpad: it removes or relaxes a control, redirects what many
     agents do, or rests on a design nobody outside the conversation has tested.
-    A change to the process layer (`sdlc/policy/process-change-authority`),
+    A change to how work is validated and delivered,
     directive text in `docs/system/` or `docs/domain/`, and promotion into an
     always-on set (`general/policy/documentation-discipline`) are where that
     is likely. A correction, a clarification, a rewording that keeps the rule,
     and a design that has already converged with an independent peer need no
     sparring. Where the author judges it warranted, consult one complementary
     peer (selected through `~/.instrukt/agents.yaml` under
-    `general/procedure/orchestration` and invoked via
+    `general/concept/agent-characteristics` and invoked via
     `general/procedure/ai-to-ai-operations`) first. Use two exchanges: first
     send the problem, evidence and corpus pointers so the peer forms its own
-    reading (`sdlc/policy/peer-invocation`); then send the draft and rejected
+    reading; then send the draft and rejected
     alternatives to test for duplication, contradictions, layer bleed and
     unintended consequences. Direct the peer in its brief to inspect the cited
     sources, report its independent analysis and challenges in its reply, and
     return its findings to you. The peer is consulted, not a gating participant or a
-    separate approval lane (`sdlc/policy/process-change-authority`): hold and
+    separate approval lane: hold and
     ground any disagreement on evidence (`general/procedure/brainstorming`), and
     decide on evidence. This sparring does not replace post-commit independent
-    review (`sdlc/procedure/lifecycle/work/review-commits`), which runs in a
-    fresh session from coordinates only. Dispatched sessions never invoke a peer
-    (`sdlc/policy/peer-invocation`).
+    review, which runs in a fresh session from coordinates only. Dispatched
+    sessions never invoke a peer.
 
-1.  **Place the file at the correct path.** The path determines `id`/`type`/`scope`/`domain` (publication derives them; never author them in frontmatter). Choose the position first (`general/policy/artifact-scope`): `docs/system/` for minimal always-on bootstrap policies every session must hold before loading any domain, `docs/domain/<x>/` for an on-demand domain's body of knowledge (including `docs/domain/general/` for shared operating doctrine), `docs/project/` for this project's own knowledge. Choose the folder whose overview the snippet belongs under. When creating a new domain, read `general/spec/snippet-authoring-schema` first (name it after what it is about, never `system` or `project`). In a project whose domain specs follow `sdlc/spec/domain-spec`, list a new design snippet in the owning domain spec or cross-cutting context map in the same change.
+1.  **Place the file at the correct path.** The path determines `id`/`type`/`scope`/`domain` (publication derives them; never author them in frontmatter). Choose the position first (`general/policy/artifact-scope`): `docs/system/` for minimal always-on bootstrap policies every session must hold before loading any domain, `docs/domain/<x>/` for an on-demand domain's body of knowledge (including `docs/domain/general/` for shared operating doctrine), `docs/project/` for this project's own knowledge. Choose the folder whose overview the snippet belongs under. When creating a new domain, read `general/spec/snippet-authoring-schema` first (name it after what it is about, never `system` or `project`). In a project that keeps domain specs, list a new design snippet in the owning domain spec or cross-cutting context map in the same change.
 2.  **Author top-down for the reader's role.** Broader context points to narrower details, not the reverse. Name the role of the reader this snippet's load path reaches, and write the reality wanted from that role (`general/policy/agent-facing-text`). When writing an onboarding procedure, require `general/policy/onboarding` under `## Required reads` and name the result that returns each human handoff to the agent.
 3.  **Add frontmatter.** Author `description` (required, one line) and classify `visibility` (`local`, `internal` default, or `public`) using `general/policy/artifact-scope`; never author `id`/`type`/`scope`/`domain`. Embed no repository-local identity: use semantic placeholders for computer, user, host, path, and topology values and direct readers to runtime discovery. Repository privacy is reviewed semantically, never by a prose scanner. Read `general/spec/snippet-authoring-schema` when adding specialized frontmatter (ADR fields, `delivered_by` for a brand-new pending snippet, `binding_reservations`, or launch-root fields).
 4.  **Write H1 title with the taxonomy's type suffix.**

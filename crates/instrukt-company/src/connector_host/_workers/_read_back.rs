@@ -41,6 +41,7 @@ pub(super) async fn worker(
                     env: &connection.env,
                     connector: connector.as_ref(),
                     publisher: connection.publisher.as_ref(),
+                    alert_ports: connection.alert_ports.as_deref(),
                     clock: &|| connection.connectors.now(),
                     quit: &|| *stop.borrow(),
                 })

@@ -21,9 +21,8 @@ not this system: its errors are relayed to the person it belongs to.
   twice or not at all.
 - You hold an occurrence: an address a reader can open that shows the
   behaviour in real use — a command and its output, a log record, a delivered
-  message, a session transcript (`sdlc/concept/defect-evidence`). A filer
-  whose own contract admits a dangerous path in its place
-  (`sdlc/policy/todo-creation-discipline`) may hold that instead. Without
+  message, a session transcript. A filer whose own contract admits a
+  dangerous path in its place may hold that instead. Without
   either, the behaviour stays an observation in your session and nothing is
   filed.
 
@@ -36,11 +35,10 @@ not this system: its errors are relayed to the person it belongs to.
    behaviour is wanted, and otherwise nothing.
 2. **Report or fix in context.** When your procedure routes what you notice
    outside your job to a governing session, report the observation there and
-   stop: that session decides it and files
-   (`sdlc/policy/todo-creation-discipline`). Otherwise, when the repair is
+   stop: that session decides it and files. Otherwise, when the repair is
    documentation-only or a bounded code change of about five minutes, make it
    yourself at once in a short-lived one-off worktree and file nothing
-   (`sdlc/policy/todo-creation-discipline`, Fix bounded findings in context).
+   (`general/policy/commits`).
    A company's agent never holds repair authority: for it the answer is always
    to report.
 3. **Open the front door.** Run `instrukt bugs report '<description>'`. It

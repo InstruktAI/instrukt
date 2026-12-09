@@ -191,6 +191,12 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
 
     fn read_conversation(&self, session: &SessionRef) -> Result<Conversation, RuntimeError>;
 
+    /// Best-effort runtime deep link opening `session` (`http://` or `https://`),
+    /// when the runtime supplies one (`anomaly-notification`).
+    fn thread_link(&self, _session: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        Ok(None)
+    }
+
     fn caller_identity(&self, env: &Env) -> Option<CallerIdentity> {
         self.lookup_caller(env)
     }

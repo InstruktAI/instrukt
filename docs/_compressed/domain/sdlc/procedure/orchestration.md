@@ -1,6 +1,6 @@
 ---
-source_sha256: cfc11e2ba272ed50a1503f7bc3b9abd6b939d7bdbf582ab23824d973e7241396
-model: gemini-4-neon
+source_sha256: 6682715bcef2130e82204c7ee5d9362c75b21213690fab092f5db45faf388aa5
+model: claude-fable-5-2
 ---
 ## Dispatch Rules
 - MUST classify change for reviewer selection only, never in brief: code, mixed code/docs, directive docs and other substantive changes -> stronger; docs changing what snippet establishes but directing no agent differently -> lighter (`general/policy/documentation-discipline`); reviewer sizes review from diff (`sdlc/procedure/lifecycle/review`).
@@ -21,7 +21,7 @@ model: gemini-4-neon
 3. MUST reserve each new round via `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`; preserve rendered brief, role, attempt, semantic key, display title, captured shared head, any `prior_session`; route per Continuing vs. Starting Fresh via configured runtime operations (`general/procedure/ai-to-ai-operations`); yield while valid work continues, read native result/current ledger before next move.
 4. MUST assess session/work evidence; completion only required artifact + stamp with current target bindings, not reply/ended run alone.
 5. MUST re-read `instrukt todo show {slug}` after every material outcome/recovery; handoff stamp `--finalize-ready`, release claim via `instrukt todo update {slug} --unclaim`.
-- todo shares unified `todo-orchestrator`'s single `<slug>/work` worktree/branch; completion stamps atomically release workspace attempts before next role admitted; runtime adapter supplies capabilities not policy, record facts not stored phase machine.
+- todo shares unified `todo-orchestrator`'s single `<slug>/work` worktree/branch; repository todo children (preparation writers, builders, reviewers, deferrer, finalizer) inherit it with shared isolation (`task-preparer` on `kind: task` = worktree-less child attempt); MUST retain interrupted reservation and recover its existing native task before retrying; completion stamps atomically release workspace attempts before next role admitted; runtime adapter supplies capabilities not policy, record facts not stored phase machine.
 ## Continuing vs. Starting Fresh
 - MUST every new round reserve first with `instrukt todo attempt`, reporting retained `prior_session` and resolved selection.
 - MUST continue via attempt -> `instrukt todo bind` new attempt to `prior_session` + recorded shared placement BEFORE configured child messaging sends new brief, whenever prior present, reachable same runtime, matches resolved selection, current orchestrator can continue with native result delivery to itself (not former claim holder), AND round is producer follow-up (`intaker`, `architect`, `planner`, `builder`, `deferrer`, `finalizer`) | reviewer finding-closure re-check (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) with ALL target changes only addressing that reviewer's findings (no unrelated edits/substantive scope or design rewrite), loop not deadlocked, brief re-review coordinates per Dispatch Rules (`general/principle/session-lifecycle`).

@@ -1,6 +1,6 @@
 ---
-source_sha256: f836545d60337098fa45fd6133ec5e04624873ff0d640dba4313069688861e07
-model: gpt-6.2-sol
+source_sha256: 627dd2df5b09676949059761a841e4e739c5f67ab6c24f8bbeba29446db2f220
+model: gemini-4-neon
 ---
 - Required reads = [general/principle/grounding](../../principle/grounding.md), [general/policy/human-contract](../../policy/human-contract.md).
 - MUST carry subscribed procedure responsibility across activations; ground event claims/current state and human scope.
@@ -13,5 +13,6 @@ model: gpt-6.2-sol
 4. MUST follow event route, read named sub-procedure now, apply prerequisites/steps/evidence/completion criteria; prescribed outputs/progress only when satisfied, same checks for no further work.
 5. MUST continue remaining events; preserve unfinished work via recovery contract; all accounted for and no pending work/active watch or candidate/unfinished human obligation -> finish standing thread via `runtime.finish_thread` dormant wakeable in place; leave active while obligation or human question remains.
 <!-- @config: runtime.finish_thread -->
+- MUST when standing thread pauses waiting on human-only operator decision/blocker run `instrukt events alert` before ending turn supplying deterministic blocker-scoped episode key (reuse same key if rewoken while unresolved for per-episode dedup) and concise one-line blocker summary -- notifies operator on configured alert channel with thread link; NEVER put secrets or raw untrusted payloads in summary.
 - outputs = governing procedure outputs/durable progress; unfinished/out-of-scope observations via recovery/reporting destination.
 - unavailable context -> report dependency, preserve unfinished; unreconciled event -> governing recovery, retain completion criteria; resumed -> recover durable progress/current evidence before repeating effect.

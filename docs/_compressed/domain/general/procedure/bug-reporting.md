@@ -1,15 +1,15 @@
 ---
-source_sha256: a1562b54c6a1612909a64e7f680449d5715888a1ffb8e10f69863223c533f495
-model: gemini-4-neon
+source_sha256: 87aba51bf8cb868453b4d0a74e136beeba2c51faa357058f3117de7a64bb73f7
+model: claude-fable-5-2
 ---
 - scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
-- MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript; `sdlc/concept/defect-evidence`) | dangerous path if filer's contract admits it (`sdlc/policy/todo-creation-discipline`); otherwise observation in session only, no filing.
+- MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript) | dangerous path if filer's contract admits it; otherwise observation in session only, no filing.
 ## Steps
 1. Bug or wish
 - MUST name broken current contract (snippet | declared surface outcome); failure alone proves occurrence not wrongness; absent contrary contract file change only if behavior wanted, otherwise nothing.
 2. Report or fix in context
-- MUST if procedure routes outside-job observations to governing session, report there and stop; it decides/files (`sdlc/policy/todo-creation-discipline`).
-- MUST otherwise fix documentation-only or bounded code repair of about five minutes at once in short-lived one-off worktree, file nothing (`sdlc/policy/todo-creation-discipline`, Fix bounded findings in context); company agent never repair authority, always report.
+- MUST if procedure routes outside-job observations to governing session, report there and stop; it decides/files.
+- MUST otherwise fix documentation-only or bounded code repair of about five minutes at once in short-lived one-off worktree, file nothing (`general/policy/commits`); company agent never repair authority, always report.
 3. Open front door
 - MUST run `instrukt bugs report '<description>'` (files nothing), answer printed questions against named sources: fix in context or file, bug or change, validity, evidence, duplication, ordering, owning project.
 - MUST read `instrukt todo list --project <slug>`, `instrukt bugs list --project <slug>`, `instrukt bugs suppressions --project <slug>` in owning project; already reported, being fixed or known issue -> add occurrence to existing work | nothing.

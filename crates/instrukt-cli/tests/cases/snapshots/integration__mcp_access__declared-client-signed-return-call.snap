@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: ok_out.trim()
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "decl-hybrid verified steven@example.com"
+    }
+  ],
+  "isError": false
+}

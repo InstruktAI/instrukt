@@ -10,6 +10,7 @@ use jiff::Timestamp;
 
 use crate::_gate::Settings;
 use crate::_judgment::{Extent, Named, Reason, Unavailable};
+use crate::_meter::{CallKey, CallMeter, ChargeRule};
 
 /// Configuration for the workspace-shared `reqwest::Client` builder.
 #[derive(Debug, Clone)]
@@ -53,6 +54,21 @@ pub fn redact_url(url: &str) -> String {
             safe
         }
         Err(_) => INVALID_URL_PLACEHOLDER.to_owned(),
+    }
+}
+
+/// Extracts origin-only (`scheme://host[:port]`) scope from `url` so paths,
+/// userinfo, queries, and fragments never appear in outside-call standing.
+pub fn origin_scope(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(parsed) => match parsed.host_str() {
+            Some(host) => match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+                None => format!("{}://{host}", parsed.scheme()),
+            },
+            None => redact_url(url),
+        },
+        Err(_) => redact_url(url),
     }
 }
 
@@ -144,6 +160,117 @@ pub fn shared_no_redirect_client() -> io::Result<reqwest::Client> {
         Err(message) => Err(io::Error::other(format!(
             "cannot build shared HTTP client: {message}"
         ))),
+    }
+}
+
+/// Whether a `reqwest::Error` indicates the request could have reached the
+/// wire rather than failing during request building or connection setup.
+pub fn reqwest_error_reached_wire(error: &reqwest::Error) -> bool {
+    !(error.is_builder() || error.is_connect())
+}
+
+/// Like [`reqwest_error_reached_wire`] for SDK-wrapped error chains
+/// (`aws-smithy-http-client`, `octocrab`, `slack-morphism`): walks `source()`
+/// using typed dependency error APIs to exclude request-building and
+/// connection-establishment failures (URI/URL parse, header validation,
+/// `reqwest` builder/connect, and `hyper_util::client::legacy::Error::is_connect`)
+/// so only attempts that could have left this process count.
+pub fn error_chain_reached_wire(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cur) = current {
+        if let Some(req_err) = cur.downcast_ref::<reqwest::Error>() {
+            return reqwest_error_reached_wire(req_err);
+        }
+        if let Some(hyper_err) = cur.downcast_ref::<hyper_util::client::legacy::Error>() {
+            return !hyper_err.is_connect();
+        }
+        if cur.is::<url::ParseError>()
+            || cur.is::<http::Error>()
+            || cur.is::<http::uri::InvalidUri>()
+            || cur.is::<http::header::InvalidHeaderValue>()
+        {
+            return false;
+        }
+        current = cur.source();
+    }
+    true
+}
+
+/// Whether an [`octocrab::Error`] indicates the request could have reached the
+/// wire rather than failing while building the request, authenticating locally,
+/// or opening the transport connection.
+pub fn octocrab_error_reached_wire(error: &octocrab::Error) -> bool {
+    match error {
+        octocrab::Error::JWT { .. }
+        | octocrab::Error::UriParse { .. }
+        | octocrab::Error::Uri { .. }
+        | octocrab::Error::Installation { .. }
+        | octocrab::Error::InstallationTokenInvalidAuth { .. }
+        | octocrab::Error::InvalidHeaderValue { .. }
+        | octocrab::Error::Http { .. }
+        | octocrab::Error::Encoder { .. } => false,
+        octocrab::Error::Reqwest { source, .. } => reqwest_error_reached_wire(source),
+        octocrab::Error::Service { source, .. } => error_chain_reached_wire(source.as_ref()),
+        _ => true,
+    }
+}
+
+/// Sends a `reqwest::RequestBuilder` and records the HTTP response (or
+/// post-send transport failure) into `meter`. Request-building and pre-wire
+/// connection errors are not counted.
+pub async fn send_metered(
+    request: reqwest::RequestBuilder,
+    meter: &CallMeter,
+    key: &CallKey,
+    rule: ChargeRule,
+) -> Result<reqwest::Response, reqwest::Error> {
+    match request.send().await {
+        Ok(response) => {
+            meter.record_http_response(
+                key,
+                rule,
+                response.status().as_u16(),
+                response.headers(),
+                meter.now(),
+            );
+            Ok(response)
+        }
+        Err(error) => {
+            if reqwest_error_reached_wire(&error) {
+                meter.record_transport_failure(key, meter.now());
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Executes a `reqwest::Request` through `client` and records the HTTP
+/// response (or post-send transport failure) into `meter`. Request-building and
+/// pre-wire connection errors are not counted.
+pub async fn execute_metered(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    meter: &CallMeter,
+    key: &CallKey,
+    rule: ChargeRule,
+) -> Result<reqwest::Response, reqwest::Error> {
+    match client.execute(request).await {
+        Ok(response) => {
+            meter.record_http_response(
+                key,
+                rule,
+                response.status().as_u16(),
+                response.headers(),
+                meter.now(),
+            );
+            Ok(response)
+        }
+        Err(error) => {
+            if reqwest_error_reached_wire(&error) {
+                meter.record_transport_failure(key, meter.now());
+            }
+            Err(error)
+        }
     }
 }
 
@@ -571,5 +698,48 @@ mod tests {
         assert_eq!(resp2.status(), http::StatusCode::FOUND);
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn url_parse_error_did_not_reach_wire() {
+        let parse_err = url::Url::parse("http://[::1").unwrap_err();
+        assert!(!super::error_chain_reached_wire(&parse_err));
+    }
+
+    #[test]
+    fn http_request_build_error_did_not_reach_wire() {
+        let build_err = http::Request::builder()
+            .header("bad\r\nname", "value")
+            .body(())
+            .unwrap_err();
+        assert!(!super::error_chain_reached_wire(&build_err));
+    }
+
+    #[test]
+    fn http_invalid_uri_did_not_reach_wire() {
+        let uri_err = "http://[::1".parse::<http::Uri>().unwrap_err();
+        assert!(!super::error_chain_reached_wire(&uri_err));
+    }
+
+    #[test]
+    fn http_invalid_header_value_did_not_reach_wire() {
+        let header_err = http::HeaderValue::from_str("bad\r\nvalue").unwrap_err();
+        assert!(!super::error_chain_reached_wire(&header_err));
+    }
+
+    #[tokio::test]
+    async fn reqwest_builder_error_did_not_reach_wire() {
+        let client = super::build_client(&super::ClientConfig::default()).unwrap();
+        let err = client.get("not a valid url").send().await.unwrap_err();
+        assert!(!super::reqwest_error_reached_wire(&err));
+        assert!(!super::error_chain_reached_wire(&err));
+    }
+
+    #[test]
+    fn octocrab_invalid_base_uri_did_not_reach_wire() {
+        let Err(err) = octocrab::Octocrab::builder().base_uri("://bad uri") else {
+            panic!("invalid base_uri should fail");
+        };
+        assert!(!super::octocrab_error_reached_wire(&err));
     }
 }

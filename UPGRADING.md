@@ -2,6 +2,101 @@
 
 ## 0.1.0
 
+### Event-driven GitHub observation, outside-call accounting, and `runner.sweep` (state v55, global config v16)
+
+GitHub CI observation, automatic pull-request review and co-review observation,
+company proposal opening, todo reflection inbound reads, and verdict
+publication now react to GitHub webhook change notices rather than polling
+GitHub every minute, backed by a slower safety sweep (`runner.sweep`, default
+`30m`, minimum `1m`) and per-service outside-call accounting (`outside_calls`
+in `instrukt status` and once-per-window `<= 20%` remaining allowance alerts).
+This release advances `state/instrukt.db` from schema version `54` to `55`
+(adding `outside_call_counts`, `outside_allowance_marks`, `read_heads`,
+`review_publications`, and `wakeups.last_sweep_at`) and global
+`~/.instrukt/instrukt.yaml` from schema version `15` to `16` (adding global
+`runner.sweep`).
+
+Complete these steps in order for each serving host and GitHub-backed project:
+
+1. **Upgrade the host through the authorized release and install path.**
+   Install the published release binary through the installer and run
+   `instrukt install`. `instrukt install` writes a pre-migration backup under
+   `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
+   from `54` to `55`, migrates global `~/.instrukt/instrukt.yaml` from `15` to
+   `16`, and restarts the runner service onto the new binary.
+2. **Configure a GitHub repository webhook for every GitHub-backed project (when an ingress is available).**
+   - Declare a `webhooks.github` entry in project `instrukt.yaml` (using
+     `instrukt config patch`) with `verify: github` and `secret: '${<SECRET_NAME>}'`
+     (storing `<SECRET_NAME>` via `instrukt secrets set <SECRET_NAME>`).
+   - In GitHub Repository Settings → Webhooks, point the webhook at your
+     ingress URL for `/hooks/inbound/project/<project>/github` with content
+     type `application/json`, the matching secret, and subscribe to these nine
+     GitHub events:
+     `check_run`, `check_suite`, `status`, `pull_request`,
+     `pull_request_review`, `pull_request_review_comment`,
+     `pull_request_review_thread`, `issues`, `issue_comment`.
+   - Run `instrukt sync` in the project checkout to register the updated
+     project configuration, then run `instrukt install` so the host provisions
+     and activates the webhook receiver route and the `change-notices` durable
+     consumer.
+3. **Choose `runner.sweep` for installations without an ingress.**
+   Installations with a working GitHub webhook ingress should keep the default
+   `runner.sweep: 30m` safety sweep (or leave `runner.sweep` unset).
+   Installations without an ingress that need faster GitHub pickup may declare
+   a shorter global safety sweep (for example `5m`; minimum `1m`) in
+   `~/.instrukt/instrukt.yaml` by reading the current revision with
+   `instrukt config get --revision --global` and applying
+   `instrukt config patch --global --revision <rev> --yaml 'runner: {sweep: 5m}'`.
+4. **Verify call counts and source coverage.**
+   - Run `instrukt status` (or `instrukt status --json`) and inspect the
+     `outside_calls` section to confirm charged GitHub calls drop to zero on
+     idle rounds and no `nearing_allowances` entry appears.
+   - Run `instrukt events status` to confirm the `change-notices` cluster
+     consumer is healthy and check `github_sweep_only_projects` for any
+     GitHub-backed project still relying solely on `runner.sweep`.
+
+### Verified MCP issuer-proof profiles and signed-return relay (schema v54)
+
+MCP speaker OAuth sign-in (`speaker_login: sign-in`) now pins one issuer-proof
+profile (`named_return`, `signed_return`, or `accepted`) on every pending
+sign-in and supports negotiated OpenID Connect hybrid signed returns
+(`response_type=code id_token`) relayed from the browser fragment via
+same-origin `POST` on the ingress sign-in receiver
+(`project/instrukt/spec/feature/runner/mcp-access`).
+
+Complete these steps in order across a multi-computer fleet:
+
+1. **Upgrade the ingress computer first.**
+   Install the published release binary through the installer and run
+   `instrukt install` on the computer serving `instrukt webhooks serve` before
+   upgrading runners that initiate signed-return sign-ins. An older ingress
+   receiver answers the browser relay's `POST` with `405` (fail-closed, no
+   exchange) until upgraded. `SignInReturnEntry` on `INSTRUKT_SIGN_IN` is
+   additive: entries written by an older receiver deserialize as `query`
+   returns without an `id_token`.
+2. **Upgrade remaining runner hosts through `instrukt install` (schema v54).**
+   `instrukt install` writes a pre-migration backup under
+   `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
+   forward to schema version `54` (adding `mcp_registrations.signed_return` and
+   `mcp_sign_ins.{issuer_proof, issuer, key_set, id_token_algorithms}`), closes
+   any pre-migration `open` or `exchanging` sign-in rows as `expired` with
+   stored `code_verifier`/`nonce`/`link` values cleared, and restarts the
+   runner service. Any in-flight sign-in from before the upgrade simply needs
+   to be started again.
+3. **Opt declared OAuth clients in only after configuring the provider.**
+   `signed_return` on `mcp_clients.<name>` and `mcp.<name>.sign_in.client`
+   defaults to `false`. For a server whose OpenID Provider does not advertise
+   RFC 9207 `authorization_response_iss_parameter_supported: true` and does
+   advertise `signed_return_offered: true` in `instrukt mcp discover <url>`:
+   - Dynamic registrations ask the authorization server for `code id_token`
+     with `implicit` automatically (re-registering once when an earlier
+     non-asking dynamic registration is active).
+   - Declared clients stay refused unless the operator first enables
+     `code id_token` (hybrid / implicit grant) on that client at the provider
+     and then sets `signed_return: true` via `instrukt config patch` (or
+     explicitly accepts issuerless returns with
+     `sign_in.accept_return_without_issuer: true`).
+
 ### Always-on `docs/system/` bootstrap position and on-demand `docs/domain/general/`
 
 The always-on documentation position moves from `docs/general/` to

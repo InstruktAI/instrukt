@@ -36,6 +36,57 @@ version = 2
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CC0-1.0", "BSL-1.0", "CDLA-Permissive-2.0"]
 confidence-threshold = 0.95
 
+# The licence of the workspace's own crates (FSL-1.1-ALv2). It is accepted per
+# crate, never in `allow`, so a dependency under FSL stays rejected. Adding a
+# workspace member means adding its entry here.
+[[licenses.exceptions]]
+name = "instrukt-cli"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-core"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-blueprint"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-runtime"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-runtime-t3"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-runner"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-todos"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-connector"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-company"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-connector-slack"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-outside"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
+name = "instrukt-screening"
+allow = ["FSL-1.1-ALv2"]
+
 [bans]
 # Compatible dependency graphs can include parallel major versions.
 multiple-versions = "allow"

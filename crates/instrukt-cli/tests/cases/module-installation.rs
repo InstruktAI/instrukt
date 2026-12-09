@@ -2544,16 +2544,21 @@ impl ServiceManager {
             .tempdir_in("/tmp")
             .unwrap();
         let socket = dir.path().join("control");
+        common::stt_timings::enable_for_current_thread();
         let units = std::path::PathBuf::from(env.injected("SYSTEMD_UNIT_PATH").unwrap());
-        let child = env
-            .command(std::path::Path::new(&python), env.home())
+        let mut command = env.command(std::path::Path::new(&python), env.home());
+        command
             .arg(&script)
             .arg("serve")
             .arg(&socket)
             .arg(&units)
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+            .stdout(std::process::Stdio::null());
+        if let Some(stderr) = common::stt_timings::stand_in_stderr() {
+            command
+                .env("INSTRUKT_STT_TIMINGS_ENABLE", "1")
+                .stderr(std::process::Stdio::from(stderr));
+        }
+        let child = command.spawn().unwrap();
         crate::common::wait_until(
             "the service manager's socket",
             std::time::Duration::from_secs(5),
@@ -2857,8 +2862,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 14; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 53; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 16; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 55; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -2917,7 +2922,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 14; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 16; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -2972,12 +2977,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 14; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 53",
+      "migrated the state database ([DB]) from schema version 45 to 55",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
@@ -3369,11 +3374,21 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     #[cfg(target_os = "macos")]
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let instrukt = |c: &Company, args: &[&str]| {
-        c.env
+        let mut guard = if args.first() == Some(&"install") {
+            common::stt_timings::time_install(args)
+        } else {
+            None
+        };
+        let output = c
+            .env
             .command(&installed, c.env.home())
             .args(args)
             .output()
-            .unwrap()
+            .unwrap();
+        if let Some(guard) = guard.as_mut() {
+            guard.set_status(output.status);
+        }
+        output
     };
     let status = |c: &Company| -> instrukt_runner::installation::ServiceStatus {
         let output = instrukt(c, &["events", "status", "--json"]);
@@ -4167,6 +4182,7 @@ struct TranscriptionStandIn {
     thread: Option<std::thread::JoinHandle<()>>,
     runtime_bin: std::path::PathBuf,
     staged_dir: std::path::PathBuf,
+    log_dir: std::path::PathBuf,
 }
 
 #[cfg(target_os = "macos")]
@@ -4187,6 +4203,15 @@ impl TranscriptionStandIn {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+        common::stt_timings::enable_for_current_thread();
+        let log_dir = env.log_dir();
+        if common::stt_timings::is_enabled() {
+            env.set_env("INSTRUKT_LOG_LEVEL", "debug");
+            // Record the live install.log path so the CI collector can read it
+            // directly if nextest kills a timed-out test via SIGKILL.
+            common::stt_timings::record_install_log_path(&log_dir);
+        }
+
         let python = env
             .command(std::path::Path::new("/usr/bin/which"), env.home())
             .arg("python3")
@@ -4201,7 +4226,12 @@ impl TranscriptionStandIn {
 
         let whisper_script = format!(
             "#!{python}\n{}",
-            r#"import email.parser, email.policy, http.server, json, os, shutil, socketserver, subprocess, sys, tempfile
+            r#"import time
+t0 = time.monotonic()
+t_wall = time.time()
+import email.parser, email.policy, http.server, json, os, shutil, socketserver, subprocess, sys, tempfile
+t_imports = time.monotonic()
+timings_enabled = os.environ.get('INSTRUKT_STT_TIMINGS_ENABLE') == '1'
 
 args = sys.argv[1:]
 host = None
@@ -4244,59 +4274,85 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *a):
         pass
     def do_POST(self):
-        if self.path != inference_path:
-            self.send_response(404); self.end_headers(); return
-        if self.headers.get('Authorization'):
-            self.send_response(400); self.end_headers()
-            self.wfile.write(b'unexpected authorization header'); return
-        length = int(self.headers.get('Content-Length', '0'))
-        body = self.rfile.read(length)
-        ctype = self.headers.get('Content-Type', '')
-        raw = b'Content-Type: ' + ctype.encode('latin-1') + b'\r\nMIME-Version: 1.0\r\n\r\n' + body
-        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw)
-        audio = None
-        response_format = None
-        for part in msg.iter_parts():
-            name = part.get_param('name', header='content-disposition')
-            if name == 'file':
-                audio = part.get_payload(decode=True)
-            elif name == 'response_format':
-                response_format = part.get_content().strip()
-        if audio is None or response_format != 'json':
-            self.send_response(400); self.end_headers()
-            self.wfile.write(b'missing file or response_format=json'); return
-        fd_in, src = tempfile.mkstemp(prefix='stt-in-', dir='.')
-        dst = src + '.wav'
+        post_t0 = time.monotonic()
+        ffmpeg_ms = 0
+        status = 0
         try:
-            with os.fdopen(fd_in, 'wb') as f:
-                f.write(audio)
-            proc = subprocess.run(['ffmpeg', '-i', src, dst], capture_output=True, text=True)
-            if proc.returncode != 0:
-                self.send_response(500); self.end_headers()
-                self.wfile.write((proc.stderr or 'ffmpeg failed').encode('utf-8'))
-                return
+            if self.path != inference_path:
+                status = 404
+                self.send_response(404); self.end_headers(); return
+            if self.headers.get('Authorization'):
+                status = 400
+                self.send_response(400); self.end_headers()
+                self.wfile.write(b'unexpected authorization header'); return
+            length = int(self.headers.get('Content-Length', '0'))
+            body = self.rfile.read(length)
+            ctype = self.headers.get('Content-Type', '')
+            raw = b'Content-Type: ' + ctype.encode('latin-1') + b'\r\nMIME-Version: 1.0\r\n\r\n' + body
+            msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw)
+            audio = None
+            response_format = None
+            for part in msg.iter_parts():
+                name = part.get_param('name', header='content-disposition')
+                if name == 'file':
+                    audio = part.get_payload(decode=True)
+                elif name == 'response_format':
+                    response_format = part.get_content().strip()
+            if audio is None or response_format != 'json':
+                status = 400
+                self.send_response(400); self.end_headers()
+                self.wfile.write(b'missing file or response_format=json'); return
+            fd_in, src = tempfile.mkstemp(prefix='stt-in-', dir='.')
+            dst = src + '.wav'
+            try:
+                with os.fdopen(fd_in, 'wb') as f:
+                    f.write(audio)
+                ffmpeg_t0 = time.monotonic()
+                proc = subprocess.run(['ffmpeg', '-i', src, dst], capture_output=True, text=True)
+                ffmpeg_ms = int((time.monotonic() - ffmpeg_t0) * 1000)
+                if proc.returncode != 0:
+                    status = 500
+                    self.send_response(500); self.end_headers()
+                    self.wfile.write((proc.stderr or 'ffmpeg failed').encode('utf-8'))
+                    return
+            finally:
+                for p in (src, dst):
+                    try:
+                        os.unlink(p)
+                    except FileNotFoundError:
+                        pass
+            if audio.startswith(b'RIFF'):
+                text = ''
+            elif b'ENGLISH-VOICE' in audio:
+                text = 'Hello from the English voice note.'
+            elif b'PORTUGUESE-VOICE' in audio:
+                text = 'Ola da mensagem de voz em portugues.'
+            else:
+                text = 'transcribed'
+            payload = json.dumps({'text': text}).encode('utf-8')
+            status = 200
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
         finally:
-            for p in (src, dst):
-                try:
-                    os.unlink(p)
-                except FileNotFoundError:
-                    pass
-        if audio.startswith(b'RIFF'):
-            text = ''
-        elif b'ENGLISH-VOICE' in audio:
-            text = 'Hello from the English voice note.'
-        elif b'PORTUGUESE-VOICE' in audio:
-            text = 'Ola da mensagem de voz em portugues.'
-        else:
-            text = 'transcribed'
-        payload = json.dumps({'text': text}).encode('utf-8')
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+            if timings_enabled:
+                total_ms = int((time.monotonic() - post_t0) * 1000)
+                sys.stderr.write(
+                    f'[stt-stand-in] post pid={os.getpid()} port={port} status={status} ffmpeg_ms={ffmpeg_ms} total_ms={total_ms}\n'
+                )
+                sys.stderr.flush()
 
-ReusableServer((host, port), Handler).serve_forever()
+t_before_bind = time.monotonic()
+server = ReusableServer((host, port), Handler)
+t_listening = time.monotonic()
+if timings_enabled:
+    sys.stderr.write(
+        f'[stt-stand-in] listening pid={os.getpid()} port={port} wall_ms={int(t_wall * 1000)} imports_ms={int((t_imports - t0) * 1000)} bind_ms={int((t_listening - t_before_bind) * 1000)} total_to_listen_ms={int((t_listening - t0) * 1000)}\n'
+    )
+    sys.stderr.flush()
+server.serve_forever()
 "#
         );
         let ffmpeg_script = "#!/bin/sh\nset -eu\n# Accept `-i <src> <dst>` and copy input to output.\ncp \"$2\" \"$3\"\n";
@@ -4359,6 +4415,7 @@ ReusableServer((host, port), Handler).serve_forever()
             thread: Some(thread),
             runtime_bin,
             staged_dir,
+            log_dir,
         };
         if place_brew {
             stand_in.install_brew();
@@ -4416,6 +4473,7 @@ ReusableServer((host, port), Handler).serve_forever()
 #[cfg(target_os = "macos")]
 impl Drop for TranscriptionStandIn {
     fn drop(&mut self) {
+        common::stt_timings::copy_install_log(&self.log_dir);
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.server.unblock();
         if let Some(thread) = self.thread.take() {
@@ -4588,6 +4646,84 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
     c.env.run(&home, ["install"]).success();
     assert!(model_path.is_file());
     c.env.run(&home, ["install", "--check"]).success();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn install_skips_counting_transcription_model_connect_refusal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = probe.local_addr()?.port();
+    drop(probe);
+    c.env.set_env(
+        "INSTRUKT_TRANSCRIPTION_MODEL_URL",
+        &format!(
+            "http://127.0.0.1:{closed_port}/{}",
+            TranscriptionStandIn::MODEL_FILE
+        ),
+    );
+    c.env.run(&home, ["install"]).failure();
+
+    let refusal_status = c.env.run(&home, ["status", "--json"]).success();
+    let refusal_json: serde_json::Value =
+        serde_json::from_slice(&refusal_status.get_output().stdout)?;
+    let refusal_hf = refusal_json["outside_calls"]["services"]
+        .as_array()
+        .ok_or("expected outside_calls.services array")?
+        .iter()
+        .find(|entry| entry["service"].as_str() == Some("huggingface"));
+    assert!(
+        refusal_hf.is_none(),
+        "pre-wire connect refusal must record 0 huggingface calls: {refusal_json}"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn install_counts_transcription_model_download_under_huggingface_install()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+    let live_addr = stt
+        .server
+        .server_addr()
+        .to_ip()
+        .ok_or("expected loopback IP address for transcription stand-in")?;
+    let live_scope = format!("http://{live_addr}");
+
+    c.env.run(&home, ["install"]).success();
+
+    let status = c.env.run(&home, ["status", "--json"]).success();
+    let status_json: serde_json::Value = serde_json::from_slice(&status.get_output().stdout)?;
+    let hf = status_json["outside_calls"]["services"]
+        .as_array()
+        .ok_or("expected outside_calls.services array")?
+        .iter()
+        .find(|entry| entry["service"].as_str() == Some("huggingface"))
+        .ok_or_else(|| format!("expected huggingface outside_calls entry in {status_json}"))?;
+    assert_eq!(hf["scope"].as_str(), Some(live_scope.as_str()));
+    assert_eq!(hf["last_hour_charged"].as_u64(), Some(1));
+    assert_eq!(hf["last_hour_uncharged"].as_u64(), Some(0));
+    let callers = hf["top_callers"]
+        .as_array()
+        .ok_or("expected top_callers array")?;
+    assert_eq!(callers.len(), 1, "{hf}");
+    assert_eq!(callers[0]["caller"].as_str(), Some("install"));
+    assert_eq!(callers[0]["charged"].as_u64(), Some(1));
+    assert_eq!(callers[0]["uncharged"].as_u64(), Some(0));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

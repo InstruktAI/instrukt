@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
-description: Writing, reviewing, testing, refactoring, or debugging code or tests
+description: Writing, reviewing, testing, refactoring, or debugging code or tests, or filing a todo
 skill: false
 compression: everything
 expanded:
@@ -28,6 +28,7 @@ listed:
   - sdlc/policy/frontend-production-baseline
   - sdlc/policy/live-verification
   - sdlc/policy/observability
+  - sdlc/policy/todo-creation-discipline
   - sdlc/policy/python/logging
   - sdlc/policy/python/tooling
   - sdlc/policy/rust/core

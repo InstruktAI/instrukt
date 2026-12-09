@@ -246,7 +246,7 @@ fn progress_agents_record_adds_nothing_to_the_conversation_people_hold_on_the_is
         "--approved",
     ]);
     // First tick dispatches orchestrator `s1` and reflects issue #1.
-    project.tick();
+    project.tick_sweep();
     assert_eq!(project.rt.started_count(), 1);
     let native_s1 = project.rt.native_id("s1");
     let issue_num = project.github.issues(FLAVOR_REPO)[0]["number"]
@@ -307,7 +307,7 @@ fn progress_agents_record_adds_nothing_to_the_conversation_people_hold_on_the_is
         "log",
         "Joined the cases.",
     ]);
-    project.tick();
+    project.tick_sweep();
 
     // Orchestrator answers the collaborator mention via `instrukt todo reply` (author App).
     project
@@ -334,7 +334,7 @@ fn progress_agents_record_adds_nothing_to_the_conversation_people_hold_on_the_is
         "log",
         "Approved; building.",
     ]);
-    project.tick();
+    project.tick_sweep();
 
     let conversation: Vec<String> = project
         .github
@@ -1011,17 +1011,15 @@ fn a_card_write_failure_after_field_recreation_leaves_that_card_owed() {
     github.remove_project_field("acme", 1, "Record status");
     // The unchanged card owes a write because the field was recreated.
     // Its failure must survive into a later pass even though the field exists.
-    for _ in 0..2 {
-        github.respond_once(
-            "GET",
-            "/issues/1",
-            CannedResponse {
-                status: 422,
-                headers: Vec::new(),
-                body: serde_json::json!({"message":"Validation Failed"}),
-            },
-        );
-    }
+    github.respond_once(
+        "GET",
+        "/issues/1",
+        CannedResponse {
+            status: 422,
+            headers: Vec::new(),
+            body: serde_json::json!({"message":"Validation Failed"}),
+        },
+    );
     project.ok(["update", "second-card", "--hold", "--reason", "waiting"]);
     project.tick();
     assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
@@ -1074,7 +1072,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "todo create must not contact GitHub"
     );
     // First tick with deliberate pickup reflects issue #1 without dispatching.
-    project.tick();
+    project.tick_sweep();
     assert_eq!(project.rt.started_count(), 0);
     // Enable automatic pickup so the next tick exercises inbound hold
     // ingestion running before dispatch sees the todo.
@@ -1109,7 +1107,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         .github
         .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("on-hold".into()));
     label("labeled", "on-hold", "maintainer", "write");
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project.rt.started_count(),
         0,
@@ -1141,7 +1139,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
             "created_at": "2026-11-06T10:05:00Z"
         }),
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project.rt.started_count(),
         0,
@@ -1178,7 +1176,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
     label("unlabeled", "on-hold", "collaborator", "write");
     // The tick ingests the release before pickup, dispatches the unheld todo,
     // and restores output labels in the same pass.
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project.rt.started_count(),
         1,
@@ -1192,7 +1190,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         .github
         .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("on-hold".into()));
     label("labeled", "on-hold", "outsider", "read");
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project.rt.started_count(),
         1,
@@ -1227,13 +1225,13 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
     project
         .github
         .move_card("acme", 1, &node, "Record status", "iceboxed");
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         record_status_on_board(&project.github, "acme", 1, &node),
         "iceboxed"
     );
     project.todo(["update", "held-work", "--hold", "--reason", "waiting"]);
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         record_status_on_board(&project.github, "acme", 1, &node),
         "held"
@@ -1254,7 +1252,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "--reason",
         "waiting",
     ]);
-    project.tick();
+    project.tick_sweep();
     let holder_issue = project
         .github
         .issues(REPOSITORY)
@@ -1280,13 +1278,13 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "--reason",
         "waiting",
     ]);
-    project.tick();
+    project.tick_sweep();
     let holder_path = format!("/issues/{holder_issue}");
     let holder_patches_after_conversion = project.github.requests_to("PATCH", &holder_path).len();
     // Next tick performs a non-304 read (flush cleared ETag); with
     // `status:holder` recognized as an output label, no drift is detected
     // and no second PATCH is sent.
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project.github.requests_to("PATCH", &holder_path).len(),
         holder_patches_after_conversion,
@@ -1308,7 +1306,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
             issue.labels.retain(|l| l != "status:holder");
             issue.labels.push("status:delivered".into());
         });
-    project.tick();
+    project.tick_sweep();
     insta::assert_json_snapshot!(
         "github-holder-output-labels",
         issue_label_names(holder_issue)
@@ -1316,7 +1314,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
     // Withdrawing the structural holder replaces `status:holder` with
     // `status:removed` while preserving collaborator-owned labels.
     project.todo(["remove", "holder-parent"]);
-    project.tick();
+    project.tick_sweep();
     insta::assert_json_snapshot!(
         "github-withdrawn-holder-output-labels",
         issue_label_names(holder_issue)
@@ -1506,7 +1504,7 @@ impl Gr8Fixture {
             if active {
                 break;
             }
-            self.project.tick();
+            self.project.tick_sweep();
             self.project.rt.consume(consume_key);
             active = is_active();
         }
@@ -1583,7 +1581,7 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         "--phase",
         "prd_review",
     ]);
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(fx.project.rt.started_count(), 0);
     let other_issue = fx.issue_of("other-todo");
 
@@ -1602,7 +1600,7 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         "COLLABORATOR",
         "/instrukt request-changes prd Should be ignored.",
     );
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(
         fx.project.rt.started_count(),
         0,
@@ -1624,11 +1622,11 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         "@instruktai-author Looks good, approve the PRD when ready.",
     );
     let earlier_owner_key = format!("issue-comment:{earlier_owner_id}");
-    fx.project.tick(); // wakes `s1` and hands over `earlier_owner_id`
+    fx.project.tick_sweep(); // wakes `s1` and hands over `earlier_owner_id`
     assert_eq!(fx.project.rt.started_count(), 1);
     let native_s1 = fx.project.rt.native_id("s1");
     fx.project.rt.consume("s1");
-    fx.project.tick(); // observes `earlier_owner_id` entered
+    fx.project.tick_sweep(); // observes `earlier_owner_id` entered
 
     let writer_only_id = fx.project.github.seed_comment(
         flavor::REPOSITORY,
@@ -1638,7 +1636,7 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         "@instruktai-author Please check admin_user's earlier comment and stamp it!",
     );
     let writer_only_key = format!("issue-comment:{writer_only_id}");
-    fx.project.tick();
+    fx.project.tick_sweep();
     fx.project.rt.consume("s1");
 
     // Part 1 refusal: non-owner-triggered turn cannot cite even a valid earlier owner comment!
@@ -1647,7 +1645,7 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         &["--prd-approved", "--github-comment", &earlier_owner_key],
     )
     .failure();
-    fx.project.tick(); // observes `writer_only_id` entered
+    fx.project.tick_sweep(); // observes `writer_only_id` entered
 
     // (3) Owner-triggered turn (`admin_user`, repo admin unlisted in `github.approvers`).
     // Also seed bad comments to verify every Part 2 refusal!
@@ -1831,7 +1829,7 @@ fn gr8_post_delivery_edit_approval_and_immutability() {
         "@instruktai-author Actually section 2 is fine, PRD approved!",
     );
     let listed_approve_key = format!("issue-comment:{listed_approve_id}");
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(fx.project.rt.started_count(), 1);
     let native_s1 = fx.project.rt.native_id("s1");
     fx.deliver_to_session("s1", &native_s1, &listed_approve_key, 5);
@@ -1945,7 +1943,7 @@ fn gr8_post_delivery_edit_approval_and_immutability() {
     fx.project
         .github
         .delete_comment(flavor::REPOSITORY, listed_approve_id);
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(
         fx.stamps_in_db(&gr8_todo_id),
         stamps_before_tamper,
@@ -1979,7 +1977,7 @@ fn gr8_cited_earlier_owner_comment_with_edited_trigger() {
         earlier_v2_body,
     );
     let earlier_v2_key = format!("issue-comment:{earlier_v2_id}");
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(fx.project.rt.started_count(), 1);
     let native_s1 = fx.project.rt.native_id("s1");
     fx.deliver_to_session("s1", &native_s1, &earlier_v2_key, 6);
@@ -2114,11 +2112,11 @@ fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation()
         "@instruktai-author Approve PRD v3.",
     );
     let v3_interrupted_key = format!("issue-comment:{v3_interrupted_id}");
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(fx.project.rt.started_count(), 1);
     let native_s1 = fx.project.rt.native_id("s1");
     fx.deliver_to_session("s1", &native_s1, &v3_interrupted_key, 6);
-    fx.project.tick();
+    fx.project.tick_sweep();
 
     let v3_interrupted_input_id =
         instrukt_runner::github_mention::input_id(&gr8_todo_id, &v3_interrupted_key);
@@ -2132,7 +2130,7 @@ fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation()
         "Temporarily withdrew handle during interrupted turn.",
     );
     fx.project.rt.set_status("s1", "interrupted");
-    fx.project.tick();
+    fx.project.tick_sweep();
 
     {
         let db = instrukt_core::state_db::rusqlite::Connection::open(
@@ -2207,7 +2205,7 @@ fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation()
         v3_restored_body,
     );
     let started_before_restore = fx.project.rt.started_count();
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(
         fx.project.rt.started_count(),
         started_before_restore,
@@ -2247,7 +2245,7 @@ fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation()
         v3_cite_body,
     );
     let v3_cite_key = format!("issue-comment:{v3_cite_id}");
-    fx.project.tick();
+    fx.project.tick_sweep();
     assert_eq!(
         fx.project.rt.started_count(),
         started_before_restore + 1,
@@ -3077,7 +3075,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "change",
         "--approved",
     ]);
-    project.tick();
+    project.tick_sweep();
     assert_eq!(project.rt.started_count(), 1);
     let native_s1 = project.rt.native_id("s1");
     let main_issue = project.github.issues(FLAVOR_REPO)[0]["number"]
@@ -3116,7 +3114,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
             fork: None,
         },
     );
-    project.tick(); // binds `pull = pr_num` in reflections
+    project.tick_sweep(); // binds `pull = pr_num` in reflections
 
     // (1) Unaddressed comment, reviewer App handle, project App handle, and bot account mention:
     // zero handover, zero reply, record unchanged (`SC-2`, `SC-3`).
@@ -3149,7 +3147,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "@instruktai-author bot mention must be ignored",
     );
     let comments_before_ignored = project.github.comments(FLAVOR_REPO, main_issue).len();
-    project.tick();
+    project.tick_sweep();
     let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
     let mention_count = || -> i64 {
         db.query_row(
@@ -3204,7 +3202,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         unaddressed_edit_id,
         "<!-- hidden-block -->Visible after close! @instruktai-author edited to address you.",
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         mention_count(),
         1,
@@ -3251,7 +3249,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "@instruktai-author edited again after handover",
     );
     project.rt.consume("s1");
-    project.tick();
+    project.tick_sweep();
     assert_eq!(mention_count(), 1);
     assert_eq!(
         project.rt.started_count(),
@@ -3305,7 +3303,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "OWNER",
         "@instruktai-author Summarize the long thread above.",
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(mention_count(), 2);
     assert!(
         stub.request_count() >= 1,
@@ -3370,7 +3368,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "@instruktai-author inline review thread mention",
         None,
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         mention_count(),
         5,
@@ -3393,7 +3391,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
             break;
         }
         project.rt.consume("s1");
-        project.tick();
+        project.tick_sweep();
     }
     insta::assert_snapshot!(
         "gr17-pr-review-prior-context-bound",
@@ -3411,7 +3409,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "@instruktai-author Edited earlier PR review body.",
     );
     project.rt.consume("s1");
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         mention_count(),
         6,
@@ -3504,7 +3502,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "NONE",
         "@instruktai-author outsider mention on linked PR",
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         mention_count(),
         6,
@@ -3630,7 +3628,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "change",
         "--approved",
     ]);
-    project.tick(); // dispatches `gr17-done` (`s2`) and reflects all new issues
+    project.tick_sweep(); // dispatches `gr17-done` (`s2`) and reflects all new issues
     let done_wt = project.rt.worktree("s2").unwrap();
     let done_native = project.rt.native_id("s2");
     project
@@ -3727,7 +3725,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "--icebox",
         "--approved",
     ]);
-    project.tick();
+    project.tick_sweep();
 
     let started_before_non_waking = project.rt.started_count();
     let mentions_before_non_waking = mention_count();
@@ -3768,7 +3766,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
             "@instruktai-author ping on non-waking todo",
         );
     }
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project.rt.started_count(),
         started_before_non_waking,
@@ -3832,7 +3830,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "change",
         "--approved",
     ]);
-    withheld.tick();
+    withheld.tick_sweep();
     assert_eq!(withheld.rt.started_count(), 0);
     let w_issue = withheld.github.issues(FLAVOR_REPO)[0]["number"]
         .as_u64()
@@ -3844,7 +3842,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "OWNER",
         "@instruktai-author ping withheld todo",
     );
-    withheld.tick();
+    withheld.tick_sweep();
     assert_eq!(withheld.rt.started_count(), 0);
     let withheld_replies: Vec<String> = withheld
         .github
@@ -3869,7 +3867,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     let stub = MentionScreeningStub::start(StubScreeningMode::Flagged(
         "ADVERSARIAL-REASON-DO-NOT-LEAK".to_owned(),
     ));
-    let mut project = Tracked::new(true);
+    let project = Tracked::new(true);
     stub.point_global_config(&project.env.instrukt_home());
 
     project
@@ -3893,7 +3891,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "change",
         "--approved",
     ]);
-    project.tick();
+    project.tick_sweep();
     assert_eq!(project.rt.started_count(), 1);
     let native_s1 = project.rt.native_id("s1");
     let issue_num = project.github.issues(FLAVOR_REPO)[0]["number"]
@@ -3967,7 +3965,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Please review the thread above.",
     );
-    project.tick();
+    project.tick_sweep();
 
     insta::assert_snapshot!(
         "gr18-flagged-context-delivered",
@@ -3990,7 +3988,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Second check on the same thread.",
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project_bot_comments().len(),
         1,
@@ -4023,7 +4021,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Second same-tick mention seeing outsider2.",
     );
-    project.tick();
+    project.tick_sweep();
     assert_eq!(
         project_bot_comments().len(),
         2,
@@ -4063,8 +4061,8 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     // First tick absorbs the newly posted bot escalation notice (advancing `?since=`);
     // second quiet tick persists the surface ETag in shared `request_validators` under `mentions:%`.
     project.rt.consume("s1");
-    project.tick();
-    project.tick();
+    project.tick_sweep();
+    project.tick_sweep();
     let mention_validators: i64 = db
         .query_row(
             "SELECT count(*) FROM request_validators WHERE request LIKE 'mentions:%'",
@@ -4102,7 +4100,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Mention arriving during 503 outage.",
     );
-    project.tick_at("2026-11-06T10:01:00Z");
+    project.tick_sweep();
 
     let mentions_during_outage: i64 = db
         .query_row(
@@ -4156,7 +4154,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
 
     // Recover screening stub and tick past Retry-After cooldown: mention delivers cleanly!
     stub.set_mode(StubScreeningMode::Benign);
-    project.tick_at("2026-11-06T10:02:00Z");
+    project.tick_sweep();
     let mentions_after_recovery: i64 = db
         .query_row(
             "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention'",
@@ -4223,7 +4221,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         "OWNER",
         "@instruktai-author Confirm you received all own-App context despite screening 503.",
     );
-    project.tick_at("2026-11-06T10:03:00Z");
+    project.tick_sweep();
 
     assert_eq!(
         stub.request_count(),

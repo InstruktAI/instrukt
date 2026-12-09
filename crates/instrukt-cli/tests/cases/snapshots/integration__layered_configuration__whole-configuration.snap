@@ -25,6 +25,7 @@ runner:
       bug: true
       task: true
   purge_finished_after: 'off'
+  sweep: 30m
   runtime: t3
 workflow:
   irreversible_sign_off: false

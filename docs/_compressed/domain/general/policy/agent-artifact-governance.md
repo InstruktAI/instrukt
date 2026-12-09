@@ -1,6 +1,6 @@
 ---
-source_sha256: 8f0a9b6180f17f0b79a14e8493963cd945628f7ce9e12a82c3bd215f7a3ee6e0
-model: gemini-4-neon
+source_sha256: cf2123b8095ae4ada54e050c9579735f675490b917ce8443473ff77f9efc55a7
+model: claude-fable-5-2
 ---
 - NEVER share authored source and generated output locations; platform-written directory never read as input -- provenance and overwrite safety.
 - repository generated instruction file = at most one root `AGENTS.md` from entry `index.yaml` (ordinary `docs/project/index.yaml` for project/company knowledge), committed, rendered each commit solely from committed repository content, first line names generated and change destination; instrukt owns whole file, overwrites regardless of content.
@@ -30,7 +30,7 @@ model: gemini-4-neon
 - compression = reduces space not rules; per-source digest checks keep stale units out and changed prose immediate; committed beside sources for reproducibility; separate budget checks surface cap overruns without losing fidelity.
 - scope = every project publishing with instrukt; exceptions = none.
 - enforcement = each commit rerenders generated `AGENTS.md`, CI catches stale; each publication overwrites user-scope entrypoints and owned keys in deployed runtime directories.
-- MUST adoption/project analysis (`sdlc/procedure/project-analysis`) move former-master knowledge into selected docs; commit review catches knowledge left there and selected doc moved/renamed/deleted for name.
+- MUST adoption/project analysis move former-master knowledge into selected docs; commit review catches knowledge left there and selected doc moved/renamed/deleted for name.
 - `pre-commit` section removes previously instrukt-rendered subroot `AGENTS.md` next commit; `instrukt docs render --check` names one left by commit.
 - MUST use owning publisher's read-only check for generated skill output; hand edits change no source and next authorized rendering replaces.
 - handwritten rules in generated entrypoints = defect, overwritten next rendering; MUST relocate to snippet.

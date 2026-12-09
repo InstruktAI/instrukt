@@ -19,7 +19,7 @@ pub use _catalog::{
     LifecycleState, StateDeclaration, StateStanding,
 };
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
-pub use _producer::{DeadLettered, EventLost, ProducerEvent, ReleaseHeld};
+pub use _producer::{DeadLettered, EventLost, OperatorAttentionNeeded, ProducerEvent, ReleaseHeld};
 pub use _reference::{EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind};
 pub use instrukt_core::event_type::{TypePattern, TypePatternError};
 
@@ -368,6 +368,14 @@ impl GateHoldCause {
         match self {
             GateHoldCause::RevisedChangesRequested => "revised_changes_requested",
             GateHoldCause::OwnerGate => "owner_gate",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "revised_changes_requested" => Some(GateHoldCause::RevisedChangesRequested),
+            "owner_gate" => Some(GateHoldCause::OwnerGate),
+            _ => None,
         }
     }
 }

@@ -341,6 +341,15 @@ home's candidate).
 | configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
 | publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
 
+Operator alerting through a configured company connector and standing-agent
+human waits (`project/instrukt/spec/feature/runner/anomaly-notification`) add
+these crossings:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| company → runner | Customer / Supplier | Operator alert delivery through `CompanyPorts::send_operator_alert` (reusing the target company home's declared connector credentials, `TargetSpec` resolution, and `direct_message` / `answer` posting), wired by the CLI without reversing the `instrukt-company → instrukt-runner` dependency |
+| runtime → runner | Customer / Supplier | Best-effort optional `RuntimeAdapter::thread_link` returning a clickable runtime deep link for a session reference when the runtime supplies one |
+
 Thread retention adds these crossings; its contract is
 `project/instrukt/spec/feature/runner/thread-retention`.
 
@@ -449,6 +458,19 @@ crossings; their contracts are
 | work → workflow | Customer / Supplier | Forge-agnostic owner-gate holds (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and revised change-requesting verdicts consulted locally without network I/O by integration-gate coverage, candidate CI/review classification, `--finalize-ready` admission and `waiting_for_human_approval` |
 | work → runner | Customer / Supplier | Shared co-review observation and admission across todo and automatic pull requests, owner-gate satisfaction in company-home `approved_head` handoff, and protected recording reviewer sessions (`review_versions.reviewer` of unmerged standing head verdicts) added to `open_work_sessions` for thread retention |
 | runner → reviewer, workflow | Published language | Coordinates-only `runner.review_input_received` (delivered via `review-delivery` to a live reviewer), `runner.review_successor_needed` (activating `review-commits` keyed by `pull_request:<project>/<number>` when the prior reviewer is `NotHeld`), and extended `runner.candidate_held` reporting revised-change-request and owner-gate holds |
+
+Learning GitHub's changes as events and counting outside calls add these
+crossings; their contracts are
+`project/instrukt/spec/feature/runner/event-activation`,
+`project/instrukt/design/architecture/outside-gate` and
+`project/instrukt/spec/domain/runner`:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Admitted global-only `runner.sweep` (a duration of at least one minute, default `30m`), read through Configuration's typed read (`project/instrukt/spec/domain/configuration`) |
+| runner → work | Customer / Supplier | Reflection's inbound pass opened for a sweep or with the issue and pull-request numbers GitHub change notices named since the last round, work mapping them to its todos (`project/instrukt/spec/feature/runner/event-activation`) |
+| runner → work, company, screening | Customer / Supplier | The runner's published outside-call count contract, through which every process hands the counts of its call meter to the runner's record at the end of each pass and when a one-shot command ends (`project/instrukt/design/architecture/outside-gate`, Counting calls) |
+| runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, every caller that spent a service's allowance, most spent first, and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into

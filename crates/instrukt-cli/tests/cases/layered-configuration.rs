@@ -54,7 +54,7 @@ fn public_app_configuration_does_not_resolve_private_keys() {
     assert!(github.requests().is_empty());
 }
 
-const MACHINE: &str = "schema_version: 14\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
+const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -62,7 +62,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 14\nblueprint:\n  engine: machine-engine\n",
+        "schema_version: 16\nblueprint:\n  engine: machine-engine\n",
     );
     let own = project(
         &env,
@@ -83,7 +83,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
 #[test]
 fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     let env = TestEnv::new();
-    write_global(&env, "schema_version: 14\n");
+    write_global(&env, "schema_version: 16\n");
     let own = project(
         &env,
         "own",
@@ -106,7 +106,7 @@ fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 14\nmodules:\n  history: false\n");
+    write_global(&env, "schema_version: 16\nmodules:\n  history: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -344,13 +344,13 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 14; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 16; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -372,7 +372,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 14; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
@@ -542,11 +542,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 15 is newer than this instrukt supports (14); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 17 is newer than this instrukt supports (16); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 15, newer than this instrukt supports (14); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, newer than this instrukt supports (16); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -1329,11 +1329,11 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     );
     insta::assert_snapshot!("retire-pruned-global", pruned_global_text);
 
-    // 3. Current schema (global 14, project 9) rejects retired keys and wrong-layer module keys.
+    // 3. Current schema (global 15, project 9) rejects retired keys and wrong-layer module keys.
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
-        "schema_version: 14\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
+        "schema_version: 16\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
     );
     let global_findings =
         instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
@@ -1354,7 +1354,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         stdout(&env, &global_validated)
     );
 
-    write_global(&env, "schema_version: 14\n");
+    write_global(&env, "schema_version: 16\n");
     let invalid_proj = project(
         &env,
         "invalid-proj",
@@ -1387,7 +1387,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
     // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
     let global_path = env.instrukt_home().join("instrukt.yaml");
-    write_global(&env, "schema_version: 14\n");
+    write_global(&env, "schema_version: 16\n");
     let global_before = std::fs::read(&global_path).unwrap();
     let global_rev = Revision::of(&global_before).to_string();
     let global_refused = env
@@ -1826,4 +1826,145 @@ fn project_listing_action_resolves_from_shipped_t3_and_respects_global_only_over
         @"List adopted projects via the machine override."
     );
     insta::assert_snapshot!("list-projects-overridden-doc", read_doc());
+}
+
+#[test]
+fn runner_sweep_patch_refuses_invalid_and_accepts_valid_global_cadence() {
+    let env = TestEnv::new();
+    write_global(&env, &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"));
+    let repo = project(
+        &env,
+        "demo",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
+        ),
+    );
+
+    let default_read = env
+        .run(repo.path(), ["config", "get", "runner.sweep"])
+        .success();
+    insta::assert_snapshot!(stdout(&env, &default_read), @"30m");
+
+    let rev = stdout(
+        &env,
+        &env.run(env.home(), ["config", "get", "--global", "--revision"])
+            .success(),
+    )
+    .trim()
+    .to_owned();
+
+    // Below 1m minimum is refused at `runner.sweep`.
+    let too_short = env
+        .instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev])
+        .write_stdin("runner:\n  sweep: 30s\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        stderr(&env, &too_short),
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: runner.sweep: must be at least 1m"
+    );
+
+    // Project layer placement is refused at `runner.sweep`.
+    let proj_rev = stdout(
+        &env,
+        &env.run(repo.path(), ["config", "get", "--revision"])
+            .success(),
+    )
+    .trim()
+    .to_owned();
+    let proj_refused = env
+        .instrukt(repo.path())
+        .args(["config", "patch", "--revision", &proj_rev])
+        .write_stdin("runner:\n  sweep: 5m\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        stderr(&env, &proj_refused),
+        @"instrukt: refused; nothing was written: [TMP]/demo/instrukt.yaml: runner.sweep: not permitted in the project layer (global layer only)"
+    );
+
+    // Valid global cadence is accepted and readable.
+    env.instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev])
+        .write_stdin("runner:\n  sweep: 2m\n")
+        .assert()
+        .success();
+    let updated = env
+        .run(repo.path(), ["config", "get", "runner.sweep"])
+        .success();
+    insta::assert_snapshot!(stdout(&env, &updated), @"2m");
+}
+
+#[test]
+fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
+    let env = TestEnv::new();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let _machine = instrukt_core::machine::machine_id(&home).unwrap();
+    let seed = nkeys::KeyPair::new_user().seed().unwrap();
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+        ),
+    );
+    let plain = project(
+        &env,
+        "no-webhook",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: no-webhook\nmodules: {{todos: false}}\n"
+        ),
+    );
+    plain.commit("init no-webhook");
+    let hooked = project(
+        &env,
+        "with-webhook",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: with-webhook\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    verify: github\n    secret: '${{GH_SECRET}}'\n"
+        ),
+    );
+    hooked.commit("init with-webhook");
+    env.run(plain.path(), ["sync"]).success();
+    env.run(hooked.path(), ["sync"]).success();
+
+    let status_out = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let status: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    let sweep_only = status["github_sweep_only_projects"].as_array().unwrap();
+    let names: Vec<&str> = sweep_only
+        .iter()
+        .filter_map(|entry| entry["project"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"no-webhook"),
+        "expected no-webhook in github_sweep_only_projects: {status}"
+    );
+    assert!(
+        !names.contains(&"with-webhook"),
+        "with-webhook declares a github webhook and must not be listed: {status}"
+    );
+
+    // Without nats (event platform inactive), both projects learn changes at sweep.
+    write_global(
+        &env,
+        &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+    );
+    let inactive_out = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let inactive: serde_json::Value =
+        serde_json::from_slice(&inactive_out.get_output().stdout).unwrap();
+    let inactive_names: Vec<&str> = inactive["github_sweep_only_projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["project"].as_str())
+        .collect();
+    assert!(
+        inactive_names.contains(&"no-webhook") && inactive_names.contains(&"with-webhook"),
+        "expected both projects when event platform is inactive: {inactive}"
+    );
 }

@@ -43,12 +43,32 @@ working on a todo find it, discuss it and decide on it.
 A computer reads GitHub only for the todos in its record. No listing ever
 fetches, and no command has a `--refresh` flag.
 
-On each runner tick, each computer reads, with per-surface conditional requests,
-the reflected issues — and, where a reflected pull request exists, the reflected
-pull requests — of the todos and structural holders in its record that are
-neither delivered nor withdrawn, so that `on-hold` and `needs-sign-off` label
-changes and comments addressing the todo's orchestrator reach the todo whether
-or not it is claimed.
+Each computer reads, with per-surface conditional requests, the reflected
+issue — and, where a reflected pull request exists, the reflected pull request
+— of a todo or structural holder in its record that is neither delivered nor
+withdrawn when a GitHub change names that issue or pull request, and every
+such todo's at the sweep
+(`project/instrukt/spec/feature/runner/event-activation`), so that `on-hold`
+and `needs-sign-off` label changes and comments addressing the todo's
+orchestrator reach the todo whether or not it is claimed. Between those
+moments a round reads nothing of them.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no GitHub call between sweeps.
+- **Per change naming an item:** one conditional read per page of each of
+  its surfaces: the issue, its label events and comments, and, where a
+  reflected pull request exists, its conversation comments, native reviews
+  and inline comments. Each read is charged only where the surface changed.
+  Where native reviews were read, add one GraphQL query of their update
+  moments per 100 reviews. GraphQL offers no conditional read, so every such
+  query is charged.
+- **At a sweep:** the same reads for every live item in this computer's
+  record.
+- **Growth:** both grow linearly with the number of live items and their
+  pages.
+- **Fallback:** a declared sweep of every *s* minutes costs those reads
+  60/*s* times an hour.
 
 Conditional observation targets each observable GitHub surface directly so edits
 to existing comments or review bodies are never hidden behind a parent

@@ -1,6 +1,6 @@
 ---
-source_sha256: c120801c29e73b9db693d7d3b4fa7e519de980b37976d96da572faeb3a8acc2d
-model: antigravity
+source_sha256: 3c4e9d09c0e1fd6db120717b2d89030cc8b7b51307cd7d2b1fd00802eed8eb7f
+model: claude-fable-5-2
 ---
 - Required reads = [general/principle/documentation-first-development](../principle/documentation-first-development.md).
 - preconditions = tracked todo `<slug>` owns pending change (`general/policy/commits`); authority and value established under `general/procedure/doc-snippet-authoring`; read `general/spec/snippet-authoring-schema` for exact `delivered_by` and pending frontmatter rules.
@@ -16,7 +16,7 @@ model: antigravity
 4. MUST keep live current side true; when rework was prompted by already-false live text, fix current side in same pass and let replacement describe future.
 5. marker grammar:
    - MUST place every `planned`, `planned-change`, `change` marker alone on its own line (no inline markers; wrap whole line/paragraph for clause edits).
-   - MUST place markers between whole Markdown blocks so adding/resolving breaks no block (`sdlc/policy/linting-requirements`); table row change wraps whole table.
+   - MUST place markers between whole Markdown blocks so adding/resolving breaks no block and passes formatting checks; table row change wraps whole table.
    - NEVER nest markers (including inside fenced code blocks; sample syntax uses `<slug>` or `{slug}`); competing pending edits on same region -> dependency-order via `instrukt todo update` (see help).
 6. co-tenant edits and ordering:
    - aligning another slug's pending block (their intent moved) = edit in place inside their markers, add no marker of your own, note in `log` artifact or commit message.

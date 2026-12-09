@@ -1,9 +1,9 @@
 ---
-source_sha256: 0ffa5dcd243483f1bdce1d3f12ae76284ff826adb8c920ed10c5dd8d40081d01
-model: gemini-4-neon
+source_sha256: 0c39e8a134dc7e837c45ac9a258963b72e941366d8fd4d81256d788745538848
+model: claude-fable-5-2
 ---
 - MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
-- Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`sdlc/policy/todo-creation-discipline`).
+- Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`general/policy/commits`).
 ## 1. Place
 - MUST when `modules.todos` is `true` in adopted project keep todo work to assigned orchestrator/dispatched workers in todo worktree; without such assignment work is ad hoc, including pending docs ahead of a todo.
 - MUST place ad hoc work in one-off worktree from freshly fetched canonical branch, branch prefixed with change's Commitizen type, never todo branch (`general/policy/commits`); prepare/reuse via configured operation supplying project, branch, fetched base, continuing task; confirm repo, branch, head in returned runtime working context before authoring.
@@ -17,7 +17,7 @@ model: gemini-4-neon
 - MUST decide independent review owed by `general/policy/commits` routing rule.
 - MUST when owed pick `commit-reviewer` provider/model order and options from `instrukt agents list` (honoring local availability under `instrukt agents availability`) and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.
 <!-- @config: runtime.dispatch -->
-- MUST pass concise coordinates-only assignment (`worktree`, `branch`, `base..head` against canonical main, `sdlc/procedure/lifecycle/work/review-commits`, optional `report` destination, optional widening source pointers by snippet id or `repo@commit:path`, and on re-review/dispute prior report path and any disposition file path) with no narrative summary, classification or asserted constraint (`sdlc/procedure/lifecycle/review`).
+- MUST pass concise coordinates-only assignment (`worktree`, `branch`, `base..head` against canonical main, id of `commit-reviewer` role's procedure (`instrukt docs index --areas procedure` lists it as reviewing a committed head), optional `report` destination, optional widening source pointers by snippet id or `repo@commit:path`, and on re-review/dispute prior report path and any disposition file path) with no narrative summary, classification or asserted constraint.
 - ad-hoc commit reviews outside a todo = no todo attempt reservation or instrukt binding; MUST delegate directly with shared isolation and resolved `commit-reviewer` provider/model/options and receive completion natively through runtime.
 - MUST on fixing-head re-review or same-head evidence-only dispute continue same child reviewer directly with coordinates only (falling back to fresh `commit-reviewer` child on re-review only if prior child unavailable).
 <!-- @config: runtime.message_child -->

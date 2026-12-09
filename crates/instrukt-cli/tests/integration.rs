@@ -104,6 +104,8 @@ mod mcp_access;
 mod message_attachments;
 #[path = "cases/module-installation.rs"]
 mod module_installation;
+#[path = "cases/outside-calls.rs"]
+mod outside_calls;
 #[path = "cases/owned-files.rs"]
 mod owned_files;
 #[path = "cases/pending-documentation.rs"]

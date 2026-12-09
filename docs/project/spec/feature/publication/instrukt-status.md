@@ -45,6 +45,7 @@ every visit with it.
 | `published` | each published position on the computer (`system` and each domain): its owner project, the owner's checkout path, the commit published, and for a domain its `index.yaml` description or that it has none |
 | `projects` | every other project publication state records: its slug, checkout path and published commit |
 | `self_update` | runner's local-only self-update standing rendered verbatim from runner's standing query (`project/instrukt/spec/feature/runner/self-update`) |
+| `outside_calls` | runner's local-only outside call count rendered verbatim from runner's standing query (`project/instrukt/design/architecture/outside-gate`, Counting calls): per service and scope, the calls of the last hour and of the last day, charged and uncharged apart, every caller that spent a service's allowance, most spent first, and any allowance the service says is nearly spent; it makes no call of its own |
 
 - The repository is **adopted** when its project layer names a `project` and
   its hook sections are installed; the report states adopted, partly adopted

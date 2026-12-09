@@ -14,7 +14,7 @@ visibility: internal
   orchestrator dispatches.** A dispatched worker produces its role's code,
   tests, configuration and scripts; when that work needs a change, the
   orchestrator returns it to that worker with the evidence and governing
-  addresses (`general/procedure/orchestration`).
+  addresses (`sdlc/procedure/orchestration`).
 - **An entry procedure may assign its orchestrator further writes.** What it
   names — authoring the orchestrator performs itself, or a change it
   executes on `main` — is inside the orchestrator's jurisdiction under that
@@ -57,4 +57,4 @@ same chain of custody holds.
 
 ## See Also
 
-- [general/procedure/orchestration](../procedure/orchestration.md)
+- [sdlc/procedure/orchestration](../procedure/orchestration.md)

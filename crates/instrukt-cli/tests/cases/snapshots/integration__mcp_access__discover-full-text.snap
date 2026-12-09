@@ -1,0 +1,15 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: normalized_discover.trim()
+---
+url: http://127.0.0.1:[PORT]/mcp
+resource: http://127.0.0.1:[PORT]/mcp
+authorization_servers: http://127.0.0.1:[PORT]
+issuer: http://127.0.0.1:[PORT]
+scopes_supported: mcp:read, mcp:write
+registration_supported: true
+pkce_s256_supported: true
+iss_parameter_supported: true
+openid_provider: true
+signed_return_offered: true
+ema_jwt_bearer_supported: true

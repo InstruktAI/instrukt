@@ -1,5 +1,5 @@
 ---
-source_sha256: d14e0c043652ffb6b2e67d2deae13f360031af7c1ba75294763b3b0d7decfda9
+source_sha256: e181988df315b93625d665c729e9cb67cd7eecd2bda85c7ec093abed4ea4d179
 model: gemini-4-neon
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
@@ -47,6 +47,7 @@ model: gemini-4-neon
 - MUST adopt maintained off-the-shelf SDK/library for external protocol/API client/auth/OAuth/retry/backoff/general machinery (parsing, encoding, scheduling, schema generation, migrations, storage formats) unless grounded ADR (`general/policy/adr-discipline`) proves concrete gap adoption/bridging cannot meet; external grammar/format uses conforming implementation unless declared project-owned subset rejects everything outside | grounded ADR; reviewing against canonical implementation already identifies existing path.
 - Critical = undeclared parallel, including introducing/extending hand-built outside those bounds without grounded outward assessment and required ADR, in plan (incl. `change`/`bug` skipping `architecture`) and build/commit review; no precedent shield from existing hand-built code or local runtime choices.
 - MUST check durable state introduced/relocated/changed against reviewed design and `sdlc/policy/state-storage` + `sdlc/policy/substrate-anchoring`; Critical = undeclared durable state, no persisted home, inside derived store, unwarranted persistence of transient/diagnostic/IPC state (incl. durable request receipts/queues not required by approved intent), unwarranted local outbox/pre-effect intent store/shadow mirror/additional database for external handoff.
+- MUST for any added/modified caller of an outside service or request-less loop/schedule/retry/sweep verify stated idle/per-change/growth cost, per-caller counting where calls leave, and counted calls matching stated cost (`sdlc/policy/outside-call-cost`); Critical = uncounted caller, idle charged call contradicting stated cost, periodic read replacing available service event without declared fallback; Important = missing cost statement.
 - Critical also = data-layer bypass, backward-compatible branch for owned data, missing forward migration or required old-shape golden fixture.
 - Important minimum = paradigm breach; declared divergence with ungrounded/invalid reason, introduced/worsened path violation, debt on path without deepening/reasoned deferral, copy-pasted parameterizable component, other state-storage breach.
 

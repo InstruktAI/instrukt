@@ -25,7 +25,7 @@ use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
-use instrukt_runner::interfaces::ConversationPublisher;
+use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
@@ -300,6 +300,7 @@ struct Connection {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     publisher: Arc<dyn ConversationPublisher>,
+    alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     company: ProjectSlug,
     key: String,
@@ -356,8 +357,10 @@ pub struct StartConnections<'a> {
     pub connectors: Arc<dyn Connectors>,
     pub ephemeral: Arc<EphemeralTracker>,
     pub publisher: Arc<dyn ConversationPublisher>,
+    pub alert_ports: Option<Arc<dyn CompanyPorts>>,
     pub env: Env,
     pub supervise: AsyncSender<()>,
+    pub meter: instrukt_outside::CallMeter,
 }
 
 /// The connections `instrukt run` holds open, supervised by the run loop.
@@ -368,8 +371,10 @@ pub struct Connections {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     publisher: Arc<dyn ConversationPublisher>,
+    alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     supervise: AsyncSender<()>,
+    meter: instrukt_outside::CallMeter,
     hosted: Vec<Hosted>,
     published: Vec<(String, String)>,
 }
@@ -387,8 +392,10 @@ impl Connections {
             connectors: args.connectors,
             ephemeral: args.ephemeral,
             publisher: args.publisher,
+            alert_ports: args.alert_ports,
             env: args.env,
             supervise: args.supervise,
+            meter: args.meter,
             hosted: Vec::new(),
             published: Vec::new(),
         };
@@ -403,6 +410,7 @@ impl Connections {
             connectors: Arc::clone(&self.connectors),
             ephemeral: Arc::clone(&self.ephemeral),
             publisher: Arc::clone(&self.publisher),
+            alert_ports: self.alert_ports.clone(),
             env: self.env.clone(),
             company: company.clone(),
             key: key.clone(),
@@ -507,6 +515,18 @@ impl Connections {
                 }
             }
         }
+        self.flush_meter();
+    }
+
+    fn flush_meter(&self) {
+        if !self.meter.is_empty() {
+            let snapshot = self.meter.drain();
+            instrukt_runner::outside_calls::record_handover(
+                &self.home,
+                snapshot,
+                self.connectors.now(),
+            );
+        }
     }
 }
 
@@ -561,6 +581,7 @@ impl Drop for Connections {
                 self.runtime.block_on(finish);
             }
         }
+        self.flush_meter();
     }
 }
 

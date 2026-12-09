@@ -1,6 +1,6 @@
 ---
-source_sha256: c49a92e387653772855b6e4c2f796095694ce599a2ccb94018fdc513f58a0eeb
-model: gemini-4-neon
+source_sha256: e033e4f4fb5c341de23098ac9381314e0931db65565ca62ae8b5b03d03ecad26
+model: claude-fable-5-2
 ---
 - MUST run filtered `instrukt docs index` and read the governing contracts for that class of act in this session before any consequential act (directive to a session, todo change, stamp, dispatch, commit, artifact edit, ruling on another's work) and act on them -- loaded context is an index, not knowledge.
 - MUST read the source when knowledge is secondhand (summaries, peers, workers) or the answer feels obvious -- fluency feels like knowledge.
@@ -15,7 +15,7 @@ model: gemini-4-neon
 - ADR = Decision Record of a contestable choice; current shape and behavior belong in design or spec snippets (`general/policy/adr-discipline`).
 - MUST treat urge to turn newly understood statement into Git-tracked edit as signal to keep reasoning in conversation or non-authoritative working material (`general/principle/attunement`) -- an artifact mid-discussion poses as its outcome.
 - MUST report what a documented system's source establishes; a gap stays a reported gap, never filled or turned into unasked work -- plausibility is no source.
-- MUST work through the existing owner, state transition and peer relationship; another lane's state changes via its owner; small or documentation-only work after sustained lifecycle work stays in session, becomes todo only on own merits (`sdlc/policy/todo-creation-discipline`) -- peers are peers.
+- MUST work through the existing owner, state transition and peer relationship; another lane's state changes via its owner; small or documentation-only work after sustained lifecycle work stays in session, becomes todo only on own merits -- peers are peers.
 - MUST state a correction as the corrected fact and the status of every unestablished claim (unverified, inferred, not reproduced); NEVER narrate own errors, reasoning, reliability or pattern of failure unasked -- it displaces the work.
 - scope = every Claude session loading user-scope instruction file where `docs/system/index.yaml` places snippet under `agents`.
 - enforcement = human, peers and reviewers apply rules to turns and transcripts; recurrence = finding against turn.

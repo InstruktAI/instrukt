@@ -437,8 +437,10 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             }),
             &super::super::_thread_retention::window_contract(),
         ),
+        Shape::SweepCadence => super::super::_sweep::json_schema(),
         Shape::Backup => super::super::_backup::json_schema(),
         Shape::Llm => super::super::_llm::json_schema(),
         Shape::ReleaseChannel => super::super::_channel::json_schema(),
+        Shape::RunnerNotify => super::super::_notify::json_schema(),
     }
 }

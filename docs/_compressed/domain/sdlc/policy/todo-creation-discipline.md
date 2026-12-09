@@ -1,6 +1,6 @@
 ---
-source_sha256: d0b37c6088c5d90b8feaff7f9c76d39fc1820b8f5fa90234ccd9c2c7337edd3c
-model: gpt-6.2-sol
+source_sha256: 580dc280228a8bc5eb8cfc09bf787b223b482ed5ad572879b6d652c3c7be5ec1
+model: claude-fable-5-2
 ---
 - MUST apply configured action values to identified assignment and session.
 
@@ -45,7 +45,7 @@ model: gpt-6.2-sol
 - MUST before inferring platform gap from absent automatic actor establish observing agent, existing recovery procedure, attempts, changes before retry, exact sanctioned step failed; if deliberate agent-owned recovery unattempted execute/route it and file nothing; distinguish failed action observation vs recipient cannot progress diagnosis vs evidence of missing capability.
 - MUST route cross-project work to changed files' owning project; reading for evidence/ownership grants no execution ownership; doc-only -> no todo, cross-project handoff in Documentation Discipline; code/mixed -> todo against owner (`--project-root <project-path>` from elsewhere), owner's lifecycle; NEVER edit another project's files merely filesystem permits; resolve unknown owner before dispatch/filing, not cwd.
 - NEVER create todo for documentation-only work; execute in context per `general/policy/documentation-discipline`, snippet consideration -> authoring gate `general/procedure/doc-snippet-authoring`.
-- MUST fix doc-only or bounded code finding about five minutes (known approach, bounded edit, no plan/builder/handoff) yourself immediately per ad hoc placement `general/policy/commits` (short-lived one-off worktree when adopted project and `modules.todos` `true`), file nothing, finding supplies authority; remaining judgment not importance decides; genuinely contested correctness -> lifecycle; company agent never repairs, reports instead; `change` mistakenly filed may take in-context path at prepare entry (`sdlc/procedure/lifecycle/overview`).
+- doc-only change | bounded code change of about five minutes = made at once by finding agent, files nothing (`general/policy/commits`); `change` todo created despite meeting those criteria MAY take in-context path at prepare entry (`sdlc/procedure/lifecycle/overview`).
 - MUST use todo `log` for minimal FYI changing no scope/decision, no new todo or rewrite of `input`, `prd`, `implementation-plan`.
 - MAY file process-layer change (lifecycle state, gate composition, review lanes, todo semantics) from authorized intent | applicable principles on verified substrate; MUST author doc-first during preparation and independently review; escalate only underlying human-owned consequence per `general/policy/human-contract`, never process mechanism for approval.
 - MUST human-directed filing run `instrukt todo create` directly in eligible session holding conversation, confirm can create and amend own filing in owning project; NEVER separate cold filing thread; ineligible -> `general/policy/human-contract` response; no-human-lineage work filed directly by owning agent session.

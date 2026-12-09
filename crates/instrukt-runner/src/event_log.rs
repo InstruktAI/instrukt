@@ -41,6 +41,25 @@ impl DbEventLog {
     pub fn log(&self, event: &Event) -> Result<AppendOutcome, EventLogError> {
         self.state.write(|tx| self.append(tx, event))
     }
+
+    /// Lock-free check whether `event`'s effective occurrence is already in the
+    /// log, so idle rounds can avoid taking the writer lock.
+    pub fn is_logged(&self, event: &Event) -> Result<bool, EventLogError> {
+        let found = self.state.read(|conn, path| {
+            let sql = state::sql(path);
+            let key = effective_occurrence_id(conn, event)?;
+            let known: Option<u64> = conn
+                .query_row(
+                    "SELECT seq FROM events WHERE idempotency_key = ?1",
+                    params![key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(&sql)?;
+            Ok(known.is_some())
+        })?;
+        Ok(found.unwrap_or(false))
+    }
 }
 
 /// One committed source fact still awaiting stream acceptance.
@@ -103,6 +122,42 @@ pub(crate) fn materialize(
 }
 
 /// Records `event`, emitted on this computer, as a fact pending publication
+/// to `scope`, once by its occurrence ID inside an existing write transaction.
+pub(crate) fn record_on(
+    tx: &Transaction<'_>,
+    event: &EventEnvelope,
+    scope: EventScope,
+    now: Timestamp,
+) -> Result<AppendOutcome, StateError> {
+    let path = state::db_path(tx);
+    let project = match &event.home {
+        EventHome::Project(slug) => Some(slug.as_str()),
+        _ => None,
+    };
+    let envelope = event.encode().map_err(|e| state::invalid(&path, e))?;
+    let changed = tx
+        .execute(
+            "INSERT OR IGNORE INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
+             VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?1, ?2, ?3, ?4, ?5, ?1, ?6, ?7, 'pending')",
+            params![
+                event.id,
+                event.event_type,
+                project,
+                serde_json::Value::Object(event.data.clone()).to_string(),
+                envelope,
+                now.to_string(),
+                scope.as_str()
+            ],
+        )
+        .map_err(state::sql(&path))?;
+    Ok(if changed > 0 {
+        AppendOutcome::Appended
+    } else {
+        AppendOutcome::AlreadyLogged
+    })
+}
+
+/// Records `event`, emitted on this computer, as a fact pending publication
 /// to `scope`, once by its occurrence ID; the publication round publishes it
 /// until it is accepted.
 pub(crate) fn record(
@@ -111,18 +166,38 @@ pub(crate) fn record(
     scope: EventScope,
     now: Timestamp,
 ) -> Result<(), StateError> {
-    state.write(|tx| {
-        let path = state::db_path(tx);
-        let project = match &event.home { EventHome::Project(slug) => Some(slug.as_str()), _ => None };
-        let envelope = event.encode().map_err(|e| state::invalid(&path, e))?;
-        tx.execute(
-            "INSERT OR IGNORE INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
-             VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?1, ?2, ?3, ?4, ?5, ?1, ?6, ?7, 'pending')",
-            params![event.id, event.event_type, project, serde_json::Value::Object(event.data.clone()).to_string(), envelope, now.to_string(), scope.as_str()],
+    state
+        .write(|tx| record_on(tx, event, scope, now))
+        .map(|_| ())
+}
+
+/// Whether a `runner.operator_attention_needed` event was already recorded for
+/// `session` and `run_id`, used by the standing-wait safety net to suppress a
+/// duplicate automatic alert when the standing agent already alerted during
+/// the same turn.
+pub(crate) fn has_operator_alert_for_run(
+    tx: &Connection,
+    session: &instrukt_core::ids::SessionRef,
+    run_id: &str,
+) -> Result<bool, StateError> {
+    let path = state::db_path(tx);
+    let found: Option<u64> = tx
+        .query_row(
+            "SELECT seq FROM events
+             WHERE name = ?1
+               AND json_extract(payload, '$.session') = ?2
+               AND json_extract(payload, '$.run_id') = ?3
+             LIMIT 1",
+            params![
+                crate::events::OperatorAttentionNeeded::EVENT_TYPE,
+                session.to_string(),
+                run_id
+            ],
+            |row| row.get(0),
         )
+        .optional()
         .map_err(state::sql(&path))?;
-        Ok(())
-    })
+    Ok(found.is_some())
 }
 
 /// The newest locally emitted standing of one maintenance-attention family

@@ -9,6 +9,8 @@
 mod _client;
 mod _discover;
 mod _http;
+mod _id_token;
+mod _issuer_proof;
 mod _logins;
 mod _oauth;
 mod _obo;
@@ -26,7 +28,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
-pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover};
+pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
 pub use _logins::StoredLogins;
 pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
 pub use _obo::{OboContext, SignInMode, authorize_obo};
@@ -34,7 +36,9 @@ pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
 };
-pub use _sign_in_store::{SignInReturnEntry, SignInStore, SignInStoreError, StoreOutcome};
+pub use _sign_in_store::{
+    SignInResponseMode, SignInReturnEntry, SignInStore, SignInStoreError, StoreOutcome,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
@@ -213,6 +217,10 @@ pub struct View {
     pub unbound: Option<ProjectSlug>,
     /// The speaker of the calling session's current turn, once established.
     pub speaker: Option<Speaker>,
+    /// Host-made outside-call meter for OAuth / DCR / identity probes.
+    pub meter: Option<instrukt_outside::CallMeter>,
+    /// Caller label attributed to OAuth / DCR / identity probes made from this view.
+    pub caller: String,
 }
 
 /// What `caller`, with `--company` given as `asked`, sees.
@@ -251,6 +259,8 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
                 })
                 .collect(),
             speaker: None,
+            meter: None,
+            caller: "mcp.oauth".to_owned(),
         });
     };
     let own = Configuration::load_company(home, &company)?.mcp_servers(LayerKind::Company)?;
@@ -284,10 +294,21 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
         servers,
         unbound: None,
         speaker: None,
+        meter: None,
+        caller: "mcp.oauth".to_owned(),
     })
 }
 
 impl View {
+    pub fn with_meter(
+        mut self,
+        meter: instrukt_outside::CallMeter,
+        caller: impl Into<String>,
+    ) -> Self {
+        self.meter = Some(meter);
+        self.caller = caller.into();
+        self
+    }
     /// The server named `name`, or the refusal naming those this caller
     /// sees.
     pub fn server(&self, name: &str) -> Result<&Visible, McpError> {
@@ -400,15 +421,19 @@ impl View {
             visible.server.speaker_login,
             target_speaker,
         ) {
-            let (header, scrub_items) = _oauth::resolve_sign_in_login(
-                home,
-                company,
-                &visible.server,
-                speaker,
-                mode,
-                rejected_authorization.map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
-                now,
-            )?;
+            let (header, scrub_items) =
+                _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
+                    home,
+                    company,
+                    server: &visible.server,
+                    speaker,
+                    mode,
+                    rejected_access_token: rejected_authorization
+                        .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
+                    now,
+                    meter: self.meter.as_ref(),
+                    caller: self.caller.as_str(),
+                })?;
             return Ok((Scrub::new(scrub_items), Some(header.value)));
         }
         if let (Origin::Company(company), SpeakerLogin::Stored, Some(credential), Some(speaker)) = (
@@ -454,6 +479,8 @@ pub struct Target<'a> {
     pub name: &'a str,
     pub url: &'a str,
     pub authorization: Option<&'a str>,
+    pub meter: Option<&'a instrukt_outside::CallMeter>,
+    pub caller: &'a str,
 }
 
 /// The server's tool catalog.

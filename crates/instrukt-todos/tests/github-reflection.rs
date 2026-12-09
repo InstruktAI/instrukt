@@ -12,7 +12,9 @@ use instrukt_core::{
     home::Home,
     ids::{ProjectSlug, TodoSlug},
 };
-use instrukt_runner::interfaces::{ProjectRef, Reflection, ReflectionReport, TodoKind};
+use instrukt_runner::interfaces::{
+    ProjectRef, Reflection, ReflectionReport, ReflectionScope, TodoKind,
+};
 use instrukt_todos::work::{
     CreateRequest, ReflectionStatus, TodoAddress, UpdateRequest, Work, describe,
 };
@@ -93,9 +95,33 @@ impl Fixture {
         )
     }
 
+    fn work_metered(&self, meter: instrukt_outside::CallMeter) -> Work {
+        self.work().with_github(std::sync::Arc::new(
+            instrukt_todos::work::GitHubAccess::with_meter(self.home.clone(), meter),
+        ))
+    }
+
+    fn show_issue(&self, work: &Work, slug: &TodoSlug) -> Result<u64, Box<dyn std::error::Error>> {
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        work.show(&self.project, &addr)?
+            .issue
+            .ok_or_else(|| format!("issue missing for {slug}").into())
+    }
+
     fn reflect(&self, work: &Work) -> Result<ReflectionReport, Box<dyn std::error::Error>> {
+        self.reflect_with(work, &ReflectionScope::Sweep)
+    }
+
+    fn reflect_with(
+        &self,
+        work: &Work,
+        scope: &ReflectionScope,
+    ) -> Result<ReflectionReport, Box<dyn std::error::Error>> {
         let mut pass = work.begin_pass(&self.project)?;
-        pass.pull_inbound(&Default::default())?;
+        pass.pull_inbound(&Default::default(), scope)?;
         Ok(pass.sync_reflection()?)
     }
 
@@ -403,5 +429,703 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
             "refused content sent again: {content}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn scoped_notice_reads_only_named_todo_never_siblings() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("alpha")?;
+    let beta = TodoSlug::parse("beta")?;
+    fixture.create(&work, &alpha)?;
+    fixture.create(&work, &beta)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let alpha_issue = fixture.show_issue(&work, &alpha)?;
+    let beta_issue = fixture.show_issue(&work, &beta)?;
+    assert_ne!(alpha_issue, beta_issue);
+
+    // Human puts `on-hold` on alpha's issue only; beta is untouched.
+    fixture
+        .github
+        .set_collaborator_permission("fixture/project", "alice", "write");
+    fixture
+        .github
+        .edit_issue("fixture/project", alpha_issue, |issue| {
+            issue.labels.push("on-hold".into())
+        });
+    fixture.github.seed_event(
+        "fixture/project",
+        alpha_issue,
+        json!({"event": "labeled", "label": {"name": "on-hold"}, "actor": {"login": "alice"}, "created_at": "2030-03-01T10:00:00Z"}),
+    );
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+
+    let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([alpha_issue]));
+    let mut pass = work.begin_pass(&fixture.project)?;
+    let inbound = pass.pull_inbound(&Default::default(), &scope)?;
+    assert!(!inbound.incomplete);
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        new_reqs
+            .iter()
+            .any(|r| r.method == "GET" && r.path.contains(&format!("/issues/{alpha_issue}"))),
+        "named todo issue must be read on notice: {new_reqs:?}"
+    );
+    assert!(
+        new_reqs
+            .iter()
+            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+        "sibling todo issue {beta_issue} must NOT be read on notice for {alpha_issue}: {new_reqs:?}"
+    );
+    let shown = work.show(
+        &fixture.project,
+        &TodoAddress {
+            slug: alpha,
+            identity: None,
+        },
+    )?;
+    assert!(
+        shown.record.hold.is_some(),
+        "inbound on-hold label must take effect on named todo"
+    );
+    let snap = meter.drain();
+    let charged: u64 = snap
+        .counts
+        .iter()
+        .filter(|b| b.caller == "work.reflection" && b.charged)
+        .map(|b| b.count)
+        .sum();
+    // Named-issue inbound read touches only alpha's surfaces:
+    // GET /issues/{alpha}, GET /issues/{alpha}/events, GET /collaborators/alice/permission,
+    // GET /issues/{alpha}/comments (4 charged requests; beta is never read).
+    assert_eq!(
+        new_reqs.len(),
+        4,
+        "named todo notice inbound read must make exactly 4 GitHub requests: {new_reqs:?}"
+    );
+    assert_eq!(
+        charged, 4,
+        "meter must record the exact 4 charged work.reflection calls for named todo: {:?}",
+        snap.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn pr_review_update_moments_batch_at_one_graphql_call_per_100_reviews()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("pr-reviews-batch")?;
+    let branch = format!("{alpha}/work");
+    fixture.create(&work, &alpha)?;
+    work.write_artifact(&fixture.project, &alpha, "implementation-plan", "# Plan\n")?;
+    git::run(&fixture.project.root, ["checkout", "-qb", &branch])?;
+    work.stamp(
+        &fixture.project,
+        &alpha,
+        &instrukt_todos::work::StampRequest::BuildStarted,
+        &fixture.project.root,
+        None,
+    )?;
+
+    let pr_number = fixture.github.seed_pull(
+        "fixture/project",
+        github::PullSeed {
+            title: "Batch review moments".into(),
+            head: branch,
+            base: "main".into(),
+            draft: false,
+            login: Some("alice".into()),
+            association: None,
+            fork: None,
+        },
+    );
+    let _ = fixture.reflect(&work)?;
+    let shown = work.show(
+        &fixture.project,
+        &TodoAddress {
+            slug: alpha.clone(),
+            identity: None,
+        },
+    )?;
+    assert_eq!(
+        shown.pull,
+        Some(pr_number),
+        "todo must bind to its seeded PR"
+    );
+
+    for idx in 1..=105 {
+        fixture.github.seed_review(
+            "fixture/project",
+            pr_number,
+            "alice",
+            "COMMENTED",
+            &format!("review {idx}"),
+        );
+    }
+
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+    let mut pass = work.begin_pass(&fixture.project)?;
+    let _ = pass.pull_inbound(
+        &Default::default(),
+        &ReflectionScope::Notices(std::collections::BTreeSet::from([pr_number])),
+    )?;
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    let graphql_posts: Vec<_> = new_reqs
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/graphql")
+        .collect();
+    assert_eq!(
+        graphql_posts.len(),
+        2,
+        "105 PR reviews must batch into exactly 2 GraphQL update-moments calls (1 per 100): {graphql_posts:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn scoped_notice_for_unknown_number_makes_zero_github_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("alpha")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+    let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([9999]));
+    fixture.reflect_with(&work, &scope)?;
+
+    assert_eq!(
+        fixture.github.requests().len(),
+        reqs_before,
+        "unknown issue/PR notice must make zero GitHub calls"
+    );
+    assert!(
+        meter.drain().counts.is_empty(),
+        "unknown issue/PR notice must record zero metered calls"
+    );
+    Ok(())
+}
+
+#[test]
+fn local_todo_edit_reflects_outbound_with_empty_notice_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let work = fixture.work();
+    let alpha = TodoSlug::parse("alpha")?;
+    let beta = TodoSlug::parse("beta")?;
+    fixture.create(&work, &alpha)?;
+    fixture.create(&work, &beta)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let alpha_issue = fixture.show_issue(&work, &alpha)?;
+    let beta_issue = fixture.show_issue(&work, &beta)?;
+
+    work.update(
+        &fixture.project,
+        &alpha,
+        UpdateRequest {
+            hold: Some("waiting locally".into()),
+            ..Default::default()
+        },
+        None,
+    )?;
+
+    let reqs_before = fixture.github.requests().len();
+    let scope = ReflectionScope::Notices(std::collections::BTreeSet::new());
+    let mut pass = work.begin_pass(&fixture.project)?;
+    let inbound = pass.pull_inbound(&Default::default(), &scope)?;
+    assert!(!inbound.incomplete);
+    assert_eq!(
+        fixture.github.requests().len(),
+        reqs_before,
+        "empty notice scope must perform zero GitHub requests during pull_inbound"
+    );
+    assert!(pass.sync_reflection()?.pending.is_empty());
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        new_reqs
+            .iter()
+            .any(|r| r.method == "PATCH" && r.path.ends_with(&format!("/issues/{alpha_issue}"))),
+        "local todo edit must still reflect outbound without waiting for sweep: {new_reqs:?}"
+    );
+    assert!(
+        new_reqs
+            .iter()
+            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+        "unchanged sibling todo must not be touched during outbound flush: {new_reqs:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sweep_reads_all_reflected_todos_conditionally_with_zero_charged_304()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+    let alpha = TodoSlug::parse("alpha")?;
+    let beta = TodoSlug::parse("beta")?;
+    fixture.create(&work, &alpha)?;
+    fixture.create(&work, &beta)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    // First sweep populates conditional ETags for both issues and their comment surfaces.
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let _ = meter.drain();
+    let reqs_before = fixture.github.requests().len();
+    assert!(
+        fixture
+            .reflect_with(&work, &ReflectionScope::Sweep)?
+            .pending
+            .is_empty()
+    );
+
+    let new_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        !new_reqs.is_empty(),
+        "sweep must conditionally check reflected todos"
+    );
+    let snap = meter.drain();
+    let charged: u64 = snap
+        .counts
+        .iter()
+        .filter(|b| b.caller == "work.reflection" && b.charged)
+        .map(|b| b.count)
+        .sum();
+    let uncharged: u64 = snap
+        .counts
+        .iter()
+        .filter(|b| b.caller == "work.reflection" && !b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert_eq!(
+        charged, 0,
+        "unchanged conditional sweep must record 0 charged work.reflection calls: {:?}",
+        snap.counts
+    );
+    assert!(
+        uncharged >= 2,
+        "unchanged conditional sweep must record 304 uncharged calls for both reflected todos: {:?}",
+        snap.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn installation_credential_reuses_within_expiry_with_zero_github_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::github::Operation;
+    use instrukt_runner::interfaces::GitHubCredentials;
+
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::with_meter(
+        fixture.home.clone(),
+        meter.clone(),
+    ));
+    let t0 = jiff::Timestamp::now();
+    let t_within_expiry = t0 + jiff::SignedDuration::from_mins(5);
+
+    let first = access.credential("fixture/project", Operation::Observe, t0)?;
+    let first_snap = meter.drain();
+    let first_charged: u64 = first_snap
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert!(
+        (1..=5).contains(&first_charged),
+        "first credential issuance must use 1..=5 charged requests, got {first_charged}: {:?}",
+        first_snap.counts
+    );
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        1
+    );
+
+    let reqs_before_reuse = fixture.github.requests().len();
+    let work = fixture.work().with_github(std::sync::Arc::clone(&access));
+    let _pass = work.begin_pass(&fixture.project)?;
+    let second = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
+    assert_eq!(first.token(), second.token());
+    assert_eq!(
+        fixture.github.requests().len(),
+        reqs_before_reuse,
+        "reused credential within expiry must make 0 GitHub calls"
+    );
+    assert!(
+        meter.drain().counts.is_empty(),
+        "reused credential within expiry must record 0 metered calls"
+    );
+    Ok(())
+}
+
+#[test]
+fn rate_limited_403_keeps_live_installation_credential() -> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::github::Operation;
+    use instrukt_runner::interfaces::GitHubCredentials;
+
+    let fixture = Fixture::new()?;
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let t0 = jiff::Timestamp::now();
+    let t_within_expiry = t0 + jiff::SignedDuration::from_mins(5);
+
+    let first = access.credential("fixture/project", Operation::Observe, t0)?;
+    let token_posts_before = fixture
+        .github
+        .requests_to("POST", "/app/installations/1/access_tokens")
+        .len();
+
+    access.observe_http_status("fixture/project", Operation::Observe, 403, true);
+    let kept = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
+    assert_eq!(first.token(), kept.token());
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before,
+        "rate-limited 403 must never evict a live credential"
+    );
+    Ok(())
+}
+
+#[test]
+fn non_rate_limit_401_evicts_and_reissues_installation_credential()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let work = fixture.work().with_github(std::sync::Arc::clone(&access));
+    let alpha = TodoSlug::parse("evict-401")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let issue_num = fixture.show_issue(&work, &alpha)?;
+    let token_posts_before_401 = fixture
+        .github
+        .requests_to("POST", "/app/installations/1/access_tokens")
+        .len();
+
+    fixture.github.respond_once(
+        "GET",
+        &format!("/issues/{issue_num}"),
+        github::CannedResponse {
+            status: 401,
+            headers: vec![],
+            body: json!({"message": "Bad credentials"}),
+        },
+    );
+    let _ = fixture.reflect(&work)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    assert_eq!(
+        fixture
+            .github
+            .requests_to("POST", "/app/installations/1/access_tokens")
+            .len(),
+        token_posts_before_401 + 1,
+        "401 failure on a GitHub client call must evict the cached credential and re-issue once"
+    );
+    Ok(())
+}
+
+#[test]
+fn octocrab_connect_refusal_leaves_reflection_pending_and_records_zero_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+
+    // Pass 1 caches the App installation credential so Pass 2 talks directly
+    // through octocrab without hitting Apps::issue.
+    let alpha = TodoSlug::parse("connect-refusal-seed")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let _ = meter.drain();
+
+    // Create a second todo, then drop FakeGitHub so its loopback port refuses
+    // TCP connections before any HTTP bytes leave.
+    let beta = TodoSlug::parse("connect-refusal-beta")?;
+    fixture.create(&work, &beta)?;
+    let Fixture {
+        _dir,
+        home: _,
+        project,
+        github,
+    } = fixture;
+    drop(github);
+
+    let mut pass = work.begin_pass(&project)?;
+    pass.pull_inbound(&Default::default(), &ReflectionScope::Sweep)?;
+    let _report = pass.sync_reflection()?;
+    let ReflectionStatus::Pending(reason) = work
+        .show(
+            &project,
+            &TodoAddress {
+                slug: beta,
+                identity: None,
+            },
+        )?
+        .reflection
+    else {
+        return Err("expected pending reflection after connect refusal".into());
+    };
+    let description = describe(&reason);
+    insta::assert_snapshot!(description, @"GitHub is unreachable");
+    let snapshot = meter.drain();
+    assert!(
+        snapshot.counts.is_empty(),
+        "pre-wire connect refusal must record 0 calls, got: {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn octocrab_post_send_eof_leaves_reflection_pending_and_records_charged_call()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::new()?;
+    let meter = instrukt_outside::CallMeter::new();
+    let work = fixture.work_metered(meter.clone());
+
+    // Pass 1 caches the App installation credential so Pass 2 talks directly
+    // through octocrab.
+    let alpha = TodoSlug::parse("post-send-eof-seed")?;
+    fixture.create(&work, &alpha)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let _ = meter.drain();
+
+    // Stop FakeGitHub so it accepts TCP and closes the connection before
+    // answering (post-send EOF).
+    let beta = TodoSlug::parse("post-send-eof-beta")?;
+    fixture.create(&work, &beta)?;
+    fixture.github.stop();
+
+    let _report = fixture.reflect(&work)?;
+    let ReflectionStatus::Pending(reason) = work
+        .show(
+            &fixture.project,
+            &TodoAddress {
+                slug: beta,
+                identity: None,
+            },
+        )?
+        .reflection
+    else {
+        return Err("expected pending reflection after post-send EOF".into());
+    };
+    let description = describe(&reason);
+    insta::assert_snapshot!(description, @"GitHub is unreachable");
+    let snapshot = meter.drain();
+    let charged: u64 = snapshot
+        .counts
+        .iter()
+        .filter(|b| b.charged)
+        .map(|b| b.count)
+        .sum();
+    assert_eq!(
+        charged, 1,
+        "post-send EOF must record exactly 1 charged wire call before the gate parks the scope, got: {:?}",
+        snapshot.counts
+    );
+    Ok(())
+}
+
+#[test]
+fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicate()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::ids::{CommitSha, SessionRef};
+    use instrukt_runner::interfaces::{AutomaticReview as _, PublishPass, PublishTrigger};
+    use instrukt_runner::review::{PresenceAnswer, SessionPresence};
+    use instrukt_todos::work::review::{self, RecordRequest, ReviewWork, Verdict};
+
+    struct AlwaysHeld;
+    impl SessionPresence for AlwaysHeld {
+        fn presence(&self, _: &str) -> PresenceAnswer {
+            PresenceAnswer::Held
+        }
+    }
+
+    let fixture = Fixture::new()?;
+    // Create canonical origin/main and a feature branch commit for PR #1.
+    let base = CommitSha::parse(&git::run(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
+    git::run(
+        &fixture.project.root,
+        ["update-ref", "refs/remotes/origin/main", "main"],
+    )?;
+    git::run(&fixture.project.root, ["checkout", "-qb", "feature"])?;
+    fsx::write(fixture.project.root.join("change.txt"), "feature change\n")?;
+    git::run(&fixture.project.root, ["add", "change.txt"])?;
+    git::run(&fixture.project.root, ["commit", "-qm", "feature commit"])?;
+    let head = CommitSha::parse(&git::run(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
+    git::run(&fixture.project.root, ["checkout", "-q", "main"])?;
+
+    fixture
+        .github
+        .set_installation_permissions(
+            3,
+            json!({"contents":"read","pull_requests":"write","statuses":"write","issues":"write","checks":"read"}),
+        );
+    fixture
+        .github
+        .set_branch("fixture/project", "main", base.as_str())
+        .set_branch("fixture/project", "feature", head.as_str());
+    let pull = fixture.github.seed_pull(
+        "fixture/project",
+        github::PullSeed {
+            title: "Feature PR".into(),
+            head: "feature".into(),
+            base: "main".into(),
+            ..github::PullSeed::default()
+        },
+    );
+
+    let review_project = review::project(fixture.project.slug.clone(), &fixture.project.root);
+    let reviewer = SessionRef::parse("t3:reviewer-1")?;
+    let t0: jiff::Timestamp = "2030-04-06T12:00:00Z".parse()?;
+    let t1 = t0 + jiff::SignedDuration::from_mins(2);
+    let t2 = t0 + jiff::SignedDuration::from_mins(4);
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let review_work = ReviewWork::new(fixture.home.clone(), access, None);
+    let eligible = [(pull, head.clone())];
+
+    // 1. Publish initial approving verdict so `review_publications` records it.
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t0.to_string()));
+    review::record(
+        &fixture.home,
+        &review_project,
+        &RecordRequest {
+            head: head.to_string(),
+            base: base.to_string(),
+            verdict: Verdict::Approve,
+            report: "Initial approve".into(),
+            caller: Some(reviewer.clone()),
+        },
+        &AlwaysHeld,
+        &|| t0,
+    )?;
+    let sweep = PublishTrigger {
+        sweep: true,
+        ..PublishTrigger::default()
+    };
+    review_work.publish(
+        &PublishPass {
+            project: &fixture.project,
+            repository: "fixture/project",
+            eligible: &eligible,
+            candidate: None,
+            trigger: &sweep,
+        },
+        t0,
+        &|| t0,
+    )?;
+    assert_eq!(fixture.github.reviews("fixture/project", pull).len(), 1);
+
+    // 2. Revise verdict to `needs_work`; GitHub accepts the POST review and
+    //    then drops the TCP connection without writing HTTP response bytes
+    //    (real post-send octocrab EOF). `map_octocrab_error` must classify
+    //    this as `TransportInterrupted` (`write_outcome_unknown() == true`) so
+    //    the prior `review_publications` row is invalidated.
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t1.to_string()));
+    review::record(
+        &fixture.home,
+        &review_project,
+        &RecordRequest {
+            head: head.to_string(),
+            base: base.to_string(),
+            verdict: Verdict::NeedsWork,
+            report: "Revised needs work".into(),
+            caller: Some(reviewer),
+        },
+        &AlwaysHeld,
+        &|| t1,
+    )?;
+    fixture.github.accept_then_drop_once(
+        "POST",
+        &format!("/repos/fixture/project/pulls/{pull}/reviews"),
+    );
+    let between_sweeps = PublishTrigger::default();
+    let _ = review_work.publish(
+        &PublishPass {
+            project: &fixture.project,
+            repository: "fixture/project",
+            eligible: &eligible,
+            candidate: None,
+            trigger: &between_sweeps,
+        },
+        t1,
+        &|| t1,
+    )?;
+    assert_eq!(
+        fixture.github.reviews("fixture/project", pull).len(),
+        2,
+        "GitHub must have accepted the revised review before dropping the TCP stream"
+    );
+
+    // 3. Next pass between sweeps (no sweep, no notice): because the post-send
+    //    EOF invalidated the prior row, publish reads reviews conditionally,
+    //    recognises the already-accepted revision, posts ZERO duplicate
+    //    reviews, and updates the commit status to `failure`. A fresh
+    //    `GitHubAccess` models the next tick after the outside-gate backoff.
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t2.to_string()));
+    let retry_access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let retry_work = ReviewWork::new(fixture.home.clone(), retry_access, None);
+    let reqs_before = fixture.github.requests().len();
+    retry_work.publish(
+        &PublishPass {
+            project: &fixture.project,
+            repository: "fixture/project",
+            eligible: &eligible,
+            candidate: None,
+            trigger: &between_sweeps,
+        },
+        t2,
+        &|| t2,
+    )?;
+    let retry_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        retry_reqs
+            .iter()
+            .any(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews"))),
+        "retry after post-send EOF must GET reviews conditionally: {retry_reqs:?}"
+    );
+    assert_eq!(
+        retry_reqs
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .count(),
+        0,
+        "retry must recognise accepted review and POST zero duplicates: {retry_reqs:?}"
+    );
+    assert_eq!(
+        fixture.github.reviews("fixture/project", pull).len(),
+        2,
+        "accepted review must not be duplicated on retry"
+    );
+    let newest_status = &fixture.github.statuses("fixture/project", head.as_str())[0];
+    assert_eq!(newest_status["state"].as_str(), Some("failure"));
     Ok(())
 }

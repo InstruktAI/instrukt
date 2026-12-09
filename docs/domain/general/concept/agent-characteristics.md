@@ -170,7 +170,7 @@ A tier selects the ordered model chain within each configured profile. Provider-
   documentation-only scope that directs no agent differently.
 - **standard**: routine work against a settled plan — implementation, fixes,
   refactoring — and review of a documentation-only scope that directs no agent
-  differently (`general/procedure/orchestration`).
+  differently.
 - **light**: mechanical, clerical work whose result is checked at a glance.
 - **premium**: an explicit higher-cost model chain, ending with the strong model as fallback. It is selected explicitly through configuration or a task override.
 

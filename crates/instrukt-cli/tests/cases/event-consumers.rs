@@ -359,6 +359,10 @@ fn normal_parking_preserves_the_malformed_entry_decode_diagnosis() {
     insta::assert_json_snapshot!(diagnoses, @r#"
     [
       {
+        "consumer": "operator-alert",
+        "failure": "decode: invalid utf-8 sequence of 1 bytes from index 1"
+      },
+      {
         "consumer": "procedure-activation",
         "failure": "decode: invalid utf-8 sequence of 1 bytes from index 1"
       },
@@ -400,6 +404,8 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
     assert!(logged(&computer, "instrukt.system.event.dead_lettered").is_empty());
 
     // Parking can now succeed, but the announcement endpoint is unavailable.
+    // Both cluster consumers (`procedure-activation` and `change-notices`)
+    // independently park the malformed cluster entry.
     gate.set(Rule::Pass);
     local.stop();
     {
@@ -411,7 +417,7 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
                 computer.accepted() == 1
                     && computer.reader(&cluster, EventScope::Cluster).in_flight == 0
                     && logged(&computer, "instrukt.system.event.dead_lettered")
-                        == [Some("pending".to_owned())]
+                        == [Some("pending".to_owned()), Some("pending".to_owned())]
             },
         );
     }
@@ -420,14 +426,17 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
     computer.tick();
     assert_eq!(
         logged(&computer, "instrukt.system.event.dead_lettered"),
-        [Some("confirmed".to_owned())]
+        [Some("confirmed".to_owned()), Some("confirmed".to_owned())]
     );
     let records =
         inspect_malformed_dead_letters(&computer, &cluster, EventScope::Cluster, &gate.url);
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["consumer_id"], json!(computer.group()));
+    assert_eq!(records.len(), 2);
+    let activation_record = records
+        .iter()
+        .find(|record| record["consumer_id"] == json!(computer.group()))
+        .unwrap();
     insta::assert_snapshot!(
-        records[0]["failure"].as_str().unwrap(),
+        activation_record["failure"].as_str().unwrap(),
         @"attempts ran out without an outcome"
     );
     let announcements: Vec<EventEnvelope> = local
@@ -436,16 +445,18 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
         .filter_map(|message| serde_json::from_slice::<EventEnvelope>(message).ok())
         .filter(|event| event.event_type == "instrukt.system.event.dead_lettered")
         .collect();
-    assert_eq!(announcements.len(), 1);
-    let announcement = &announcements[0];
-    assert_eq!(announcement.data["consumer_id"], records[0]["consumer_id"]);
+    assert_eq!(announcements.len(), 2);
+    let announcement = announcements
+        .iter()
+        .find(|event| event.data["consumer_id"] == activation_record["consumer_id"])
+        .unwrap();
     assert_eq!(
         announcement.data["original_entry_id"],
-        records[0]["original_entry_id"]
+        activation_record["original_entry_id"]
     );
     assert_eq!(
         announcement.data["original_stream"],
-        records[0]["original_stream"]
+        activation_record["original_stream"]
     );
 }
 

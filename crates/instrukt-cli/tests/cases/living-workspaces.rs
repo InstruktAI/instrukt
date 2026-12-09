@@ -286,7 +286,7 @@ fn an_agent_discovers_and_inspects_exactly_one_workspace_scope() -> anyhow::Resu
     // Inspection must leave pending owned-file conversion pending.
     fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 14\nrunner: {runtime: t3}\n",
+        "schema_version: 16\nrunner: {runtime: t3}\n",
     )?;
     let before = Snapshot::over(
         vec![

@@ -95,6 +95,32 @@ operation, never the App key. Raw agent `gh`/git use remains with the runtime
 permission and credential integration; this does not add a general secret
 export command or a permission gate for those external tools.
 
+A process keeps an issued credential, and the installation it was issued
+for, until the credential nears its expiry or an answer shows it no longer
+serves: a refused credential, a suspended or missing installation, or
+permissions that no longer cover the operation. A pass issues nothing again
+that the process still holds, and asking for a credential for an operation
+never discards one still live. The calls issuance spends are therefore made
+once per credential's life and per installation change, not per pass. A
+round asks for credentials, and for automatic-review or proposal readiness,
+only for a project to which it owes a GitHub read or write
+(`project/instrukt/spec/feature/runner/event-activation`). A round that owes
+nothing issues nothing, in a long-lived service and in a `tick` process
+alike.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no call.
+- **Per issuance:** at most five charged calls. These are the App identity,
+  the repository's installation, the installation access token, the
+  installation's repositories and the bot's viewer identity.
+- **When issuance happens:** once per operation and repository whenever a
+  process that owes a read or write holds no live credential. That is at most
+  once an hour per long-lived process, and at each such round in a `tick`
+  process.
+- **Growth:** linear in the repositories and operations that have something
+  owed.
+
 
 Absent keys, an unavailable installation, identity/scope mismatch or failed
 issuance leaves the GitHub operation visibly pending/refused with a secret-safe
@@ -418,21 +444,48 @@ every other alike. One that becomes eligible at that head later is owed it
 then, and so is one that was closed or made a draft before its review was
 written and is eligible at the same head again.
 
-Publication and recognition operate directly through `octocrab` using
-conditional HTTP requests (`If-None-Match`) backed by `state/instrukt.db`'s
-`request_validators` table (so unchanged commits and pull requests return `304
-Not Modified` at zero rate quota), writing missing pull-request reviews and
-commit statuses directly without a local pre-effect publication mirror
-(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and retry
-on the next tick; permanent 4xx refusals on one destination log a warning and
-proceed to other destinations. Rare crash-window duplicates between GitHub
-accepting a write and the process crashing are tolerated.
+Publication and recognition operate directly through `octocrab`. Publication
+knows what it wrote from its own record: once GitHub accepts a status or a
+review, work records what that destination now shows of which verdict (state,
+name, moment and, for a status, the review it links) beside the commit's
+evidence. A destination is owed, as the table above says, where the current
+verdict differs from that record, and is written then without reading GitHub
+first. Publication reads a destination, with conditional HTTP requests
+(`If-None-Match`) backed by `state/instrukt.db`'s `request_validators` table,
+only where it has no record of it, where a GitHub change naming the commit or
+its pull request or the sweep reports that someone else changed it
+(`project/instrukt/spec/feature/runner/event-activation`), or to settle a
+write whose outcome it does not know. Nothing is recorded before GitHub
+accepts a write, so publication keeps no pre-effect mirror
+(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and the
+destination stays owed to the next round; permanent 4xx refusals on one
+destination log a warning and proceed to other destinations. Rare
+crash-window duplicates between GitHub accepting a write and its record are
+tolerated. A destination becomes owed by a change in work's own record, such
+as a verdict recorded or revised or an owner approval. It is then written at
+the next round from the eligible pull requests the review pass last observed
+(`project/instrukt/spec/feature/runner/pull-request-review`), without waiting
+for a GitHub change or the sweep.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no call.
+- **Per owed destination:** one charged write (a commit status or a review)
+  and no read.
+- **Per destination with no record, or that someone else changed:** one
+  conditional read of its statuses or reviews.
+- **At a sweep:** one conditional read per eligible head and pull request,
+  charged only where it changed.
+- **Growth:** linear in the eligible heads and pull requests.
 
 A computer that holds no evidence for an eligible head recognises the verdict
 the reviewer bot published last for that commit via those same conditional
-`octocrab` reads, returning recognised commits in memory for that pass so
-observation asks no review for them without persisting a separate local
-recognition mirror.
+`octocrab` reads, made at the sweep or when a GitHub change names the commit or
+a pull request at it. On a non-sweep round, for any eligible head that no GitHub
+change names, recognition reuses the cached `request_validators` responses
+without issuing a GitHub request. In both cases, recognition returns recognised
+commits in memory for that pass without persisting a separate local recognition
+mirror, and observation skips review for those commits.
 
 | Read | Counts when |
 | --- | --- |

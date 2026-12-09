@@ -762,6 +762,21 @@ I/O inside transactions):
   (`project`, `candidate`, `canonical`, `coverage`, `name`, `moment`,
   `recorded_at`, `withdrawn_at`, `uncovered`, `imported`; primary key
   `(project, candidate)`).
+- **`review_publications`** — external bookkeeping of what this computer last
+  wrote of a verdict or gate-hold commit status at each GitHub destination
+  (`project`, `commit_id`, `destination_kind` in `status` or `pull_review`,
+  `pull_request` — `0` for commit status, pull-request number for pull review,
+  `verdict`, `name` digest or gate-hold cause, `moment`, `status_state`,
+  `status_description`, `review_url`, `written_at`; primary key
+  `(project, commit_id, destination_kind, pull_request)`, added in schema
+  migration 55). Written only after GitHub accepts or confirms a destination
+  (never a pre-effect mirror, `sdlc/policy/state-storage`), deleted for that
+  destination when a write failure leaves the outcome unknown (and preserved on
+  known-refused or pre-wire failures), read to decide owed writes without
+  reading GitHub first (`project/instrukt/spec/feature/work/github-apps`,
+  Verdict publication — an absent row triggers a conditional read before
+  writing), and retired once its commit or pull request leaves active
+  eligibility.
 
 ### Runner tables
 
@@ -978,6 +993,7 @@ status or recorded cause.
 | `client_id` | The client's identifier, for a declared client as it was declared when the registration was made. |
 | `client_secret`, `secret_digest` | A registered client's secret, `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
 | `return_address` | The return address the client was registered with. |
+| `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
 **`company_issuers`** — dropped by version 46.
@@ -1010,7 +1026,9 @@ the state. At most one row per company, person and server is `open` or
 | `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
 | `generation` | The generation of that company, person and server when it was made. |
 | `connector`, `conversation`, `message`, `recipient` | The addressed message whose call started it, and the person's identity on that connector, to whom its direct messages go. |
-| `code_verifier`, `nonce` | The PKCE verifier and, for an OpenID Connect sign-in, the nonce; `NULL` once it is closed. |
+| `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
+| `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
+| `code_verifier`, `nonce` | The PKCE verifier and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
 | `link` | The link while the connector has not accepted it; `NULL` afterwards. |
 | `created_at`, `expires_at` | When it was made, and ten minutes after. |
 | `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
@@ -1035,11 +1053,12 @@ exchanged in one transaction.
 
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
-reuses for CI polling and review observation/recognition reads, or `''` for
-ETag-only GitHub-mention and co-review surface reads). GitHub-mention surface
-validators use the `mentions:` key prefix (`MENTIONS_PREFIX`,
-`mentions:<todo_id>:<surface_kind>:<target_number>`), co-review surface
-validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+reuses for CI polling and review observation/recognition reads — and that
+review recognition reuses on any non-sweep round for eligible heads that no
+GitHub change names, without issuing a GitHub request — or `''` for ETag-only
+GitHub-mention and co-review surface reads). GitHub-mention surface validators use the `mentions:` key prefix
+(`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
+co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
 `coreview:<pull_request>:<surface_kind>`), and review observation/recognition
 validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
 exclusively through runner's unified `RequestValidators` contract, while CI
@@ -1150,7 +1169,70 @@ the developer was notified. Key: `(project, todo_id)`. Columns: `project`,
 `todo_id`, `session`, `notified`, `occurrence` (the failed run the hold was
 set for).
 
-**`wakeups`** — one row: `last_at`, the last wake-up.
+**`wakeups`** — one row: `last_at`, the last wake-up, and `last_sweep_at`
+(added in schema migration 55; nullable RFC 3339 UTC timestamp of this
+computer's last completed GitHub source sweep, `NULL` before any sweep
+completes; `project/instrukt/spec/domain/runner`, Change notices and the
+sweep).
+
+**`outside_call_counts`** — runner-owned authoritative per-home outside-call
+counts (`project/instrukt/spec/domain/runner`, Outside call count;
+`project/instrukt/design/architecture/outside-gate`, Counting calls; added in
+schema migration 55). Key: `(hour_utc, service, scope, resource, caller,
+charged)`.
+
+| Column | Meaning |
+| --- | --- |
+| `hour_utc` | Hour bucket as RFC 3339 UTC truncated to the hour (`YYYY-MM-DDTHH:00:00Z`). |
+| `service` | Outside service name (e.g. `github`, `github-app`, `slack`, `s3`, `llm`, `mcp`, `self-update`). |
+| `scope` | Allowance scope key (such as API origin or account/bucket scope). |
+| `resource` | Rate-limit resource reported by the service (e.g. `core`, `graphql`), or empty string when unnamed. |
+| `caller` | Stable caller identity (runner loop/pass name or CLI command path). |
+| `charged` | `1` when charged against the service's allowance, `0` when free under the service's documented rule (e.g. GitHub `304 Not Modified`). |
+| `count` | Positive integer request count accumulated for that bucket and tuple. |
+
+Rows are added in one short transaction under `state/writer.lock` per hand-over
+(at the end of each runner pass and when a one-shot command exits, never
+spanning network I/O). Hours older than seven days are pruned in the same
+hand-over transaction.
+
+**`outside_allowance_marks`** — runner-owned authoritative nearing-end marks
+for outside-service allowances (`project/instrukt/spec/domain/runner`, Outside
+call count; `project/instrukt/spec/feature/runner/anomaly-notification`; added
+in schema migration 55). Key: `(service, scope, resource, reset_at)`.
+
+| Column | Meaning |
+| --- | --- |
+| `service`, `scope`, `resource` | Allowance coordinates matching `outside_call_counts`. |
+| `reset_at` | RFC 3339 UTC timestamp when the service's allowance window resets. |
+| `limit_total` | Service-reported allowance limit for the window. |
+| `remaining` | Lowest service-reported remaining count observed in the window. |
+| `trigger_caller` | Caller whose request received the nearing-end answer (`remaining * 5 <= limit_total`). |
+| `marked_at` | RFC 3339 UTC timestamp when the mark was recorded or updated. |
+| `notified_at` | RFC 3339 UTC timestamp when `runner.notify` was sent for this window; `NULL` until notified (at most once per allowance and window). |
+
+Marks for ended windows past the seven-day retention horizon are pruned during
+count hand-over.
+
+**`read_heads`** — runner-owned external bookkeeping of the Git head last read
+on GitHub (or, for a company knowledge proposal, opened or checked as unmet)
+per project and Git-observed subject (`project/instrukt/spec/domain/runner`,
+Change notices and the sweep; added in schema migration 55). Key:
+`(project, subject_kind, subject_key)`.
+
+| Column | Meaning |
+| --- | --- |
+| `project` | Project slug. |
+| `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, or `proposal`. |
+| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
+| `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+
+Rows are written in one short transaction under `state/writer.lock` after the
+GitHub read (or proposal opening or unmet readiness check) finishes, never
+spanning network I/O. One row exists per subject Git observation currently
+finds; rows for subjects Git observation no longer finds (candidate promoted or
+replaced, dependency branch deleted, proposal merged or closed) are removed.
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
 on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,

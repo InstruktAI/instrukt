@@ -6,8 +6,13 @@ use std::time::Duration;
 
 use http::HeaderMap;
 use instrukt_core::config::ReleaseChannel;
-use instrukt_outside::http::{ClientConfig, build_client, read_bounded_body, retry_after};
-use instrukt_outside::{Attempted, Extent, Gate, Key, Named, Reason, Settings, Tried, Unavailable};
+use instrukt_outside::http::{
+    ClientConfig, build_client, read_bounded_body, redact_url, retry_after, send_metered,
+};
+use instrukt_outside::{
+    Attempted, CallKey, CallMeter, ChargeRule, Extent, Gate, Key, Named, Reason, Settings, Tried,
+    Unavailable,
+};
 use jiff::{SignedDuration, Timestamp};
 
 use super::_admit::ReleaseRecord;
@@ -154,6 +159,7 @@ pub(crate) fn poll_releases(
     state: &SelfUpdateState,
     now: Timestamp,
     gate: Option<&Gate>,
+    meter: Option<&CallMeter>,
 ) -> PollResult {
     if !poll_is_due(state, channel, api_url, now) {
         return PollResult::NotDue;
@@ -170,7 +176,7 @@ pub(crate) fn poll_releases(
     .then(|| state.etag.clone())
     .flatten();
 
-    let execute = || fetch_once(channel, api_base, etag.as_deref(), now);
+    let execute = || fetch_once(channel, api_base, etag.as_deref(), now, meter);
 
     let Some(gate) = gate else {
         return execute();
@@ -246,6 +252,7 @@ fn fetch_once(
     api_base: &str,
     etag: Option<&str>,
     now: Timestamp,
+    meter: Option<&CallMeter>,
 ) -> PollResult {
     let client = match build_releases_client() {
         Ok(client) => client,
@@ -273,7 +280,17 @@ fn fetch_once(
         if let Some(tag) = etag {
             req = req.header("If-None-Match", tag);
         }
-        let response = match req.send().await {
+        let meta_key = CallKey::new(
+            "github",
+            redact_url(api_base).trim_end_matches('/').to_owned(),
+            "runner.self_update",
+        );
+        let response = match match meter {
+            Some(meter) => {
+                send_metered(req, meter, &meta_key, ChargeRule::GitHubUnauthenticated).await
+            }
+            None => req.send().await,
+        } {
             Ok(resp) => resp,
             Err(err) => {
                 return PollResult::TemporaryUnavailable {
@@ -372,7 +389,20 @@ fn fetch_once(
                         next_poll_at,
                     };
                 }
-                let sums_resp = match client.get(&sums_asset.download_url).send().await {
+                let sums_req = client.get(&sums_asset.download_url);
+                let sums_key = CallKey::new(
+                    "github",
+                    redact_url(&sums_asset.download_url)
+                        .trim_end_matches('/')
+                        .to_owned(),
+                    "runner.self_update",
+                );
+                let sums_resp = match match meter {
+                    Some(meter) => {
+                        send_metered(sums_req, meter, &sums_key, ChargeRule::AllCharged).await
+                    }
+                    None => sums_req.send().await,
+                } {
                     Ok(resp) => resp,
                     Err(err) => {
                         return PollResult::TemporaryUnavailable {
