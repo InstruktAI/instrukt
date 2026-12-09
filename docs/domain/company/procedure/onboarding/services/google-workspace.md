@@ -37,10 +37,11 @@ The agreement between the operator and the company owner is the record of what
 gets turned on and declared. The client is **Trusted** in the company's Admin
 Console (step 11), which opens every Workspace service to it, so what a person
 can reach through the company's agent is bounded by what steps 3 and 9 enable
-and declare. Within that, instrukt reaches Google's `/mcp/v1self` servers,
-which offer the tools and results meant to run without a person's approval; a
-specific call can still need approval, depending on admin policy and the item
-it touches (step 11). The agreement can cover no more than those servers offer.
+and declare. Within that, instrukt reaches Google's `/mcp/v1self` servers
+(People's `/mcp/v1`, step 1), which offer the tools and results meant to run
+without a person's approval; a specific call can still need approval,
+depending on admin policy and the item it touches (step 11). The agreement can
+cover no more than those servers offer.
 
 Among the security measures Google's user data policy requires
 ([policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)),
@@ -48,12 +49,13 @@ two fall to this setup: prompts and responses screened against prompt
 injection, which step 4 sets up with Google's Model Armor in the company's
 project, and OAuth access and refresh tokens encrypted at rest, which is
 instrukt's to provide. Declaring a server (step 9) lets a person's first
-request start a sign-in, so before step 9 confirm from instrukt's own
-documentation (`instrukt docs`) that the installed version keeps stored
-sign-ins encrypted at rest. Until it does, do steps 1 to 8 and 11, report the
-gap as an unfinished requirement through the procedure's reporting route
+request start a sign-in, so before step 9 confirm that the installed
+instrukt's own documentation (`instrukt docs`) states that stored sign-ins are
+encrypted at rest. Until it does, do steps 1 to 8 and 11, report the gap at
+once as an unfinished requirement through the procedure's reporting route
 (`general/policy/onboarding`), and leave steps 9, 10 and 12 until it is
-confirmed.
+confirmed. Google deletes an OAuth client that stays unused for six months, so
+a longer wait ends with a new client (Recovery).
 
 ## Preconditions
 
@@ -167,7 +169,8 @@ confirmed.
    registrable domain of the company's `ingress.url` (`example.com` for
    `https://in.example.com`) under `Authorized domains`, since Google requires
    every domain the client's configuration uses to be registered there first
-   ([branding](https://support.google.com/cloud/answer/15549049)); set
+   ([branding](https://support.google.com/cloud/answer/15549049); not yet
+   tried with a real project); set
    `Audience` to **Internal**; and add under `Data Access` the
    scopes that Google's tool reference lists for the agreed servers and the
    tools the agreement allows. When the agreement includes Chat write
@@ -223,7 +226,9 @@ confirmed.
     one action at a time:
     - The administrator with the Service Settings privilege opens `Security >
       Access and data control > API controls > Manage App Access`, chooses
-      `Configure new app`, finds the client by its ID, and sets `Access to
+      `Configure new app`, finds the client by its ID (not yet tried for a
+      client no one has signed in with; report it if the search does not find
+      it), and sets `Access to
       Google data` to **Trusted** for the organizational units whose people
       will use the agent ([Google's API
       controls](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data)).
@@ -262,7 +267,8 @@ confirmed.
   screening their traffic.
 - Each agreed server declared in the company's `mcp` configuration with
   `speaker_login: sign-in`, `sign_in.client` and `offline_access`, validated
-  and listed by `instrukt mcp list`.
+  and listed by `instrukt mcp list`, or waiting on the encryption the Goal
+  names.
 - The Workspace admin settings confirmed, or reported open awaiting the
   administrator.
 - The services recorded in the company's knowledge documents in a separate
@@ -284,13 +290,18 @@ confirmed.
 - **The client was created without the AI-agent setting.** Google rejects the
   calls with `invalid token` or a 403. The setting cannot be added later:
   repeat steps 6, 7 and 10 with a new client.
+- **Google deleted the client.** Google deletes an OAuth client unused for
+  six months and warns by email 30 days before
+  ([client settings](https://support.google.com/cloud/answer/15549257)):
+  repeat steps 6, 7, 10 and 11 with a new client.
 - **The client secret is lost.** Google shows it only once: have a new secret
   made with the client's secret rotation, store it (step 7), repeat step 10
   for the new return addresses, and have the old secret disabled once sign-in
   works.
 - **A call fails with error `-32021` (`MissingRequiredClientCapability`).** The
   call needs a person's approval, which instrukt cannot ask for. Either the
-  tool is outside what `/mcp/v1self` offers (step 1) or an admin category
+  tool is outside what `/mcp/v1self` (People's `/mcp/v1`) offers (step 1) or
+  an admin category
   requires approval (step 11); the company owner decides whether that
   category becomes **Allow**.
 - **A call returns `AdminPolicyBlock`.** An administrator policy blocks the
