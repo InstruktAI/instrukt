@@ -7,8 +7,9 @@
 # The full macOS suite (project/instrukt/policy/testing). No pull request and
 # no push to main runs it: edge-release.yml calls it on a green head of main,
 # release.yml calls it on a tagged revision, and workflow_dispatch runs it by
-# hand (with optional stt_timings and test_filter inputs for diagnostic or
-# filtered runs; default dispatch and workflow_call run the full suite).
+# hand (with optional stt_timings, test_filter, candidate_ref, and
+# candidate_sha inputs for diagnostic, filtered, or candidate-verification
+# runs; default dispatch and workflow_call run the full suite).
 name: macos
 
 on:
@@ -21,6 +22,16 @@ on:
         default: false
       test_filter:
         description: Optional nextest -E filter expression to run a single test or subset alone; empty runs the full suite.
+        required: false
+        type: string
+        default: ""
+      candidate_ref:
+        description: Optional candidate branch or ref verified against origin when candidate_sha is set.
+        required: false
+        type: string
+        default: ""
+      candidate_sha:
+        description: Optional 40-character lowercase hex candidate commit SHA to check out and verify.
         required: false
         type: string
         default: ""
@@ -41,9 +52,29 @@ jobs:
     name: clippy, test, doctests (macos-latest)
     runs-on: macos-latest
     steps:
+      - name: Check out trusted verification script
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.candidate_sha != '' || inputs.candidate_ref != '') }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Stage trusted verification script
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.candidate_sha != '' || inputs.candidate_ref != '') }}
+        run: cp -p scripts/ci-macos.sh "$RUNNER_TEMP/ci-macos-trusted.sh"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ inputs.candidate_sha || inputs.ref || github.sha }}
+      - name: Verify candidate commit identity
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.candidate_sha != '' || inputs.candidate_ref != '') }}
+        env:
+          CI_MACOS_CANDIDATE_REF: ${{ inputs.candidate_ref }}
+          CI_MACOS_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CI_MACOS_WORKFLOW_REPOSITORY: ${{ github.repository }}
+          CI_MACOS_WORKFLOW_REF: ${{ github.ref }}
+          CI_MACOS_WORKFLOW_REF_NAME: ${{ github.ref_name }}
+          CI_MACOS_WORKFLOW_SHA: ${{ github.sha }}
+          CI_MACOS_RUN_ID: ${{ github.run_id }}
+          CI_MACOS_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: '"$RUNNER_TEMP/ci-macos-trusted.sh" --verify-candidate'
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: clippy
@@ -68,7 +99,17 @@ jobs:
           key: nats-server-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/instrukt-runner/src/installation/nats-server.sha256') }}
       - name: Install the pinned disposable-test NATS server
         run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
+      - name: clippy, macOS tests and doctests (candidate verification)
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.candidate_sha != '' || inputs.candidate_ref != '') }}
+        env:
+          CI_MACOS_CANDIDATE_REF: ${{ inputs.candidate_ref }}
+          CI_MACOS_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CI_MACOS_STT_TIMINGS: ${{ inputs.stt_timings }}
+          CI_MACOS_TEST_FILTER: ${{ inputs.test_filter }}
+          CI_MACOS_STT_TIMINGS_OUT: ${{ runner.temp }}/stt-timings-readout.txt
+        run: '"$RUNNER_TEMP/ci-macos-trusted.sh"'
       - name: clippy, macOS tests and doctests
+        if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.candidate_sha != '' || inputs.candidate_ref != '')) }}
         env:
           CI_MACOS_STT_TIMINGS: ${{ inputs.stt_timings }}
           CI_MACOS_TEST_FILTER: ${{ inputs.test_filter }}
