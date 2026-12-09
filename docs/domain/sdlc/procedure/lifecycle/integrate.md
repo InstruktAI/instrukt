@@ -240,6 +240,19 @@ builders, reviewers and the evaluator add no suite execution of their own.
 - **Green:** fast-forward main to exactly the verified candidate and push it.
   Create no additional merge commit during promotion. Confirm the remote main
   points to that commit. GitHub's required checks guard that push.
+  When the delivered todo's `verification-findings` name confirming runs owed
+  (an in-place dispatch-input bootstrap, `sdlc/policy/live-verification`),
+  make them now, before recording the delivery: dispatch each named run on the
+  promoted main head, hold one scheduled reply check past the run's expected
+  completion (`general/procedure/ai-to-ai-operations`), and on wake read each
+  run's identity (repository, workflow path, branch and head SHA equal the
+  promoted head) and result. All passing: record the delivery under Step 6.
+  Any failure of the delivered workflow or script: take Step 5 (revert the
+  delivery first) and return the failure to the todo with
+  `instrukt todo stamp <slug> --kickback --reason "<failure summary>"`; a
+  failure of tests the delivery did not change is a pre-existing observation
+  and fails nothing. Nothing that waits on the delivery starts until it is
+  recorded.
 - **Red:** read the failure. Return it to the responsible todo as findings and
   record `instrukt todo stamp <slug> --kickback --reason "<failure summary>"`
   (which resets the finalized handoff so the runner wakes `todo-orchestrator`
@@ -418,7 +431,11 @@ standing-session binding.
 - An unresolved conflict stays with the integrator and its governing contracts.
   Only missing human intent or a human-owned exposure is asked in the thread.
 - A candidate already promoted needs delivery-record reconciliation, not
-  another merge. Execute delivery (`instrukt todo deliver <slug> --commit <sha>`),
+  another merge. When its todo's `verification-findings` name confirming runs
+  owed (Step 3), containment on main clears none of them: establish each
+  named run's identity and result against the promoted head, dispatching any
+  not yet made, and take Step 3's passing or failing route before recording
+  delivery. Otherwise execute delivery (`instrukt todo deliver <slug> --commit <sha>`),
   then follow Step 6 directly: inspect `instrukt todo show <slug>@<identity-prefix> --json`
   and finish the delivered todo's recorded non-standing orchestrator
   thread(s) through `runtime.finish_thread`. Release an owed claim with

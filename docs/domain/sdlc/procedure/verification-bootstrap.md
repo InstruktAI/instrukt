@@ -86,10 +86,11 @@ surface to its cheapest honest oracle and execution host using
      repositories, an in-job Checker uploading only sanitized, publication-safe
      verdicts/summaries is valid only for trusted default-branch runs, whereas
      first-time bootstrap and workflow-modifying candidates deliver raw CI run
-     evidence exclusively to private authorized storage for independent host
-     Checker audit (returning `BLOCKED` if private authorized storage is
-     unavailable; a local probe never substitutes for required CI run
-     evidence).
+     evidence for independent host Checker audit over a channel that boundary
+     admits — private authorized storage, or the run's public logs for a
+     read-only workflow that runs only synthetic tests and holds no secrets or
+     credentials (returning `BLOCKED` when no channel is admitted; a local
+     probe never substitutes for required CI run evidence).
 - **Mobile app archetypes:** configure the native iOS Simulator / Android
   Emulator boot, deterministic app-state seeding, and reusable CI runner
   workflow (`macos-latest` / emulator runner, portable to self-hosted hosts,
