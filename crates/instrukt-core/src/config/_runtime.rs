@@ -719,6 +719,23 @@ mod tests {
     }
 
     #[test]
+    fn turn_file_limits_rejected_file_does_not_advance_file_count() {
+        let mut tracker = SAMPLE_TURN_FILE_LIMITS.tracker();
+        assert_eq!(
+            tracker.check_and_accept("big.txt", "text/plain", 51),
+            Err(TurnFileLimitViolation::TooLarge)
+        );
+        // Rejected file must not consume any of the `max_files` (3) slots.
+        assert_eq!(tracker.check_and_accept("f1", "text/plain", 10), Ok(()));
+        assert_eq!(tracker.check_and_accept("f2", "text/plain", 10), Ok(()));
+        assert_eq!(tracker.check_and_accept("f3", "text/plain", 10), Ok(()));
+        assert_eq!(
+            tracker.check_pre_fetch("f4", "text/plain", Some(1)),
+            Err(TurnFileLimitViolation::TurnLimitExceeded)
+        );
+    }
+
+    #[test]
     fn turn_file_limits_reject_batch_exceeding_max_file_count() {
         let mut tracker = SAMPLE_TURN_FILE_LIMITS.tracker();
         assert_eq!(tracker.check_and_accept("f1", "text/plain", 1), Ok(()));
