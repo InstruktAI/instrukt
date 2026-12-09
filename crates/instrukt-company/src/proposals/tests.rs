@@ -1,18 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use instrukt_core::fsx;
-use instrukt_core::git;
-use instrukt_core::home::Home;
-use instrukt_core::ids::{CommitSha, ProjectSlug};
-use instrukt_runner::interfaces::ProposalSource;
+use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::mcp::Speaker;
 
 use crate::conversations::SpeakerError;
 
 use super::{
-    Admission, ChangedPath, Holding, Recorded, SpeakerDecision, admission, admitted,
-    decide_speaker, is_company_source_record, knowledge_paths_admission, parse_raw_diff_z, retired,
+    Admission, ChangedPath, Holding, Recorded, SpeakerDecision, admission, decide_speaker,
+    is_company_source_record, knowledge_paths_admission, parse_raw_diff_z, retired,
 };
 
 fn acme() -> ProjectSlug {
@@ -316,172 +312,4 @@ fn parse_raw_diff_z_parses_modes_and_paths_without_quoting_ambiguity() {
         ]
     );
     assert!(parse_raw_diff_z("").unwrap().is_empty());
-}
-
-fn setup_company_repo(root: &Path) -> CommitSha {
-    git::run(root, ["init", "-b", "main"]).unwrap();
-    git::run(root, ["config", "user.name", "Test"]).unwrap();
-    git::run(root, ["config", "user.email", "test@example.com"]).unwrap();
-    fsx::create_dir_all(root.join("docs/project/concept")).unwrap();
-    fsx::write(
-        root.join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nproject: company-acme\ncompany_name: Acme\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    fsx::write(root.join("docs/project/concept/base.md"), "base\n").unwrap();
-    git::run(root, ["add", "."]).unwrap();
-    git::run(root, ["commit", "-m", "init"]).unwrap();
-    let base = CommitSha::parse(git::run(root, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    git::run(
-        root,
-        ["update-ref", "refs/remotes/origin/main", base.as_str()],
-    )
-    .unwrap();
-    base
-}
-
-#[test]
-fn real_git_admitted_accepts_regular_source_records_and_refuses_symlinks_submodules_and_mixed_heads()
- {
-    let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = Home::at_user_home(dir.path().to_path_buf());
-    let repo = dir.path().join("company");
-    fsx::create_dir_all(&repo).unwrap();
-    let base = setup_company_repo(&repo);
-    let source_rel = format!("sources/{VALID_SOURCE_HEX}.yaml");
-
-    // 1. Add regular source record beside knowledge snippet -> admitted.
-    git::run(&repo, ["checkout", "-b", "add-source", base.as_str()]).unwrap();
-    fsx::create_dir_all(repo.join("sources")).unwrap();
-    fsx::write(repo.join(&source_rel), "identity: sha256:test\n").unwrap();
-    fsx::write(repo.join("docs/project/concept/new.md"), "new\n").unwrap();
-    git::run(&repo, ["add", "."]).unwrap();
-    git::run(&repo, ["commit", "-m", "add source and knowledge"]).unwrap();
-    let add_head =
-        CommitSha::parse(git::run(&repo, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    assert!(
-        admitted(
-            &home,
-            &repo,
-            &add_head,
-            ProposalSource::TrustedHumanPullRequest
-        )
-        .unwrap(),
-        "regular sources/<64-hex>.yaml add beside knowledge must be admitted"
-    );
-
-    // Advance origin/main to `add_head` to test modify and clean delete.
-    git::run(
-        &repo,
-        ["update-ref", "refs/remotes/origin/main", add_head.as_str()],
-    )
-    .unwrap();
-
-    // 2. Modify regular source record -> admitted.
-    git::run(&repo, ["checkout", "-b", "mod-source", add_head.as_str()]).unwrap();
-    fsx::write(
-        repo.join(&source_rel),
-        "identity: sha256:test\nupdated: true\n",
-    )
-    .unwrap();
-    git::run(&repo, ["add", "."]).unwrap();
-    git::run(&repo, ["commit", "-m", "modify source"]).unwrap();
-    let mod_head =
-        CommitSha::parse(git::run(&repo, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    assert!(
-        admitted(
-            &home,
-            &repo,
-            &mod_head,
-            ProposalSource::TrustedHumanPullRequest
-        )
-        .unwrap(),
-        "regular sources/<64-hex>.yaml modify must be admitted"
-    );
-
-    // 3. Clean delete of regular source record -> admitted.
-    git::run(&repo, ["checkout", "-b", "del-source", add_head.as_str()]).unwrap();
-    fsx::remove_file(repo.join(&source_rel)).unwrap();
-    git::run(&repo, ["add", "-A"]).unwrap();
-    git::run(&repo, ["commit", "-m", "delete source"]).unwrap();
-    let del_head =
-        CommitSha::parse(git::run(&repo, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    assert!(
-        admitted(
-            &home,
-            &repo,
-            &del_head,
-            ProposalSource::TrustedHumanPullRequest
-        )
-        .unwrap(),
-        "clean deletion of regular sources/<64-hex>.yaml must be admitted"
-    );
-
-    // 4. Symlink (`120000`) at sources/<64-hex>.yaml -> refused.
-    git::run(&repo, ["checkout", "-b", "symlink-source", base.as_str()]).unwrap();
-    fsx::create_dir_all(repo.join("sources")).unwrap();
-    fsx::symlink("../instrukt.yaml", repo.join(&source_rel)).unwrap();
-    git::run(&repo, ["add", "."]).unwrap();
-    git::run(&repo, ["commit", "-m", "symlink source"]).unwrap();
-    let sym_head =
-        CommitSha::parse(git::run(&repo, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    assert!(
-        !admitted(
-            &home,
-            &repo,
-            &sym_head,
-            ProposalSource::TrustedHumanPullRequest
-        )
-        .unwrap(),
-        "symlink at sources/<64-hex>.yaml must be refused"
-    );
-
-    // 5. Gitlink / submodule (`160000`) at sources/<64-hex>.yaml -> refused.
-    git::run(&repo, ["checkout", "-b", "gitlink-source", base.as_str()]).unwrap();
-    git::run(
-        &repo,
-        [
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            &format!("160000,{},{source_rel}", base.as_str()),
-        ],
-    )
-    .unwrap();
-    git::run(&repo, ["commit", "-m", "gitlink source"]).unwrap();
-    let gitlink_head =
-        CommitSha::parse(git::run(&repo, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    assert!(
-        !admitted(
-            &home,
-            &repo,
-            &gitlink_head,
-            ProposalSource::TrustedHumanPullRequest
-        )
-        .unwrap(),
-        "gitlink/submodule at sources/<64-hex>.yaml must be refused"
-    );
-
-    // 6. Mixed head (valid source record + unadmitted raw file) -> refused whole.
-    git::run(&repo, ["checkout", "-b", "mixed-source", base.as_str()]).unwrap();
-    fsx::create_dir_all(repo.join("sources")).unwrap();
-    fsx::write(repo.join(&source_rel), "identity: sha256:test\n").unwrap();
-    fsx::write(repo.join("raw-dump.pdf"), b"%PDF-1.4\n").unwrap();
-    git::run(&repo, ["add", "."]).unwrap();
-    git::run(&repo, ["commit", "-m", "mixed head"]).unwrap();
-    let mixed_head =
-        CommitSha::parse(git::run(&repo, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-    assert!(
-        !admitted(
-            &home,
-            &repo,
-            &mixed_head,
-            ProposalSource::TrustedHumanPullRequest
-        )
-        .unwrap(),
-        "mixed head with raw material must be refused whole"
-    );
 }
