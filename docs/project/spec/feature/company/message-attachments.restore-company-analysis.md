@@ -91,6 +91,15 @@ answered); a refused sender's files are neither fetched nor sent anywhere.
   `project/instrukt/spec/feature/configuration/logging`;
   `crates/instrukt-company/src/conversations/_attachments.rs` owns the event
   name and closed reason values).
+- **Not delivered:** for each file marked not delivered, the conversation
+  handler emits one structured WARNING log record under the conversations
+  logger carrying the full company, connector, conversation, message and
+  attachment identifiers and a closed cause that tells the not-delivered
+  causes apart, readable via `instrukt-ai-logs instrukt`. The record carries
+  no file name, file URL, file content or credential (`sdlc/policy/observability`,
+  `project/instrukt/policy/reliability-checklist`;
+  `crates/instrukt-company/src/conversations/_attachments.rs` owns the event
+  name and closed cause values).
 - **Briefly unreachable:** when the provider a file is fetched from, the
   speech-to-text service, or the runtime a turn's files are handed to cannot
   be reached or answers that it is busy, the message stays saved and is
