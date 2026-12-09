@@ -252,15 +252,35 @@ Select execution by archetype and Layer 1 `execution_host`:
          dispatch trigger, input mapping, and shared entrypoint execute live at
          the exact candidate HEAD SHA. Run 2 supplies execution evidence only
          and never establishes its own verdict: the independent host Checker
-         audits Run 2's raw CI evidence (delivered via private-repo CI
-         artifacts or private authorized storage on public repos — returning
-         `Verdict: BLOCKED` on a public repository lacking private authorized
-         storage; a local probe never substitutes for required CI run evidence)
-         alongside Run 1 and independent `build-reviewer` review of the
-         workflow diff.
+         audits Run 2's raw CI evidence over an admitted raw-evidence channel
+         (Step 5) alongside Run 1 and independent `build-reviewer` review of
+         the workflow diff.
       3. Record **every** relied-on CI run (`Run 1` and `Run 2`) in the
          `CI Runs Relied On:` list below with its purpose, run URL, `run_id`,
          `run_attempt`, workflow ref/SHA, and executed subject SHA.
+    - **In-place addition of candidate dispatch inputs (the workflow runs only
+      on `workflow_dispatch` and `workflow_call`, project policy bars push and
+      pull-request runs of it, and its default-branch definition does not yet
+      accept `candidate_ref` / `candidate_sha`):** no Run 1 can carry the
+      candidate inputs before merge, so this lands as a standalone delivery
+      with zero application delta (if mixed with application changes, return
+      `Verdict: BLOCKED` to split it standalone; `sdlc/policy/live-verification`
+      in-place dispatch-input bootstrap rule). Execute Run 2
+      (`candidate-workflow-test`) alone, twice at the exact candidate HEAD SHA:
+      once with the candidate inputs, and once without them — the default path
+      that `workflow_call` callers and a bare dispatch take (a `test_filter`
+      MAY bound that run) — so each path the delivery changes runs for real
+      before merge. Let the independent host Checker establish the verdict
+      from both runs' raw CI evidence over an admitted raw-evidence channel
+      (Step 5) alongside independent `build-reviewer` review of the workflow
+      and its dispatch interface. State in `verification-findings` that the
+      default-branch dispatch carrying candidate inputs stays unexercised until
+      merge, and name the two confirming runs the integrator makes on the
+      promoted default-branch head before the delivery is recorded
+      (`sdlc/procedure/lifecycle/integrate`): a dispatch carrying
+      `candidate_ref` / `candidate_sha` for that head, and a dispatch without
+      candidate inputs (a `test_filter` MAY bound it), each with the evidence it
+      must show.
     - **Workflow rename or replacement at a new file path (no default-branch
       dispatch identity yet):** GitHub Actions requires a workflow file
       path to exist on the default branch before `workflow_dispatch` can target
@@ -271,9 +291,8 @@ Select execution by archetype and Layer 1 `execution_host`:
       Verify the standalone migration via the new path's branch-push or
       `pull_request` baseline smoke (`candidate-workflow-smoke`, confirming the
       shared verification entrypoint executes at exact candidate HEAD SHA with
-      raw CI evidence audited by the independent host Checker over private-repo
-      CI artifacts or private authorized storage — returning `Verdict: BLOCKED`
-      if a public repository lacks private authorized storage), alongside
+      raw CI evidence audited by the independent host Checker over an admitted
+      raw-evidence channel, Step 5), alongside
       independent static review of the new `workflow_dispatch` trigger and
       input wiring, explicitly noting that `workflow_dispatch` on the new file
       path cannot run until it lands on the default branch.
@@ -295,12 +314,9 @@ Select execution by archetype and Layer 1 `execution_host`:
       or `pull_request` baseline smoke CI run (`first-bootstrap-smoke`,
       recording its run URL, `run_id`, `run_attempt`, bootstrap ref/SHA, and
       exact checked-out candidate HEAD SHA — never a synthetic merge commit)
-      with the independent host Checker auditing raw CI run evidence over
-      private-repo CI artifacts or private authorized storage on public repos
-      (returning `Verdict: BLOCKED` if a public repository lacks private
-      authorized raw-evidence storage; a local probe never substitutes for
-      required CI run evidence) alongside independent `build-reviewer` review of
-      the newly authored workflow file.
+      with the independent host Checker auditing raw CI run evidence over an
+      admitted raw-evidence channel (Step 5) alongside independent
+      `build-reviewer` review of the newly authored workflow file.
 - **Local isolated execution (Docker-free CLI/daemon/temp-home archetypes, or
   explicit local-stack override):**
   - Confirm ≥20 GiB free disk space before building binaries or containers
@@ -334,10 +350,11 @@ runs, or as fresh parallel subagents across isolated local slots per
 - the user-goal mission brief and adversarial perturbations from Step 2;
 - instruction to interact exclusively through the real user/runtime surface,
   save raw evidence (recordings, screenshots, transcripts, observed state) onto
-  an authorized non-public evidence surface (`sdlc/policy/live-verification`
+  an authorized evidence surface (`sdlc/policy/live-verification`
   publication boundary — private-repo CI artifacts, private authorized storage,
-  the ephemeral CI VM prior to in-job Checker audit on public repos, or the
-  local slot's managed temporary location from Step 3), and report both goal
+  the ephemeral CI VM prior to in-job Checker audit on public repos, the run's
+  public logs where that boundary admits them (Step 5), or the local slot's
+  managed temporary location from Step 3), and report both goal
   pass/fail and an unprompted anomaly list of anything unexpected, slow, or
   broken.
 
@@ -350,12 +367,14 @@ For a **standalone first-time CI bootstrap** (`first-bootstrap-smoke`) or
 exercising the shared verification entrypoint supplies the live execution on
 the real surface (`sdlc/policy/live-verification`: a standalone CI workflow
 bootstrap or path migration carries no application change) without requiring per-todo `workflow_dispatch`
-inputs.
+inputs. For an **in-place dispatch-input bootstrap** candidate (Step 3), its
+Run 2 dispatch on the candidate branch supplies the live execution.
 
 ### 5. Checker — audit honesty, verify evidence, and triage anomalies
 
 Inspect the Driver's (or standalone first-time bootstrap / workflow-path
-migration baseline smoke's) raw evidence alongside the candidate diff, approved
+migration baseline smoke's, or in-place dispatch-input bootstrap Run 2's) raw
+evidence alongside the candidate diff, approved
 intent, and any firing Layer 2 triggers:
 
 - On **public repositories executing the trusted default-branch workflow**, the
@@ -363,13 +382,19 @@ intent, and any firing Layer 2 triggers:
   teardown and upload only the sanitized verdict/summary (or deliver raw
   evidence via private authorized storage).
 - Whenever a candidate **authors (first-time bootstrap) or modifies (in-place
-  edit or standalone path migration) the CI verification workflow itself**, the
-  **independent host Checker** establishes the verdict from raw CI run evidence
-  delivered over private-repo CI artifacts or private authorized storage (never
-  trusting a candidate-run in-job summary; return `Verdict: BLOCKED` if a
-  public repository lacks private authorized raw-evidence storage — a local
-  probe credits only local behavior and never substitutes for required CI
-  workflow evidence).
+  edit, in-place dispatch-input addition, or standalone path migration) the CI
+  verification workflow itself**, the **independent host Checker** establishes
+  the verdict from raw CI run evidence delivered over an admitted raw-evidence
+  channel, never trusting a candidate-run in-job summary. The admitted
+  channels (`sdlc/policy/live-verification` publication boundary) are
+  private-repo CI artifacts, private authorized storage, and — for a workflow
+  whose job token grants read scopes only, whose steps reference no secret or
+  credential, and which only builds the repository and runs its tests over
+  synthetic fixtures — the run's public logs. Establish those three facts from
+  the workflow definition at the executed revision, including every workflow
+  it calls, and record them in `verification-findings`. When no channel is
+  admitted, return `Verdict: BLOCKED`; a local probe credits only local
+  behavior and never substitutes for required CI workflow evidence.
 
 1. **Honesty check:** Confirm the real surface was exercised against the exact
    candidate HEAD SHA (and, on established non-workflow CI runs, under the
@@ -380,7 +405,9 @@ intent, and any firing Layer 2 triggers:
    bootstrap/migration baseline smoke contract (plus explicit note of the
    unexercised new-path `workflow_dispatch` trigger boundary and static
    workflow review) for `first-bootstrap-smoke` / `candidate-workflow-smoke`,
-   or every approved intent goal, adversarial check, and firing Layer 2 trigger
+   the Run 2 goals of an in-place dispatch-input bootstrap (plus explicit note
+   of the default-branch dispatch path left unexercised until merge and static
+   review of the dispatch interface), or every approved intent goal, adversarial check, and firing Layer 2 trigger
    for standard Tier 1/2 runs — is proven by raw observable evidence (including
    persisted DB/file/ledger state where applicable).
 3. **Anomaly triage:** Separate anomalies into:
@@ -444,7 +471,7 @@ CI Runs Relied On:
     Run / Attempt: <ci-run-url (run_id, run_attempt)>
     Workflow Ref / SHA: <workflow ref and SHA that executed>
     Executed Subject SHA: <checked-out candidate SHA tested>
-    Evidence: <authorized private-repo/private-storage reference or sanitized summary>
+    Evidence: <authorized private-repo/private-storage reference, the run's public-log reference where Step 5 admits it, or sanitized summary>
 Oracle: <surface / isolation primitive>
 Missing Extension Fills: <none | list>
 Local Evidence Summary: <sanitized local run summary or N/A>
