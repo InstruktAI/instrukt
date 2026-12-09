@@ -460,6 +460,7 @@ pub fn run(
     }
     let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
         Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
+    let mut conv_consumer = consumers::ConversationConsumerHost::new(supervise.clone());
     let mut connections = match company {
         Some(company) => Some(
             company
@@ -469,15 +470,15 @@ pub fn run(
                     env: cx.env,
                     clock: Arc::clone(&clock),
                     publisher,
-                    supervise: supervise.clone(),
+                    supervise,
                 })
                 .map_err(|e| RunnerError::Conversations(e.0))?,
         ),
         None => None,
     };
-    let mut conv_consumer = consumers::ConversationConsumerHost::default();
     if company.is_some() {
         conv_consumer.reconcile(cx, &state, &current, &initial, &clock);
+        conv_consumer.check_connectors(&initial, connections.as_mut());
     }
     let rt = instrukt_outside::runtime::runtime().map_err(RunnerError::AsyncRuntime)?;
     // Worktree reclamation: what the wakes reported, and the thread its
@@ -536,9 +537,6 @@ pub fn run(
                 );
             }
         }
-        if let Some(connections) = &mut connections {
-            connections.check();
-        }
         let admitted = current.get();
         // Evaluate local home backup staleness and nearing outside-service allowances
         // under the runner lock on every wake independently of RuntimeInvocation::acquire.
@@ -570,6 +568,7 @@ pub fn run(
                 tracing::warn!(event = "conversation_maintenance_failed", %error);
             }
             conv_consumer.reconcile(cx, &state, &current, &admitted, &clock);
+            conv_consumer.check_connectors(&admitted, connections.as_mut());
         }
         if platform.is_some() && (handover_pending || platform_transport != transport_settings) {
             handover_pending = true;
@@ -778,9 +777,7 @@ pub fn run(
                     Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
                 },
                 WaitEvent::Supervise => {
-                    if let Some(connections) = &mut connections {
-                        connections.check();
-                    }
+                    conv_consumer.check_connectors(&current.get(), connections.as_mut());
                 }
                 WaitEvent::ClockCheck => {}
                 WaitEvent::SelfUpdateRestart => return Ok(()),
