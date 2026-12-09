@@ -1481,30 +1481,37 @@ opening-turn `ColdMembership`).
 <!-- planned:encrypt-stored-credentials -->
 **Schema migration 56 (at-rest encryption of stored credentials):** At the
 backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`,
-which scrubs plaintext credentials from the pre-migration backup copy it
-writes), upgrading a pre-v56 `state/instrukt.db`:
+which replaces plaintext stored credentials with encrypted values in both the
+new pre-migration backup copy and any earlier pre-migrate backup copies),
+upgrading a pre-v56 `state/instrukt.db`:
 
 1. Inspects the live database read-only before acquiring `state/writer.lock`;
    only when at least one plaintext credential row exists in `mcp_logins`,
    `mcp_registrations` (`client_secret IS NOT NULL`), or `mcp_sign_ins`
-   (`code_verifier IS NOT NULL`) does the upgrade boundary load or atomically
+   (`code_verifier IS NOT NULL`) — or when an earlier pre-migration backup copy
+   holds plaintext credentials — does the upgrade boundary load or atomically
    generate `INSTRUKT_STATE_KEY` in `<selected INSTRUKT_HOME>/secrets.env`
    under `secrets.lock` (reusing any valid pre-provisioned key) and pass it
-   into migration 56. Homes with zero credential rows advance to version 56
-   without creating or modifying `secrets.env`.
-2. In one transaction under `state/writer.lock`, encrypts every existing row
+   into migration 56. Homes with zero credential rows in both the live store
+   and earlier pre-migration backups advance to version 56 without creating or
+   modifying `secrets.env`.
+2. In one transaction under `state/writer.lock`, encrypts every plaintext row
    in `mcp_logins.{access_token,refresh_token}`, non-`NULL`
    `mcp_registrations.client_secret`, and non-`NULL` `mcp_sign_ins.code_verifier`
-   in place with `AES-256-GCM` (`enc:v1:...`) and its row/column AAD, refusing
-   if credential rows exist without a supplied key.
-3. Immediately after migration 56 commits (only when credential rows were
-   migrated), runs `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)` under
-   `state/writer.lock` (bounded by `BUSY_TIMEOUT`) so zero pre-v56 plaintext
-   bytes remain in SQLite freelist pages, unallocated cell space, or
-   `state/instrukt.db-wal`. If `PRAGMA wal_checkpoint(TRUNCATE)` cannot empty
-   the WAL because another process holds a pre-v56 reader past `BUSY_TIMEOUT`,
-   the upgrade fails closed naming `state/instrukt.db-wal` and the recovery
-   command rather than succeeding with plaintext WAL frames on disk. Subsequent
+   in place with `AES-256-GCM` (`enc:v1:...`) and its row/column AAD, skipping
+   values already validly encrypted under `INSTRUKT_STATE_KEY` and that AAD so
+   restoring an encrypted pre-v56 backup onto a schema-56 or newer build never
+   double-encrypts, and refusing if credential rows exist without a supplied
+   key.
+3. Immediately after migration 56 commits (only when plaintext credential rows
+   were encrypted in the live store), runs `VACUUM` and
+   `PRAGMA wal_checkpoint(TRUNCATE)` under `state/writer.lock` (bounded by
+   `BUSY_TIMEOUT`) so zero pre-v56 plaintext bytes remain in SQLite freelist
+   pages, unallocated cell space, or `state/instrukt.db-wal`. If
+   `PRAGMA wal_checkpoint(TRUNCATE)` cannot empty the WAL because another
+   process holds a pre-v56 reader past `BUSY_TIMEOUT`, the upgrade fails closed
+   naming `state/instrukt.db-wal` and the recovery command rather than
+   succeeding with plaintext WAL frames on disk. Subsequent
    `instrukt backup run` archives carry encrypted `state/instrukt.db` alongside
    `secrets.env` inside the `age`-encrypted archive with zero plaintext tokens.
 <!-- /planned:encrypt-stored-credentials -->
@@ -1633,9 +1640,13 @@ And the database passes its integrity check
 
 ```gherkin
 Given a computer has a pre-v56 state database holding plaintext MCP login tokens, a confidential dynamic client secret, and an active sign-in verifier alongside retained work records
+And an earlier pre-migration backup directory under `backups/pre-migrate-*` also holds a pre-v56 state database copy with plaintext MCP login tokens
+When the operator inspects pending upgrades with `instrukt install --check`
+Then both the older state database and the earlier pre-migration backup holding plaintext credentials are reported without modifying disk
 When the operator runs `instrukt install`
 Then the state database advances to schema version 56 with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
-And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, or the pre-migration backup copy
+And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, the new pre-migration backup copy, or the earlier pre-migration backup copy
+And both the new and earlier pre-migration backup copies retain their original schema versions, non-credential records, and validly encrypted credentials that survive restoration onto a schema-56 build without double-encryption
 And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database
 ```
 <!-- /planned:encrypt-stored-credentials -->
