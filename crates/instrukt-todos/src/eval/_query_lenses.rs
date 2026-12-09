@@ -793,23 +793,21 @@ mod tests {
 
         // Non-empty extraction excludes.
         let extracted = SourceRecord::Extraction {
-            note: Some(NotePath::parse("index.md").unwrap()),
-            identity: Some(
-                ContentIdentity::parse(
+            origin: instrukt_core::workspace::ExtractionOrigin::Recorded {
+                note: NotePath::parse("index.md").unwrap(),
+                identity: ContentIdentity::parse(
                     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                 )
                 .unwrap(),
-            ),
-            handled_at: Some(ts()),
+                handled_at: ts(),
+            },
             produced: vec![snippet("sdlc/policy/testing")],
         };
         assert!(has_recorded_extraction(&[extracted]));
 
         // Carried-forward unknown-source extraction with produced snippets excludes.
         let carried = SourceRecord::Extraction {
-            note: None,
-            identity: None,
-            handled_at: None,
+            origin: instrukt_core::workspace::ExtractionOrigin::UnknownSource,
             produced: vec![snippet("sdlc/policy/testing")],
         };
         assert!(has_recorded_extraction(&[carried]));
@@ -825,14 +823,14 @@ mod tests {
 
         // Extraction that produced nothing does not exclude.
         let empty_extraction = SourceRecord::Extraction {
-            note: Some(NotePath::parse("index.md").unwrap()),
-            identity: Some(
-                ContentIdentity::parse(
+            origin: instrukt_core::workspace::ExtractionOrigin::Recorded {
+                note: NotePath::parse("index.md").unwrap(),
+                identity: ContentIdentity::parse(
                     "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
                 )
                 .unwrap(),
-            ),
-            handled_at: Some(ts()),
+                handled_at: ts(),
+            },
             produced: vec![],
         };
         assert!(!has_recorded_extraction(&[empty_extraction]));

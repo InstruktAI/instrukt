@@ -9,8 +9,8 @@ use clap::{
 use instrukt_core::{
     ids::{ProjectSlug, SnippetId, WorkspaceSlug},
     workspace::{
-        self, Change, Diagnostic, FileKind, Inspection, Record, Scope, SourceRecord, Status,
-        StatusFilter, Transition, Workspaces,
+        self, Change, Diagnostic, ExtractionOrigin, FileKind, Inspection, Record, Scope,
+        SourceStatusEntry, Status, StatusFilter, Transition, Workspaces,
     },
 };
 
@@ -347,37 +347,43 @@ fn render_inspection(out: &mut Output, inspection: &Inspection) -> anyhow::Resul
     if !inspection.sources.is_empty() {
         out.line("sources:")?;
         for entry in &inspection.sources {
-            let produced = if entry.record.produced().is_empty() {
+            let produced = if entry.produced().is_empty() {
                 "(none)".to_owned()
             } else {
                 entry
-                    .record
                     .produced()
                     .iter()
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            match &entry.record {
-                SourceRecord::Extraction {
-                    note,
-                    identity,
-                    handled_at,
+            match entry {
+                SourceStatusEntry::Extraction {
+                    origin:
+                        ExtractionOrigin::Recorded {
+                            note,
+                            identity,
+                            handled_at,
+                        },
+                    status,
                     ..
                 } => {
-                    let status = entry.status.map(|s| s.label()).unwrap_or("unknown");
-                    let source = match (note, identity) {
-                        (Some(note), Some(identity)) => format!("{note} ({identity})"),
-                        _ => "(unknown source)".to_owned(),
-                    };
-                    let when = handled_at
-                        .map(|ts| ts.to_string())
-                        .unwrap_or_else(|| "unknown".to_owned());
                     out.line(&format!(
-                        "  extraction | {source} | {status} | handled_at: {when} | produced: {produced}"
+                        "  extraction | {note} ({identity}) | {} | handled_at: {handled_at} | produced: {produced}",
+                        status.label()
                     ))?;
                 }
-                SourceRecord::RepositoryRead {
+                SourceStatusEntry::Extraction {
+                    origin: ExtractionOrigin::UnknownSource,
+                    status,
+                    ..
+                } => {
+                    out.line(&format!(
+                        "  extraction | (unknown source) | {} | handled_at: unknown | produced: {produced}",
+                        status.label()
+                    ))?;
+                }
+                SourceStatusEntry::RepositoryRead {
                     repo,
                     revision,
                     handled_at,

@@ -164,17 +164,26 @@ impl<'de> Deserialize<'de> for NotePath {
     }
 }
 
+/// Provenance of a workspace prose extraction entry: either recorded from a
+/// confined workspace note with its SHA-256 identity and timestamp, or carried
+/// forward from a pre-v2 `promoted` list whose originating note was unrecorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "origin", rename_all = "snake_case")]
+pub enum ExtractionOrigin {
+    Recorded {
+        note: NotePath,
+        identity: ContentIdentity,
+        handled_at: Timestamp,
+    },
+    UnknownSource,
+}
+
 /// One source-record entry inside a living workspace's `.meta.yaml` envelope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "SourceRecordWire", tag = "kind", rename_all = "snake_case")]
+#[serde(into = "SourceRecordWire", try_from = "SourceRecordWire")]
 pub enum SourceRecord {
     Extraction {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        note: Option<NotePath>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        identity: Option<ContentIdentity>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        handled_at: Option<Timestamp>,
+        origin: ExtractionOrigin,
         produced: Vec<SnippetId>,
     },
     RepositoryRead {
@@ -185,15 +194,15 @@ pub enum SourceRecord {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum SourceRecordWire {
     Extraction {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<NotePath>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         identity: Option<ContentIdentity>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         handled_at: Option<Timestamp>,
         #[serde(default)]
         produced: Vec<SnippetId>,
@@ -205,6 +214,42 @@ enum SourceRecordWire {
         #[serde(default)]
         produced: Vec<SnippetId>,
     },
+}
+
+impl From<SourceRecord> for SourceRecordWire {
+    fn from(record: SourceRecord) -> Self {
+        match record {
+            SourceRecord::Extraction { origin, produced } => match origin {
+                ExtractionOrigin::Recorded {
+                    note,
+                    identity,
+                    handled_at,
+                } => Self::Extraction {
+                    note: Some(note),
+                    identity: Some(identity),
+                    handled_at: Some(handled_at),
+                    produced,
+                },
+                ExtractionOrigin::UnknownSource => Self::Extraction {
+                    note: None,
+                    identity: None,
+                    handled_at: None,
+                    produced,
+                },
+            },
+            SourceRecord::RepositoryRead {
+                repo,
+                revision,
+                handled_at,
+                produced,
+            } => Self::RepositoryRead {
+                repo,
+                revision,
+                handled_at,
+                produced,
+            },
+        }
+    }
 }
 
 impl TryFrom<SourceRecordWire> for SourceRecord {
@@ -217,27 +262,26 @@ impl TryFrom<SourceRecordWire> for SourceRecord {
                 handled_at,
                 produced,
             } => {
-                let valid_shape = matches!(
-                    (&note, &identity, &handled_at),
-                    (Some(_), Some(_), Some(_)) | (None, None, None)
-                );
-                if !valid_shape {
-                    return Err(Error::Input(
-                        "extraction entry must carry note, identity and handled_at together, or omit all three for a carried-forward unknown source"
-                            .into(),
-                    ));
-                }
+                let origin = match (note, identity, handled_at) {
+                    (Some(note), Some(identity), Some(handled_at)) => ExtractionOrigin::Recorded {
+                        note,
+                        identity,
+                        handled_at,
+                    },
+                    (None, None, None) => ExtractionOrigin::UnknownSource,
+                    _ => {
+                        return Err(Error::Input(
+                            "extraction entry must carry note, identity and handled_at together, or omit all three for a carried-forward unknown source"
+                                .into(),
+                        ));
+                    }
+                };
                 if !ordered(&produced) {
                     return Err(Error::Input(
                         "stored source produced lists must be sorted and deduplicated".into(),
                     ));
                 }
-                Ok(Self::Extraction {
-                    note,
-                    identity,
-                    handled_at,
-                    produced,
-                })
+                Ok(Self::Extraction { origin, produced })
             }
             SourceRecordWire::RepositoryRead {
                 repo,
@@ -272,9 +316,13 @@ impl SourceRecord {
     fn key(&self) -> SourceKey {
         match self {
             Self::Extraction {
-                identity: Some(id), ..
-            } => SourceKey::Extraction(id.clone()),
-            Self::Extraction { identity: None, .. } => SourceKey::UnknownExtraction,
+                origin: ExtractionOrigin::Recorded { identity, .. },
+                ..
+            } => SourceKey::Extraction(identity.clone()),
+            Self::Extraction {
+                origin: ExtractionOrigin::UnknownSource,
+                ..
+            } => SourceKey::UnknownExtraction,
             Self::RepositoryRead { repo, revision, .. } => {
                 SourceKey::RepositoryRead(repo.clone(), revision.clone())
             }
@@ -369,13 +417,38 @@ impl fmt::Display for ExtractionStatus {
     }
 }
 
-/// One source-record entry paired with its read-time extraction status (or
-/// `None` for repository reads, whose freshness stays a plain git question).
+/// One source-record entry paired with its read-time extraction status (for
+/// extractions; repository reads stay a plain git question).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SourceStatusEntry {
-    pub record: SourceRecord,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<ExtractionStatus>,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceStatusEntry {
+    Extraction {
+        #[serde(flatten)]
+        origin: ExtractionOrigin,
+        produced: Vec<SnippetId>,
+        status: ExtractionStatus,
+    },
+    RepositoryRead {
+        repo: Repository,
+        revision: CommitSha,
+        handled_at: Timestamp,
+        produced: Vec<SnippetId>,
+    },
+}
+
+impl SourceStatusEntry {
+    pub fn produced(&self) -> &[SnippetId] {
+        match self {
+            Self::Extraction { produced, .. } | Self::RepositoryRead { produced, .. } => produced,
+        }
+    }
+
+    pub fn status(&self) -> Option<ExtractionStatus> {
+        match self {
+            Self::Extraction { status, .. } => Some(*status),
+            Self::RepositoryRead { .. } => None,
+        }
+    }
 }
 
 /// Confines `note` inside `<home>/workspaces/<workspace_relative>` (refusing
@@ -418,22 +491,33 @@ pub(super) fn inspect_sources(
     let mut diagnostics = Vec::new();
     for record in sources {
         match record {
-            SourceRecord::RepositoryRead { .. } => entries.push(SourceStatusEntry {
-                record: record.clone(),
-                status: None,
+            SourceRecord::RepositoryRead {
+                repo,
+                revision,
+                handled_at,
+                produced,
+            } => entries.push(SourceStatusEntry::RepositoryRead {
+                repo: repo.clone(),
+                revision: revision.clone(),
+                handled_at: *handled_at,
+                produced: produced.clone(),
             }),
             SourceRecord::Extraction {
-                note: None,
-                identity: None,
-                ..
-            } => entries.push(SourceStatusEntry {
-                record: record.clone(),
-                status: Some(ExtractionStatus::Unknown),
+                origin: ExtractionOrigin::UnknownSource,
+                produced,
+            } => entries.push(SourceStatusEntry::Extraction {
+                origin: ExtractionOrigin::UnknownSource,
+                produced: produced.clone(),
+                status: ExtractionStatus::Unknown,
             }),
             SourceRecord::Extraction {
-                note: Some(note),
-                identity: Some(expected),
-                ..
+                origin:
+                    origin @ ExtractionOrigin::Recorded {
+                        note,
+                        identity: expected,
+                        ..
+                    },
+                produced,
             } => {
                 let relative = Path::new(WORKSPACES_DIR_NAME)
                     .join(workspace_relative)
@@ -488,16 +572,12 @@ pub(super) fn inspect_sources(
                         }
                     },
                 };
-                entries.push(SourceStatusEntry {
-                    record: record.clone(),
-                    status: Some(status),
+                entries.push(SourceStatusEntry::Extraction {
+                    origin: origin.clone(),
+                    produced: produced.clone(),
+                    status,
                 });
             }
-            // Impossible on a validated Metadata, kept exhaustive without panicking.
-            SourceRecord::Extraction { .. } => entries.push(SourceStatusEntry {
-                record: record.clone(),
-                status: Some(ExtractionStatus::Unknown),
-            }),
         }
     }
     (entries, diagnostics)
@@ -549,9 +629,7 @@ impl WireV1 {
             Vec::new()
         } else {
             vec![SourceRecord::Extraction {
-                note: None,
-                identity: None,
-                handled_at: None,
+                origin: ExtractionOrigin::UnknownSource,
                 produced: self.promoted,
             }]
         };
@@ -805,7 +883,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            inspection.sources[0].status,
+            inspection.sources[0].status(),
             Some(ExtractionStatus::Unchanged)
         );
 
@@ -813,7 +891,7 @@ mod tests {
         fs::remove_file(folder.join("note.md")).unwrap();
         let shown = ws.show(&name).unwrap();
         assert_eq!(shown.sources.len(), 1);
-        assert_eq!(shown.sources[0].status, Some(ExtractionStatus::Removed));
+        assert_eq!(shown.sources[0].status(), Some(ExtractionStatus::Removed));
     }
 
     #[test]
@@ -925,7 +1003,7 @@ mod tests {
         let inspection = ws.show(&name).unwrap();
         assert_eq!(inspection.sources.len(), 1);
         assert_eq!(
-            inspection.sources[0].status,
+            inspection.sources[0].status(),
             Some(ExtractionStatus::Unknown)
         );
         assert!(
@@ -1037,14 +1115,18 @@ updated_at: 2029-01-02T00:00:00Z
             .show(&slug("legacy"))
             .unwrap();
         assert_eq!(shown.workspace.metadata.title(), "Legacy");
-        assert_eq!(shown.sources.len(), 1);
-        assert_eq!(shown.sources[0].status, Some(ExtractionStatus::Unknown));
+        assert_eq!(
+            shown.sources,
+            vec![SourceStatusEntry::Extraction {
+                origin: ExtractionOrigin::UnknownSource,
+                produced: vec![snippet("sdlc/policy/testing")],
+                status: ExtractionStatus::Unknown,
+            }]
+        );
         assert_eq!(
             shown.workspace.metadata.sources(),
             &[SourceRecord::Extraction {
-                note: None,
-                identity: None,
-                handled_at: None,
+                origin: ExtractionOrigin::UnknownSource,
                 produced: vec![snippet("sdlc/policy/testing")],
             }]
         );
