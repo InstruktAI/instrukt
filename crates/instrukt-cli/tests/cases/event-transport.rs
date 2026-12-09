@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "test: failed steps fail the test")]
 
 use crate::common;
+use crate::fixtures::conversing::{Company, wait};
 use crate::fixtures::event_transport as transport_support;
 use crate::fixtures::webhooks::Receiver;
 use crate::fixtures::workflow;
@@ -13,7 +14,7 @@ use common::nats_proxy::{NatsGate, Rule};
 use instrukt_core::config::Configuration;
 use instrukt_core::home::Home;
 use instrukt_runner::events::{EventEnvelope, occurrence_id};
-use instrukt_runner::transport::{EventScope, EventTransport};
+use instrukt_runner::transport::{CONVERSATIONS_STREAM, EventScope, EventTransport};
 use transport_support::Computer;
 
 fn envelope(computer: &Computer, id: &str, name: &str) -> String {
@@ -995,4 +996,28 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
     mcp-check-ingress:
     instrukt: MCP server `ingress` reports a failure: the cluster NATS endpoint is not reachable locally: cannot connect to the cluster NATS server with this computer's key: authorization violation: nats: authorization violation
     "#);
+}
+
+// spec: project/instrukt/spec/feature/runner/event-transport UC-ET10
+#[test]
+fn an_early_conversation_message_during_runner_startup_is_retained_acknowledged_and_delivered() {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.slack.direct("D1", "USTEVEN", "Did startup retain this?");
+    c.start_runner();
+    wait("the early incoming message is acknowledged", || {
+        c.slack.acknowledged().len() == 1
+    });
+    assert_eq!(
+        c.nats
+            .as_ref()
+            .unwrap()
+            .messages(CONVERSATIONS_STREAM)
+            .len(),
+        1
+    );
+    let session = c.session();
+    c.finish_turn(&session, 0, "Retained and answered.");
+    wait("the answer is posted back to Slack", || {
+        c.slack.posts_beginning("Retained and answered.") == 1
+    });
 }
