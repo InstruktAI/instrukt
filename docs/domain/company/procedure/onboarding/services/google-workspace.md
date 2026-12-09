@@ -1,5 +1,5 @@
 ---
-description: Connect a company's Google Workspace services over MCP — the company's own Internal Google OAuth client in its own Cloud project, the services the operator and company owner agreed enabled and declared, Workspace admin settings, and per-person Google sign-in.
+description: Connect a company's Google Workspace services over MCP — the company's own Internal Google OAuth client in its own Cloud project, the services the operator and company owner agreed enabled, screened and declared, Workspace admin settings, and per-person Google sign-in.
 visibility: internal
 ---
 
@@ -25,23 +25,33 @@ company declares that client with `sign_in.client`, never a host-level
 `sign_in.client_ref` shared across companies, even where a host client with
 Google's issuer exists. An External app that requests restricted scopes (Gmail,
 `drive.readonly`, `chat.messages.readonly`) needs Google's app verification and
-a yearly CASA security assessment, and an unverified External app is capped at
-100 new users across everyone; an Internal app is exempt
+an annual security assessment, and an unverified External app has a 100-user
+cap; an Internal app is exempt
 ([verification](https://support.google.com/cloud/answer/13461325),
+[security assessment](https://support.google.com/cloud/answer/13465431),
 [user cap](https://support.google.com/cloud/answer/13464323)). The company's
 project also carries its own Google quota, so companies never draw on each
 other's.
 
 The agreement between the operator and the company owner is the record of what
-gets turned on and declared. Google's Admin Console **Trusted** status opens
-every Workspace service to a client, so what a person can reach through the
-company's agent is bounded by what steps 3 and 7 enable and declare, never by
-Google.
+gets turned on and declared. The client is **Trusted** in the company's Admin
+Console (step 11), which opens every Workspace service to it, so what a person
+can reach through the company's agent is bounded by what steps 3 and 9 enable
+and declare. Within that, instrukt reaches Google's `/mcp/v1self` servers,
+which offer only the tools and results that need no person's approval, so the
+agreement can cover no more than those offer.
 
-The setup relies on instrukt to screen prompts and responses against prompt
-injection, which Google's MCP security guide requires, and to keep stored
-credentials encrypted at rest, which Google's policy requires; this procedure
-establishes neither.
+Google's user data policy requires two protections of anyone connecting
+Workspace data to an agent
+([policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)):
+prompts and responses screened against prompt injection, which step 4 sets up
+with Google's Model Armor in the company's project, and OAuth access and
+refresh tokens encrypted at rest, which is instrukt's to provide. Before the
+first person signs in (step 12), confirm from instrukt's own documentation
+(`instrukt docs`) that the installed version keeps stored sign-ins encrypted at
+rest. Until it does, every step up to the sign-ins can be done; report the gap
+as an unfinished requirement through the procedure's reporting route
+(`general/policy/onboarding`) and hold the sign-ins.
 
 ## Preconditions
 
@@ -54,9 +64,16 @@ establishes neither.
 - The operator and the company owner have agreed which Workspace services are
   allowed, and the agreement is on record. Services Google lists as Developer
   Preview (Classroom, Universal Search) are not offered.
-- The company's Google Workspace administrator is reachable, and so is
-  someone who can create a Cloud project in the company's organization and
-  administer service usage on it (`roles/serviceusage.serviceUsageAdmin`).
+- The company's Google Workspace administrators are reachable: the one holding
+  the Service Settings administrator privilege and the one holding the Security
+  administrator privilege, who may be the same person. So is someone who can
+  create a Cloud project in the company's organization and administer service
+  usage (`roles/serviceusage.serviceUsageAdmin`) and Model Armor floor settings
+  (`roles/modelarmor.floorSettingsAdmin`) on it.
+- The company's `ingress.url` is an HTTPS address on a domain name, not a raw
+  IP address, whose top-level domain is on the public suffix list: Google
+  refuses any other return address
+  ([redirect rules](https://support.google.com/cloud/answer/15549257)).
 - Each person who will use these services through the company's agent holds a
   Google Workspace account in the company's organization under the canonical
   email address shown in their messaging workspace.
@@ -86,107 +103,203 @@ establishes neither.
    | Tasks | `tasksmcp.googleapis.com` | none |
    | People | `people.googleapis.com` | `people.googleapis.com` |
 
-   Record the services and what each is used for in the company's knowledge
-   through `company/procedure/onboarding/service-connection`.
+   Compare the agreement with the tools the tool reference lists for
+   `/mcp/v1self` (for People, `/mcp/v1`): a tool that always needs a person's
+   approval, such as moving an item to the trash, is not offered there, and
+   whatever the agreement asks beyond those tools is reported back to the
+   company owner before you continue. Record the services and what each is
+   used for in the company's knowledge through
+   `company/procedure/onboarding/service-connection`.
 2. **Have the project created.** Lead the person who can create Cloud projects
    in the company's organization to create a project with the company's
    organization as its parent, and to give you its project ID. Their part is
    done when the project exists under the organization and you hold its ID.
 3. **Have the agreed services enabled.** Prepare for the person holding
    `roles/serviceusage.serviceUsageAdmin` on that project the one command that
-   enables the agreed MCP services and their product APIs, `gcloud services
-   enable <MCP services> <product APIs> --project=<PROJECT_ID>` ([Google's
-   enable guide](https://docs.cloud.google.com/mcp/enable-disable-mcp-servers.md.txt)),
+   enables the agreed MCP services, their product APIs and Model Armor,
+   `gcloud services enable <MCP services> <product APIs>
+   modelarmor.googleapis.com --project=<PROJECT_ID>` ([Google's enable
+   guide](https://docs.cloud.google.com/mcp/enable-disable-mcp-servers.md.txt)),
    and ask them to run it and then list what is enabled with `gcloud services
    list --enabled --project=<PROJECT_ID>` ([Google's listing
    guide](https://docs.cloud.google.com/service-usage/docs/list-services.md.txt),
    `roles/serviceusage.serviceUsageViewer`). Compare the listed MCP service
-   names with the agreed list; a Workspace MCP service enabled beyond it is
-   disabled by the same person. Their part is done when the enabled MCP
-   services equal the agreed list.
-4. **Have the consent screen configured.** Lead the project's owner one action
-   at a time through `Google Auth Platform`: complete `Branding`, set
-   `Audience` to **Internal**, and add under `Data Access` the scopes that
-   Google's tool reference lists for the agreed servers and the tools the
-   agreement allows. No Google API reads a consent screen's scopes, so their
-   part is done when they read the `Audience` and `Data Access` pages back to
-   you and they match the agreement.
-5. **Have the OAuth client created.** Lead the same person to create a **Web
+   names with the agreed list; People's MCP service and product API share one
+   name, so it is listed once. A Workspace MCP service enabled beyond the
+   agreed list is disabled by the same person with `gcloud services disable
+   <MCP service> --project=<PROJECT_ID>`. Their part is done when the enabled
+   MCP services equal the agreed list.
+4. **Have the MCP traffic screened.** Prepare for the person holding
+   `roles/modelarmor.floorSettingsAdmin` on the project the command that has
+   Model Armor inspect every call to and answer from Google's MCP servers in
+   the project and block what matches its filters ([Google's MCP security
+   guide](https://developers.google.com/workspace/guides/configure-mcp-security),
+   [floor settings](https://docs.cloud.google.com/model-armor/configure-floor-settings)):
+
+   ```
+   gcloud model-armor floorsettings update \
+     --full-uri='projects/<PROJECT_ID>/locations/global/floorSetting' \
+     --enable-floor-setting-enforcement=TRUE \
+     --add-integrated-services=GOOGLE_MCP_SERVER \
+     --google-mcp-server-enforcement-type=INSPECT_AND_BLOCK \
+     --pi-and-jailbreak-filter-settings-enforcement=ENABLED \
+     --pi-and-jailbreak-filter-settings-confidence-level=MEDIUM_AND_ABOVE \
+     --malicious-uri-filter-settings-enforcement=ENABLED \
+     --add-rai-settings-filters='[{"confidenceLevel": "MEDIUM_AND_ABOVE", "filterType": "DANGEROUS"}]'
+   ```
+
+   The prompt-injection filter is on because Workspace traffic carries
+   people's own words: mail, documents and messages. Cloud Logging of the
+   screened traffic stays off, since Model Armor would log every payload in
+   full. Their part is done when `gcloud model-armor floorsettings describe
+   --full-uri='projects/<PROJECT_ID>/locations/global/floorSetting'` shows
+   `GOOGLE_MCP_SERVER` with `INSPECT_AND_BLOCK` and the filters above.
+5. **Have the consent screen configured.** Lead the project's owner one action
+   at a time through `Google Auth Platform`: complete `Branding`, adding the
+   registrable domain of the company's `ingress.url` (`example.com` for
+   `https://in.example.com`) under `Authorized domains`, since Google requires
+   every domain the client's configuration uses to be registered there first
+   ([branding](https://support.google.com/cloud/answer/15549049)); set
+   `Audience` to **Internal**; and add under `Data Access` the
+   scopes that Google's tool reference lists for the agreed servers and the
+   tools the agreement allows. When the agreement includes sending in Chat,
+   also configure the Chat app under `Google Chat API > Manage >
+   Configuration` with interactive features off ([Google's Chat app
+   step](https://developers.google.com/workspace/guides/configure-mcp-servers#configure-chat-app)).
+   No instrukt or gcloud command reads a consent screen back, so their part is
+   done when they read the `Branding`, `Audience` and `Data Access` pages back
+   to you and they match the agreement.
+6. **Have the OAuth client created.** Lead the same person to create a **Web
    application** client in `Google Auth Platform > Clients` with *"Use this
-   client for an AI-powered agent"* enabled ([Google's AI-agent client
-   setting](https://support.google.com/cloud/answer/15549257)), and to give the
-   platform operator the client ID and secret through the protected route the
-   company and operator use for secrets, never in a conversation or a commit.
-   The client's return addresses follow in step 8. Their part is done when the
+   client for an AI-powered agent"* selected ([Google's client
+   settings](https://support.google.com/cloud/answer/15549257)). That setting
+   cannot be changed after the client is created, and Google shows the client
+   secret once, at creation. The return addresses follow in step 10, so leave
+   the authorized redirect URIs empty; if the Console will not save the client
+   without one, enter the company's `ingress.url` as a placeholder, to be
+   replaced in step 10. Have them give the platform operator the client ID and
+   secret through the protected route the company and operator use for
+   secrets, never in a conversation or a commit. Their part is done when the
    platform operator holds both values.
-6. **Store the client.** The platform operator stores the id and the secret
-   at their own terminal with `instrukt secrets --company <company> set
-   <NAME>` (`instrukt secrets set -h`), each from redirected stdin or
-   `--from-file`, as `company/procedure/onboarding/service-connection` step 7
-   directs.
-7. **Declare each agreed server.** Per
-   `company/procedure/onboarding/service-connection`, probe each address
-   from step 1 with `instrukt mcp discover <url> --json`: Google's
-   authorization server offers no dynamic client registration, and requires a
-   static client with PKCE S256. Declare each server with `speaker_login:
+7. **Store the client.** The platform operator stores the id and the secret
+   at their own terminal as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with
+   `instrukt secrets --company <company> set <NAME>` (`instrukt secrets set
+   -h`), each from redirected stdin or `--from-file`, as
+   `company/procedure/onboarding/service-connection` step 7 directs.
+8. **Probe each server.** Per `company/procedure/onboarding/service-connection`,
+   probe each address from step 1 with `instrukt mcp discover <url> --json`:
+   Google's authorization server offers no dynamic client registration, and
+   requires a static client with PKCE S256.
+9. **Declare each agreed server.** Declare each server with `speaker_login:
    sign-in`, `sign_in.client` whose `id` and `secret` reference the values
-   stored in step 6, and `sign_in.scopes` set to that server's scopes from step
-   4, so a sign-in asks for no more than the consent screen carries. Apply any
-   further requirement `discover` reports, run `instrukt mcp check-ingress`,
-   and validate the home.
-8. **Have the return addresses registered.** Run `instrukt mcp clients
-   --company <company>`, which gives one return address for each declared
-   server. Give the person from step 5 each address and lead them to add all of
-   them as authorized redirect URIs on the client. Their part is done when
-   `Google Auth Platform > Clients` shows the client saved with every address.
-9. **Have the admin settings set.** Give the company's Google Workspace
-   administrator the agreed services and lead them one action at a time through
-   the settings Google names for external agents ([Google's elicitation
-   and admin guide](https://developers.google.com/workspace/guides/mcp-elicitation.md.txt)):
-   `Security > Access and data control > API controls`, so the company's client
-   and the agreed services are not blocked, and `Agents > Agent access
-   management > User review for external agents`, set as the company owner
-   chooses. A person's approval never overrides an admin block. Their part is
-   done when they confirm both settings.
-10. **Finish record and per-person proof.** Complete validation, proof,
+   stored in step 7, and `sign_in.scopes` set to that server's scopes from step
+   5 plus `offline_access`. A Web application client gets a refresh token only
+   when the sign-in asks for offline access, and without one each person is
+   asked to sign in again when their access token ends, about every hour
+   ([Google's hourly sign-in
+   note](https://developers.google.com/workspace/guides/configure-mcp-servers#hourly-sign-in));
+   `offline_access` is the way instrukt can ask for it, and it is not a `Data
+   Access` scope. This use of `offline_access` comes from Google's guide and is
+   not yet proven with instrukt; step 12 proves it. Apply any further
+   requirement `discover` reports, run `instrukt mcp check-ingress`, and
+   validate the home.
+10. **Have the return addresses registered.** Run `instrukt mcp clients
+    --company <company>`, which gives one return address for each declared
+    server. Give the person from step 6 each address and lead them to add all
+    of them as authorized redirect URIs on the client, removing any
+    placeholder. Their part is done when `Google Auth Platform > Clients`
+    shows the client saved with every address.
+11. **Have the admin settings set.** Give the client ID from step 6, which is
+    not secret, to the company's Google Workspace administrators and lead them
+    one action at a time:
+    - The administrator with the Service Settings privilege opens `Security >
+      Access and data control > API controls > Manage App Access`, chooses
+      `Configure new app`, finds the client by its ID, and sets `Access to
+      Google data` to **Trusted** for the organizational units whose people
+      will use the agent ([Google's API
+      controls](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data)).
+    - The administrator with the Security privilege opens `Agents > Agent
+      access management > User review for external agents` and sets each
+      activity category as the company owner chooses ([Google's admin
+      policies](https://developers.google.com/workspace/guides/mcp-elicitation#admin-policies)).
+      instrukt cannot show a person Google's approval prompt, so a category
+      set to require approval stops the agent there just as **Block** does;
+      only **Allow** lets it act. Tell the company owner this before they
+      choose. A person's approval never overrides an admin block.
+
+    Their part is done when both administrators confirm their setting.
+12. **Finish record and per-person proof.** Complete validation,
     company-knowledge recording, commit and report through
-    `company/procedure/onboarding/service-connection`. Each person's first
-    request to the company's agent for a server signs them in once with their
-    Google Workspace account, and what they reach inherits that account's
-    permissions and the company's data governance.
+    `company/procedure/onboarding/service-connection`; for these servers its
+    proof step proves nothing by a returned tool list, because Google answers
+    a tool list without a sign-in. Once the encryption the Goal names is
+    confirmed, a person's first request to the company's agent for a server
+    signs them in with their Google Workspace account; that request answered
+    proves the enabled services, the client's AI-agent setting, the admin
+    settings and the scopes for that server. A request from the same person to
+    the same server more than an hour after their sign-in, answered without a
+    new sign-in, proves offline access (step 9). What each person reaches
+    inherits their account's permissions and the company's data governance.
 
 ## Outputs
 
 - The company's own Internal OAuth client in its own Cloud project, with every
   declared server's return address registered, or reported open awaiting the
   person whose step is unfinished.
-- The enabled MCP services equal to the agreed list.
+- The enabled MCP services equal to the agreed list, with Model Armor
+  screening their traffic.
 - Each agreed server declared in the company's `mcp` configuration with
-  `speaker_login: sign-in` and `sign_in.client`, validated and listed by
-  `instrukt mcp list`.
+  `speaker_login: sign-in`, `sign_in.client` and `offline_access`, validated
+  and listed by `instrukt mcp list`.
 - The Workspace admin settings confirmed, or reported open awaiting the
   administrator.
 - The services recorded in the company's knowledge documents in a separate
   worktree.
+- Encryption at rest of stored sign-ins confirmed, or reported as an
+  unfinished requirement with the sign-ins held.
 
 ## Recovery
 
 - **A person is blocked or told the app is unverified during sign-in.** An
   Internal app admits accounts of the company's organization only: confirm the
   person signs in with their organization account, that `Audience` is
-  **Internal** (step 4), and that no admin block applies (step 9).
+  **Internal** (step 5), and that the client is **Trusted** (step 11).
 - **OAuth authorization fails with a client or redirect error.** Compare the
   addresses `instrukt mcp clients --company <company>` gives with the client's
-  authorized redirect URIs (step 8) and confirm the AI-agent setting (step 5);
-  after `ingress.url` changes, repeat step 8.
-- **A call is refused for a missing permission.** Compare the server's
-  `sign_in.scopes` with `Data Access` on the consent screen and with the scopes
-  Google's tool reference lists for that tool (steps 4 and 7); the person ends
-  their sign-in and signs in again after a change.
-- **A person is asked to sign in again once their access token ends.** The login
-  holds no refresh token and cannot be renewed; Google issues one only when the
-  sign-in asks for offline access. Report it as an unfinished requirement
-  through the procedure's reporting route (`general/policy/onboarding`).
+  authorized redirect URIs (step 10), and their domain with `Authorized
+  domains` (step 5). After `ingress.url` changes, or the client's id or secret
+  changes, instrukt gives new return addresses: repeat step 10.
+- **The client was created without the AI-agent setting.** It cannot be added
+  later: repeat steps 6, 7 and 10 with a new client.
+- **The client secret is lost.** Google shows it only once: have a new secret
+  made with the client's secret rotation, store it (step 7), repeat step 10
+  for the new return addresses, and have the old secret disabled once sign-in
+  works.
+- **A call fails with error `-32021` (`MissingRequiredClientCapability`).** The
+  call needs a person's approval, which instrukt cannot ask for. Either the
+  tool is outside what `/mcp/v1self` offers (step 1) or an admin category
+  requires approval (step 11); the company owner decides whether that
+  category becomes **Allow**.
+- **A call returns `AdminPolicyBlock`.** An administrator policy blocks the
+  action, such as a category set to **Block** in step 11; route it to the
+  company owner and the administrator.
+- **A call is refused with 403 for a missing permission.** Compare the
+  server's `sign_in.scopes` with `Data Access` on the consent screen and with
+  the scopes Google's tool reference lists for that tool (steps 5 and 9); the
+  person ends their sign-in and signs in again after a change. A 403 whose
+  body lists the server's tools means its MCP service is not enabled in the
+  project (step 3).
+- **A person is asked to sign in again about every hour.** The sign-in did not
+  ask for offline access or Google issued no refresh token. Confirm
+  `offline_access` is in the server's `sign_in.scopes` (step 9). Google issues
+  a refresh token only the first time a person grants offline access, so a
+  person who signed in before the change removes the company's app under
+  their Google Account's third-party connections and signs in again. If it
+  persists, report it as an unfinished requirement through the procedure's
+  reporting route (`general/policy/onboarding`).
+- **Model Armor blocks ordinary work.** Read which filter matched with the
+  person who saw it; a filter's confidence level is changed only with the
+  company owner's agreement, and screening is never switched off (step 4).
 - **Calls are refused for quota.** Google's quota is per project and product
   ([quota tiers](https://developers.google.com/workspace/guides/quota-usage-tiers));
   the company's project owner asks Google for more, and no other company is
@@ -205,11 +318,16 @@ establishes neither.
 - [company/procedure/onboarding/service-connection](../service-connection.md)
 - https://developers.google.com/workspace/guides/configure-mcp-servers
 - https://developers.google.com/workspace/guides/mcp-server-tools
-- https://developers.google.com/workspace/guides/mcp-elicitation.md.txt
+- https://developers.google.com/workspace/guides/mcp-elicitation
 - https://developers.google.com/workspace/guides/configure-mcp-security
+- https://developers.google.com/workspace/workspace-api-user-data-developer-policy
 - https://developers.google.com/workspace/guides/quota-usage-tiers
 - https://docs.cloud.google.com/mcp/enable-disable-mcp-servers.md.txt
 - https://docs.cloud.google.com/service-usage/docs/list-services.md.txt
+- https://docs.cloud.google.com/model-armor/configure-floor-settings
+- https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data
 - https://support.google.com/cloud/answer/13461325
 - https://support.google.com/cloud/answer/13464323
+- https://support.google.com/cloud/answer/13465431
+- https://support.google.com/cloud/answer/15549049
 - https://support.google.com/cloud/answer/15549257
