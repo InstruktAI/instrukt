@@ -603,70 +603,92 @@ mod tests {
         );
     }
 
-    #[test]
-    fn turn_file_limit_tracker_enforces_sizes_counts_utf16_lengths_and_media_type_totals() {
-        const LIMITS: TurnFileLimits = TurnFileLimits {
-            min_bytes: 1,
-            max_bytes: 50,
-            max_files: 3,
-            max_name_units: 10,
-            max_media_type_units: 20,
-            media_type_totals: &[MediaTypeByteLimit {
-                media_types: &["application/x-alpha", "application/x-beta"],
-                max_bytes: 60,
-            }],
-        };
+    const SAMPLE_TURN_FILE_LIMITS: TurnFileLimits = TurnFileLimits {
+        min_bytes: 1,
+        max_bytes: 50,
+        max_files: 3,
+        max_name_units: 10,
+        max_media_type_units: 20,
+        media_type_totals: &[MediaTypeByteLimit {
+            media_types: &["application/x-alpha", "application/x-beta"],
+            max_bytes: 60,
+        }],
+    };
 
-        // Valid batch passes.
+    #[test]
+    fn turn_file_limits_accept_valid_batch() {
         assert_eq!(
-            LIMITS.validate_batch([
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([
                 ("a.txt", "text/plain", 10),
                 ("b.bin", "APPLICATION/X-ALPHA", 40),
             ]),
             Ok(())
         );
+    }
 
-        // Zero bytes -> KindUnsupported; >max_bytes -> TooLarge.
+    #[test]
+    fn turn_file_limits_reject_zero_byte_file() {
         assert_eq!(
-            LIMITS.validate_batch([("empty.txt", "text/plain", 0)]),
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([("empty.txt", "text/plain", 0)]),
             Err(TurnFileLimitViolation::KindUnsupported)
         );
+    }
+
+    #[test]
+    fn turn_file_limits_reject_oversized_single_file() {
         assert_eq!(
-            LIMITS.validate_batch([("big.txt", "text/plain", 51)]),
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([("big.txt", "text/plain", 51)]),
             Err(TurnFileLimitViolation::TooLarge)
         );
+    }
 
-        // Blank or overlong trimmed name/media_type -> KindUnsupported.
+    #[test]
+    fn turn_file_limits_reject_blank_name() {
         assert_eq!(
-            LIMITS.validate_batch([("   ", "text/plain", 5)]),
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([("   ", "text/plain", 5)]),
             Err(TurnFileLimitViolation::KindUnsupported)
         );
-        assert_eq!(
-            LIMITS.validate_batch([("a.txt", "   ", 5)]),
-            Err(TurnFileLimitViolation::KindUnsupported)
-        );
-        assert_eq!(
-            LIMITS.validate_batch([("12345678901", "text/plain", 5)]),
-            Err(TurnFileLimitViolation::KindUnsupported)
-        );
-        assert_eq!(
-            LIMITS.validate_batch([("a.txt", "123456789012345678901", 5)]),
-            Err(TurnFileLimitViolation::KindUnsupported)
-        );
+    }
 
-        // Astral-plane characters count as 2 UTF-16 code units each: 6 emoji = 6 Rust chars
-        // (<= 10 chars) but 12 UTF-16 units (> 10 units) -> KindUnsupported.
+    #[test]
+    fn turn_file_limits_reject_blank_media_type() {
+        assert_eq!(
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([("a.txt", "   ", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+    }
+
+    #[test]
+    fn turn_file_limits_reject_overlong_name() {
+        assert_eq!(
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([("12345678901", "text/plain", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+    }
+
+    #[test]
+    fn turn_file_limits_reject_overlong_media_type() {
+        assert_eq!(
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([("a.txt", "123456789012345678901", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+    }
+
+    #[test]
+    fn turn_file_limits_count_astral_plane_chars_as_utf16_code_units() {
+        // 6 emoji = 6 Rust chars (<= 10) but 12 UTF-16 code units (> 10).
         let six_emoji = "\u{1F600}".repeat(6);
         assert_eq!(six_emoji.chars().count(), 6);
         assert_eq!(six_emoji.encode_utf16().count(), 12);
         assert_eq!(
-            LIMITS.validate_batch([(six_emoji.as_str(), "text/plain", 5)]),
+            SAMPLE_TURN_FILE_LIMITS.validate_batch([(six_emoji.as_str(), "text/plain", 5)]),
             Err(TurnFileLimitViolation::KindUnsupported)
         );
+    }
 
-        // Media-type group total exceeded does NOT advance group bytes or file count,
-        // so a smaller later file in the same group and an unrelated file still pass.
-        let mut tracker = LIMITS.tracker();
+    #[test]
+    fn turn_file_limits_enforce_case_insensitive_media_type_total_without_advancing_totals() {
+        let mut tracker = SAMPLE_TURN_FILE_LIMITS.tracker();
         assert_eq!(
             tracker.check_and_accept("f1", "application/x-alpha", 40),
             Ok(())
@@ -675,16 +697,35 @@ mod tests {
             tracker.check_and_accept("f2", "APPLICATION/X-BETA", 25),
             Err(TurnFileLimitViolation::TurnLimitExceeded)
         );
-        // 40 + 20 == 60 fits!
+        // Rejected file did not advance group bytes, so 40 + 20 == 60 still fits.
         assert_eq!(
             tracker.check_and_accept("f3", "application/x-beta", 20),
             Ok(())
         );
-        // Unrelated media type is unaffected by the group total.
-        assert_eq!(tracker.check_and_accept("f4", "text/plain", 50), Ok(()));
-        // 4th file exceeds max_files (3).
+    }
+
+    #[test]
+    fn turn_file_limits_leave_unrelated_media_type_unaffected_by_group_total() {
+        let mut tracker = SAMPLE_TURN_FILE_LIMITS.tracker();
         assert_eq!(
-            tracker.check_pre_fetch("f5", "text/plain", Some(1)),
+            tracker.check_and_accept("f1", "application/x-alpha", 40),
+            Ok(())
+        );
+        assert_eq!(
+            tracker.check_and_accept("f2", "application/x-beta", 20),
+            Ok(())
+        );
+        assert_eq!(tracker.check_and_accept("f3", "text/plain", 50), Ok(()));
+    }
+
+    #[test]
+    fn turn_file_limits_reject_batch_exceeding_max_file_count() {
+        let mut tracker = SAMPLE_TURN_FILE_LIMITS.tracker();
+        assert_eq!(tracker.check_and_accept("f1", "text/plain", 1), Ok(()));
+        assert_eq!(tracker.check_and_accept("f2", "text/plain", 1), Ok(()));
+        assert_eq!(tracker.check_and_accept("f3", "text/plain", 1), Ok(()));
+        assert_eq!(
+            tracker.check_pre_fetch("f4", "text/plain", Some(1)),
             Err(TurnFileLimitViolation::TurnLimitExceeded)
         );
     }

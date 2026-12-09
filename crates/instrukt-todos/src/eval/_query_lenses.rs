@@ -788,10 +788,12 @@ mod tests {
     }
 
     #[test]
-    fn workspaces_lens_exclusion_predicate_covers_all_source_record_cases() {
+    fn workspaces_lens_does_not_exclude_empty_sources() {
         assert!(!has_recorded_extraction(&[]));
+    }
 
-        // Non-empty extraction excludes.
+    #[test]
+    fn workspaces_lens_excludes_recorded_extraction_with_produced_snippets() {
         let extracted = SourceRecord::Extraction {
             origin: instrukt_core::workspace::ExtractionOrigin::Recorded {
                 note: NotePath::parse("index.md").unwrap(),
@@ -804,15 +806,19 @@ mod tests {
             produced: vec![snippet("sdlc/policy/testing")],
         };
         assert!(has_recorded_extraction(&[extracted]));
+    }
 
-        // Carried-forward unknown-source extraction with produced snippets excludes.
+    #[test]
+    fn workspaces_lens_excludes_unknown_source_extraction_with_produced_snippets() {
         let carried = SourceRecord::Extraction {
             origin: instrukt_core::workspace::ExtractionOrigin::UnknownSource,
             produced: vec![snippet("sdlc/policy/testing")],
         };
         assert!(has_recorded_extraction(&[carried]));
+    }
 
-        // Repository read (even with produced snippets) is not a workspace-prose extraction.
+    #[test]
+    fn workspaces_lens_does_not_exclude_repository_read_with_produced_snippets() {
         let repo_read = SourceRecord::RepositoryRead {
             repo: Repository::parse("code.example/team/repo").unwrap(),
             revision: CommitSha::parse("0123456789abcdef0123456789abcdef01234567").unwrap(),
@@ -820,8 +826,10 @@ mod tests {
             produced: vec![snippet("sdlc/policy/testing")],
         };
         assert!(!has_recorded_extraction(&[repo_read]));
+    }
 
-        // Extraction that produced nothing does not exclude.
+    #[test]
+    fn workspaces_lens_does_not_exclude_extraction_with_no_produced_snippets() {
         let empty_extraction = SourceRecord::Extraction {
             origin: instrukt_core::workspace::ExtractionOrigin::Recorded {
                 note: NotePath::parse("index.md").unwrap(),

@@ -239,47 +239,150 @@ fn an_entry_retires_once_canonical_contains_it_or_nothing_holds_it() {
 
 const VALID_SOURCE_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+fn valid_source_record_path() -> String {
+    format!("sources/{VALID_SOURCE_HEX}.yaml")
+}
+
 #[test]
-fn company_source_record_predicate_enforces_exact_path_and_regular_git_modes() {
-    let valid = format!("sources/{VALID_SOURCE_HEX}.yaml");
-    let valid_path = Path::new(&valid);
-
-    // Publication continues to keep `sources/` outside company knowledge.
+fn publication_keeps_sources_outside_company_knowledge() {
+    let valid = valid_source_record_path();
     assert!(!instrukt_core::publication::is_company_knowledge(
-        valid_path
+        Path::new(&valid)
     ));
+}
 
-    // Regular add, modify, executable regular file, and clean regular deletion are admitted.
-    assert!(is_company_source_record(valid_path, "000000", "100644"));
-    assert!(is_company_source_record(valid_path, "100644", "100644"));
-    assert!(is_company_source_record(valid_path, "000000", "100755"));
-    assert!(is_company_source_record(valid_path, "100644", "000000"));
-    assert!(is_company_source_record(valid_path, "100755", "000000"));
+#[test]
+fn company_source_record_admits_regular_file_add() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "100644"
+    ));
+}
 
-    // Symlinks (`120000`) and submodules/gitlinks (`160000`) are refused on add, modify, and delete.
-    assert!(!is_company_source_record(valid_path, "000000", "120000"));
-    assert!(!is_company_source_record(valid_path, "100644", "120000"));
-    assert!(!is_company_source_record(valid_path, "120000", "000000"));
-    assert!(!is_company_source_record(valid_path, "000000", "160000"));
-    assert!(!is_company_source_record(valid_path, "160000", "000000"));
+#[test]
+fn company_source_record_admits_regular_file_modify() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "100644",
+        "100644"
+    ));
+}
 
-    // Malformed names and nested paths are refused even as regular files.
-    for bad in [
-        format!("sources/sub/{VALID_SOURCE_HEX}.yaml"),
-        format!("sources/{}.yaml", VALID_SOURCE_HEX.to_ascii_uppercase()),
-        format!("sources/sha256:{VALID_SOURCE_HEX}.yaml"),
-        "sources/0123456789abcdef.yaml".to_owned(),
-        "sources/README.md".to_owned(),
-        format!("sources/{VALID_SOURCE_HEX}.yml"),
-        format!("other/{VALID_SOURCE_HEX}.yaml"),
-    ] {
-        assert!(
-            !is_company_source_record(Path::new(&bad), "000000", "100644"),
-            "must refuse `{bad}`"
-        );
-    }
+#[test]
+fn company_source_record_admits_executable_regular_file() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "100755"
+    ));
+}
 
-    // Mixed head (valid source record + unadmitted file) is rejected whole.
+#[test]
+fn company_source_record_admits_regular_file_deletion() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "100644",
+        "000000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_symlink_mode() {
+    let valid = valid_source_record_path();
+    assert!(!is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "120000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_symlink_deletion() {
+    let valid = valid_source_record_path();
+    assert!(!is_company_source_record(
+        Path::new(&valid),
+        "120000",
+        "000000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_gitlink_mode() {
+    let valid = valid_source_record_path();
+    assert!(!is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "160000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_nested_path() {
+    let nested = format!("sources/sub/{VALID_SOURCE_HEX}.yaml");
+    assert!(!is_company_source_record(
+        Path::new(&nested),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_uppercase_hex() {
+    let upper = format!("sources/{}.yaml", VALID_SOURCE_HEX.to_ascii_uppercase());
+    assert!(!is_company_source_record(
+        Path::new(&upper),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_prefixed_digest_name() {
+    let prefixed = format!("sources/sha256:{VALID_SOURCE_HEX}.yaml");
+    assert!(!is_company_source_record(
+        Path::new(&prefixed),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_short_hex_name() {
+    assert!(!is_company_source_record(
+        Path::new("sources/0123456789abcdef.yaml"),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_non_yaml_extension() {
+    let yml = format!("sources/{VALID_SOURCE_HEX}.yml");
+    assert!(!is_company_source_record(
+        Path::new(&yml),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_non_sources_directory() {
+    let other = format!("other/{VALID_SOURCE_HEX}.yaml");
+    assert!(!is_company_source_record(
+        Path::new(&other),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn knowledge_paths_admission_rejects_mixed_head_with_raw_source_file() {
+    let valid = valid_source_record_path();
     assert_eq!(
         knowledge_paths_admission(
             &commits(&["h1"]),

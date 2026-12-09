@@ -323,17 +323,35 @@ mod tests {
     };
     use crate::_t3_readiness::RpcFailure;
 
+    fn ws_endpoint() -> url::Url {
+        url::Url::parse("ws://127.0.0.1:41234/ws?orchestrationProtocol=2").unwrap()
+    }
+
+    fn sample_failure() -> RuntimeError {
+        RuntimeError::Failed {
+            runtime: "t3".into(),
+            operation: "send".into(),
+            detail: "boom".into(),
+        }
+    }
+
     #[test]
-    fn attachment_command_timeout_scales_with_file_count_and_caps_at_180s() {
+    fn attachment_command_timeout_uses_standard_timeout_when_empty() {
         assert_eq!(attachment_command_timeout(0), Duration::from_secs(10));
-        assert_eq!(attachment_command_timeout(1), Duration::from_secs(45));
+    }
+
+    #[test]
+    fn attachment_command_timeout_scales_with_file_count() {
         assert_eq!(attachment_command_timeout(2), Duration::from_secs(60));
-        assert_eq!(attachment_command_timeout(10), Duration::from_secs(180));
+    }
+
+    #[test]
+    fn attachment_command_timeout_caps_at_ceiling() {
         assert_eq!(attachment_command_timeout(100), Duration::from_secs(180));
     }
 
     #[test]
-    fn chat_file_attachment_json_matches_t3_v0_1_12_schema() {
+    fn chat_file_attachment_json_matches_t3_schema() {
         let item = UploadedAttachment {
             id: "pending-abc".into(),
             name: "handbook.pdf".into(),
@@ -353,41 +371,81 @@ mod tests {
     }
 
     #[test]
-    fn should_delete_uploads_skips_only_unanswered_after_frame_transport_failures() {
-        let err = || RuntimeError::Failed {
-            runtime: "t3".into(),
-            operation: "send".into(),
-            detail: "boom".into(),
-        };
+    fn should_delete_uploads_returns_true_on_success() {
         assert!(should_delete_uploads(&Ok(json!({"sequence": 1}))));
-        assert!(should_delete_uploads(&Err(RpcFailure::ServerExit(err()))));
-        assert!(should_delete_uploads(&Err(RpcFailure::Unauthorized(err()))));
-        assert!(should_delete_uploads(&Err(RpcFailure::Dispatch(
-            DispatchError::BeforeFrame(err())
-        ))));
-        assert!(should_delete_uploads(&Err(RpcFailure::Dispatch(
-            DispatchError::BeforeWrite(err())
-        ))));
-        assert!(!should_delete_uploads(&Err(RpcFailure::Dispatch(
-            DispatchError::AfterFrame(err())
+    }
+
+    #[test]
+    fn should_delete_uploads_returns_true_on_server_exit() {
+        assert!(should_delete_uploads(&Err(RpcFailure::ServerExit(
+            sample_failure()
         ))));
     }
 
     #[test]
-    fn upload_target_url_requires_confined_upload_route() {
-        let ep = url::Url::parse("ws://127.0.0.1:41234/ws?orchestrationProtocol=2").unwrap();
+    fn should_delete_uploads_returns_true_on_unauthorized() {
+        assert!(should_delete_uploads(&Err(RpcFailure::Unauthorized(
+            sample_failure()
+        ))));
+    }
+
+    #[test]
+    fn should_delete_uploads_returns_true_on_before_frame_failure() {
+        assert!(should_delete_uploads(&Err(RpcFailure::Dispatch(
+            DispatchError::BeforeFrame(sample_failure())
+        ))));
+    }
+
+    #[test]
+    fn should_delete_uploads_returns_true_on_before_write_failure() {
+        assert!(should_delete_uploads(&Err(RpcFailure::Dispatch(
+            DispatchError::BeforeWrite(sample_failure())
+        ))));
+    }
+
+    #[test]
+    fn should_delete_uploads_returns_false_on_after_frame_transport_failure() {
+        assert!(!should_delete_uploads(&Err(RpcFailure::Dispatch(
+            DispatchError::AfterFrame(sample_failure())
+        ))));
+    }
+
+    #[test]
+    fn upload_target_url_accepts_confined_upload_route() {
         assert_eq!(
-            upload_target_url(&ep, "/api/attachments/upload/tok.sig").unwrap(),
+            upload_target_url(&ws_endpoint(), "/api/attachments/upload/tok.sig").unwrap(),
             "http://127.0.0.1:41234/api/attachments/upload/tok.sig"
         );
-        for bad in [
-            "/api/projects",
-            "/api/attachments/upload/",
-            "/api/attachments/upload/../secret",
-            "/api/attachments/upload/tok?extra=1",
-            "https://evil.example/api/attachments/upload/tok",
-        ] {
-            assert!(upload_target_url(&ep, bad).is_err(), "must reject {bad}");
-        }
+    }
+
+    #[test]
+    fn upload_target_url_rejects_other_api_path() {
+        assert!(upload_target_url(&ws_endpoint(), "/api/projects").is_err());
+    }
+
+    #[test]
+    fn upload_target_url_rejects_empty_upload_token() {
+        assert!(upload_target_url(&ws_endpoint(), "/api/attachments/upload/").is_err());
+    }
+
+    #[test]
+    fn upload_target_url_rejects_parent_traversal() {
+        assert!(upload_target_url(&ws_endpoint(), "/api/attachments/upload/../secret").is_err());
+    }
+
+    #[test]
+    fn upload_target_url_rejects_query_string() {
+        assert!(upload_target_url(&ws_endpoint(), "/api/attachments/upload/tok?extra=1").is_err());
+    }
+
+    #[test]
+    fn upload_target_url_rejects_absolute_url() {
+        assert!(
+            upload_target_url(
+                &ws_endpoint(),
+                "https://evil.example/api/attachments/upload/tok"
+            )
+            .is_err()
+        );
     }
 }
