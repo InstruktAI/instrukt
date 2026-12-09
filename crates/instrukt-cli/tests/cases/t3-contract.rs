@@ -350,7 +350,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         assert_eq!(real["turn_files"], emulated["turn_files"]);
         manifest["turn_files"] = real["turn_files"].clone();
         manifest["fake_operations"]["turn_files"] = json!(
-            "compared attachments.createUploadUrl, signed HTTP upload, thread claim, pending-upload deletion, identical commandId replay without double-claiming, and pre-send over-80-MiB PNG refusal with zero server uploads or receipts"
+            "compared attachments.createUploadUrl, signed HTTP upload, thread claim on both launch and dispatch, pending-upload deletion limited to issued uploads (preserving an unrelated staged pending upload), identical commandId replay without double-claiming, and pre-send over-80-MiB PNG refusal with zero server uploads or receipts"
         );
         manifest["fake_operations"]["WebSocket dispatch"] = json!(
             "compared queued acceptance, duplicate suppression and rejection of omitted provenance"
