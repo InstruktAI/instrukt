@@ -24,7 +24,7 @@ flowchart TB
     company["Company conversations<br/>on once a company declares a chat connector"]
     core --> sdlc --> events --> company
   end
-  subgraph adapters["Behind adapters"]
+  subgraph adapters["At the edges"]
     direction TB
     rt["Agent runtime"]
     chat["Team chat"]
@@ -56,7 +56,7 @@ The process side goes the same way. The engineering workflow lives in a prompt s
 
 A frontier model already knows how to write code. What it cannot know is what is true on your machine, in your codebase and in your business. instrukt keeps that knowledge in git, as documentation you review like code, and gives an agent the exact piece a task needs at the moment it needs it.
 
-The design in one line: mechanisms in Rust, doctrine in git, adapters at the edges. Doctrine is the documentation agents work from. The binary does the mechanical work and never calls a model to judge prose. The agent runtime, the chat platform, the code-graph engine and the models sit behind adapters.
+The design in one line: mechanisms in Rust, doctrine in git, adapters at the edges. Doctrine is the documentation agents work from. The binary does the mechanical work. The agent runtime, the chat platform, the code-graph engine and the models sit behind adapters.
 
 ---
 
@@ -90,7 +90,7 @@ Each line links to the section that explains it.
 | Backup and restore | An encrypted backup leaves the computer every night, and restore is guarded. |
 | Failures reach someone | A failure that no session is waiting on is sent to an administrator. |
 | Evidence | Every governed action is recorded with the model and the documentation version in force. |
-| **[Adapters](#adapters)** | The agent runtime, chat connector, models, code-graph engine and storage are replaceable. |
+| **[Adapters](#adapters)** | The agent runtime, chat connector, models, code-graph engine and backup storage are replaceable. |
 
 ---
 
@@ -100,10 +100,12 @@ A snippet is one Markdown document with an id, such as `sdlc/procedure/blast-rad
 
 ```mermaid
 flowchart LR
-  A["A snippet in docs/<br/>committed on main"] --> B["git hook runs instrukt sync"]
+  A["A snippet in docs/"] -- "every commit" --> D["AGENTS.md in the repository,<br/>rendered by the pre-commit hook"]
+  A -- "a commit on main" --> B["git hook runs instrukt sync"]
   B --> C["Published copy in ~/.instrukt/docs"]
-  B --> D["AGENTS.md in the repository<br/>and each agent CLI's global file"]
+  B --> H["Each agent CLI's global file"]
   D --> E["Agent starts with a few rules in full<br/>and a one-line index of the rest"]
+  H --> E
   E -- "its task matches a line" --> F["instrukt docs get"]
   C --> F
   F --> G["The full document,<br/>with its required reading"]
@@ -139,7 +141,7 @@ From then on every commit regenerates `AGENTS.md`, and commits on `main` publish
 2. **Listed.** Snippets under `listed` take one line: the id, what it covers and the command that fetches it.
 3. **Triggered.** A procedure's line also says when to load it.
 
-A real line from a generated instruction file, wrapped for readability:
+A real line from the `sdlc` domain, as `instrukt docs get --domain sdlc` prints it, wrapped for readability:
 
 ```markdown
 - sdlc/procedure/macos-stable-code-signing: Give locally built macOS artifacts a code identity
@@ -173,12 +175,12 @@ Documentation lives in three positions:
 | `docs/domain/<name>/` | A reusable body of knowledge, such as `sdlc` | One line, read in full with `instrukt docs get --domain <name>` |
 | `docs/project/` | One repository's own specs, designs and rules | That repository's `AGENTS.md` |
 
-instrukt ships no doctrine inside the binary. You adopt a domain by cloning the repository that publishes it:
+You adopt a domain by cloning the repository that publishes it:
 
 ```console
 $ git clone https://github.com/InstruktAI/erpnext-ops && cd erpnext-ops
-$ instrukt init    # registers this checkout and installs its hooks
-$ instrukt sync    # publishes docs/domain/erpnext/ to ~/.instrukt/docs/
+$ instrukt init    # installs its hooks
+$ instrukt sync    # registers this checkout and publishes docs/domain/erpnext/ to ~/.instrukt/docs/
 ```
 
 Every project and company on the computer can then read `erpnext/…`, and `git pull` on `main` republishes updates. One repository owns each domain on a computer; a second claim is refused and names the owner.
@@ -266,8 +268,8 @@ A `task` changes no code. It performs a prepared action, once or on a schedule: 
 1. **You say what you want.** In any session, tell your agent what to build. It files the todo, for example `instrukt todo create rate-limit-api "…" --kind feature --approved`. The record is local and shown on GitHub as an issue.
 2. **Work starts when you choose.** `instrukt todo work <slug>` starts it. With `runner.autostart` the runner picks work up itself, and preparation and building can be switched separately.
 3. **An orchestrator routes the work.** It runs in its own worktree on the branch `<slug>/work`, reads the published `sdlc` procedures and starts a worker session for each role. The route is chosen from the documents and can change: a small fix that turns out to be large goes back to planning.
-4. **An independent reviewer judges the exact commit.** Authoring and review act under separate GitHub App identities, so GitHub's rule against approving your own work applies to agents too.
-5. **The integrator moves `main`.** It pushes the reviewed commit as a candidate, waits for CI and fast-forwards `main` to that commit only when the checks pass. If `main` turns red anyway, it reverts the cause first and repairs it as separate work.
+4. **An independent reviewer judges the exact commit.** Authoring and review act under separate GitHub App identities, so GitHub's rule against approving your own pull request does not block the reviewer.
+5. **The integrator moves `main`.** It merges the reviewed work onto current `main` as a candidate, pushes that candidate, waits for CI and moves `main` to it only when the checks pass. If `main` turns red anyway, it reverts the cause first and repairs it as separate work.
 
 The lifecycle is in [`docs/domain/sdlc/procedure/lifecycle/`](docs/domain/sdlc/procedure/lifecycle/overview.md). To change the process, you edit those documents.
 
@@ -275,8 +277,8 @@ The lifecycle is in [`docs/domain/sdlc/procedure/lifecycle/`](docs/domain/sdlc/p
 
 An agent chooses the route. These three rules are code, and they hold whatever a session decides:
 
-1. **One writer at a time.** Only one session works in a todo's worktree at any moment.
-2. **Independent review of the exact commit.** A commit is handed to integration only when it carries an independent reviewer's approval and a current verification result, both bound to that commit. An approval recorded by the session that wrote the code is refused. Only the integrator writes `main`, and only that commit, once its CI is green.
+1. **One writer at a time.** At most one worker attempt is open per todo, so two sessions never write the same worktree at once.
+2. **Independent review of the exact commit.** A commit is handed to integration only when it carries an independent reviewer's approval and a current verification result, both bound to that commit. An approval recorded by the session that wrote the code is refused. Only the integrator moves `main`, and only to a candidate whose CI is green; branch protection guards this.
 3. **Some approvals belong to a person.** A person approves the PRD of a feature and the plan of a task. A project can also require a person's sign-off on work that cannot be undone by reverting a commit.
 
 Every review and approval is bound to the version it judged. When that version changes, the record shows the approval is no longer current.
@@ -297,15 +299,15 @@ The agent owns the technical work. The person owns intent: what should exist, fo
 
 - **Open any session.** Every orchestrator, builder and reviewer is a live session in the agent runtime. You can read it and type into it.
 - **Work on GitHub.** Each todo shows as an issue, a card on the project board and, while it is built, a pull request. Mention the author bot to ask a question or steer. Repository administrators and listed approvers can approve a PRD or a plan in plain words. The `on-hold` label pauses the work. [GitHub record →](docs/project/spec/feature/work/github-record.md)
-- **Review together with the reviewer.** Write a review, an inline comment or a reply on a reviewed pull request. The reviewer answers where you wrote and can change its verdict until the commit reaches `main`. Once a repository owner joins, the final approval is the owner's. [Review conversation →](docs/project/spec/feature/work/review-conversation.md)
+- **Review together with the reviewer.** Write a review, an inline comment or a reply on a reviewed pull request. The reviewer answers where you wrote and can change its verdict until the commit reaches `main`. Once a repository owner joins, the pull request also needs that owner's approval; the reviewer's verdict stays required. [Review conversation →](docs/project/spec/feature/work/review-conversation.md)
 
 ### What else is checked
 
 - **Pull requests are reviewed without anyone asking.** A project that opts in has every open pull request from its trusted authors reviewed, and the verdict is published as a status that branch protection can require. [Pull request review →](docs/project/spec/feature/runner/pull-request-review.md)
 - **Text from outside is screened.** Before text written by someone outside the project, such as an outside contributor's pull request, reaches an agent that can use tools, `instrukt is-safe` has it judged by separate model calls that have no tools. [Untrusted text screening →](docs/project/spec/feature/screening/untrusted-text-screening.md)
-- **The reach of a change is mapped first.** instrukt keeps a dependency graph of the codebase for each revision of `main`. `instrukt blueprint affected src/parser.rs` lists what depends on a file. [Blast radius →](docs/project/spec/feature/blueprint/blast-radius.md)
+- **The reach of a change is mapped first.** instrukt keeps a dependency graph of the codebase that follows `main`: a new one is generated in the background when a push or a pull moves it. `instrukt blueprint affected src/parser.rs` lists what depends on a file. [Blast radius →](docs/project/spec/feature/blueprint/blast-radius.md)
 - **Commits say who made them.** `instrukt repo commit` authors a commit as the agent that made it and records its session and whether a person was involved. [Attributed commits →](docs/project/spec/feature/repository/attributed-commit.md)
-- **Each role can do only what it is granted.** A session carries the role of its assignment, and focused roles are checked against that role's grants. [Roles and capabilities →](docs/project/spec/feature/configuration/roles-and-capabilities.md)
+- **Focused roles can do only what they are granted.** A session carries the role of its assignment. A focused role, such as a reviewer, is checked against that role's grants. [Roles and capabilities →](docs/project/spec/feature/configuration/roles-and-capabilities.md)
 
 ---
 
@@ -425,8 +427,8 @@ sequenceDiagram
 
 1. **The message arrives over a connection instrukt opened.** The Slack connector connects outward, so the computer needs no public address for chat.
 2. **It is marked as Sarah's.** instrukt records who spoke and passes the message to the session bound to that conversation, which runs in Acme's folder with Acme's knowledge.
-3. **The right procedure loads.** The agent's instruction file lists the `erpnext` domain, including a line that says when to record work hours. The agent fetches that procedure and learns Acme's rules: log once, on Sarah's own employee record, against the named job.
-4. **It calls ERPNext as Sarah.** The agent runs `instrukt mcp call erpnext …`, and instrukt attaches the login of the person being answered. Nothing the agent passes can make the call run as someone else. The first time, Sarah gets a private sign-in link, signs in with her own ERPNext account, and the waiting call finishes. After that instrukt renews her login itself.
+3. **The right procedure loads.** The agent's instruction file names the `erpnext` domain, and the domain's index has a line that says when to record work hours. The agent fetches that procedure and learns Acme's rules: log once, on Sarah's own employee record, against the named job.
+4. **It calls ERPNext as Sarah.** The agent runs `instrukt mcp call erpnext …`, and instrukt attaches the login of the person being answered. The agent cannot choose whose login a call carries. The one exception is a workspace administrator, who can have the agent act for another member with that member's own login. The first time, Sarah gets a private sign-in link, signs in with her own ERPNext account, and the waiting call finishes. After that instrukt renews her login itself.
 5. **ERPNext applies her permissions.** There is no second permission system to keep in step.
 6. **The agent checks before it answers.** The procedure has it look for a duplicate, submit the timesheet, read the record back and reply in one sentence.
 
@@ -463,9 +465,9 @@ flowchart LR
 
 - **Self-update.** Each computer follows a release channel, `stable` or `edge`. Compatible releases install automatically, followed by a health check. A breaking `stable` release is never installed automatically. [Self-update →](docs/project/spec/feature/runner/self-update.md)
 - **Backup and restore.** `~/.instrukt` holds the only copy of the work record. A nightly backup takes consistent database snapshots, encrypts them on the computer and stores them in S3-compatible storage, keeps each computer's backups apart and prunes old ones. `instrukt backup restore` checks integrity before it replaces anything. [Home backup →](docs/project/spec/feature/runner/home-backup.md)
-- **Failures reach an administrator.** When a task fails with no session waiting, `main` stays red, a backup fails or goes stale, an update fails, or a team member's message could not be answered, instrukt sends a notification that links to the session concerned. The destination is a command of yours, a channel of a company's chat connector, or the agent runtime's own notification. A question that needs a person is asked by the agent in its session. [Anomaly notification →](docs/project/spec/feature/runner/anomaly-notification.md)
+- **Failures reach an administrator.** When a task fails with no session waiting, `main` stays red, a backup fails or goes stale, an update fails, or a team member's message could not be answered, instrukt sends a notification. Where a session holds the failure, the notification links to it. The destination is a command of yours, a channel of a company's chat connector, or the agent runtime's own notification. A question that needs a person is asked by the agent in its session. [Anomaly notification →](docs/project/spec/feature/runner/anomaly-notification.md)
 - **Stuck upkeep wakes an agent.** A checkout that cannot be fast-forwarded or an installation that cannot converge becomes an event once, and the standing procedure subscribed to it is woken. [Maintenance attention →](docs/project/spec/feature/runner/maintenance-attention.md)
-- **Evidence of how the agents work.** Every command an agent or a person runs through instrukt is recorded with the actor, the model and the version of the published docs in force. `instrukt eval query` answers named questions over that record and `instrukt eval report` builds a report. A company's evidence stays on its own computer. [Evaluation evidence →](docs/project/design/architecture/evaluation-evidence.md)
+- **Evidence of how the agents work.** Every governed action, which is a command an agent or a person runs through instrukt to do work, is recorded with the actor, the model as far as instrukt knows it, and the version of the published docs in force. `instrukt eval query` answers named questions over that record and `instrukt eval report` builds a report. A company's evidence stays on its own computer. [Evaluation evidence →](docs/project/design/architecture/evaluation-evidence.md)
 - **Several computers.** Computers that share one messaging endpoint work as a fleet, and computers on different versions and channels keep working together. [Fleet compatibility →](docs/project/spec/feature/runner/computer-fleet-compatibility.md)
 
 `instrukt status` shows where a computer stands: its configuration, its last backup and its last update.
@@ -483,7 +485,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 | Webhook verification | instrukt's own scheme, GitHub's, and generic HMAC-SHA256 | `webhooks` in `company.yaml` or `instrukt.yaml` |
 | Models | Any provider the runtime offers, including inexpensive and open models | `~/.instrukt/agents.yaml` |
 | Code-graph engine | One shipped adapter, or a command of your own | `blueprint.engine` |
-| Tools for agents | Any MCP server, declared for the computer or for one company | `mcp` |
+| Tools for agents | MCP servers that speak Streamable HTTP at an `https` address or on this computer, declared for the computer or for one company | `mcp` |
 | Backup storage | Any S3-compatible object storage | `backup` |
 | Doctrine | The domains you adopt, fork or write | git |
 
@@ -495,7 +497,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 
 ## Install
 
-No stable release has been published yet. Until one is, install from the `edge` channel, which is rebuilt from each commit on `main` that passes its checks:
+No stable release has been published yet. Until one is, install from the `edge` channel, which is refreshed from the newest commit on `main` that passes its checks:
 
 ```sh
 curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
@@ -551,6 +553,6 @@ make ratchet        # lower the suppression baseline after removing a suppressio
 make check          # lint, the whole test suite, coverage and the audit by hand
 ```
 
-- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and the full functional suite runs in CI on every pull request.
+- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks its changed files reach, while a push to `main` runs all of them.
 - `make hooks` installs the pinned `ruff` and `mypy` hooks into `~/.cache/pre-commit` and needs network access. A commit made before that, or after a pinned tool changes, installs what it needs itself.
-- Command-line integration tests run the compiled binary against isolated temporary `HOME` directories and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). They never touch your live home or agent settings.
+- Command-line integration tests run the compiled binary against temporary application roots and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). A write fence over your live home fails any test in which instrukt would write there.
