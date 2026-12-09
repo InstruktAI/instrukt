@@ -1,4 +1,4 @@
-//! Native T3 `v0.1.12` file attachment validation, upload, claim shaping, and
+//! Native T3 file attachment validation, upload, claim shaping, and
 //! pending-upload cleanup. File bytes stay strictly in memory and are written
 //! nowhere on disk.
 
@@ -10,9 +10,9 @@ use serde_json::json;
 
 use crate::_t3_readiness::{RpcFailure, TIMEOUT, rpc_within};
 
-/// Per-upload HTTP timeout: accommodates T3 `v0.1.12`'s synchronous
-/// `DocumentText.ensure` (15 s subprocess cap on its shared 2-slot semaphore)
-/// plus queueing and a 50 MiB loopback write.
+/// Per-upload HTTP timeout: accommodates T3's synchronous document extraction,
+/// queueing, and loopback upload writes up to `T3_DECLARATION.turn_files`'s
+/// single-file limit.
 pub(crate) const ATTACHMENT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Best-effort pending-upload cleanup timeout (`attachments.delete` unlinks
@@ -22,10 +22,9 @@ pub(crate) const ATTACHMENT_DELETE_TIMEOUT: Duration = Duration::from_secs(2);
 const UPLOAD_ROUTE_PREFIX: &str = "/api/attachments/upload/";
 
 /// Timeout for `orchestration.launchThread` and `orchestration.dispatchCommand`:
-/// keeps the standard 10 s bound when no files are attached, and scales
-/// `(30s + 15s * count).min(180s)` when files are attached to cover T3's
-/// synchronous claim-time `documents.ensure` re-extraction when upload-time
-/// extraction left no `.txt` sidecar.
+/// uses `TIMEOUT` when no files are attached, and scales with file count up to
+/// a bounded ceiling to cover T3's synchronous claim-time `documents.ensure`
+/// re-extraction when upload-time extraction left no `.txt` sidecar.
 pub(crate) fn attachment_command_timeout(file_count: usize) -> Duration {
     if file_count == 0 {
         TIMEOUT
@@ -85,7 +84,7 @@ pub(crate) struct UploadedAttachment {
 }
 
 impl UploadedAttachment {
-    /// Shapes T3 `v0.1.12`'s `ChatFileAttachment` payload object.
+    /// Shapes T3's `ChatFileAttachment` payload object for the pinned release.
     pub(crate) fn to_chat_attachment_json(&self) -> serde_json::Value {
         json!({
             "type": "file",
@@ -292,7 +291,7 @@ fn delete_ids_best_effort(endpoint: &url::Url, token: &str, ids: &[String]) {
                 event = "t3_pending_attachment_cleanup_failed",
                 attachment_id = %id,
                 %error,
-                "failed to delete pending T3 attachment; server 24h expiry will sweep it"
+                "failed to delete pending T3 attachment; server expiry will sweep it"
             );
         }
     }
