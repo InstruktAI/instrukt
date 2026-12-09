@@ -73,6 +73,7 @@ an onboarded company's services runs step 6, then steps 7 and 8, then step 9
 for the services it touched, then step 10. Turning on software building for an
 onboarded company runs step 11, then step 7, then step 10.
 
+<!-- planned-change:restore-company-analysis -->
 1. **State the caveat and take the intake.** Tell the operator, in one plain
    sentence, that every message the company's assistant answers uses the AI
    subscription or usage configured on this computer. Then ask these, and
@@ -89,6 +90,26 @@ onboarded company runs step 11, then step 7, then step 10.
      outsiders (such as on a website or help desk), and what stays internal?
    - Who looks after the company's GitHub account, and what is their GitHub
      username?
+<!-- change:restore-company-analysis -->
+1. **State the caveat and take the intake.** Tell the operator, in one plain
+   sentence, that every message the company's assistant answers uses the AI
+   subscription or usage configured on this computer. Then ask these, and
+   take the answers as the company's facts:
+   - What is the company called?
+   - What does it do, and how do its people work?
+   - Who owns it, who organizes its work, and who owns operational areas (such
+     as business operations, HR, accounts, and platform administration), with
+     each person's canonical email address?
+   - Where do its people talk to each other: which messaging app, and which
+     workspace there?
+   - Which services do you use?
+   - Where is the company's public line — what information can be shared with
+     outsiders (such as on a website or help desk), and what stays internal?
+   - Does the company already have existing material (handbooks, policies,
+     process notes, exports) to take into its knowledge?
+   - Who looks after the company's GitHub account, and what is their GitHub
+     username?
+<!-- /planned-change:restore-company-analysis -->
 
    From the name, choose the company's key: a short name in lowercase letters,
    digits and dashes that names the company on this computer. Tell the
@@ -132,6 +153,7 @@ onboarded company runs step 11, then step 7, then step 10.
    invitation. Lead them to accept it: one action, from GitHub's email or
    their GitHub notifications for `company-<key>`; their part is done when the
    repository opens for them. Run `instrukt config validate --company <key>`.
+<!-- planned-change:restore-company-analysis -->
 3. **Write the company's knowledge.** Work on a branch in a separate
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,
@@ -155,6 +177,34 @@ onboarded company runs step 11, then step 7, then step 10.
    owner prepares and independently reviews the ordinary sources and compatible
    binary/workflow pins. Follow the shipping release's upgrade guide; no
    automatic semantic converter or permission change is part of onboarding.
+<!-- change:restore-company-analysis -->
+3. **Write the company's knowledge.** Work on a branch in a separate
+   worktree of the company repository, keeping the serving home on its reviewed
+   default branch (`general/policy/commits`). Use the ordinary project position,
+   index and optional schema under `general/spec/snippet-authoring-schema`.
+   Record the company's purpose, work, each person's business function and area
+   ownership, documented service routes and access rules there. People's names
+   and canonical email addresses come automatically from the computed Company
+   Capabilities directory in committed `company.yaml`; identify every area
+   owner in company knowledge by canonical email address — recording who owns
+   business operations, HR, accounts, and platform administration — so the
+   company's agent routes requests and escalations directly to the right person
+   without duplicating the directory or relying on first names.
+   Record the company's public line from step 1 in its knowledge, and classify
+   each authored snippet's `visibility` under `general/policy/artifact-scope`
+   (`internal` default; `local` for computer-only operational notes; `public`
+   only for snippets written to be read by outsiders). When the company has
+   existing material from step 1, take it in through
+   `company/procedure/ingestion` (`instrukt docs get
+   company/procedure/ingestion --closure`). Author company-owned
+   facts and instructions for the local project selection; do not copy shared
+   manuals into it. Apply `general/policy/snippet-value-contract`, validate the
+   documents, render/check the root entrypoint and commit the reviewed source.
+   For an existing flat company corpus, retain its current outputs while its
+   owner prepares and independently reviews the ordinary sources and compatible
+   binary/workflow pins. Follow the shipping release's upgrade guide; no
+   automatic semantic converter or permission change is part of onboarding.
+<!-- /planned-change:restore-company-analysis -->
 4. **Choose the agent's profiles, where the company needs its own.** When the
    company's agent is to run on other agent profiles than the computer's,
    declare `profiles` as `instrukt config schema --company <key> profiles`
