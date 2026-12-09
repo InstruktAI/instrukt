@@ -2338,6 +2338,202 @@ mod tests {
         );
     }
 
+    /// A database brought cleanly to version 55, ready for v55 -> v56 golden
+    /// fixture migration tests (`TQ-11`).
+    fn at_version_55() -> Connection {
+        let mut conn = at_version_54();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version == 55 {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", 55).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_56_encrypts_credentials_skips_empty_db_preserves_valid_envelopes_and_fails_closed_on_missing_or_foreign_key()
+     {
+        let key = StateCredentialKey::try_from_hex(&hex::encode([0x55; 32])).unwrap();
+        let foreign_key = StateCredentialKey::try_from_hex(&hex::encode([0x66; 32])).unwrap();
+
+        // 1. Empty credential tables advance to v56 without requiring state_key.
+        let mut empty = at_version_55();
+        migrate(&mut empty, Path::new(":memory:")).unwrap();
+        assert_eq!(user_version(&empty, Path::new(":memory:")).unwrap(), 56);
+
+        // 2. Non-empty plaintext credentials fail closed without state_key, then
+        //    succeed with state_key encrypting all four columns with valid AAD.
+        let mut plain = at_version_55();
+        plain
+            .execute_batch(
+                "INSERT INTO mcp_registrations (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
+                 VALUES ('ret-56', 'acme', 'drive', NULL, 'https://issuer.example', 0, 'cid', 'plain-dcr-secret', NULL, 'https://in.example/ret-56', '2026-12-09T00:00:00Z', NULL, 0);
+                 INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
+                 VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-56', 'plain-access', NULL, 1, 'plain-refresh', 'openid', '2026-12-09T00:00:00Z', NULL, NULL);
+                 INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
+                 VALUES ('dig-56', 'acme', 'alice@example.com', 'drive', 'ret-56', 'https://drive.example/mcp', 'openid', 0, 'slack', 'D1', 'm1', 'UALICE', 'plain-verifier', NULL, 'https://auth.example', '2026-12-09T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example');",
+            )
+            .unwrap();
+
+        let missing_err = migrate(&mut plain, Path::new(":memory:")).unwrap_err();
+        insta::assert_snapshot!(
+            missing_err,
+            @"the state database at :memory: failed: migrating stored credentials to schema version 56 requires INSTRUKT_STATE_KEY in machine-local secrets.env"
+        );
+        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 55);
+
+        let ctx = StateMigrationContext {
+            state_key: Some(&key),
+            ..Default::default()
+        };
+        migrate_with(&mut plain, Path::new(":memory:"), &ctx).unwrap();
+        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 56);
+        let (enc_access, enc_refresh): (String, String) = plain
+            .query_row(
+                "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let enc_secret: String = plain
+            .query_row(
+                "SELECT client_secret FROM mcp_registrations WHERE return_id='ret-56'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let enc_verifier: String = plain
+            .query_row(
+                "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest='dig-56'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpLoginAccessToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &enc_access
+            )
+            .unwrap(),
+            "plain-access"
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpLoginRefreshToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &enc_refresh
+            )
+            .unwrap(),
+            "plain-refresh"
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpRegistrationClientSecret {
+                    return_id: "ret-56",
+                },
+                &enc_secret
+            )
+            .unwrap(),
+            "plain-dcr-secret"
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpSignInCodeVerifier {
+                    state_digest: "dig-56",
+                },
+                &enc_verifier
+            )
+            .unwrap(),
+            "plain-verifier"
+        );
+
+        // 3. Restored encrypted v55 DB preserves existing valid envelopes with zero
+        //    double-encryption under matching key, and fails closed under foreign key.
+        plain.pragma_update(None, "user_version", 55).unwrap();
+        let foreign_ctx = StateMigrationContext {
+            state_key: Some(&foreign_key),
+            ..Default::default()
+        };
+        let foreign_err =
+            migrate_with(&mut plain, Path::new(":memory:"), &foreign_ctx).unwrap_err();
+        insta::assert_snapshot!(
+            foreign_err,
+            @"the state database at :memory: failed: stored credential mcp_logins.access_token in state/instrukt.db holds an enc:v1: envelope that failed verification under INSTRUKT_STATE_KEY (wrong key, tampered ciphertext, or mismatched context)"
+        );
+        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 55);
+
+        migrate_with(&mut plain, Path::new(":memory:"), &ctx).unwrap();
+        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 56);
+        let after_access: String = plain
+            .query_row(
+                "SELECT access_token FROM mcp_logins WHERE company='acme'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            after_access, enc_access,
+            "v56 must preserve valid envelopes without double-encryption"
+        );
+    }
+
+    #[test]
+    fn reclaim_truncate_empties_wal_when_unblocked_and_fails_closed_when_reader_blocks_checkpoint()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let store = Store::state(&home);
+        let mut db =
+            StoreDb::open_with_options(&store, SyncMode::Full, Duration::from_millis(50)).unwrap();
+        db.write::<_, StoreError>(|tx| {
+            tx.execute(
+                "INSERT INTO wakeups (last_at) VALUES ('2026-12-09T00:00:00Z')",
+                [],
+            )
+            .map_err(StoreError::sqlite(store.name, &store.file))?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Hold an open pre-checkpoint read transaction on another connection so
+        // PRAGMA wal_checkpoint(TRUNCATE) cannot reset the WAL within 50 ms.
+        let reader = Connection::open(&store.file).unwrap();
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT count(*) FROM wakeups", [], |r| r.get(0))
+            .unwrap();
+
+        let blocked = db.reclaim_truncate().unwrap_err();
+        assert!(matches!(blocked, StoreError::Invalid { .. }));
+        drop(reader);
+
+        // Once the reader closes, reclaim_truncate succeeds and empties the WAL.
+        db.reclaim_truncate().unwrap();
+        let wal = _snapshot::sidecar(&store.file, "-wal");
+        let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0);
+    }
+
     #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
