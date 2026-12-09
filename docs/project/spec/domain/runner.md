@@ -845,9 +845,9 @@ assignment it is called with, beside the request, and hands them to the
 runtime's start both on the first try and when it replays the request it
 captured. They are never part of that captured request, a retired generation
 or any other runner state, so the captured request stays the launch input a
-retry replays unchanged. A successor generation starts from the conversation
-assignment alone and carries no turn files; a turn it has not received reaches
-it as a send, which carries that turn's files
+retry replays unchanged. A successor generation and a rollover start from the
+conversation assignment alone and carry no turn files; a turn's text and files
+reach a successor only through a send, which carries that turn's files
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/company/message-attachments`).
 
