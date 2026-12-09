@@ -4002,14 +4002,9 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
         .unwrap();
     assert_eq!(remaining_logins, 0);
 
-    // Restore original key (so dynamic registration remains readable) and confirm sign-in works again,
-    // OR remove the dynamic registration so a fresh sign-in under the new key also works end-to-end.
-    c.env
-        .instrukt(&c.env.path(""))
-        .args(["secrets", "set", STATE_KEY_SECRET])
-        .write_stdin(key_hex.as_str())
-        .assert()
-        .success();
+    // Without restoring the original key, re-signing in under the replacement key retires
+    // the unreadable confidential dynamic registration, registers a fresh encrypted client,
+    // and completes sign-in end-to-end.
     let dm_skip2 = c.slack.posts().len();
     std::thread::scope(|s| {
         let approver = s.spawn(|| {
@@ -4027,6 +4022,124 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
         approver.join().unwrap();
     });
     assert_eq!(oauth.auth_code_exchanges(), 2);
+    assert_eq!(oauth.dcr_calls(), 2);
+    {
+        let db = Connection::open(home.state_db_file()).unwrap();
+        let (new_return_id, new_raw_secret): (String, String) = db
+            .query_row(
+                "SELECT return_id, client_secret FROM mcp_registrations
+                 WHERE company = ?1 AND server = 'drive_enc' AND declared = 0 AND retired_at IS NULL",
+                [COMPANY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_ne!(new_return_id, return_id);
+        let replaced_key = StateCredentialKey::try_from_hex(&wrong_key).unwrap();
+        assert_eq!(
+            replaced_key
+                .decrypt(
+                    CredentialAad::McpRegistrationClientSecret {
+                        return_id: &new_return_id,
+                    },
+                    &new_raw_secret,
+                )
+                .unwrap(),
+            DCR_SECRET
+        );
+        let retired_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM mcp_registrations
+                 WHERE return_id = ?1 AND retired_at IS NOT NULL",
+                [&return_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_count, 1);
+    }
+
+    // Missing key: remove INSTRUKT_STATE_KEY from machine-local secrets.env, verify a call
+    // using the login fails closed naming INSTRUKT_STATE_KEY, sign-out clears the login, and
+    // a new sign-in provisions a fresh key and confidential dynamic registration.
+    {
+        let secrets_path = home.secrets_file();
+        let kept: String = std::fs::read_to_string(&secrets_path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{STATE_KEY_SECRET}=")))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&secrets_path, kept).unwrap();
+        std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let missing_key_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    assert!(!missing_key_err.contains(DCR_SECRET));
+    insta::assert_snapshot!(
+        missing_key_err.trim(),
+        @"instrukt: cannot load INSTRUKT_STATE_KEY from machine-local secrets.env: `${INSTRUKT_STATE_KEY}` machine-local secrets.env: missing or blank required value"
+    );
+    c.env
+        .run(
+            &c.env.path(""),
+            [
+                "mcp",
+                "sign-out",
+                "--company",
+                COMPANY,
+                "--email",
+                "steven@example.com",
+                "drive_enc",
+            ],
+        )
+        .success();
+    let dm_skip3 = c.slack.posts().len();
+    std::thread::scope(|s| {
+        let approver = s.spawn(|| {
+            let link = wait_for_slack_sign_in_link(&c.slack, "D1", dm_skip3);
+            let status = oauth.approve_browser_link(&link, "steven@example.com");
+            assert_eq!(status, 200);
+        });
+        mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .success();
+        approver.join().unwrap();
+    });
+    assert_eq!(oauth.auth_code_exchanges(), 3);
+    assert_eq!(oauth.dcr_calls(), 3);
+    {
+        let fresh_key = StateCredentialKey::load(&home).expect("fresh key provisioned");
+        let db = Connection::open(home.state_db_file()).unwrap();
+        let (fresh_return_id, fresh_raw_secret): (String, String) = db
+            .query_row(
+                "SELECT return_id, client_secret FROM mcp_registrations
+                 WHERE company = ?1 AND server = 'drive_enc' AND declared = 0 AND retired_at IS NULL",
+                [COMPANY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            fresh_key
+                .decrypt(
+                    CredentialAad::McpRegistrationClientSecret {
+                        return_id: &fresh_return_id,
+                    },
+                    &fresh_raw_secret,
+                )
+                .unwrap(),
+            DCR_SECRET
+        );
+    }
 
     c.kill_runner();
     drop(receiver);
