@@ -538,6 +538,7 @@ impl PendingSignIn {
         client_id: &str,
         code: &str,
         id_token: Option<&str>,
+        counting: _http::CallCounting<'_>,
     ) -> Result<Option<(VerifiedIdToken, JwkSet)>, String> {
         let Some((key_set, allowed_algorithms)) = self.pin.signed_return_params() else {
             return Ok(None);
@@ -556,7 +557,7 @@ impl PendingSignIn {
             sign_in_started_at: self.created_at.as_second(),
         };
         let verified = _http::run_async(key_set, async {
-            _id_token::fetch_and_verify_signed_return(id_token, key_set, &expect).await
+            _id_token::fetch_and_verify_signed_return(id_token, key_set, &expect, counting).await
         })
         .map_err(|err| err.to_string())??;
         Ok(Some(verified))

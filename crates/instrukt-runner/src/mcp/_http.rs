@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use http::header::ACCEPT;
 pub(crate) use instrukt_outside::http::redact_url;
-use instrukt_outside::http::{ClientConfig, build_client};
+use instrukt_outside::http::{ClientConfig, build_client, origin_scope};
 use instrukt_outside::runtime::block_on;
 use rmcp::transport::auth::{
     AuthError, OAuthHttpClient, OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRequest,
@@ -188,17 +188,43 @@ fn classify_reqwest_error(error: &reqwest::Error) -> HttpFetchError {
     }
 }
 
+/// Where a bounded MCP HTTP call is counted: the meter (none on a path that
+/// does not count its calls) and the service and caller the call is counted
+/// under.
+#[derive(Clone, Copy)]
+pub(crate) struct CallCounting<'a> {
+    pub(crate) meter: Option<&'a instrukt_outside::CallMeter>,
+    pub(crate) service: &'a str,
+    pub(crate) caller: &'a str,
+}
+
 async fn send_bounded_text_classified(
     url: &str,
+    counting: CallCounting<'_>,
     build: impl FnOnce() -> reqwest::RequestBuilder,
 ) -> Result<(u16, String), HttpFetchError> {
     if !instrukt_core::config::mcp_address_admitted(url) {
         return Err(HttpFetchError::Unadmitted);
     }
-    let response = build()
-        .send()
-        .await
-        .map_err(|error| classify_reqwest_error(&error))?;
+    let request = build();
+    let response = match counting.meter {
+        Some(meter) => {
+            let key = instrukt_outside::CallKey::new(
+                counting.service,
+                origin_scope(url),
+                counting.caller,
+            );
+            instrukt_outside::http::send_metered(
+                request,
+                meter,
+                &key,
+                instrukt_outside::ChargeRule::AllCharged,
+            )
+            .await
+        }
+        None => request.send().await,
+    }
+    .map_err(|error| classify_reqwest_error(&error))?;
     let status = response.status().as_u16();
     let bytes = instrukt_outside::http::read_bounded_body(response, MAX_OAUTH_BODY_BYTES)
         .await
@@ -212,9 +238,10 @@ async fn send_bounded_text_classified(
 
 async fn send_bounded_text(
     url: &str,
+    counting: CallCounting<'_>,
     build: impl FnOnce() -> reqwest::RequestBuilder,
 ) -> Result<(u16, String), String> {
-    send_bounded_text_classified(url, build)
+    send_bounded_text_classified(url, counting, build)
         .await
         .map_err(|err| format!("HTTP request failed ({})", err.detail()))
 }
@@ -225,8 +252,9 @@ pub(crate) async fn get_json_text_classified(
     client: &reqwest::Client,
     url: &str,
     bearer_token: Option<&str>,
+    counting: CallCounting<'_>,
 ) -> Result<(u16, String), HttpFetchError> {
-    send_bounded_text_classified(url, || {
+    send_bounded_text_classified(url, counting, || {
         let mut request = client.get(url).header(ACCEPT, "application/json");
         if let Some(token) = bearer_token {
             request = request.bearer_auth(token);
@@ -241,8 +269,9 @@ pub(crate) async fn get_json_text(
     client: &reqwest::Client,
     url: &str,
     bearer_token: Option<&str>,
+    counting: CallCounting<'_>,
 ) -> Result<(u16, String), String> {
-    get_json_text_classified(client, url, bearer_token)
+    get_json_text_classified(client, url, bearer_token, counting)
         .await
         .map_err(|err| format!("HTTP request failed ({})", err.detail()))
 }
@@ -253,8 +282,9 @@ pub(crate) async fn post_json_text(
     client: &reqwest::Client,
     url: &str,
     body: &Value,
+    counting: CallCounting<'_>,
 ) -> Result<(u16, String), String> {
-    send_bounded_text(url, || {
+    send_bounded_text(url, counting, || {
         client
             .post(url)
             .header(ACCEPT, "application/json")
@@ -276,6 +306,9 @@ pub(crate) struct CapturedResourceMetadata {
 /// no-redirects, and bounded bodies on outbound OAuth HTTP requests.
 pub(crate) struct AdmittedOAuthHttpClient {
     client: reqwest::Client,
+    meter: Option<instrukt_outside::CallMeter>,
+    service: String,
+    caller: String,
     captured_prm: Option<Arc<Mutex<Option<CapturedResourceMetadata>>>>,
 }
 
@@ -287,8 +320,23 @@ impl AdmittedOAuthHttpClient {
     ) -> Result<Self, McpError> {
         Ok(Self {
             client: client(server, connect_timeout, request_timeout, false)?,
+            meter: None,
+            service: "mcp".to_owned(),
+            caller: "mcp.oauth".to_owned(),
             captured_prm: None,
         })
+    }
+
+    pub(crate) fn with_meter(
+        mut self,
+        meter: Option<instrukt_outside::CallMeter>,
+        service: impl Into<String>,
+        caller: impl Into<String>,
+    ) -> Self {
+        self.meter = meter;
+        self.service = service.into();
+        self.caller = caller.into();
+        self
     }
 
     pub(crate) fn with_prm_observer(
@@ -315,11 +363,25 @@ impl AdmittedOAuthHttpClient {
         }
         let req = reqwest::Request::try_from(request)
             .map_err(|error| Box::new(error.without_url()) as OAuthHttpClientError)?;
-        let response = self
-            .client
-            .execute(req)
-            .await
-            .map_err(|error| Box::new(error.without_url()) as OAuthHttpClientError)?;
+        let response = match &self.meter {
+            Some(meter) => {
+                let key = instrukt_outside::CallKey::new(
+                    self.service.as_str(),
+                    origin_scope(&url),
+                    self.caller.as_str(),
+                );
+                instrukt_outside::http::execute_metered(
+                    &self.client,
+                    req,
+                    meter,
+                    &key,
+                    instrukt_outside::ChargeRule::AllCharged,
+                )
+                .await
+            }
+            None => self.client.execute(req).await,
+        }
+        .map_err(|error| Box::new(error.without_url()) as OAuthHttpClientError)?;
         let status = response.status();
         let version = response.version();
         let headers = response.headers().clone();

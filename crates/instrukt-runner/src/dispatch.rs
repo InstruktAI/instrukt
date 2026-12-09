@@ -3,7 +3,8 @@
 //! schedule"), against the interfaces work and workflow implement.
 //!
 //! Per project with `todos` on, each tick: purge expired retained records,
-//! start a reflection pass, read inbound GitHub controls before pickup,
+//! start a reflection pass, read noticed or swept inbound GitHub controls
+//! before pickup,
 //! then — for the kinds `runner.autostart` enables — take work's pickup
 //! candidates in order and ask workflow for each one's assignment, and
 //! finish the reflection pass after pickup. A lane is dispatched into the
@@ -91,6 +92,9 @@ pub struct DispatchOutcome {
     /// Number of newly appended co-review events that must be published to NATS
     /// before delivery runs on this tick.
     pub events_appended: usize,
+    /// True when inbound reflection could not complete (lock busy, error, or
+    /// GitHub unavailable) so noticed issue/PR numbers stay owed in memory.
+    pub reflection_incomplete: bool,
 }
 
 /// Dispatches `project`'s eligible todos.
@@ -99,12 +103,14 @@ pub fn dispatch_project(
     config: &Configuration,
     wiring: &RunnerWiring,
     project: &ProjectRef,
+    reflection_scope: &crate::interfaces::ReflectionScope,
 ) -> DispatchOutcome {
     let (Some(work), Some(workflow)) = (&wiring.work, &wiring.workflow) else {
         tracing::debug!(event = "dispatch_unavailable", project = %project.slug);
         return DispatchOutcome {
             dispatched: Vec::new(),
             events_appended: 0,
+            reflection_incomplete: false,
         };
     };
     match work.retention.purge_expired(project) {
@@ -118,18 +124,24 @@ pub fn dispatch_project(
     }
     let standing =
         crate::_mention_dispatch::build_mention_standing(config, work, workflow.as_ref(), project);
+    let mut reflection_incomplete = false;
     let mut pass = match work.reflection.begin_pass(project) {
         Ok(pass) => Some(pass),
         Err(err) => {
             tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
+            reflection_incomplete = true;
             None
         }
     };
     let inbound = if let Some(pass) = pass.as_mut() {
-        match pass.pull_inbound(&standing) {
-            Ok(inbound) => inbound,
+        match pass.pull_inbound(&standing, reflection_scope) {
+            Ok(inbound) => {
+                reflection_incomplete |= inbound.incomplete;
+                inbound
+            }
             Err(err) => {
                 tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
+                reflection_incomplete = true;
                 crate::interfaces::InboundPull::default()
             }
         }
@@ -199,6 +211,7 @@ pub fn dispatch_project(
     DispatchOutcome {
         dispatched,
         events_appended,
+        reflection_incomplete,
     }
 }
 

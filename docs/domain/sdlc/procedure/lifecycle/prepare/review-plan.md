@@ -252,6 +252,11 @@ of established SDKs/libraries and any grounded ADR declining one; hand-rolling
 or wrapping hand-rolled protocol code without that grounding is **Critical**
 (`sdlc/policy/substrate-anchoring`).
 
+Where the plan adds or changes code that calls an outside service or runs
+without a request, verify that each such caller's stated idle, per-change and
+growth cost is present in its owning contract and verified against the count
+(`sdlc/policy/outside-call-cost`).
+
 Independently re-derive ownership from domain meaning and reason to change.
 Do not accept the plan's chosen module, caller, adapter, runner, scheduler,
 storage location, todo boundary, or adjacent pattern as ownership evidence.

@@ -180,11 +180,45 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         Reply::not_found()
     } else {
         match canned {
-            Some(canned) => Reply {
-                status: canned.response.status,
-                body: Some(ReplyBody::Json(canned.response.body)),
-                headers: canned.response.headers,
-            },
+            Some(canned) => {
+                if canned.apply_first {
+                    let _ = route(&mut guard, &method, &path, &query, &body);
+                }
+                match canned.response {
+                    Some(response) => Reply {
+                        status: response.status,
+                        body: Some(ReplyBody::Json(response.body)),
+                        headers: response.headers,
+                    },
+                    None => {
+                        guard.active_token = previous_token;
+                        guard.login = previous_login;
+                        guard.requests.push(RecordedRequest {
+                            app_login: app_id.map(app_login),
+                            method,
+                            path,
+                            query,
+                            headers: headers
+                                .into_iter()
+                                .map(|(key, value)| {
+                                    let value = if key == "authorization" {
+                                        "<redacted>".into()
+                                    } else {
+                                        value
+                                    };
+                                    (key, value)
+                                })
+                                .collect(),
+                            body,
+                            status: 0,
+                        });
+                        drop(guard);
+                        lock_front(front).close_relayed();
+                        drop(request.into_writer());
+                        return;
+                    }
+                }
+            }
             None => route(&mut guard, &method, &path, &query, &body),
         }
     };

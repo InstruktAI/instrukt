@@ -204,6 +204,11 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     };
     let backup = crate::backup::events_status_json(request.home, request.now);
     let self_update = crate::self_update::events_status_json(request.home);
+    let github_sweep_only_projects = candidate
+        .as_ref()
+        .ok()
+        .map(github_sweep_only_projects)
+        .unwrap_or_default();
     if candidate.is_err() {
         // Nothing read from the full configuration can be shown: what depends
         // on it is absent, while local backup/self-update standing and the
@@ -214,6 +219,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "computer": computer,
                 "ingress": null,
                 "enabled_projects": null,
+                "github_sweep_only_projects": null,
                 "transport": null,
                 "infrastructure": null,
                 "findings": [],
@@ -281,6 +287,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "computer": computer,
             "ingress": {"computer": setting("computer"), "reactions": setting("reactions")},
             "enabled_projects": demand.events,
+            "github_sweep_only_projects": github_sweep_only_projects,
             "transport": readers,
             "infrastructure": infrastructure,
             "findings": report.findings,
@@ -291,6 +298,39 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "self_update": self_update,
         }),
     ))
+}
+
+/// Projects admitted for runner work whose GitHub changes cannot arrive on
+/// this computer (event platform inactive, or no `webhooks.<domain>` with
+/// `verify: github`), so they learn GitHub changes at the sweep
+/// (`project/instrukt/spec/feature/runner/event-activation`).
+fn github_sweep_only_projects(
+    candidate: &instrukt_core::config::Candidate,
+) -> Vec<serde_json::Value> {
+    let events_active = candidate.generation.events_admitted();
+    let mut out = Vec::new();
+    for project in candidate.generation.projects() {
+        if !project.switched {
+            continue;
+        }
+        let has_github_source = project.config.webhooks().ok().is_some_and(|sources| {
+            sources.values().any(|source| {
+                source.protocol().ok() == Some(instrukt_core::config::WebhookProtocol::Github)
+            })
+        });
+        if !events_active {
+            out.push(serde_json::json!({
+                "project": project.slug.as_str(),
+                "reason": "event platform is inactive on this computer; GitHub changes are learned at the sweep",
+            }));
+        } else if !has_github_source {
+            out.push(serde_json::json!({
+                "project": project.slug.as_str(),
+                "reason": "no GitHub webhook source (webhooks.<domain> with verify: github) declared; GitHub changes are learned at the sweep",
+            }));
+        }
+    }
+    out
 }
 
 fn merge_status(

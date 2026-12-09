@@ -17,11 +17,9 @@ use instrukt_core::config::{
 use instrukt_core::fsx::FsError;
 use instrukt_core::github;
 use instrukt_core::home::Home;
-use instrukt_core::ids::CommitSha;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::ci::{self, CiClient, CiRead};
 use crate::consumers::{self, ConsumerError, ConsumerRuntime};
 use crate::dispatch::{self, DispatchContext};
 use crate::event_log::DbEventLog;
@@ -36,6 +34,8 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
+mod _github_pass;
+pub(crate) use _github_pass::RoundTrigger;
 mod _holder;
 mod _readiness;
 
@@ -148,6 +148,8 @@ pub struct RunnerContext<'a> {
     pub wiring: &'a RunnerWiring,
     /// What this running process already raised of knowledge proposals.
     pub reports: &'a crate::review::ProposalReports,
+    /// Host-made outside-call meter shared across the invocation.
+    pub meter: &'a instrukt_outside::CallMeter,
 }
 
 /// A project the runner considers, with its effective configuration.
@@ -235,9 +237,16 @@ pub fn tick(
     // tick that finds it taken still keeps its membership entry and answers
     // waiting evaluation requests within their life.
     crate::computer_fleet::tick_step(cx.home, admitted.global(), cx.wiring, clock());
-    // Evaluate local home backup staleness under the runner lock independently
-    // of event-platform or wake failures.
+    // Evaluate local home backup staleness and nearing outside-service allowances
+    // under the runner lock independently of event-platform or wake failures.
     crate::backup::check_staleness_on_wake(
+        cx.home,
+        admitted.global(),
+        cx.env,
+        cx.wiring.company.as_deref(),
+        now,
+    );
+    crate::outside_calls::notify_nearing_allowances(
         cx.home,
         admitted.global(),
         cx.env,
@@ -268,6 +277,7 @@ pub fn tick(
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
     );
+    let owed = OwedSources::default();
     let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
         wake(
             cx,
@@ -278,7 +288,11 @@ pub fn tick(
             &considered,
             &git_gate,
             platform.as_ref(),
-            true,
+            WakeMode {
+                drain: true,
+                service_start: false,
+                owed: &owed,
+            },
             &invocation,
         )
     });
@@ -320,8 +334,20 @@ pub fn tick(
         config: admitted.global(),
         env: cx.env,
         company: cx.wiring.company.as_deref(),
+        meter: Some(cx.meter),
         now: clock(),
     });
+    let finish_now = clock();
+    if !cx.meter.is_empty() {
+        crate::outside_calls::record_handover(cx.home, cx.meter.drain(), finish_now);
+        crate::outside_calls::notify_nearing_allowances(
+            cx.home,
+            admitted.global(),
+            cx.env,
+            cx.wiring.company.as_deref(),
+            finish_now,
+        );
+    }
     // The CLI arranges finite retention work in a private process; a tick
     // cannot leave a thread behind when its caller process exits.
     woke?;
@@ -392,6 +418,7 @@ pub fn run(
         config: current.get().global(),
         env: cx.env,
         company: cx.wiring.company.as_deref(),
+        meter: Some(cx.meter),
         now: clock(),
     });
     crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
@@ -475,6 +502,11 @@ pub fn run(
     // A skipped wake stays in status until the next wake that is not skipped;
     // one left by an earlier runner is cleared by this runner's first.
     let mut skipped = true;
+    // The first wake after runner service startup runs a safety sweep regardless
+    // of when an earlier process swept, then hands off to `runner.sweep` cadence.
+    let mut service_start = true;
+    // Transient in-process owed GitHub reads retained across wakes in `run`.
+    let owed = OwedSources::default();
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -508,9 +540,16 @@ pub fn run(
             connections.check();
         }
         let admitted = current.get();
-        // Evaluate local home backup staleness under the runner lock on every
-        // wake independently of RuntimeInvocation::acquire.
+        // Evaluate local home backup staleness and nearing outside-service allowances
+        // under the runner lock on every wake independently of RuntimeInvocation::acquire.
         crate::backup::check_staleness_on_wake(
+            cx.home,
+            admitted.global(),
+            cx.env,
+            cx.wiring.company.as_deref(),
+            woke_at,
+        );
+        crate::outside_calls::notify_nearing_allowances(
             cx.home,
             admitted.global(),
             cx.env,
@@ -543,7 +582,9 @@ pub fn run(
                     cause = "transport settings changed"
                 );
                 readers = None;
-                platform = None;
+                if let Some(old) = platform.take() {
+                    owed.retain_mailbox(&old.notices);
+                }
                 handover_pending = false;
                 crate::state::worker_state(cx.home, consumers::RUNNER_TRANSITION, None);
             } else {
@@ -590,7 +631,7 @@ pub fn run(
                 if std::mem::take(&mut skipped) {
                     crate::state::skipped_wake(cx.home, None);
                 }
-                if let Err(err) = wake(
+                match wake(
                     cx,
                     &state,
                     clock(),
@@ -599,10 +640,19 @@ pub fn run(
                     &considered,
                     &git_gate,
                     enabled_platform,
-                    false,
+                    WakeMode {
+                        drain: false,
+                        service_start,
+                        owed: &owed,
+                    },
                     &invocation,
                 ) {
-                    tracing::error!(event = "runner_wakeup_failed", error = %err);
+                    Ok(()) => {
+                        service_start = false;
+                    }
+                    Err(err) => {
+                        tracing::error!(event = "runner_wakeup_failed", error = %err);
+                    }
                 }
                 drop(invocation);
                 deferred = reclaim(
@@ -631,6 +681,7 @@ pub fn run(
                 let env = cx.env.clone();
                 let company = cx.wiring.company.clone();
                 let gate = Arc::clone(&self_update_gate);
+                let meter = cx.meter.clone();
                 let restart_tx = self_update_restart_tx.clone();
                 DeferredPass::start(
                     "self-update",
@@ -642,6 +693,7 @@ pub fn run(
                             config: &config,
                             env: &env,
                             company: company.as_deref(),
+                            meter: Some(&meter),
                             now: woke_at,
                         };
                         if crate::self_update::execute_pass(&pass_cx, Some(gate.as_ref()), service)
@@ -654,6 +706,17 @@ pub fn run(
             }
             Err(running) => running,
         };
+        if !cx.meter.is_empty() {
+            let flush_now = clock();
+            crate::outside_calls::record_handover(cx.home, cx.meter.drain(), flush_now);
+            crate::outside_calls::notify_nearing_allowances(
+                cx.home,
+                admitted.global(),
+                cx.env,
+                cx.wiring.company.as_deref(),
+                flush_now,
+            );
+        }
         // Wait for the interval (in real time, or on a file-overridden clock),
         // an activation wake-up, or a supervised worker's end.
         enum WaitEvent {
@@ -938,6 +1001,7 @@ struct EventPlatform {
     transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
     wakeups: tokio::sync::mpsc::Receiver<()>,
+    notices: consumers::ChangeNoticeBox,
 }
 
 /// The event platform of an admitted generation: none while event responses
@@ -954,6 +1018,7 @@ fn event_platform(
     let transport = Arc::new(EventTransport::from_config(admitted.global())?);
     let computer = instrukt_core::machine::machine_id(cx.home)?;
     let (wakeup, wakeups) = tokio::sync::mpsc::channel(1);
+    let notices = consumers::ChangeNoticeBox::default();
     let runtime = ConsumerRuntime::new(
         state.clone(),
         Arc::clone(&transport),
@@ -966,13 +1031,161 @@ fn event_platform(
                 env: cx.env.clone(),
                 company: cx.wiring.company.clone(),
             }),
+            notices.clone(),
         )?,
     )?;
     Ok(Some(EventPlatform {
         transport,
         runtime,
         wakeups,
+        notices,
     }))
+}
+
+/// Transient in-process owed GitHub reads for one project, retained across
+/// wakes of a long-lived `instrukt run` process when a read could not finish.
+#[derive(Debug, Default)]
+pub(crate) struct ProjectOwedSources {
+    pub(crate) ci_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+    pub(crate) review_listing: bool,
+    pub(crate) coreview_pulls: std::collections::BTreeSet<u64>,
+    pub(crate) proposals: bool,
+    pub(crate) sweep: bool,
+    pub(crate) review_readiness_unmet: bool,
+}
+
+impl ProjectOwedSources {
+    fn is_empty(&self) -> bool {
+        self.ci_commits.is_empty()
+            && !self.review_listing
+            && self.coreview_pulls.is_empty()
+            && !self.proposals
+            && !self.sweep
+            && !self.review_readiness_unmet
+    }
+
+    pub(crate) fn retain_review_notices(
+        &mut self,
+        notices: &consumers::ProjectNotices,
+        sweep: bool,
+    ) {
+        if !notices.pull_requests.is_empty() {
+            self.review_listing = true;
+            self.proposals = true;
+        }
+        self.coreview_pulls
+            .extend(notices.review_pulls.iter().copied());
+        self.coreview_pulls.extend(notices.issues.iter().copied());
+        if sweep {
+            self.sweep = true;
+        }
+    }
+
+    pub(crate) fn retain_notices(&mut self, notices: &consumers::ProjectNotices, sweep: bool) {
+        self.ci_commits.extend(notices.commits.iter().cloned());
+        self.retain_review_notices(notices, sweep);
+    }
+}
+
+/// Process-local owed GitHub reads keyed by project.
+///
+/// Reflection numbers and reflection sweep flags are held in their own locks
+/// because `dispatch_project` runs concurrently with `EventWake` in `wake`.
+#[derive(Debug, Default)]
+struct OwedSources {
+    github: std::sync::Mutex<
+        std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, ProjectOwedSources>,
+    >,
+    reflection: std::sync::Mutex<
+        std::collections::BTreeMap<
+            instrukt_core::ids::ProjectSlug,
+            std::collections::BTreeSet<u64>,
+        >,
+    >,
+    reflection_sweep: std::sync::Mutex<std::collections::BTreeSet<instrukt_core::ids::ProjectSlug>>,
+}
+
+impl OwedSources {
+    fn take_project(&self, project: &instrukt_core::ids::ProjectSlug) -> ProjectOwedSources {
+        self.github
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project)
+            .unwrap_or_default()
+    }
+
+    fn put_project(&self, project: instrukt_core::ids::ProjectSlug, owed: ProjectOwedSources) {
+        if owed.is_empty() {
+            return;
+        }
+        self.github
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(project, owed);
+    }
+
+    fn retain_mailbox(&self, mailbox: &consumers::ChangeNoticeBox) {
+        for (project, notices) in mailbox.take_all() {
+            let mut owed = self.take_project(&project);
+            owed.retain_notices(&notices, false);
+            self.put_project(project.clone(), owed);
+            let mut reflection = std::collections::BTreeSet::new();
+            reflection.extend(notices.issues.iter().copied());
+            reflection.extend(notices.pull_requests.iter().copied());
+            reflection.extend(notices.review_pulls.iter().copied());
+            self.put_reflection(project, reflection);
+        }
+    }
+
+    fn take_reflection(
+        &self,
+        project: &instrukt_core::ids::ProjectSlug,
+    ) -> std::collections::BTreeSet<u64> {
+        self.reflection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project)
+            .unwrap_or_default()
+    }
+
+    fn put_reflection(
+        &self,
+        project: instrukt_core::ids::ProjectSlug,
+        numbers: std::collections::BTreeSet<u64>,
+    ) {
+        if numbers.is_empty() {
+            return;
+        }
+        self.reflection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(project)
+            .or_default()
+            .extend(numbers);
+    }
+
+    fn take_reflection_sweep(&self, project: &instrukt_core::ids::ProjectSlug) -> bool {
+        self.reflection_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(project)
+    }
+
+    fn put_reflection_sweep(&self, project: instrukt_core::ids::ProjectSlug) {
+        self.reflection_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(project);
+    }
+}
+
+/// Invocation-specific flags distinguishing a bounded `tick` from the
+/// long-lived `run` loop's first and subsequent wakes.
+#[derive(Debug, Clone, Copy)]
+struct WakeMode<'a> {
+    drain: bool,
+    service_start: bool,
+    owed: &'a OwedSources,
 }
 
 /// One wake at `now`, the moment it began; `clock` is read again only by
@@ -991,10 +1204,17 @@ fn wake(
     considered: &[Considered],
     git_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
-    drain: bool,
+    mode: WakeMode<'_>,
     invocation: &crate::keyed::RuntimeInvocation,
 ) -> Result<(), RunnerError> {
+    let WakeMode {
+        drain,
+        service_start,
+        owed,
+    } = mode;
     let previous = ticks::last_wakeup(state)?;
+    let cadence = admitted.global().runner_sweep()?;
+    let sweep = ticks::sweep_due(ticks::last_sweep(state)?, now, cadence, service_start);
     ticks::record_wakeup(state, now)?;
     let dispatch_cx = DispatchContext {
         invocation,
@@ -1073,6 +1293,40 @@ fn wake(
         crate::maintenance::observe_project_hooks(&maintenance_cx, considered);
     }
     crate::maintenance::observe_installation(&maintenance_cx);
+    // On a bounded tick, drain cluster retained consumers before event sources
+    // and todo dispatch run so webhook change notices delivered while no runner
+    // was active are picked up in the same tick.
+    if drain
+        && let Some(platform) = platform
+        && platform.runtime.prepare_scope(EventScope::Cluster)
+    {
+        platform.runtime.drain_scope(EventScope::Cluster, now);
+    }
+    let round_notices = platform
+        .map(|platform| platform.notices.take_all())
+        .unwrap_or_default();
+    if !round_notices.is_empty() {
+        tracing::debug!(
+            event = "change_notices_taken",
+            projects = round_notices.len(),
+            commits = round_notices
+                .values()
+                .map(|n| n.commits.len())
+                .sum::<usize>(),
+            pull_requests = round_notices
+                .values()
+                .map(|n| n.pull_requests.len())
+                .sum::<usize>(),
+            review_pulls = round_notices
+                .values()
+                .map(|n| n.review_pulls.len())
+                .sum::<usize>(),
+            issues = round_notices
+                .values()
+                .map(|n| n.issues.len())
+                .sum::<usize>(),
+        );
+    }
     let mut todo_events_appended = false;
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
@@ -1085,18 +1339,41 @@ fn wake(
                 mains: &mains,
                 platform,
                 drain,
+                sweep,
+                notices: &round_notices,
+                owed,
             }
             .run()
         });
         for considered in considered {
             let project = &considered.project;
             if considered.todos && code_on_github(cx.home, considered) {
+                let mut noticed = owed.take_reflection(&project.slug);
+                let reflection_sweep_owed = owed.take_reflection_sweep(&project.slug);
+                if let Some(project_notices) = round_notices.get(&project.slug) {
+                    noticed.extend(project_notices.issues.iter().copied());
+                    noticed.extend(project_notices.pull_requests.iter().copied());
+                    noticed.extend(project_notices.review_pulls.iter().copied());
+                }
+                let run_reflection_sweep = sweep || reflection_sweep_owed;
+                let scope = if run_reflection_sweep {
+                    crate::interfaces::ReflectionScope::Sweep
+                } else {
+                    crate::interfaces::ReflectionScope::Notices(noticed.clone())
+                };
                 let outcome = dispatch::dispatch_project(
                     &dispatch_cx,
                     &considered.config,
                     cx.wiring,
                     project,
+                    &scope,
                 );
+                if outcome.reflection_incomplete {
+                    owed.put_reflection(project.slug.clone(), noticed);
+                    if run_reflection_sweep {
+                        owed.put_reflection_sweep(project.slug.clone());
+                    }
+                }
                 todo_events_appended |= outcome.events_appended > 0;
             }
         }
@@ -1104,17 +1381,23 @@ fn wake(
             .join()
             .map_err(|_| RunnerError::EventWorkerPanicked)?
     })?;
+    // Record the global sweep cadence whenever a sweep round ran so one
+    // project's failure never forces healthy projects to sweep every round;
+    // unfinished projects retain their own per-project retry in `owed`.
+    if sweep {
+        ticks::record_sweep(state, now)?;
+    }
     if todo_events_appended && let Some(platform) = platform {
         let log = DbEventLog::new(state.clone(), now);
         if platform.runtime.prepare_scope(EventScope::Local) {
             platform.transport.publish_pending(&log)?;
         }
         if drain {
-            platform.runtime.drain(now);
+            platform.runtime.drain_scope(EventScope::Local, now);
         }
     }
     deliver(cx, state, now, invocation)?;
-    tracing::debug!(event = "runner_wakeup_done", at = %now);
+    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep);
     Ok(())
 }
 
@@ -1179,48 +1462,80 @@ struct EventWake<'a, 'cx> {
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
     platform: Option<&'a EventPlatform>,
     drain: bool,
+    sweep: bool,
+    notices:
+        &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, consumers::ProjectNotices>,
+    owed: &'a OwedSources,
 }
 
 impl EventWake<'_, '_> {
     fn run(self) -> Result<(), RunnerError> {
-        let Self {
-            cx,
-            state,
-            clock,
-            now,
-            considered,
-            mains,
-            platform,
-            drain,
-        } = self;
-        let log = DbEventLog::new(state.clone(), now);
-        let ready =
-            platform.is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
-        for project in considered.iter().filter(|project| project.events) {
-            read_sources(
-                cx,
-                state,
-                &log,
-                project,
-                mains.get(&project.project.slug),
-                clock,
-                now,
-            );
+        let log = DbEventLog::new(self.state.clone(), self.now);
+        let ready = self
+            .platform
+            .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
+        for project in self.considered.iter().filter(|project| project.events) {
+            self.read_sources(&log, project);
         }
-        if let Err(error) =
-            standing::observe_waiting(cx.home, cx.env, &cx.wiring.runtimes, state, now)
-        {
+        if let Err(error) = standing::observe_waiting(
+            self.cx.home,
+            self.cx.env,
+            &self.cx.wiring.runtimes,
+            self.state,
+            self.now,
+        ) {
             tracing::warn!(event = "standing_wait_observation_failed", error = %error);
         }
-        if let Some(platform) = platform {
+        if let Some(platform) = self.platform {
             if ready {
                 platform.transport.publish_pending(&log)?;
             }
-            if drain {
-                platform.runtime.drain(now);
+            if self.drain {
+                platform.runtime.drain_scope(EventScope::Local, self.now);
             }
         }
         Ok(())
+    }
+
+    /// Reads one project's event sources and appends what they found.
+    fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
+        read_upstream(self.state, log, considered, self.now);
+        let empty_notices = consumers::ProjectNotices::default();
+        let notices = self
+            .notices
+            .get(&considered.project.slug)
+            .unwrap_or(&empty_notices);
+        let mut owed = self.owed.take_project(&considered.project.slug);
+        let effective_sweep = self.sweep || std::mem::take(&mut owed.sweep);
+        if let Some(observed) = self.mains.get(&considered.project.slug) {
+            let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
+            let mut trigger = _github_pass::RoundTrigger {
+                sweep: effective_sweep,
+                notices,
+                owed: &mut owed,
+            };
+            let completed = _github_pass::github_pass(
+                self.cx,
+                self.state,
+                log,
+                considered,
+                _github_pass::CandidateObservation {
+                    observed,
+                    gate_hold,
+                },
+                &mut trigger,
+                self.clock,
+            );
+            if effective_sweep && !completed {
+                owed.sweep = true;
+            }
+        } else {
+            // Main observation did not complete (waiting or defect): retain
+            // taken notices and any unfinished sweep for this project's next
+            // observable round; no GitHub call runs while main stays absent.
+            owed.retain_notices(notices, effective_sweep);
+        }
+        self.owed.put_project(considered.project.slug.clone(), owed);
     }
 }
 
@@ -1251,39 +1566,6 @@ fn code_on_github(home: &Home, considered: &Considered) -> bool {
             false
         }
     }
-}
-
-/// Reads the project's event sources and appends what they found.
-fn read_sources(
-    cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
-    considered: &Considered,
-    observed: Option<&sources::MainObservation>,
-    clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
-) {
-    read_upstream(state, log, considered, now);
-    if let Some(observed) = observed {
-        let gate_hold = check_local_candidate_gate_holds(cx, log, considered, observed);
-        github_pass(
-            cx,
-            state,
-            log,
-            considered,
-            CandidateObservation {
-                observed,
-                gate_hold,
-            },
-            clock,
-            now,
-        );
-    }
-}
-
-struct CandidateObservation<'a> {
-    observed: &'a sources::MainObservation,
-    gate_hold: Option<crate::events::GateHoldCause>,
 }
 
 /// Evaluates local candidate gate holds (revised change requests and
@@ -1365,301 +1647,5 @@ fn read_upstream(state: &RunnerState, log: &DbEventLog, considered: &Considered,
         Err(err) => {
             tracing::warn!(event = "events_watch_unreadable", project = %project.slug, error = %err)
         }
-    }
-}
-
-/// The project's GitHub pass: canonical, candidate and dependency heads read
-/// in one conditional pass, and what they found appended.
-fn github_pass(
-    cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
-    considered: &Considered,
-    candidate_obs: CandidateObservation<'_>,
-    clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
-) {
-    let observed = candidate_obs.observed;
-    let gate_hold = candidate_obs.gate_hold;
-    let project = &considered.project;
-    // Canonical, candidate and selected dependency heads, and an opted-in
-    // project's pull requests, share one conditional pass and the same
-    // source deferral and credential boundary.
-    let api_url = match github::api_url(cx.home) {
-        Ok(url) => url,
-        Err(err) => {
-            tracing::warn!(event = "github_api_url_unreadable", error = %err);
-            return;
-        }
-    };
-    let repository = match github::repository(&considered.config, &api_url, &project.root) {
-        Ok(repository) => repository,
-        Err(err) => {
-            tracing::debug!(event = "ci_repository_unresolved", project = %project.slug, error = %err);
-            return;
-        }
-    };
-    match ci::credential_deferral(state, &project.slug, now) {
-        Ok(Some(until)) => {
-            tracing::debug!(event="ci_app_deferred",project=%project.slug,until=%until);
-            return;
-        }
-        Ok(None) => {}
-        Err(error) => {
-            tracing::warn!(event="ci_observation_state_failed",error=%error);
-            return;
-        }
-    }
-    // An opted-in project's admission is asked once, before CI is read: a
-    // project not admitted here has its CI read as one that did not opt in
-    // (`layered-configuration`, Automatic review enablement).
-    let readiness = match (considered.review, &cx.wiring.review) {
-        // Readiness issues credentials, so it reads the clock as CI
-        // issuance does: discovery above may have spent seconds.
-        (true, Some(port)) => Some(port.readiness(&repository, clock())),
-        (true, None) => {
-            tracing::warn!(event = "review_unavailable", project = %project.slug, cause = "work's automatic review capability unavailable");
-            None
-        }
-        (false, _) => None,
-    };
-    ci_read(
-        cx,
-        state,
-        log,
-        considered,
-        observed,
-        readiness.as_ref().is_some_and(gates_ci),
-        gate_hold,
-        &api_url,
-        &repository,
-        clock,
-        now,
-    );
-    let maintenance_cx = crate::maintenance::EvalContext::new(
-        cx.home,
-        state,
-        &considered.config,
-        now,
-        crate::maintenance::AnnouncePolicy::DeferToWake,
-    );
-    crate::maintenance::observe_review_readiness(
-        &maintenance_cx,
-        &project.slug,
-        readiness.as_ref(),
-    );
-    match readiness {
-        Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
-            crate::review::pass(
-                cx,
-                state,
-                log,
-                considered,
-                observed.candidate.as_ref(),
-                observation.token(),
-                &api_url,
-                &repository,
-                clock,
-                now,
-            )
-        }
-        Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
-            tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
-        }
-        Some(instrukt_core::interfaces::ReviewReadiness::CannotAsk(cause)) => {
-            // Recorded after the CI read, which would otherwise clear it.
-            if let Err(error) = ci::record_source_cause(state, &project.slug, &cause, clock()) {
-                tracing::warn!(event = "ci_observation_state_failed", error = %error);
-            }
-            tracing::warn!(event = "review_readiness_unavailable", project = %project.slug, cause = %cause);
-        }
-        None => {}
-    }
-}
-
-/// Whether the CI read sets the review status apart and holds the candidate
-/// for its review: on a project admitted for automatic review, and while
-/// GitHub cannot be asked, since admission then waits and nothing completes
-/// unreviewed. A project not admitted here has its CI read as before.
-fn gates_ci(readiness: &instrukt_core::interfaces::ReviewReadiness) -> bool {
-    !matches!(
-        readiness,
-        instrukt_core::interfaces::ReviewReadiness::Unmet(_)
-    )
-}
-
-/// The CI read of the GitHub pass: canonical, candidate and selected
-/// dependency heads.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one pass over the project's resolved GitHub source"
-)]
-fn ci_read(
-    cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
-    considered: &Considered,
-    observed: &sources::MainObservation,
-    review_gate: bool,
-    gate_hold: Option<crate::events::GateHoldCause>,
-    api_url: &str,
-    repository: &str,
-    clock: &dyn Fn() -> Timestamp,
-    now: Timestamp,
-) {
-    let project = &considered.project;
-    let append = |event: &Event| match log.log(event) {
-        Ok(_) => true,
-        Err(err) => {
-            tracing::warn!(event = "event_not_logged", name = event.name(), project = %project.slug, error = %err);
-            false
-        }
-    };
-    let candidate = observed.candidate.clone();
-    let head = observed.remote_main.clone();
-    let dependencies = match considered
-        .config
-        .dependency_branch_prefixes()
-        .map_err(|error| error.to_string())
-        .and_then(|prefixes| {
-            sources::dependency_heads(&project.root, &prefixes).map_err(|error| error.to_string())
-        }) {
-        Ok(heads) => heads,
-        Err(error) => {
-            tracing::warn!(event="dependency_heads_unreadable", project=%project.slug, error=%error);
-            // Canonical/candidate CI still progresses when dependency discovery fails.
-            Vec::new()
-        }
-    };
-    if candidate.is_none() && head.is_none() && dependencies.is_empty() {
-        return;
-    }
-    let Some(credentials) = &cx.wiring.github_credentials else {
-        tracing::warn!(event="ci_app_unavailable",project=%project.slug,cause="work credential capability unavailable");
-        return;
-    };
-    // Issuance dates GitHub's answers from the moment it begins, so it reads
-    // the clock then, not when this wake began: discovery above may have
-    // spent seconds on the network.
-    let credential = match credentials.credential(repository, github::Operation::Observe, clock()) {
-        Ok(credential) => credential,
-        Err(error) => {
-            if let Err(save) = ci::record_credential_failure(state, &project.slug, &error, clock())
-            {
-                tracing::warn!(event="ci_observation_state_failed",error=%save);
-            }
-            tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
-            return;
-        }
-    };
-    let mut client = CiClient::new(
-        api_url,
-        repository,
-        credential.token().to_owned(),
-        state,
-        &project.slug,
-    );
-    // On a project admitted for automatic review, the reviewer bot's review
-    // status is no CI result: classification must tell it apart, or the
-    // read waits.
-    let review = if review_gate {
-        let Some(port) = &cx.wiring.review else {
-            tracing::warn!(event = "review_unavailable", project = %project.slug, cause = "work's automatic review capability unavailable");
-            return;
-        };
-        match port.identities() {
-            Ok(identities) => {
-                client = client.with_reviewer(identities.reviewer);
-                Some(port)
-            }
-            Err(error) => {
-                tracing::warn!(event = "review_identities_unreadable", project = %project.slug, error = %error);
-                return;
-            }
-        }
-    } else {
-        None
-    };
-    let commits: Vec<&CommitSha> = candidate
-        .iter()
-        .chain(head.iter())
-        .chain(dependencies.iter().map(|(_, sha)| sha))
-        .collect();
-    match client.read(&commits, now) {
-        Ok(CiRead::States(states)) => {
-            let mut states = states.into_iter();
-            let candidate_read = candidate.as_ref().and_then(|_| states.next());
-            let candidate_state = candidate_read.as_ref().map(|read| read.state);
-            let gate = match (review, candidate.as_ref(), candidate_read.as_ref()) {
-                (Some(port), Some(candidate), Some(read)) => {
-                    match port.needs_work(&project.slug, candidate) {
-                        Ok(needs_work) => Some(ci::ReviewGate {
-                            gate_hold,
-                            automatic_review: true,
-                            needs_work,
-                            status: read.review_status.clone(),
-                        }),
-                        Err(error) => {
-                            tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
-                            return;
-                        }
-                    }
-                }
-                _ => gate_hold.map(|hold| ci::ReviewGate {
-                    gate_hold: Some(hold),
-                    automatic_review: false,
-                    needs_work: false,
-                    status: None,
-                }),
-            };
-            let head_state = head
-                .as_ref()
-                .and_then(|_| states.next())
-                .map(|read| read.state);
-            for event in ci::events(
-                &project.slug,
-                candidate.as_ref(),
-                candidate_state,
-                gate.as_ref(),
-                head.as_ref(),
-                head_state,
-            ) {
-                append(&event);
-            }
-            for ((branch, head), observed) in dependencies.into_iter().zip(states) {
-                for check in observed.failed_checks {
-                    append(&Event::DependencyFailing {
-                        project: project.slug.clone(),
-                        branch: branch.clone(),
-                        head: head.clone(),
-                        check_run_id: check.id,
-                        check_name: check.name,
-                        conclusion: check.conclusion,
-                    });
-                }
-            }
-        }
-        Ok(CiRead::Deferred(until)) => {
-            tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
-        }
-        Err(err) => tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use instrukt_core::interfaces::ReviewReadiness;
-
-    #[test]
-    fn a_project_not_admitted_here_has_its_ci_read_as_one_that_did_not_opt_in() {
-        assert!(!gates_ci(&ReviewReadiness::Unmet(
-            "the reviewer App lacks statuses: write".into()
-        )));
-    }
-
-    #[test]
-    fn while_github_cannot_be_asked_the_candidate_still_waits_for_its_review() {
-        assert!(gates_ci(&ReviewReadiness::CannotAsk("unreachable".into())));
     }
 }

@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 15;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 16;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -196,6 +196,8 @@ enum Shape {
     Regenerable,
     /// `off` or a retention window (`runner.purge_finished_after`).
     RetentionWindow,
+    /// Safety-sweep cadence (`runner.sweep`), parsed by `_sweep::parse`.
+    SweepCadence,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
@@ -341,6 +343,7 @@ fn schema() -> Node {
                     "purge_finished_after",
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
+                ("sweep", Leaf(GlobalOnly, Shape::SweepCadence)),
             ]),
         ),
         (
@@ -650,6 +653,7 @@ fn check_shape(
 
         Shape::Regenerable => super::_regenerable::check(value, path, out),
         Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
+        Shape::SweepCadence => super::_sweep::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
@@ -820,6 +824,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
             insert_at(
                 &mut root,
+                &["runner", "sweep"],
+                Value::String(super::_sweep::default_sweep_text()),
+            );
+            insert_at(
+                &mut root,
                 &["workflow", "irreversible_sign_off"],
                 Value::Bool(false),
             );
@@ -875,7 +884,7 @@ mod tests {
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
         modules: {history: true}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         modules: {todos: false}\n\
@@ -883,7 +892,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 15\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 16\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -1283,6 +1292,7 @@ runner: {{purge_finished_after: {window}}}
                 ("runner.notify", N),
                 ("runner.runtime", N),
                 ("runner.purge_finished_after", N),
+                ("runner.sweep", N),
                 ("github.api_url", N),
             ]
         );

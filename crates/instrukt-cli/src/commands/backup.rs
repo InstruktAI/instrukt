@@ -64,11 +64,12 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             // `instrukt_runner::backup::run` validates global backup admission
             // before acquiring `state/backup.lock` or writing any files.
             let writing_home = ctx.home.opened(instrukt_core::home::Opening::Write);
-            let company = crate::wiring::company();
+            let company = crate::wiring::company(&ctx.meter);
             let report = instrukt_runner::backup::run(
                 &writing_home,
                 &env,
                 Some(company.as_ref()),
+                &ctx.meter,
                 ctx.clock.now(),
             )?;
             ctx.out.line(&format!(
@@ -82,7 +83,7 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         BackupCommand::List => {
-            let generations = instrukt_runner::backup::list(&ctx.home)?;
+            let generations = instrukt_runner::backup::list(&ctx.home, &ctx.meter)?;
             if generations.is_empty() {
                 ctx.out
                     .line("no backup generations found for this machine")?;
@@ -119,7 +120,7 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 identity,
                 yes: restore_args.yes,
             };
-            let company = crate::wiring::company();
+            let company = crate::wiring::company(&ctx.meter);
             let report = instrukt_runner::backup::restore(
                 &ctx.home,
                 &options,
@@ -128,6 +129,7 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                         .map_err(instrukt_runner::backup::BackupError::ModuleStores)
                 },
                 Some(company.as_ref()),
+                &ctx.meter,
             )?;
             ctx.out.line(&format!(
                 "restored {} into {} ({} files, {} SQLite databases verified)",

@@ -26,6 +26,7 @@ mod _envelope;
 mod _error;
 mod _fleet;
 mod _github;
+mod _github_error;
 mod _github_mentions;
 mod _github_stamp;
 mod _github_surfaces;

@@ -45,10 +45,10 @@ The integrator starts CI through the project's configured trigger. Publishing
 the candidate ref alone does not imply a run: a project whose candidate checks
 require a pull request needs a PR with that exact head against its canonical
 branch. The PR's source branch may differ from `integrate`; the observed ref
-and the PR must identify the same candidate commit. Each runner tick checks the
-active integrate
-candidate’s GitHub CI status with a conditional request, respecting the
-source’s `X-Poll-Interval` header, and emits
+and the PR must identify the same candidate commit. The runner reads the active integrate
+candidate’s GitHub CI status as its candidate CI source reads it
+(`project/instrukt/spec/feature/runner/event-activation`, Sources and
+reactions) and emits
 `runner.ci_completed`. That event wakes the standing integrator and identifies
 the candidate commit and check outcome. Promotion applies to
 exactly the verified commit; a different commit does not inherit that result.

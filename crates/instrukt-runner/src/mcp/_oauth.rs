@@ -198,6 +198,7 @@ pub fn sign_out(
     email: &str,
     server: Option<&ProjectSlug>,
     now: Timestamp,
+    meter: Option<&instrukt_outside::CallMeter>,
 ) -> Result<usize, McpError> {
     let person = email.trim().to_lowercase();
     if person.is_empty() {
@@ -231,11 +232,11 @@ pub fn sign_out(
                 }
             };
 
-            let mut revoke_list: Vec<StoredLogin> = Vec::new();
+            let mut revoke_list: Vec<(String, StoredLogin)> = Vec::new();
             let mut affected = 0usize;
             for srv in &servers {
                 if let Some(login) = query_login(tx, &path, company.as_str(), &person, srv)? {
-                    revoke_list.push(login);
+                    revoke_list.push((srv.clone(), login));
                 }
                 tx.execute(
                     "INSERT INTO mcp_generations (company, person, server, generation)
@@ -264,27 +265,46 @@ pub fn sign_out(
         .map_err(McpError::State)?
     };
 
-    for item in to_revoke {
-        best_effort_revoke_token(
+    for (server_name, item) in to_revoke {
+        best_effort_revoke_token(RevokeTokenRequest {
             home,
             company,
-            &item.resource,
-            &item.return_id,
-            item.refresh_token.as_deref(),
-            &item.access_token,
-        );
+            server_name: &server_name,
+            caller: "mcp.sign-out",
+            resource: &item.resource,
+            return_id: &item.return_id,
+            refresh_token: item.refresh_token.as_deref(),
+            access_token: &item.access_token,
+            meter,
+        });
     }
     Ok(affected)
 }
 
-fn best_effort_revoke_token(
-    home: &Home,
-    company: &ProjectSlug,
-    resource: &str,
-    return_id: &str,
-    refresh_token: Option<&str>,
-    access_token: &str,
-) {
+struct RevokeTokenRequest<'a> {
+    home: &'a Home,
+    company: &'a ProjectSlug,
+    server_name: &'a str,
+    caller: &'a str,
+    resource: &'a str,
+    return_id: &'a str,
+    refresh_token: Option<&'a str>,
+    access_token: &'a str,
+    meter: Option<&'a instrukt_outside::CallMeter>,
+}
+
+fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
+    let RevokeTokenRequest {
+        home,
+        company,
+        server_name,
+        caller,
+        resource,
+        return_id,
+        refresh_token,
+        access_token,
+        meter,
+    } = req;
     let inspection = home.clone();
     let Ok(Some(read)) = StateRead::open(&inspection) else {
         return;
@@ -326,7 +346,7 @@ fn best_effort_revoke_token(
     else {
         return;
     };
-    let Ok(auth) = discover_auth(resource) else {
+    let Ok(auth) = discover_auth(resource, server_name, caller, meter) else {
         return;
     };
     if !pinned_issuer.is_empty() && auth.issuer != pinned_issuer {
@@ -465,15 +485,32 @@ fn start_oauth_authorization(
 /// Under [`SignInMode::ExistingOnly`] (admin `--obo`), short-circuits right
 /// after Step 2 when no refreshable cached login exists (avoiding discovery,
 /// DCR, NATS, or sign-in DMs) and never opens [`SignInStore`] or starts Step 7.
+pub(crate) struct ResolveSignInRequest<'a> {
+    pub home: &'a Home,
+    pub company: &'a ProjectSlug,
+    pub server: &'a McpServer,
+    pub speaker: &'a Speaker,
+    pub mode: SignInMode,
+    pub rejected_access_token: Option<&'a str>,
+    pub now: Timestamp,
+    pub meter: Option<&'a instrukt_outside::CallMeter>,
+    pub caller: &'a str,
+}
+
 pub(crate) fn resolve_sign_in_login(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &McpServer,
-    speaker: &Speaker,
-    mode: SignInMode,
-    rejected_access_token: Option<&str>,
-    now: Timestamp,
+    req: ResolveSignInRequest<'_>,
 ) -> Result<(Login, Vec<Login>), McpError> {
+    let ResolveSignInRequest {
+        home,
+        company,
+        server,
+        speaker,
+        mode,
+        rejected_access_token,
+        now,
+        meter,
+        caller,
+    } = req;
     let email = speaker
         .email
         .as_deref()
@@ -581,7 +618,7 @@ pub(crate) fn resolve_sign_in_login(
     }
 
     // 3. Discover AS metadata and enforce security gates before resolving any client secret.
-    let auth = discover_auth(&server.url)?;
+    let auth = discover_auth(&server.url, server.name.as_str(), caller, meter)?;
     if !auth.report.pkce_s256_supported {
         return Err(McpError::Server {
             server: server.name.to_string(),
@@ -749,14 +786,17 @@ pub(crate) fn resolve_sign_in_login(
                 Ok(())
             })?;
             drop(db);
-            best_effort_revoke_token(
+            best_effort_revoke_token(RevokeTokenRequest {
                 home,
                 company,
-                &row.resource,
-                &row.return_id,
-                row.refresh_token.as_deref(),
-                &row.access_token,
-            );
+                server_name: server.name.as_str(),
+                caller,
+                resource: &row.resource,
+                return_id: &row.return_id,
+                refresh_token: row.refresh_token.as_deref(),
+                access_token: &row.access_token,
+                meter,
+            });
         } else if row.return_id == registration.return_id
             && let Some(renewed) = try_refresh_login(
                 home,
@@ -1162,6 +1202,7 @@ fn complete_claimed_return(
             &registration.client_id,
             &code,
             front_id_token.as_deref(),
+            auth.counting(),
         )
         .map_err(|cause| fail("failed", cause))?;
 
@@ -1209,8 +1250,8 @@ fn complete_claimed_return(
 
     let (verified_email, subject) = match identity_cfg {
         Some(identity) => {
-            let email =
-                verify_declared_identity(identity, &access_token).map_err(|c| fail("failed", c))?;
+            let email = verify_declared_identity(identity, &access_token, auth)
+                .map_err(|c| fail("failed", c))?;
             (email, None)
         }
         None if front_verified.is_some() => {
@@ -1236,6 +1277,7 @@ fn complete_claimed_return(
                 &registration.client_id,
                 auth.jwks_uri(),
                 pending.nonce.as_deref(),
+                auth.counting(),
             )
             .map_err(|c| revoke_and_close("refused", c))?;
             verify_oidc_userinfo(auth, &verified.sub, &access_token)
@@ -1384,6 +1426,7 @@ fn exchange_code_via_rmcp(
 fn verify_declared_identity(
     identity: &SignInIdentity,
     access_token: &str,
+    auth: &DiscoveredAuth,
 ) -> Result<String, String> {
     let http_client = _http::client(
         &identity.url,
@@ -1393,9 +1436,14 @@ fn verify_declared_identity(
     )
     .map_err(|e| e.to_string())?;
     let (status, body_text) = _http::run_async(&identity.url, async {
-        _http::get_json_text(&http_client, &identity.url, Some(access_token))
-            .await
-            .map_err(|e| format!("identity request failed: {e}"))
+        _http::get_json_text(
+            &http_client,
+            &identity.url,
+            Some(access_token),
+            auth.counting(),
+        )
+        .await
+        .map_err(|e| format!("identity request failed: {e}"))
     })
     .map_err(|e| e.to_string())??;
     if status != 200 {
@@ -1422,7 +1470,11 @@ fn verify_declared_identity(
         })
 }
 
-fn fetch_userinfo_json(userinfo_endpoint: &str, access_token: &str) -> Result<Value, String> {
+fn fetch_userinfo_json(
+    userinfo_endpoint: &str,
+    access_token: &str,
+    auth: &DiscoveredAuth,
+) -> Result<Value, String> {
     let http_client = _http::client(
         userinfo_endpoint,
         Duration::from_secs(10),
@@ -1431,9 +1483,14 @@ fn fetch_userinfo_json(userinfo_endpoint: &str, access_token: &str) -> Result<Va
     )
     .map_err(|e| e.to_string())?;
     let (status, text) = _http::run_async(userinfo_endpoint, async {
-        _http::get_json_text(&http_client, userinfo_endpoint, Some(access_token))
-            .await
-            .map_err(|e| format!("UserInfo endpoint failed: {e}"))
+        _http::get_json_text(
+            &http_client,
+            userinfo_endpoint,
+            Some(access_token),
+            auth.counting(),
+        )
+        .await
+        .map_err(|e| format!("UserInfo endpoint failed: {e}"))
     })
     .map_err(|e| e.to_string())??;
     if status != 200 {
@@ -1470,7 +1527,7 @@ fn verify_oidc_userinfo(
     if !instrukt_core::config::mcp_address_admitted(userinfo_endpoint) {
         return Err("OIDC endpoint address is not admitted".into());
     }
-    let ui = fetch_userinfo_json(userinfo_endpoint, access_token)?;
+    let ui = fetch_userinfo_json(userinfo_endpoint, access_token, auth)?;
     let email = verify_userinfo_claims(&ui, Some(expected_sub))?;
     Ok((email, Some(expected_sub.to_owned())))
 }
@@ -1498,6 +1555,7 @@ fn revoke_direct(
     ) else {
         return;
     };
+    let oauth_http = oauth_http.with_meter(auth.meter.clone(), &auth.service, &auth.caller);
     // `oauth2::Client::revoke_token` enforces an `https` scheme literally per
     // RFC 7009 §2; for already-admitted loopback `http://` endpoints (tests and
     // local development), let `oauth2` build the exact RFC 7009 request under
@@ -1565,7 +1623,7 @@ fn recheck_renewed_identity(
     expected_subject: Option<&str>,
 ) -> IdentityRecheckOutcome {
     if let Some(identity) = identity_cfg {
-        return match verify_declared_identity(identity, access_token) {
+        return match verify_declared_identity(identity, access_token, auth) {
             Ok(email) if email.trim().to_lowercase() == expected_person => {
                 IdentityRecheckOutcome::Matched
             }
@@ -1581,7 +1639,7 @@ fn recheck_renewed_identity(
             "authorization server omits `userinfo_endpoint`".into(),
         );
     };
-    let ui = match fetch_userinfo_json(userinfo_endpoint, access_token) {
+    let ui = match fetch_userinfo_json(userinfo_endpoint, access_token, auth) {
         Ok(ui) => ui,
         Err(cause) => return IdentityRecheckOutcome::RequestFailed(cause),
     };

@@ -75,6 +75,7 @@ fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
         config: &config,
         env: &env,
         company: None,
+        meter: None,
         now: t0,
     };
     let first = poll_channel(&cx0, &mut state, "0.1.0", None);
@@ -287,6 +288,7 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
         config: &config,
         env: &env,
         company: None,
+        meter: None,
         now: t0,
     };
     assert!(!execute_pass_on_target(&cx, None, false, &target_bin));

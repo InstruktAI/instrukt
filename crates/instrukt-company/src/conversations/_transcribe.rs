@@ -7,9 +7,11 @@ use async_trait::async_trait;
 use instrukt_core::config::LlmEndpointConfig;
 use instrukt_outside::http::{
     BodyReadError, ClientConfig, Judgment, build_client, judge_reqwest_error, judge_response,
-    read_bounded_body, redact_url,
+    read_bounded_body, redact_url, send_metered,
 };
-use instrukt_outside::{Attempted, Gate, Key, Settings, Tried, Wait};
+use instrukt_outside::{
+    Attempted, CallKey, CallMeter, ChargeRule, Gate, Key, Settings, Tried, Wait,
+};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 
@@ -61,14 +63,15 @@ pub(super) trait Transcriber: Send + Sync {
 }
 
 /// Direct `POST {url}/audio/transcriptions` multipart client judged by the
-/// host-constructed `instrukt-outside::Gate`.
+/// host-constructed `instrukt-outside::Gate` and counted by `CallMeter`.
 pub(super) struct OpenAiTranscriber {
     gate: Gate,
+    meter: CallMeter,
 }
 
 impl OpenAiTranscriber {
-    pub(super) fn new(gate: Gate) -> Self {
-        Self { gate }
+    pub(super) fn new(gate: Gate, meter: CallMeter) -> Self {
+        Self { gate, meter }
     }
 }
 
@@ -131,21 +134,29 @@ impl Transcriber for OpenAiTranscriber {
             if let Some(secret) = endpoint.api_key.as_ref() {
                 request = request.bearer_auth(secret.expose());
             }
-            let response = match request.send().await {
-                Ok(response) => response,
-                Err(error) => {
-                    let scrubbed = error.without_url();
-                    return match judge_reqwest_error(&scrubbed, &settings) {
-                        Judgment::Unavailable(unavailable) => Tried::Unavailable(
-                            unavailable,
-                            AttemptFailure::Transport(scrubbed.to_string()),
-                        ),
-                        Judgment::Defect | Judgment::Success => Tried::Defect(
-                            AttemptFailure::CannotTranscribe("transcription transport error"),
-                        ),
-                    };
-                }
-            };
+            let call_key = CallKey::new(
+                "llm",
+                redact_url(endpoint.url.as_str())
+                    .trim_end_matches('/')
+                    .to_owned(),
+                "company.transcription",
+            );
+            let response =
+                match send_metered(request, &self.meter, &call_key, ChargeRule::AllCharged).await {
+                    Ok(response) => response,
+                    Err(error) => {
+                        let scrubbed = error.without_url();
+                        return match judge_reqwest_error(&scrubbed, &settings) {
+                            Judgment::Unavailable(unavailable) => Tried::Unavailable(
+                                unavailable,
+                                AttemptFailure::Transport(scrubbed.to_string()),
+                            ),
+                            Judgment::Defect | Judgment::Success => Tried::Defect(
+                                AttemptFailure::CannotTranscribe("transcription transport error"),
+                            ),
+                        };
+                    }
+                };
             // Judge `(status, headers, received_at)` BEFORE reading any body.
             let received_at = self.gate.now();
             let status = response.status().as_u16();

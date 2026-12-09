@@ -18,7 +18,7 @@ const HAND_WRITTEN_TEXT: &str =
 
 /// The machine's own configuration: a runtime mapping whose session values a
 /// local read would resolve.
-const MACHINE: &str = "schema_version: 15\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// The taxonomies these documents are written in.
 #[derive(Clone, Copy)]

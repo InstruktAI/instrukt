@@ -617,6 +617,7 @@ fn register_dynamic_signed_return(
     company: &ProjectSlug,
     endpoint: &str,
     return_address: &str,
+    counting: _http::CallCounting<'_>,
 ) -> Result<ParsedDcrRegistration, McpError> {
     let http_client = _http::client(
         server.as_str(),
@@ -632,7 +633,7 @@ fn register_dynamic_signed_return(
         "token_endpoint_auth_method": "none",
     });
     let (status, body) = _http::run_async(server.as_str(), async {
-        _http::post_json_text(&http_client, endpoint, &request_body).await
+        _http::post_json_text(&http_client, endpoint, &request_body, counting).await
     })?
     .map_err(|cause| dynamic_registration_failed(server, cause))?;
     parse_dcr_response(status, &body, return_address)
@@ -702,7 +703,13 @@ pub(crate) fn ensure_dynamic_registration(
     let return_id = random_hex_128()?;
     let return_address = return_address_for(Some(ingress_url), &return_id);
     let (client_id, client_secret, signed_return) = if ask_signed_return {
-        let parsed = register_dynamic_signed_return(server, company, endpoint, &return_address)?;
+        let parsed = register_dynamic_signed_return(
+            server,
+            company,
+            endpoint,
+            &return_address,
+            auth.counting(),
+        )?;
         (
             parsed.client_id,
             parsed.client_secret,

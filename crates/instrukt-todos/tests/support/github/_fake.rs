@@ -730,6 +730,38 @@ impl FakeGitHub {
         self
     }
 
+    /// Posts an `instrukt/review` commit status with explicit `creator`,
+    /// `description`, and optional `target_url` (to simulate external drift).
+    pub fn set_review_status_with_creator(
+        &self,
+        repo: &str,
+        sha: &str,
+        state: StatusState,
+        creator: &str,
+        description: &str,
+        target_url: Option<&str>,
+    ) -> &Self {
+        let mut guard = self.lock();
+        let id = guard.next_id();
+        let now = guard.now();
+        guard
+            .repo(repo)
+            .post_status(
+                sha,
+                Status {
+                    id,
+                    context: "instrukt/review".to_owned(),
+                    state,
+                    description: Some(description.to_owned()),
+                    target_url: target_url.map(str::to_owned),
+                    creator: creator.to_owned(),
+                    updated_at: now,
+                },
+            )
+            .unwrap();
+        self
+    }
+
     /// Records (or replaces) the check run `name` for `sha`.
     pub fn set_check_run(&self, repo: &str, sha: &str, name: &str, run: CheckRun) -> &Self {
         let mut guard = self.lock();
@@ -750,7 +782,38 @@ impl FakeGitHub {
         self.lock().canned.push_back(Canned {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
-            response,
+            response: Some(response),
+            apply_first: false,
+        });
+    }
+
+    /// Serves the next matching request through the normal route so GitHub
+    /// accepts and persists the mutation, then answers the caller with
+    /// `response` (staging an unknown-outcome failure such as a 502 after
+    /// accept).
+    pub fn accept_then_respond_once(
+        &self,
+        method: &str,
+        path_suffix: &str,
+        response: CannedResponse,
+    ) {
+        self.lock().canned.push_back(Canned {
+            method: method.to_owned(),
+            path_suffix: path_suffix.to_owned(),
+            response: Some(response),
+            apply_first: true,
+        });
+    }
+
+    /// Serves the next matching request through the normal route so GitHub
+    /// accepts and persists the mutation, then closes the TCP connection
+    /// without writing any HTTP response bytes (staging a real post-send EOF).
+    pub fn accept_then_drop_once(&self, method: &str, path_suffix: &str) {
+        self.lock().canned.push_back(Canned {
+            method: method.to_owned(),
+            path_suffix: path_suffix.to_owned(),
+            response: None,
+            apply_first: true,
         });
     }
 

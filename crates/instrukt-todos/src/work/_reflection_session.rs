@@ -4,8 +4,9 @@
 //! actions and `/instrukt` commands) before pickup, and publishes work
 //! branches and flushes pending reflection after pickup.
 //!
-//! One [`ReflectionSession`] spans a single tick: `begin` resets the
-//! per-pass GitHub App cache once (`UC-GA1`), and any command-wide failure
+//! One [`ReflectionSession`] spans a single tick: cached installation
+//! credentials stay live across passes until near expiry, configuration change,
+//! or a `401`/non-rate-limit `403` refusal, and any command-wide failure
 //! (`Remote::Unavailable` or `Remote::Client { down: Some(_) }`) recorded
 //! during `pull_inbound` stays on the session into `flush_pass` so zero
 //! further GitHub requests are sent on that tick (`github-apps`,
@@ -70,11 +71,9 @@ pub(super) struct ReflectionSession<'w> {
 }
 
 impl<'w> ReflectionSession<'w> {
-    /// Opens a reflection pass for `project`, resetting the per-pass GitHub
-    /// App credential cache once and deferring client construction until the
-    /// first GitHub need. Takes no lock and performs no GitHub I/O.
+    /// Opens a reflection pass for `project`, deferring client construction
+    /// until the first GitHub need. Takes no lock and performs no GitHub I/O.
     pub(super) fn begin(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
-        work.github.begin_pass().map_err(GitHubError::from)?;
         let (session, api_url, repository) = Session::open_parts(work, project, false)?;
         // Anchored here, before any capability lock wait, so a wait for it
         // is part of every GitHub answer's elapsed time.
@@ -119,16 +118,31 @@ impl<'w> ReflectionSession<'w> {
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<InboundPull, WorkError> {
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
                 let item = &self.session.items[index];
-                item.reflection.issue.is_some()
-                    && !matches!(
-                        item.record.status,
-                        TodoStatus::Delivered | TodoStatus::Removed
-                    )
+                let Some(issue) = &item.reflection.issue else {
+                    return false;
+                };
+                if matches!(
+                    item.record.status,
+                    TodoStatus::Delivered | TodoStatus::Removed
+                ) {
+                    return false;
+                }
+                match scope {
+                    instrukt_runner::interfaces::ReflectionScope::Sweep => true,
+                    instrukt_runner::interfaces::ReflectionScope::Notices(numbers) => {
+                        numbers.contains(&issue.number)
+                            || item
+                                .reflection
+                                .pull
+                                .is_some_and(|pull| numbers.contains(&pull))
+                    }
+                }
             })
             .collect();
         if live.is_empty() {
@@ -143,7 +157,10 @@ impl<'w> ReflectionSession<'w> {
                     error = %busy,
                     "another reflection holds the reflection lock; skipping inbound pull for this tick"
                 );
-                return Ok(InboundPull::default());
+                return Ok(InboundPull {
+                    incomplete: true,
+                    ..InboundPull::default()
+                });
             }
             Err(error) => return Err(error),
         };
@@ -157,16 +174,19 @@ impl<'w> ReflectionSession<'w> {
         let phase1 =
             super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
         let coreview = self.pull_coreview_inbound(&live);
+        let incomplete = self.down_reason().is_some();
         drop(lock);
         if phase1.is_empty() {
             return Ok(InboundPull {
                 mentions: Vec::new(),
                 coreview,
+                incomplete,
             });
         }
         let screened = super::_github_mentions::screen_waking_candidates(
             self.session.home(),
             &self.session.work.screening_gate,
+            &self.session.work.github.meter(),
             phase1,
         )?;
         let lock = match ReflectionLock::acquire(self.session.home()) {
@@ -181,6 +201,7 @@ impl<'w> ReflectionSession<'w> {
                 return Ok(InboundPull {
                     mentions: Vec::new(),
                     coreview,
+                    incomplete: true,
                 });
             }
             Err(error) => return Err(error),
@@ -190,6 +211,7 @@ impl<'w> ReflectionSession<'w> {
         Ok(InboundPull {
             mentions: ready,
             coreview,
+            incomplete,
         })
     }
 
@@ -914,7 +936,9 @@ fn unavailable(work: &Work, provider: &ProviderState, now: Timestamp) -> Option<
 
 fn reason_of(err: &GitHubError) -> PendingReason {
     match err {
-        GitHubError::Unreachable(_) => PendingReason::Unreachable,
+        GitHubError::Unreachable(_) | GitHubError::TransportInterrupted(_) => {
+            PendingReason::Unreachable
+        }
         GitHubError::App(github::AppError::Unreachable) => PendingReason::Unreachable,
         GitHubError::App(github::AppError::RateLimited { until }) => {
             PendingReason::RateLimited { until: *until }

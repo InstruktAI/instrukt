@@ -23,13 +23,44 @@ canonical branch through the integration candidate.
 
 ### Observation
 
-Each runner tick observes the opted-in project repository's open pull requests
-and their current heads, with conditional requests, under the same source
-acquisition rules as the other GitHub sources in
-`project/instrukt/spec/feature/runner/event-activation`. An unchanged repository
-costs no rate quota, and a missed tick is caught by the next tick reading
-current state. The tick is the only trigger: observation needs no public
-address, and a webhook delivery starts no review.
+The runner observes the opted-in project repository's open pull requests and
+their current heads, with conditional requests, at the round after a GitHub
+change names a pull request of the repository and at the sweep, under the same
+source acquisition rules as the other GitHub sources in
+`project/instrukt/spec/feature/runner/event-activation`. Between those
+moments it reads nothing of them, and a missed event is caught by the next
+sweep reading current state. A webhook delivery only causes the read: what
+the read finds, not the delivery, decides which reviews are owed. A read or
+an opening a round could not finish stays owed to the next round, after any
+wait the outside gate set. A company home's knowledge-proposal pass also runs
+when its Git fetch finds a proposal head it has not opened yet.
+
+A change in instrukt's own record that the review pass acts on (a verdict
+recorded or revised, an owner approval, a candidate held or released, a
+knowledge proposal admitted) is acted on at the next round without reading
+GitHub. The pass takes the eligible pull requests from the listing it last
+observed, kept in its cached pages (Observation validators). From them it
+derives the candidate's coverage, hands approved proposals off and asks for
+the reviews owed, and it calls GitHub only to write what publication now owes
+(`project/instrukt/spec/feature/work/github-apps`, Verdict publication). A
+round that owes the project neither a read nor a write asks GitHub nothing,
+neither credentials nor readiness.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle** (nothing changes between sweeps): no GitHub call.
+- **Per change naming a pull request:** one conditional read per page of the
+  open pull-request listing, 100 pull requests per page. A page is charged
+  only where GitHub answers other than `304 Not Modified`.
+- **At a sweep:** the same listing reads, charged only where the listing
+  changed.
+- **Growth:** both grow with the number of open pull requests divided by 100.
+- **Fallback:** a declared sweep of every *s* minutes costs those listing
+  reads 60/*s* times an hour.
+
+A round that reads also needs a live credential, which costs one issuance
+when the process holds none (`project/instrukt/spec/feature/work/github-apps`,
+Installation credentials).
 
 The listing is read page by page until a short page ends it, each page under
 its own conditional validator, and eligibility is decided from the complete
@@ -277,14 +308,23 @@ request is emitted as under Candidate requests.
 
 ### Observing pull-request co-review input
 
-On every tick (for automatic pull requests on projects admitted for
-`review.automatic`, and in work's todo reflection pass for active reflected
-todo pull requests), work's shared co-review observation reads pull-request
+For a pull request a GitHub change names, and for every such pull request at
+the sweep (automatic pull requests on projects admitted for
+`review.automatic`, and active reflected todo pull requests in work's todo
+reflection pass), work's shared co-review observation reads pull-request
 conversation comments, native pull-request reviews and inline diff comments
 using conditional requests backed by `request_validators` under the `coreview:`
 prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
 (`project/instrukt/spec/feature/work/review-conversation`,
-`project/instrukt/spec/feature/work/state-database`):
+`project/instrukt/spec/feature/work/state-database`). Its cost:
+
+- **Idle:** no call.
+- **Per pull request a change names:** one conditional read per page of each
+  of its three surfaces, charged only where a surface changed.
+- **At a sweep:** the same reads for every eligible pull request.
+- **Growth:** linear in the number of eligible pull requests.
+
+From what it reads:
 
 - **Native owner approval:** every verified owner-only non-bot GitHub
   `APPROVED` review observed on a pull request commits directly into
@@ -396,7 +436,7 @@ review).
 
 | Project on this computer | What the runner does |
 | --- | --- |
-| Admitted for automatic review | Observes its pull requests on every tick, asks for the reviews that are owed and has work publish what is outstanding. |
+| Admitted for automatic review | Observes its pull requests when a GitHub change names one and at the sweep (Observation), asks for the reviews that are owed and has work publish what is outstanding. |
 | Opted in and not admitted here | Observes no pull requests, emits no review request and has nothing published. |
 | Not opted in | Observes no pull requests, emits no review request and has nothing published. Reviews the project already receives are unaffected, and so is how its CI results are read. |
 

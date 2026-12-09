@@ -360,6 +360,7 @@ pub struct StartConnections<'a> {
     pub alert_ports: Option<Arc<dyn CompanyPorts>>,
     pub env: Env,
     pub supervise: AsyncSender<()>,
+    pub meter: instrukt_outside::CallMeter,
 }
 
 /// The connections `instrukt run` holds open, supervised by the run loop.
@@ -373,6 +374,7 @@ pub struct Connections {
     alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     supervise: AsyncSender<()>,
+    meter: instrukt_outside::CallMeter,
     hosted: Vec<Hosted>,
     published: Vec<(String, String)>,
 }
@@ -393,6 +395,7 @@ impl Connections {
             alert_ports: args.alert_ports,
             env: args.env,
             supervise: args.supervise,
+            meter: args.meter,
             hosted: Vec::new(),
             published: Vec::new(),
         };
@@ -512,6 +515,18 @@ impl Connections {
                 }
             }
         }
+        self.flush_meter();
+    }
+
+    fn flush_meter(&self) {
+        if !self.meter.is_empty() {
+            let snapshot = self.meter.drain();
+            instrukt_runner::outside_calls::record_handover(
+                &self.home,
+                snapshot,
+                self.connectors.now(),
+            );
+        }
     }
 }
 
@@ -566,6 +581,7 @@ impl Drop for Connections {
                 self.runtime.block_on(finish);
             }
         }
+        self.flush_meter();
     }
 }
 

@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
-    ExplicitReply, list_targets, send_explicit_reply, send_outreach, set_turn_status,
+    ExplicitReply, OutreachRequest, list_targets, send_explicit_reply, send_outreach,
+    set_turn_status,
 };
 use instrukt_core::config::{Configuration, Env, RuntimeDeclaration, list_companies};
 use instrukt_core::ids::SessionRef;
@@ -143,6 +144,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 adapter: adapter.as_ref(),
                 builders: &builders,
                 env_lookup: &|key| env.get(key).map(str::to_owned),
+                meter: &ctx.meter,
                 requested_conversation: conversation.as_deref(),
                 text: &body,
                 now: ctx.clock.now(),
@@ -190,6 +192,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &session,
                 &builders,
                 &|key| env.get(key).map(str::to_owned),
+                &ctx.meter,
                 ctx.clock.now(),
             )?;
             if json {
@@ -231,8 +234,11 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &session,
                 &builders,
                 &|key| env.get(key).map(str::to_owned),
-                &to,
-                &body,
+                &ctx.meter,
+                OutreachRequest {
+                    to: &to,
+                    text: &body,
+                },
                 ctx.clock.now(),
             )?;
             if json {

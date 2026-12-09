@@ -4,13 +4,14 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hyper_rustls::HttpsConnectorBuilder;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy::connect::HttpConnector;
 use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck};
-use instrukt_outside::http::{ClientConfig, build_client};
-use instrukt_outside::{Attempted, Settings, Tried};
+use instrukt_outside::http::{ClientConfig, build_client, send_metered};
+use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
 use serde::Deserialize;
 use serde_json::Value;
-use slack_morphism::hyper_tokio::{SlackClientHyperConnector, SlackClientHyperHttpsConnector};
+use slack_morphism::hyper_tokio::SlackClientHyperConnector;
 use slack_morphism::prelude::{
     SlackApiAppsConnectionOpenRequest, SlackApiAssistantThreadsSetStatusRequest,
     SlackApiChatPostMessageRequest, SlackApiUsersInfoRequest,
@@ -30,9 +31,57 @@ use crate::{
 
 /// Maximum per-request HTTP timeout for downloading a private Slack file.
 const FILE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upper bound on DNS + TCP + TLS connect for Slack Web API calls, kept
+/// strictly below [`STATUS_TIMEOUT`] and [`WEB_API_TIMEOUT`] so connect stalls
+/// fail as `hyper_util::client::legacy::Error::is_connect()` and record zero calls.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) type Client = SlackClient<SlackClientHyperHttpsConnector>;
-type Session<'a> = SlackClientSession<'a, SlackClientHyperHttpsConnector>;
+#[derive(Clone)]
+pub(crate) struct ConnectTimeoutConnector<C> {
+    inner: C,
+    timeout: Duration,
+}
+
+impl<C> tower_service::Service<http::Uri> for ConnectTimeoutConnector<C>
+where
+    C: tower_service::Service<http::Uri> + Clone + Send + 'static,
+    C::Response: Send,
+    C::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    C::Future: Send + 'static,
+{
+    type Response = C::Response;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+    type Future =
+        std::pin::Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx).map_err(Into::into)
+    }
+
+    fn call(&mut self, req: http::Uri) -> Self::Future {
+        let fut = self.inner.call(req);
+        let timeout = self.timeout;
+        Box::pin(async move {
+            match tokio::time::timeout(timeout, fut).await {
+                Ok(Ok(stream)) => Ok(stream),
+                Ok(Err(err)) => Err(err.into()),
+                Err(_) => Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Slack connect timed out",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>),
+            }
+        })
+    }
+}
+
+type SlackConnector =
+    SlackClientHyperConnector<ConnectTimeoutConnector<HttpsConnector<HttpConnector>>>;
+pub(crate) type Client = SlackClient<SlackConnector>;
+type Session<'a> = SlackClientSession<'a, SlackConnector>;
 
 #[derive(Deserialize)]
 struct Identity {
@@ -56,6 +105,8 @@ impl SlackApi {
         bot_token: String,
     ) -> Result<Self, SlackError> {
         instrukt_outside::http::ensure_crypto_provider();
+        let mut http = HttpConnector::new();
+        http.enforce_http(false);
         let tls_builder = HttpsConnectorBuilder::new()
             .with_native_roots()
             .map_err(|error| api_error("client setup", error))?;
@@ -64,16 +115,19 @@ impl SlackApi {
                 .https_or_http()
                 .enable_http1()
                 .enable_http2()
-                .build()
+                .wrap_connector(http)
         } else {
             tls_builder
                 .https_only()
                 .enable_http1()
                 .enable_http2()
-                .build()
+                .wrap_connector(http)
         };
-        let sdk_connector =
-            SlackClientHyperConnector::with_connector(tls).with_slack_api_url(&endpoint.api);
+        let sdk_connector = SlackClientHyperConnector::with_connector(ConnectTimeoutConnector {
+            inner: tls,
+            timeout: CONNECT_TIMEOUT,
+        })
+        .with_slack_api_url(&endpoint.api);
         let admission_client = build_client(&ClientConfig {
             request_timeout: WEB_API_TIMEOUT,
             follow_redirects: false,
@@ -123,23 +177,36 @@ impl SlackApi {
         self.sdk_call(true, method, call).await
     }
 
+    pub(crate) fn call_key(&self) -> CallKey {
+        CallKey::new(
+            "slack",
+            format!("{}/{}", self.company, self.connector),
+            self.endpoint.caller.as_str(),
+        )
+    }
+
     async fn sdk_call<T: Send>(
         &self,
         app: bool,
         method: &str,
         call: impl Future<Output = ClientResult<T>> + Send,
     ) -> Result<T, SlackError> {
+        let timeout = if method == "assistant.threads.setStatus" {
+            STATUS_TIMEOUT
+        } else {
+            WEB_API_TIMEOUT
+        };
         self.attempt(app, method, async {
-            let timeout = if method == "assistant.threads.setStatus" {
-                STATUS_TIMEOUT
-            } else {
-                WEB_API_TIMEOUT
-            };
-            sdk_answer(
-                method,
-                tokio::time::timeout(timeout, call).await,
-                self.endpoint.gate.now(),
-            )
+            let result = tokio::time::timeout(timeout, call).await;
+            if slack_outcome_reached_wire(&result) {
+                self.endpoint.meter.record_call(
+                    &self.call_key(),
+                    "",
+                    true,
+                    self.endpoint.meter.now(),
+                );
+            }
+            sdk_answer(method, result, self.endpoint.gate.now())
         })
         .await
     }
@@ -200,12 +267,17 @@ impl SlackApi {
         let key = token_key(&self.company, &self.connector, false).item("scope_check");
         let attempted = gate
             .attempt_async(&key, &Settings::default(), || async {
-                let response = self
+                let request = self
                     .admission_client
                     .post(format!("{}/{METHOD}", self.endpoint.api))
-                    .bearer_auth(&self.bot_token.token_value.0)
-                    .send()
-                    .await;
+                    .bearer_auth(&self.bot_token.token_value.0);
+                let response = send_metered(
+                    request,
+                    &self.endpoint.meter,
+                    &self.call_key(),
+                    ChargeRule::AllCharged,
+                )
+                .await;
                 let received_at = self.endpoint.gate.now();
                 let response = match response {
                     Ok(response) => response,
@@ -384,6 +456,24 @@ impl SlackApi {
             channel: post.channel,
             message_id: post.ts,
         })
+    }
+}
+
+fn slack_outcome_reached_wire<T>(
+    outcome: &Result<ClientResult<T>, tokio::time::error::Elapsed>,
+) -> bool {
+    use slack_morphism::errors::SlackClientError;
+    match outcome {
+        Err(_) | Ok(Ok(_)) => true,
+        Ok(Err(SlackClientError::HttpProtocolError(err))) => err
+            .cause
+            .as_deref()
+            .is_some_and(|cause| instrukt_outside::http::error_chain_reached_wire(cause)),
+        Ok(Err(SlackClientError::SystemError(err))) => err
+            .cause
+            .as_deref()
+            .is_some_and(|cause| instrukt_outside::http::error_chain_reached_wire(cause)),
+        Ok(Err(_)) => true,
     }
 }
 

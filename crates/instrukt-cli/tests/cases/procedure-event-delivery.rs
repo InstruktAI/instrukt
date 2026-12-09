@@ -1795,7 +1795,7 @@ fn github_mention_delivery_isolates_envelopes_and_preserves_identity_across_retr
         .rt
         .fake()
         .flag(&format!("{native_s1}.lose-next-send"), true);
-    project.tick();
+    project.tick_sweep();
 
     let db = Connection::open(&db_path).unwrap();
     // Regular notification had earliest arrived_at (2020-01-01T00:00:00Z) so it was selected
@@ -2055,7 +2055,7 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         t["messages"].as_array().cloned().unwrap_or_default()
     };
     let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
-    project.tick();
+    project.tick_sweep();
     let m1_id: String = db
         .query_row(
             "SELECT input_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1 AND state='accepted'",
@@ -2176,7 +2176,7 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         .rt
         .fake()
         .flag(&format!("{native_s1}.lose-next-send"), true);
-    project.tick();
+    project.tick_sweep();
     let m4_input_id: String = db
         .query_row(
             "SELECT input_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND state='pending' ORDER BY rowid DESC LIMIT 1",
@@ -2229,7 +2229,7 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         .rt
         .fake()
         .flag(&format!("{native_s1}.lose-next-send"), true);
-    project.tick();
+    project.tick_sweep();
     let m6_input_id: String = db
         .query_row(
             "SELECT input_id FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND state='pending' ORDER BY rowid DESC LIMIT 1",

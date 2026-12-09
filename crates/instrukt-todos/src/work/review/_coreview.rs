@@ -21,7 +21,7 @@ use instrukt_outside::CallerWait;
 use instrukt_runner::events::CoreviewSurface;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
 use instrukt_runner::validators::{COREVIEW_PREFIX, RequestValidators};
-use instrukt_screening::{SafeOutcome, is_safe};
+use instrukt_screening::{SafeOutcome, is_safe_metered};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -1211,6 +1211,7 @@ struct ContextAssembly<'a> {
     configured_app_logins: &'a [String],
     screening_admission: &'a LlmAdmission,
     screening_gate: &'a instrukt_outside::Gate,
+    meter: &'a instrukt_outside::CallMeter,
 }
 
 fn assemble_and_screen_context(
@@ -1225,6 +1226,7 @@ fn assemble_and_screen_context(
         configured_app_logins,
         screening_admission,
         screening_gate,
+        meter,
     } = *cx;
     let raw_thread = gh
         .fetch_thread_comments(thread_ref)
@@ -1307,10 +1309,12 @@ fn assemble_and_screen_context(
                 body: comment.stripped_body.clone(),
             }),
             ContextTrust::Outside => {
-                match is_safe(
+                match is_safe_metered(
                     screening_admission,
                     &comment.stripped_body,
                     screening_gate,
+                    meter,
+                    "work.review.coreview",
                     CallerWait::Within(Duration::ZERO),
                     &|| false,
                 ) {
@@ -1369,11 +1373,13 @@ pub fn read_review_inputs(
     let screening_admission =
         inspect_global_screening(home).map_err(|err| refused(err.to_string()))?;
     let screening_gate = access.gate().map_err(|err| refused(err.to_string()))?;
+    let meter = access.meter();
     let context_cx = ContextAssembly {
         gh: &gh,
         configured_app_logins: &ctx.configured_app_logins,
         screening_admission: &screening_admission,
         screening_gate: &screening_gate,
+        meter: &meter,
     };
     let mut role_cache: BTreeMap<String, CollaboratorRole> = BTreeMap::new();
     let mut items = Vec::new();

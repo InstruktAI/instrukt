@@ -104,7 +104,7 @@ pub fn run(args: EvalArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 }
 
 fn resolve_home_eval_scope(ctx: &Ctx) -> anyhow::Result<HomeEvalScope> {
-    match crate::wiring::company().history_scope(&ctx.home) {
+    match crate::wiring::company(&ctx.meter).history_scope(&ctx.home) {
         Ok(HistoryScope::Company(company)) => return Ok(HomeEvalScope::Company(company)),
         Ok(HistoryScope::Operator) => {}
         Err(error) => bail!("cannot determine home scope: {}", error.0),
