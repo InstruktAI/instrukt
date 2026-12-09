@@ -35,9 +35,9 @@ pub mod http {
     pub use crate::_http::{
         BodyReadError, ClientConfig, HttpAnswer, Judgment, Rule, TransportFailure, build_client,
         ensure_crypto_provider, error_chain_reached_wire, execute_metered, judge,
-        judge_reqwest_error, judge_response, octocrab_error_reached_wire, read_bounded_body,
-        redact_text, redact_url, reqwest_error_reached_wire, retry_after, send_metered,
-        shared_no_redirect_client,
+        judge_reqwest_error, judge_response, octocrab_error_reached_wire, origin_scope,
+        read_bounded_body, redact_text, redact_url, reqwest_error_reached_wire, retry_after,
+        send_metered, shared_no_redirect_client,
     };
 }
 

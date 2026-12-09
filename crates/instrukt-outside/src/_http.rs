@@ -57,6 +57,21 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
+/// Extracts origin-only (`scheme://host[:port]`) scope from `url` so paths,
+/// userinfo, queries, and fragments never appear in outside-call standing.
+pub fn origin_scope(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(parsed) => match parsed.host_str() {
+            Some(host) => match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+                None => format!("{}://{host}", parsed.scheme()),
+            },
+            None => redact_url(url),
+        },
+        Err(_) => redact_url(url),
+    }
+}
+
 /// Scrubs URL credentials/queries/fragments and common GitHub bearer tokens
 /// from diagnostic text without imposing any length truncation.
 pub fn redact_text(text: &str) -> String {
