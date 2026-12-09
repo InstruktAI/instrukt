@@ -859,27 +859,72 @@ pub fn websocket_dispatch(id: &str) -> Result<Value> {
     Ok(json!({"queued":true,"inputs_after_replay":count,"missing_provenance_rejected":true}))
 }
 
-fn count_pending_attachments(root: &Path) -> Result<usize> {
-    let mut count = 0;
+fn list_pending_attachments(root: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let mut names = std::collections::BTreeSet::new();
     let real_dir = Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/attachments");
     if real_dir.is_dir() {
         for entry in fs::read_dir(&real_dir)? {
-            let name = entry?.file_name();
-            if name.to_string_lossy().starts_with("pending-") {
-                count += 1;
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name.starts_with("pending-") {
+                names.insert(name);
             }
         }
     }
     let fake_dir = root.join("t3-readiness/pending-attachments");
     if fake_dir.is_dir() {
         for entry in fs::read_dir(&fake_dir)? {
-            let name = entry?.file_name();
-            if name.to_string_lossy().starts_with("pending-") {
-                count += 1;
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name.starts_with("pending-") {
+                names.insert(name);
             }
         }
     }
-    Ok(count)
+    Ok(names)
+}
+
+fn stage_foreign_pending_upload(token: &str) -> Result<String> {
+    let port = descriptor_port(Path::new(&std::env::var("T3CODE_HOME")?))?;
+    let bytes = b"FOREIGN-PENDING-UPLOAD";
+    let created = rpc(
+        token,
+        "attachments.createUploadUrl",
+        json!({
+            "type": "file",
+            "name": "foreign.txt",
+            "mimeType": "text/plain",
+            "sizeBytes": bytes.len(),
+        }),
+    )?;
+    let attachment_id = created["attachmentId"]
+        .as_str()
+        .context("foreign attachmentId")?
+        .to_owned();
+    let relative_url = created["relativeUrl"]
+        .as_str()
+        .context("foreign relativeUrl")?;
+    let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+        request_timeout: BOUND,
+        follow_redirects: false,
+        ..Default::default()
+    })?;
+    let url = format!("http://127.0.0.1:{port}{relative_url}");
+    let bearer = format!("Bearer {token}");
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&url)
+            .header(reqwest::header::AUTHORIZATION, bearer.as_str())
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .header(reqwest::header::CONTENT_LENGTH, bytes.len())
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map(|response| response.status())
+    })??;
+    ensure!(
+        status == reqwest::StatusCode::NO_CONTENT,
+        "staging foreign pending upload returned HTTP {status}"
+    );
+    Ok(attachment_id)
 }
 
 fn read_claimed_attachment_bytes(root: &Path, thread_id: &str, att_id: &str) -> Result<Vec<u8>> {
@@ -905,13 +950,123 @@ fn read_claimed_attachment_bytes(root: &Path, thread_id: &str, att_id: &str) -> 
     bail!("claimed attachment {att_id} for thread {thread_id} not found on disk")
 }
 
-/// Exercise turn-file upload, claim, pending-upload deletion, idempotent replay,
-/// and pre-send declared-limit refusal through the real `T3` adapter on both
-/// pinned T3 `0.1.12` and the fake T3 boundary.
+/// Exercise turn-file upload, claim, pending-upload deletion limited to issued
+/// uploads, idempotent replay, and pre-send declared-limit refusal through the
+/// real `T3` adapter on both launch and dispatch against pinned T3 and fake T3.
 pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value> {
     use std::sync::Arc;
 
+    // Stage one unrelated pending upload before running any adapter operation
+    // so every delete check proves only uploads issued by that operation were removed.
+    let mut foreign_token = Token::scoped(&["orchestration:operate"])?;
+    let foreign_id = stage_foreign_pending_upload(&foreign_token.secret)?;
+    let foreign_pending = list_pending_attachments(root)?;
+    ensure!(
+        !foreign_pending.is_empty()
+            && foreign_pending
+                .iter()
+                .all(|name| name == &foreign_id || name.starts_with(&format!("{foreign_id}."))),
+        "foreign pending upload `{foreign_id}` not isolated in pending store: {foreign_pending:?}"
+    );
+
     let adapter = T3::default();
+    let db = instrukt_core::state_db::rusqlite::Connection::open_with_flags(
+        Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/statev2.sqlite"),
+        instrukt_core::state_db::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+
+    // 1. Launch with files: upload -> claim on opening message -> delete only
+    //    launch's uploads, then replay with identical commandId without double-claiming.
+    let launch_thread = "contract-turn-files-launch";
+    let launch_text = "contract launch turn files input";
+    let launch_payload_bytes = b"%PDF-1.7-LAUNCH-BYTES";
+    let launch_files = vec![TurnFile {
+        name: "opening.pdf".into(),
+        media_type: "application/pdf".into(),
+        bytes: Arc::from(launch_payload_bytes.as_slice()),
+    }];
+    let ok_launch_req = RuntimeStart {
+        key: "instrukt:contract:turn-files-launch".into(),
+        checkout: root.join("project"),
+        worktree: None,
+        brief: launch_text.into(),
+        title: "Contract Turn Files Launch".into(),
+        preferences: Vec::new(),
+        selection: Some(instrukt_core::config::AgentSelection {
+            profile: instrukt_core::ids::ProfileName::parse("default")?,
+            kind: instrukt_core::config::HarnessKind::Codex,
+            instance: instrukt_core::ids::ProviderInstanceId::parse("codex")?,
+            model: "default".into(),
+            effort: None,
+            options: std::collections::BTreeMap::new(),
+        }),
+        selection_evidence: None,
+        launch_modes: Some(instrukt_runtime::ResolvedLaunchModes {
+            runtime: instrukt_runtime::LaunchRuntimeMode::ApprovalRequired,
+            interaction: instrukt_runtime::LaunchInteractionMode::Default,
+            source: "contract".into(),
+        }),
+        native_launch: Some(NativeLaunch {
+            project_id: project.to_owned(),
+            thread_id: launch_thread.into(),
+            command_id: "contract-turn-files-launch-cmd".into(),
+            existing_worktree: Some(root.join("project")),
+        }),
+        profiles: Default::default(),
+    };
+    for _ in 0..2 {
+        let created = adapter.create_thread(&ok_launch_req, &launch_files)?;
+        ensure!(
+            created == SessionRef::parse(&format!("t3:{launch_thread}"))?,
+            "create_thread with files returned unexpected session: {created}"
+        );
+    }
+    ensure!(
+        list_pending_attachments(root)? == foreign_pending,
+        "launch cleanup must delete only its own uploads and preserve unrelated pending upload `{foreign_id}`"
+    );
+    let mut launch_stmt = db.prepare(
+        "SELECT payload_json FROM orchestration_v2_projection_messages
+         WHERE thread_id=?1 AND role='user' AND json_extract(payload_json,'$.text')=?2",
+    )?;
+    let launch_rows: Vec<String> = launch_stmt
+        .query_map(
+            instrukt_core::state_db::rusqlite::params![launch_thread, launch_text],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    ensure!(
+        launch_rows.len() == 1,
+        "launch turn-files replay must leave exactly 1 message row, got {}",
+        launch_rows.len()
+    );
+    let launch_msg: Value = serde_json::from_str(&launch_rows[0])?;
+    let launch_claimed = launch_msg["attachments"]
+        .as_array()
+        .context("projected launch message missing attachments array")?;
+    ensure!(
+        launch_claimed.len() == 1,
+        "expected exactly 1 claimed launch attachment after replay, got {}",
+        launch_claimed.len()
+    );
+    let launch_att = &launch_claimed[0];
+    ensure!(
+        launch_att["name"] == "opening.pdf"
+            && launch_att["mimeType"] == "application/pdf"
+            && launch_att["sizeBytes"] == launch_payload_bytes.len(),
+        "claimed launch attachment metadata mismatch: {launch_att}"
+    );
+    let launch_att_id = launch_att["id"]
+        .as_str()
+        .context("claimed launch attachment id")?;
+    let launch_stored = read_claimed_attachment_bytes(root, launch_thread, launch_att_id)?;
+    ensure!(
+        launch_stored == launch_payload_bytes,
+        "claimed launch attachment bytes altered on disk"
+    );
+
+    // 2. Dispatch with files: upload -> claim -> delete only dispatch's uploads
+    //    on first delivery, then replay with identical commandId without double-claiming.
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let command = "contract-turn-files-dispatch";
     let text = "contract turn files input";
@@ -921,21 +1076,14 @@ pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value
         media_type: "application/pdf".into(),
         bytes: Arc::from(payload_bytes.as_slice()),
     }];
-
-    // 1. Upload -> claim -> delete on first delivery, then replay with identical
-    //    commandId (answered from receipt without double-claiming, repeat upload deleted).
     for _ in 0..2 {
         adapter.dispatch_send(&session, command, text, &files, &mut || Ok(()))?;
     }
     ensure!(
-        count_pending_attachments(root)? == 0,
-        "pending attachment uploads were not deleted after dispatch/replay"
+        list_pending_attachments(root)? == foreign_pending,
+        "dispatch cleanup must delete only its own uploads and preserve unrelated pending upload `{foreign_id}`"
     );
 
-    let db = instrukt_core::state_db::rusqlite::Connection::open_with_flags(
-        Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/statev2.sqlite"),
-        instrukt_core::state_db::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
     let mut stmt = db.prepare(
         "SELECT payload_json FROM orchestration_v2_projection_messages
          WHERE thread_id=?1 AND role='user' AND json_extract(payload_json,'$.text')=?2",
@@ -974,9 +1122,9 @@ pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value
         "claimed attachment bytes altered on disk"
     );
 
-    // 2. Declared-limit refusal BEFORE sending: two 45 MiB PNGs (90 MiB > 80 MiB image cap)
+    // 3. Declared-limit refusal BEFORE sending: two 45 MiB PNGs (90 MiB > 80 MiB image cap)
     //    must fail permanently in both `T3::dispatch_send` and `T3::create_thread` before
-    //    `before_write`, before any upload, and with zero server receipts.
+    //    `before_write`, before any upload, leaving foreign pending upload intact and zero receipts.
     let forty_five_mib: Arc<[u8]> = Arc::from(vec![0x89u8; 45 * 1024 * 1024]);
     let over_limit = vec![
         TurnFile {
@@ -1055,8 +1203,8 @@ pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value
     );
 
     ensure!(
-        count_pending_attachments(root)? == 0,
-        "pre-send refusal must leave zero pending uploads on server"
+        list_pending_attachments(root)? == foreign_pending,
+        "pre-send refusal must leave only the unrelated foreign pending upload"
     );
     let receipt_count: u32 = db.query_row(
         "SELECT count(*) FROM orchestration_command_receipts WHERE command_id IN (?1, ?2)",
@@ -1084,10 +1232,25 @@ pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value
         );
     }
 
+    // 4. Clean up the staged foreign pending upload and confirm the pending store is empty.
+    rpc(
+        &foreign_token.secret,
+        "attachments.delete",
+        json!({ "attachmentId": foreign_id }),
+    )?;
+    foreign_token.revoke()?;
+    ensure!(
+        list_pending_attachments(root)?.is_empty(),
+        "deleting the foreign pending upload must empty the pending store"
+    );
+
     Ok(json!({
-        "claimed_count_after_replay": claimed.len(),
-        "claimed_bytes_match": true,
-        "pending_after_delete": 0,
+        "launch_claimed_count_after_replay": launch_claimed.len(),
+        "launch_claimed_bytes_match": true,
+        "dispatch_claimed_count_after_replay": claimed.len(),
+        "dispatch_claimed_bytes_match": true,
+        "foreign_pending_preserved": true,
+        "pending_after_foreign_delete": 0,
         "dispatch_over_limit_refused_pre_send": true,
         "launch_over_limit_refused_pre_send": true,
         "zero_receipts_on_refusal": true,
