@@ -467,12 +467,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transport_errors_distinguish_known_not_written_from_outcome_unknown() {
+    fn pre_wire_transport_error_maps_to_unreachable_known_not_written() {
         let pre_wire = transport_error(false, "connect refused".into());
         assert!(matches!(pre_wire, GitHubError::Unreachable(_)));
         assert!(!pre_wire.write_outcome_unknown());
         assert!(pre_wire.is_transport());
+    }
 
+    #[test]
+    fn post_send_transport_error_maps_to_interrupted_outcome_unknown() {
         let post_send = transport_error(true, "connection closed".into());
         assert!(matches!(post_send, GitHubError::TransportInterrupted(_)));
         assert!(post_send.write_outcome_unknown());

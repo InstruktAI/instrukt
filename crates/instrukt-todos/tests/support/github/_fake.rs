@@ -782,7 +782,7 @@ impl FakeGitHub {
         self.lock().canned.push_back(Canned {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
-            response,
+            response: Some(response),
             apply_first: false,
         });
     }
@@ -800,7 +800,19 @@ impl FakeGitHub {
         self.lock().canned.push_back(Canned {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
-            response,
+            response: Some(response),
+            apply_first: true,
+        });
+    }
+
+    /// Serves the next matching request through the normal route so GitHub
+    /// accepts and persists the mutation, then closes the TCP connection
+    /// without writing any HTTP response bytes (staging a real post-send EOF).
+    pub fn accept_then_drop_once(&self, method: &str, path_suffix: &str) {
+        self.lock().canned.push_back(Canned {
+            method: method.to_owned(),
+            path_suffix: path_suffix.to_owned(),
+            response: None,
             apply_first: true,
         });
     }
