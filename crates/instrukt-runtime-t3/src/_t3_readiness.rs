@@ -1831,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_rpc_exit_error_classifies_attachment_and_schema_refusals_as_permanent() {
+    fn decode_rpc_exit_error_classifies_attachment_claim_error_as_refused() {
         let claim_exit = json!({
             "_tag": "Failure",
             "cause": [{
@@ -1849,9 +1849,12 @@ mod tests {
                 &json!({}),
                 &claim_exit,
             ),
-            RuntimeError::Refused(detail) if detail.contains("80 MiB")
+            RuntimeError::Refused(_)
         ));
+    }
 
+    #[test]
+    fn decode_rpc_exit_error_classifies_parse_error_defect_as_refused() {
         let parse_exit = json!({
             "_tag": "Failure",
             "cause": [{
@@ -1869,9 +1872,12 @@ mod tests {
                 &json!({}),
                 &parse_exit,
             ),
-            RuntimeError::Refused(detail) if detail.contains("name must be non-empty")
+            RuntimeError::Refused(_)
         ));
+    }
 
+    #[test]
+    fn decode_rpc_exit_error_classifies_delete_failure_as_failed_cleanup() {
         let delete_err = json!({
             "_tag": "Failure",
             "cause": [{

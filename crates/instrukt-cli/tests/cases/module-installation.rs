@@ -5124,24 +5124,15 @@ expires_at: 2030-01-11T00:00:00Z
     let refused = env
         .run(&home, ["workspace", "show", "legacy", "--global"])
         .failure();
-    let refused_err = String::from_utf8_lossy(&refused.get_output().stderr);
-    assert!(
-        refused_err.contains("instrukt install"),
-        "expected refusal naming instrukt install, got: {refused_err}"
-    );
-    assert!(
-        !refused_err.contains("unknown field"),
-        "must probe schema_version before deny_unknown_fields: {refused_err}"
-    );
+    let refused_err = masked(&env, &String::from_utf8_lossy(&refused.get_output().stderr));
 
     // `install --check` reports both pending workspace envelopes without mutating them.
     let check = env.run(&home, ["install", "--check"]).failure();
-    let check_out = String::from_utf8_lossy(&check.get_output().stdout);
-    assert!(
-        check_out.contains("workspaces/global/legacy/.meta.yaml")
-            && check_out.contains("workspaces/.removed/global/old-work/content/.meta.yaml"),
-        "expected install --check to report both v1 envelopes:\n{check_out}"
-    );
+    let check_out = masked(&env, &String::from_utf8_lossy(&check.get_output().stdout))
+        .lines()
+        .filter(|line| !line.starts_with("notice: "))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_eq!(
         std::fs::read_to_string(live_dir.join(".meta.yaml")).unwrap(),
         v1_live
@@ -5183,23 +5174,21 @@ expires_at: 2030-01-11T00:00:00Z
     let shown = env
         .run(&home, ["workspace", "show", "legacy", "--global"])
         .success();
-    let shown_out = String::from_utf8_lossy(&shown.get_output().stdout);
-    assert!(
-        shown_out.contains("schema_version: 2")
-            && shown_out.contains("sdlc/policy/testing")
-            && shown_out.contains("unknown"),
-        "expected migrated live workspace output:\n{shown_out}"
-    );
+    let shown_out = masked(&env, &String::from_utf8_lossy(&shown.get_output().stdout));
 
     // Retained removal also migrated to v2 and restores cleanly with its carried-forward entry.
     let restored = env
         .run(&home, ["workspace", "restore", "old-work", "--global"])
         .success();
-    let restored_out = String::from_utf8_lossy(&restored.get_output().stdout);
-    assert!(
-        restored_out.contains("schema_version: 2")
-            && restored_out.contains("sdlc/policy/code-quality")
-            && restored_out.contains("unknown"),
-        "expected migrated restored workspace output:\n{restored_out}"
+    let restored_out = masked(
+        &env,
+        &String::from_utf8_lossy(&restored.get_output().stdout),
+    );
+
+    insta::assert_snapshot!(
+        "v1-workspace-envelopes-upgrade-boundary",
+        format!(
+            "Refused v1 show:\n{refused_err}\n---\nInstall --check:\n{check_out}\n---\nMigrated live show:\n{shown_out}\n---\nMigrated restore:\n{restored_out}"
+        )
     );
 }

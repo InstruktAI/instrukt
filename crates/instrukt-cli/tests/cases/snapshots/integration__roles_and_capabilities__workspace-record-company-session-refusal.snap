@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "String::from_utf8_lossy(&company_refused.get_output().stderr)"
+---
+instrukt: living workspaces are the operator's: this session's recorded assignment is company `acme`'s, so `instrukt workspace record` is refused whatever its role, and nothing was changed; ask the operator to manage workspaces
