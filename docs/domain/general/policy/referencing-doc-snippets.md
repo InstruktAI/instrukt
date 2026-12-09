@@ -8,11 +8,11 @@ visibility: internal
 ## Rules
 
 - A reference names a snippet by its id — `general/policy/leadership`,
-  `sdlc/spec/domain-spec`, `project/<slug>/spec/domain/<context>` — in
+  `<domain>/spec/<name>`, `project/<slug>/spec/domain/<context>` — in
   `## Required reads`, in See Also and in prose citations alike. It never names
   a file path or a home location; the CLI resolves the id. A code reference
   stays a repository-relative path.
-- A `## Required reads` entry may name a domain by its bare name (`sdlc`). It
+- A `## Required reads` entry may name a domain by its bare name (`<domain>`). It
   stands for that domain's `expanded` set with its closure, the content
   `instrukt docs get --domain <x>` renders in full.
 - Required reads are static declarations in documentation snippets. A runtime-generated brief, formatter message, or peer message that needs a snippet read names its id and, when needed, the `instrukt docs get <id>` invocation, so the receiving session performs the read under its own required-read discipline.
@@ -20,14 +20,18 @@ visibility: internal
   other required reads. A read another read already implies is a validation
   finding that names the read implying it.
 - For local retrieval, references run upward only, from a specific body toward
-  the generic one. In
-  Required reads, a bare domain read included, and in See Also, a `system`
-  snippet names only `system`; a `general` snippet names only `general` and
+  the generic one, wherever the reference stands: in Required reads, a bare
+  domain read included, in See Also and in prose. A `system` snippet names
+  only `system`, and an `agents` snippet, the correction for one agent CLI,
+  may also name `general`; a `general` snippet names only `general` and
   `system`; any other domain snippet names only its own domain, `general` and
   `system`, never another domain; a project snippet names its own
   project, `system` and any domain (including `general`), never another
   project. An `index.yaml` names only its own position's snippets
   (`general/spec/snippet-authoring-schema`).
+- An id shown as an illustration follows the same direction. Where the
+  illustration needs an id the text may not name, it uses a placeholder such
+  as `<domain>/policy/<name>`.
 - A published snippet never references project material, neither as a Required
   read nor as a citation. It states the general contract. How one project realizes
   that contract lives in the project's own snippets, which agents working
@@ -108,6 +112,11 @@ visibility: internal
   that never chose it or dead-ends where it is not adopted. Copying `system`
   or `general` into a domain instead would be duplication, so a domain points
   up at `general` and `system`, and `general` points up at `system`.
+- A reader holds the bodies upstream of the text in front of it and no
+  others. A downstream id in prose names text that reader may not have, the
+  same as a downstream Required read would.
+- An `agents` snippet corrects one agent CLI toward shared operating
+  doctrine, so it names the `general` rule it corrects toward.
 - A skill reaches readers outside the local installation. A single imported
   prerequisite can bring its own transitive prerequisites and local assumptions;
   keeping the prerequisite boundary within the authored body makes package
@@ -128,6 +137,7 @@ visibility: internal
 
 - Static Required reads must appear in a `Required reads` section immediately after the H1 title.
 - Validation reports a Required read that is not a known id or domain, a read another read's closure already implies, and a Required read or See Also entry against the reference direction.
+- Reviewers hold every other mention of an id to the reference direction.
 - Soft references must appear in a `See also` section at the bottom.
 - Reviewers judge a skill body's completeness and prerequisites against its
   reference boundary. Structural reference checks establish declared links;
