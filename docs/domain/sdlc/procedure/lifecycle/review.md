@@ -271,7 +271,7 @@ prescribe speculative defenses.
 
 The review result carries findings, investigation leads, and the verdict. It
 names no owner, destination, or decision for another party: what follows a
-review is the dispatching orchestrator's (`general/procedure/orchestration`).
+review is the dispatching orchestrator's (`sdlc/procedure/orchestration`).
 
 A finding is valid only when all four hold:
 
@@ -296,7 +296,7 @@ A finding is valid only when all four hold:
    scope, without prescribing implementation. When an upstream artifact itself
    prescribes a standing-principle violation or an unreachable premise, state
    the closure as the compliant state of the reviewed target; routing any
-   upstream revision belongs to the orchestrator (`general/procedure/orchestration`).
+   upstream revision belongs to the orchestrator (`sdlc/procedure/orchestration`).
    A closure that waits on a decision or an authorization names no state of the
    target.
 
@@ -424,7 +424,7 @@ pass that crosses the threshold, and not again; the count keeps rendering
 afterwards. The count summons no one.
 
 `todo-orchestrator` owns continuation, as it owns the loop's lifecycle
-execution (`general/procedure/orchestration`); the reviewer keeps verdict
+execution (`sdlc/procedure/orchestration`); the reviewer keeps verdict
 authority, and the producer keeps disposition and implementation authority.
 Before requesting another pass, the orchestrator establishes from the current
 delta and findings what remains unresolved and why the next act can resolve it

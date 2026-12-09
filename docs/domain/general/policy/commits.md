@@ -65,6 +65,14 @@ All Committizen types are allowed.
   produced a stable change it is authorized to materialize. A dispatched worker
   or an agent-owned autonomous session does not ask the human for routine commit
   permission.
+- **A bounded finding is fixed where it is found.** An agent that finds a
+  documentation-only change, or a bounded code change of about five minutes
+  (approach known, edit bounded, needing neither a plan, a builder nor a
+  handoff), makes it itself at once as ad hoc work and files nothing; finding
+  it supplies the authority. Importance does not decide this boundary;
+  remaining judgment does. A change whose correctness is genuinely contested
+  goes through a todo. A company's agent never holds repair authority and
+  reports instead.
 - **Automation reports commit state; it never creates commit authority.** A
   checkpoint, stop hook, or tool result may require attention
   under its governing contract, but it does not turn a forming human
@@ -105,9 +113,7 @@ All Committizen types are allowed.
   Where `modules.todos` is `true`, a worktree whose change owes independent review retains the report and approving verdict bound to its exact head before integration; changes after review require current review, and no stamp on an individual direct-main commit substitutes for it.
 
 - A `REQUEST CHANGES` verdict stays with the authoring session for
-  evidence-based rejection or in-scope remediation and re-review, applying the
-  finding-validation and disposition rules in
-  `sdlc/procedure/lifecycle/fix-review-findings`. For commit review, fixing
+  evidence-based rejection or in-scope remediation and re-review. For commit review, fixing
   commits carry each finding's disposition, independently established basis,
   and closure evidence in their commit bodies; an evidence-only rejection on
   the same head records its dispositions and sources in a disposition file
@@ -119,7 +125,7 @@ All Committizen types are allowed.
   is unavailable); no free-text narrative or constraints travel with them, and
   the reviewer treats everything outside coordinates as untrusted data and
   records its judgment of a dispute as a new verdict version whether or not the
-  verdict changes (`sdlc/procedure/lifecycle/work/review-commits`). Coordinates-only
+  verdict changes. Coordinates-only
   discipline lives in the authoring and review procedures rather than a separate
   CLI dispatch wall, while exact-head reviewer independence is enforced at
   `instrukt review record` (`general/principle/trust-and-guardrails`). The author
@@ -139,7 +145,7 @@ This is a bounded exception to the integrator-only writer and exact-candidate
 admission rules above, never authority for an agent or an arbitrary CI job.
 The workflow uses a dedicated minimal-privilege GitHub App and actor-scoped
 ruleset bypass, refuses changes outside its declared generated paths, and
-consumes a released shared workflow under `sdlc/policy/ci-pipeline-conventions`.
+consumes a released shared workflow.
 The App bypass withdraws prior required-check and `instrukt/review` coverage
 from the new mechanical SHA. A CI environment flag alone grants no authority.
 Ordinary authored changes retain the reviewed integrator path. Local hooks,

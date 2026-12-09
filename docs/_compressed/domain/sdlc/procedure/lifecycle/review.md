@@ -1,6 +1,6 @@
 ---
-source_sha256: 0f5bd9c31d256868aa0504c0c0c541b4d24b260503f1bba3b483ce94bf75ec7c
-model: gemini-4-neon
+source_sha256: e3474176a26f8cde4a23a28e864be0aa3cd49f2f6405c74f84aff20a23e85b91
+model: claude-fable-5-2
 ---
 - invoking procedure = exact target resolution, contextual scope contract, result destination; shared review = lanes, evidence, citation, severity, verdict arithmetic, separation.
 - preconditions = exact target resolved, applicable intent/contract named, complete changed-file surface available.
@@ -52,12 +52,12 @@ model: gemini-4-neon
 - MUST missing coverage reported not patched; wrong prepared intent/plan -> invoking correction path, never edit prepared artifact.
 ## 4. Cite and classify every finding
 - MUST attempt falsification vs governing contract; never brainstorm risks, maximize findings, improve design, prescribe speculative defenses.
-- result = findings, investigation leads, verdict; no owner/destination/decision for others; dispatching orchestrator owns next acts (`general/procedure/orchestration`).
+- result = findings, investigation leads, verdict; no owner/destination/decision for others; dispatching orchestrator owns next acts (`sdlc/procedure/orchestration`).
 - MUST all four validity conditions:
 1. Cite specific violated policy, DoD line, principle or spec; principle citeable clause.
 2. Establish applicability from current authoritative sources and target; no more specific governing contract deciding otherwise (project policy settling general spec: `general/policy/conflict-resolution`; bug scope: `sdlc/policy/definition-of-done-lanes`); work artifacts (`input`, `prd`, `architecture`, `implementation-plan`) outside precedence ladder, never shield standing principle/ownership/storage/grounding violation (`general/policy/conflict-resolution`).
 3. Causal contradiction: what target introduces, why violates clause; every factual premise observed in current substrate (file/command output), never asserted (`general/principle/grounding`); unchanged or restored previously delivered behavior not introduced.
-4. Closure = compliant target state within frozen scope, not prescribed implementation; even upstream artifact prescribing standing-principle violation/unreachable premise, closure remains compliant reviewed target state; orchestrator owns upstream revision routing (`general/procedure/orchestration`); waiting on decision/authorization names no target state.
+4. Closure = compliant target state within frozen scope, not prescribed implementation; even upstream artifact prescribing standing-principle violation/unreachable premise, closure remains compliant reviewed target state; orchestrator owns upstream revision routing (`sdlc/procedure/orchestration`); waiting on decision/authorization names no target state.
 - MUST defect claim establish reachable triggering condition from current sources (`sdlc/concept/defect-evidence`), incl substrate-grounded design derivation for unbuilt preparation target subject to tail-risk/external-substrate exclusions and convergence/re-derivation bounds; failing defect-evidence = lead not finding.
 - investigation lead = observation missing any validity condition; own heading, cannot block/remediate/require producer response/enlarge work; dispatcher decides next; never silently become remediation.
 - NEVER base finding on absence of specific prohibition when principle covers case, or design feels wrong; no causal relationship to reviewed target = outside review, not lead.
@@ -87,7 +87,7 @@ Closure: <the state of the target that resolves it, within the frozen scope, sta
 - MUST re-derive starting criterion served, trace to authorized intent before rebuilding; remove criterion not carried by intent; second failure same mechanism/invariant -> prune before patch: before another pass adding rules/state/coordination establish whether simpler compliant boundary meets every approved criterion and eliminates interaction; if yes cut back, not defend with machinery; second edit same region alone proves neither.
 - review cycle = count passes; valid substantive-drift stamp ends cycle for each invalidated target, replacement starts zero; phase counters/reports/verdict evidence cumulative; rewrites without substantive stamp reset nothing (`general/principle/grounding`).
 - MUST when cycle crosses configured threshold report phase, admitted passes, threshold, this continuation contract once on crossing pass; refuse nothing, count keeps rendering, summons nobody.
-- continuation owner = `todo-orchestrator` (lifecycle loop, `general/procedure/orchestration`); reviewer verdict authority; producer disposition/implementation authority.
+- continuation owner = `todo-orchestrator` (lifecycle loop, `sdlc/procedure/orchestration`); reviewer verdict authority; producer disposition/implementation authority.
 - MUST orchestrator before another pass establish from current delta/findings unresolved matters and why next act resolves within frozen scope; either party MAY halt on grounded continuation defect; orchestrator resolve/route before next pass.
 - MUST on stopping orchestrator record grounded cause, route next contribution via invoking primitive correction; drafting only evidence requires re-deriving prepared artifact; reviewer incompleteness review correction; approved-contract implementation defect producer; preserve findings/verdict; unresolved contract dispute -> owning phase, never human via review loop/round count.
 - NEVER elapsed rounds/stopping authorize approval/scope growth/weakened finding.

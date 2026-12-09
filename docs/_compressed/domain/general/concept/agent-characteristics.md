@@ -1,6 +1,6 @@
 ---
-source_sha256: c27820618b35b119818ccd814173472543e4f17623a642c9b5fb807a6afde92f
-model: gpt-6.2-sol
+source_sha256: 53b72dc74ea99e2c6dd9bb3c4609f2d3c442fef26c11576438f1a18452620d9e
+model: claude-fable-5-2
 ---
 - role mapping = model choice by role with default for unlisted roles, independent of procedures; profiles identify existing runtime provider instances and typed per-tier model chains; startable profiles distinct from CLIs receiving deployed instructions.
 - MUST select by availability -> performance for work -> cost; API-billed CLIs after suitable subscription-backed ones; strongest available parent/orchestrator, next fallback -- weak results cost work, API costs marginal.
@@ -21,7 +21,7 @@ model: gpt-6.2-sol
 - Other configured agent CLIs = open extension category, each characterized as evidence grows; strengths/weaknesses/cost unknown, establish subscription/API per CLI authentication and models; after characterized pair pending evidence, billing/capability determine placement.
 - tier = ordered model chain within profile; provider-native effort = separate chain-entry setting; role mappings supply tier, procedures declare only role; shipped chains high effort throughout.
 - strong = costly hard-to-see error: novel design, analysis, planning, root-cause diagnosis, all reviews except documentation-only scope directing no agent differently.
-- standard = settled-plan implementation, fixes, refactoring; review documentation-only scope directing no agent differently (`general/procedure/orchestration`).
+- standard = settled-plan implementation, fixes, refactoring; review documentation-only scope directing no agent differently.
 - light = mechanical/clerical work checked at a glance.
 - premium = higher-cost chain ending in strong fallback, selected explicitly by configuration | task override.
 ## Collaboration selection

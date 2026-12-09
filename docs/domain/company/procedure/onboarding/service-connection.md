@@ -164,7 +164,7 @@ gitignored, owner-only `secrets.env` on this computer.
      `instrukt secrets set` (without `--company` for host `mcp_clients`, or
      with `--company <name>` for company-only secrets) from `--from-file` or
      redirected stdin; never ask for secrets in conversation, commit them, or
-     print them (`sdlc/policy/security-awareness`).
+     print them.
    - **Vendor-specific admin approval:** where a service has a guide under
      `company/procedure/onboarding/services/overview`, complete any
      one-time vendor administrator approval it names (such as trusting a shared

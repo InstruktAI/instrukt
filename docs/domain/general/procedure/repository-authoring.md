@@ -23,7 +23,7 @@ main.
 
 - The repository is registered and its canonical branch can be fetched.
 - Authority for the change exists: an explicit execution request, or a human
-  conversation that released it (`sdlc/policy/todo-creation-discipline`).
+  conversation that released it (`general/policy/commits`).
 
 ## Steps
 
@@ -59,11 +59,13 @@ main.
    <!-- @config: runtime.dispatch -->
 
    Pass a concise coordinates-only assignment naming `worktree`, `branch`,
-   `base..head` (against canonical main), `sdlc/procedure/lifecycle/work/review-commits`,
+   `base..head` (against canonical main), the id of the `commit-reviewer`
+   role's procedure (`instrukt docs index --areas procedure` lists it as
+   reviewing a committed head),
    optional `report` destination, optional widening source pointers (snippet id
    or `repo@commit:path`), and on re-review or dispute the prior report path
    and any disposition file path — carrying no narrative summary,
-   classification, or asserted constraint (`sdlc/procedure/lifecycle/review`).
+   classification, or asserted constraint.
    Ad-hoc commit reviews outside a todo carry no todo attempt reservation or
    instrukt binding: delegate directly with shared isolation and the resolved
    `commit-reviewer` provider/model/options, and receive completion natively

@@ -46,15 +46,14 @@ restart, then check the logs` is directive. One string reaching a human and an
   ran, the briefs and runtime values they received — and rewrites or removes
   each statement that steers otherwise. A corrected rule added beside a
   competing one corrects nothing. A steering statement that lives in code is
-  named in the change and carried by the todo that delivers its code
-  (`sdlc/policy/process-change-authority`). The commit body names the
-  occurrence, so review can follow the path the agent read
-  (`sdlc/policy/definition-of-done-lanes`, Doc-snippet hygiene).
+  named in the change and carried by the todo that delivers its code. The
+  commit body names the occurrence, so review can follow the path the agent
+  read.
 
 ### Doc-driven delivery
 
-- **Todo routing belongs to** `sdlc/policy/todo-creation-discipline`;
-  this policy governs the documentation once routing is decided and grants no
+- **Whether work becomes a todo is decided before this policy applies.** This
+  policy governs the documentation once that routing is decided and grants no
   authoring authority.
 - **Doc changes to what the human governs are written where the human is.** When
   the human, with the agent they address, decides something that changes a
@@ -70,28 +69,25 @@ restart, then check the logs` is directive. One string reaching a human and an
   would lose, otherwise by the claimant at preparation entry. The planner shapes that doc work into the plan; the
   builder executes against it and does not decide doc reflection on its own.
 - **A feature spec is owed only for behavioral work delivered through a todo**,
-  against the bounded context that owns the behavior; the classification and
-  placement are `sdlc/principle/documentation-first-development`
-  and `sdlc/procedure/feature-spec-authoring`. Global doctrine
+  against the bounded context that owns the behavior. Global doctrine
   (policy, principle, procedure, spec) is directive text: reflected and reviewed
   as above, never given a use case.
 
 ### Review and cross-project authoring
 
 - **Governed documentation is never self-reviewed.** A doc-only commit that
-  changes what a snippet establishes or directs gets an independent review via
-  `sdlc/procedure/lifecycle/work/review-commits` on its worktree head before
-  integration. A change to what agents are directed to do — directive text, the
-  process layer (`sdlc/policy/process-change-authority`) included — carries its
+  changes what a snippet establishes or directs gets an independent review by
+  a `commit-reviewer` session on its worktree head before integration. A change
+  to what agents are directed to do — directive text, the contracts that govern
+  how work is validated and delivered included — carries its
   intent in the commit body under `general/policy/commits`, never in the
   reviewer's assignment brief.
 
   The author's classification — a change to what agents are directed to do, or
   any other change to what a snippet establishes — selects the reviewer outside
-  the brief (`general/procedure/orchestration`). The reviewer never takes that
-  classification from the assignment: it judges from the diff what a wrong
-  version of the change would cost and sizes its review to that
-  (`sdlc/procedure/lifecycle/work/review-commits`).
+  the brief (`general/concept/agent-characteristics`). The reviewer never takes
+  that classification from the assignment: it judges from the diff what a wrong
+  version of the change would cost and sizes its review to that.
 
   Every check is reviewer judgment, never prose scanning. Documentation curation
   and mechanical edits that leave rule semantics unchanged and do not expand
@@ -106,8 +102,7 @@ restart, then check the logs` is directive. One string reaching a human and an
   (`expanded`, `listed`, `agents`, a procedure's `activation_trigger`, or the
   transitive `Required reads` closure of an `expanded` or `agents` snippet) —
   other than demoting an existing entry from `expanded` to `listed` — remains
-  subject to independent review
-  (`sdlc/policy/definition-of-done-lanes`). Company home knowledge (a company repository's ordinary project snippets
+  subject to independent review. Company home knowledge (a company repository's ordinary project snippets
   and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
   skills, so its content follows `general/policy/snippet-value-contract`,
@@ -180,8 +175,7 @@ All agents, all sessions, every documentation change, every domain.
 ## Enforcement
 
 Plan-review applies the documentation lane as a hard gate; build-review and
-worktree-head review apply it as the backstop
-(`sdlc/policy/definition-of-done-lanes`). The independent
+worktree-head review apply it as the backstop. The independent
 doc-hygiene worktree-head review catches self-reviewed and stale snippets.
 
 ## Exceptions

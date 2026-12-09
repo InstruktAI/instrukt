@@ -1,6 +1,6 @@
 ---
-source_sha256: 18c551cb904a8df6991d38f954645dc3faf430ee042545583790bf32597e30a1
-model: gemini-4-neon
+source_sha256: 151caaffabe987acfa63fd7db2fa3bac3d54484e34fd0cda51e6677ac397db16
+model: claude-fable-5-2
 ---
 ## Required reads
 - [general/policy/commits](../../../general/policy/commits.md)
@@ -46,7 +46,7 @@ model: gemini-4-neon
 - MUST operator changing existing choice remove keys new choice does not take via `null`.
 - MUST apply `instrukt config patch --company <name> --revision <rev>`; declare exposure `accept_return_without_issuer: true` only after operator/admin informed of exposure accepts it (`general/policy/leadership`).
 7. Complete one-time vendor admin approval and secrets
-- MUST operator only store host/company values via `instrukt secrets set` (without `--company` for host `mcp_clients`, with `--company <name>` for company-only) from `--from-file` or redirected stdin; NEVER ask in conversation, commit or print (`sdlc/policy/security-awareness`).
+- MUST operator only store host/company values via `instrukt secrets set` (without `--company` for host `mcp_clients`, with `--company <name>` for company-only) from `--from-file` or redirected stdin; NEVER ask in conversation, commit or print.
 - MUST complete any one-time vendor admin approval named in service guide under `company/procedure/onboarding/services/overview` -- avoid unverified-app/policy blocks on one-time sign-in.
 8. Validate home
 - MUST run `instrukt config validate --company <name>` -- this computer's own config and secrets only, never another computer.

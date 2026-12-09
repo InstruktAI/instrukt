@@ -1,13 +1,13 @@
 ---
-source_sha256: c324100dda781209cf7e9c8c8d4a5ca8460c93d90eb7b7019ca1f9679f8d29e3
-model: gemini-4-neon
+source_sha256: 91e91a42b3605ad54fc010f294fd2cbd703090d0cac6f09f067b29c8772995bb
+model: claude-fable-5-2
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
 - platform onboarding = `instrukt` cockpit skill, installs instrukt, adopts repositories, sets up runtime, model profiles, GitHub Apps and computer modules; MUST route host-level changes through it.
 - company onboarding = runs on existing platform, supplies company home, knowledge, messaging, services and proves business assistance (`company/procedure/assistance`); NEVER raise software building in baseline, only later on operator request (step 11).
 - MUST use service's own procedure for prerequisite company setup (accounts, roles, records) where company uses service; this procedure names none.
 - MUST work with human per `general/policy/onboarding`: run and verify everything, lead human-only steps one action at a time.
-- NEVER pass secrets (token/key/password) through conversation; human uses runtime private secret entry -> file; store with `instrukt secrets set --company <key> <NAME> --from-file <file>` (`sdlc/policy/security-awareness`).
+- NEVER pass secrets (token/key/password) through conversation; human uses runtime private secret entry -> file; store with `instrukt secrets set --company <key> <NAME> --from-file <file>`.
 - NEVER name service/provider company has not named.
 - MUST state only caveat once in step 1; no other claim about computer, isolation or company count.
 - MUST after every configuration or secret write run `instrukt config validate` for written global | company layer and ask again what is still needed.
@@ -45,7 +45,7 @@ model: gemini-4-neon
 - automatic review admitted for home -> head reviewed automatically, approving verdict wakes company repository integrator automatically; NEVER run `instrukt repo submit` in company home.
 - otherwise MUST obtain independent review bound to head (`general/policy/commits`) and hand reviewed pull-request head to company repository integrator.
 - integrated -> home holds default branch like any adopted project; remove unsubmitted one-off worktree (`general/policy/shared-machine-resources`); if cannot integrate yet retain reviewed worktree, report open in step 10; step 9 proof on home once it holds knowledge.
-- integrator = reproduces/checks root entrypoint only via `sdlc/procedure/lifecycle/integrate`; skill/catalog updates from compatible released shared publication workflow under bounded writer contract in `general/policy/commits`.
+- integrator = reproduces/checks root entrypoint only; skill/catalog updates from compatible released shared publication workflow under bounded writer contract in `general/policy/commits`.
 - MUST arrange target source conversion/workflow adoption with owner before replacing previous outputs; inspect actual Actions result and installed output after publication; missing identity/source finding remains open in step 10, preserve prior outputs.
 - NEVER write other company's repository under this authority; no all-company release gate.
 9. MUST with company person present have them address agent where they talk and inspect proof:
