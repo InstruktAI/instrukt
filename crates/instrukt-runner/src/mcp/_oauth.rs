@@ -16,7 +16,9 @@ use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
-use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_core::state_db::{
+    CredentialAad, StateCredentialKey, StateDb, StateDbError, StateRead,
+};
 use jiff::Timestamp;
 use rmcp::transport::auth::{
     AuthError, CredentialStore, InMemoryCredentialStore, InMemoryStateStore, OAuthClientConfig,
@@ -72,44 +74,131 @@ fn current_generation(
         .unwrap_or(0))
 }
 
+struct RawStoredLogin {
+    resource: String,
+    subject: Option<String>,
+    return_id: String,
+    raw_access_token: String,
+    expires_at: Option<String>,
+    checked: i32,
+    raw_refresh_token: Option<String>,
+    renewing_until: Option<String>,
+}
+
 struct StoredLogin {
     resource: String,
     subject: Option<String>,
     return_id: String,
     access_token: String,
+    raw_access_token: String,
     expires_at: Option<String>,
     checked: i32,
     refresh_token: Option<String>,
+    raw_refresh_token: Option<String>,
     renewing_until: Option<String>,
 }
 
-fn query_login(
+fn query_raw_login(
     conn: &Connection,
     path: &Path,
     company: &str,
     person: &str,
     server: &str,
-) -> Result<Option<StoredLogin>, StateDbError> {
+) -> Result<Option<RawStoredLogin>, StateDbError> {
     conn.query_row(
         "SELECT resource, subject, return_id, access_token, expires_at, checked, refresh_token, renewing_until
          FROM mcp_logins
          WHERE company = ?1 AND person = ?2 AND server = ?3",
         params![company, person, server],
         |r| {
-            Ok(StoredLogin {
+            Ok(RawStoredLogin {
                 resource: r.get(0)?,
                 subject: r.get(1)?,
                 return_id: r.get(2)?,
-                access_token: r.get(3)?,
+                raw_access_token: r.get(3)?,
                 expires_at: r.get(4)?,
                 checked: r.get(5)?,
-                refresh_token: r.get(6)?,
+                raw_refresh_token: r.get(6)?,
                 renewing_until: r.get(7)?,
             })
         },
     )
     .optional()
     .map_err(StateDbError::sqlite(path))
+}
+
+fn decrypt_login(
+    raw: RawStoredLogin,
+    key: &StateCredentialKey,
+    company: &str,
+    person: &str,
+    server: &str,
+) -> Result<StoredLogin, StateDbError> {
+    let access_token = key.decrypt(
+        CredentialAad::McpLoginAccessToken {
+            company,
+            person,
+            server,
+        },
+        &raw.raw_access_token,
+    )?;
+    let refresh_token = raw
+        .raw_refresh_token
+        .as_deref()
+        .map(|stored| {
+            key.decrypt(
+                CredentialAad::McpLoginRefreshToken {
+                    company,
+                    person,
+                    server,
+                },
+                stored,
+            )
+        })
+        .transpose()?;
+    Ok(StoredLogin {
+        resource: raw.resource,
+        subject: raw.subject,
+        return_id: raw.return_id,
+        access_token,
+        raw_access_token: raw.raw_access_token,
+        expires_at: raw.expires_at,
+        checked: raw.checked,
+        refresh_token,
+        raw_refresh_token: raw.raw_refresh_token,
+        renewing_until: raw.renewing_until,
+    })
+}
+
+fn encrypt_login_tokens(
+    key: &StateCredentialKey,
+    company: &str,
+    person: &str,
+    server: &str,
+    access_token: &str,
+    refresh_token: Option<&str>,
+) -> Result<(String, Option<String>), StateDbError> {
+    let enc_access = key.encrypt(
+        CredentialAad::McpLoginAccessToken {
+            company,
+            person,
+            server,
+        },
+        access_token,
+    )?;
+    let enc_refresh = refresh_token
+        .map(|rt| {
+            key.encrypt(
+                CredentialAad::McpLoginRefreshToken {
+                    company,
+                    person,
+                    server,
+                },
+                rt,
+            )
+        })
+        .transpose()?;
+    Ok((enc_access, enc_refresh))
 }
 
 /// Verify local `ingress.url`, local cluster NATS endpoint reachability, and one real
@@ -232,10 +321,10 @@ pub fn sign_out(
                 }
             };
 
-            let mut revoke_list: Vec<(String, StoredLogin)> = Vec::new();
+            let mut revoke_list: Vec<(String, RawStoredLogin)> = Vec::new();
             let mut affected = 0usize;
             for srv in &servers {
-                if let Some(login) = query_login(tx, &path, company.as_str(), &person, srv)? {
+                if let Some(login) = query_raw_login(tx, &path, company.as_str(), &person, srv)? {
                     revoke_list.push((srv.clone(), login));
                 }
                 tx.execute(
@@ -265,18 +354,43 @@ pub fn sign_out(
         .map_err(McpError::State)?
     };
 
-    for (server_name, item) in to_revoke {
-        best_effort_revoke_token(RevokeTokenRequest {
-            home,
-            company,
-            server_name: &server_name,
-            caller: "mcp.sign-out",
-            resource: &item.resource,
-            return_id: &item.return_id,
-            refresh_token: item.refresh_token.as_deref(),
-            access_token: &item.access_token,
-            meter,
-        });
+    if !to_revoke.is_empty() {
+        match StateCredentialKey::load(home) {
+            Ok(key) => {
+                for (server_name, raw_item) in to_revoke {
+                    match decrypt_login(raw_item, &key, company.as_str(), &person, &server_name) {
+                        Ok(item) => best_effort_revoke_token(RevokeTokenRequest {
+                            home,
+                            company,
+                            server_name: &server_name,
+                            caller: "mcp.sign-out",
+                            resource: &item.resource,
+                            return_id: &item.return_id,
+                            refresh_token: item.refresh_token.as_deref(),
+                            access_token: &item.access_token,
+                            meter,
+                        }),
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "mcp_sign_out_revocation_skipped",
+                                company = %company,
+                                server = %server_name,
+                                reason = %error,
+                                "skipping best-effort OAuth revocation for undecryptable login"
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "mcp_sign_out_revocation_skipped",
+                    company = %company,
+                    reason = %error,
+                    "skipping best-effort OAuth revocation because INSTRUKT_STATE_KEY could not be loaded"
+                );
+            }
+        }
     }
     Ok(affected)
 }
@@ -353,6 +467,41 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
         return;
     }
 
+    let decrypt_dcr_secret = |raw: Option<String>| -> Result<Option<String>, ()> {
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let key = match StateCredentialKey::load(&inspection) {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::warn!(
+                    event = "mcp_revoke_client_secret_unreadable",
+                    company = %company,
+                    server = server_name,
+                    reason = %error,
+                    "skipping best-effort OAuth revocation because INSTRUKT_STATE_KEY could not be loaded"
+                );
+                return Err(());
+            }
+        };
+        match key.decrypt(
+            CredentialAad::McpRegistrationClientSecret { return_id },
+            &raw,
+        ) {
+            Ok(plain) => Ok(Some(plain)),
+            Err(error) => {
+                tracing::warn!(
+                    event = "mcp_revoke_client_secret_unreadable",
+                    company = %company,
+                    server = server_name,
+                    reason = %error,
+                    "skipping best-effort OAuth revocation because dynamic client_secret could not be decrypted"
+                );
+                Err(())
+            }
+        }
+    };
+
     let client_secret = if let Some(ref host_name) = host_client {
         ProjectSlug::parse(host_name).ok().and_then(|slug| {
             Configuration::load_global(&inspection)
@@ -365,28 +514,35 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
                 .and_then(|r| resolve_secret_from(&inspection, &SecretSource::Machine, r).ok())
         })
     } else if let Some(ref srv_name) = reg_server {
-        ProjectSlug::parse(srv_name)
-            .ok()
-            .and_then(|slug| {
-                Configuration::load_company(&inspection, company)
-                    .ok()?
-                    .mcp_servers(LayerKind::Company)
-                    .ok()?
-                    .get(&slug)?
-                    .sign_in
-                    .as_ref()?
-                    .client
-                    .as_ref()?
-                    .secret
-                    .as_deref()
-                    .and_then(|r| {
-                        resolve_secret_from(&inspection, &SecretSource::Company(company.clone()), r)
-                            .ok()
-                    })
-            })
-            .or(dcr_secret)
+        let declared = ProjectSlug::parse(srv_name).ok().and_then(|slug| {
+            Configuration::load_company(&inspection, company)
+                .ok()?
+                .mcp_servers(LayerKind::Company)
+                .ok()?
+                .get(&slug)?
+                .sign_in
+                .as_ref()?
+                .client
+                .as_ref()?
+                .secret
+                .as_deref()
+                .and_then(|r| {
+                    resolve_secret_from(&inspection, &SecretSource::Company(company.clone()), r)
+                        .ok()
+                })
+        });
+        match declared {
+            Some(secret) => Some(secret),
+            None => match decrypt_dcr_secret(dcr_secret) {
+                Ok(secret) => secret,
+                Err(()) => return,
+            },
+        }
     } else {
-        dcr_secret
+        match decrypt_dcr_secret(dcr_secret) {
+            Ok(secret) => secret,
+            Err(()) => return,
+        }
     };
 
     revoke_direct(
@@ -568,9 +724,9 @@ pub(crate) fn resolve_sign_in_login(
             (None, None)
         };
 
-    // 2. Check cached login in mcp_logins.
-    let cached = if let Some(db) = StateRead::open(&inspection)? {
-        query_login(
+    // 2. Check cached login in mcp_logins (decrypting outside StateRead).
+    let raw_cached = if let Some(db) = StateRead::open(&inspection)? {
+        query_raw_login(
             db.conn(),
             db.path(),
             company.as_str(),
@@ -579,6 +735,19 @@ pub(crate) fn resolve_sign_in_login(
         )?
     } else {
         None
+    };
+    let cached = match raw_cached {
+        Some(raw) => {
+            let key = StateCredentialKey::load(&inspection)?;
+            Some(decrypt_login(
+                raw,
+                &key,
+                company.as_str(),
+                &person,
+                server.name.as_str(),
+            )?)
+        }
+        None => None,
     };
 
     if let Some(ref row) = cached
@@ -870,6 +1039,15 @@ pub(crate) fn resolve_sign_in_login(
         .checked_add(jiff::SignedDuration::from_secs(SIGN_IN_WAIT_SECS as i64))
         .unwrap_or(now);
 
+    // Provision/load INSTRUKT_STATE_KEY and encrypt PKCE code_verifier outside state/writer.lock.
+    let state_key = StateCredentialKey::ensure(home)?;
+    let encrypted_code_verifier = state_key.encrypt(
+        CredentialAad::McpSignInCodeVerifier {
+            state_digest: &state_digest,
+        },
+        &code_verifier,
+    )?;
+
     let pending = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
@@ -890,6 +1068,7 @@ pub(crate) fn resolve_sign_in_login(
                 company.as_str(),
                 &person,
                 server.name.as_str(),
+                &state_key,
             )? {
                 Some(Ok(existing)) => existing,
                 Some(Err(cause)) => return Ok(Err(cause)),
@@ -910,6 +1089,7 @@ pub(crate) fn resolve_sign_in_login(
                         message: speaker.message.as_deref().unwrap_or_default(),
                         recipient: speaker.identity.as_deref().unwrap_or(&person),
                         code_verifier: &code_verifier,
+                        encrypted_code_verifier: &encrypted_code_verifier,
                         nonce: nonce.as_deref(),
                         link: &auth_link,
                         created_at: now,
@@ -994,7 +1174,7 @@ fn wait_and_complete(
             );
         }
 
-        let (status, completed_token) = {
+        let (status, completed_raw_token) = {
             let read = StateRead::open(home)?.ok_or_else(|| McpError::Server {
                 server: server.name.to_string(),
                 cause: "pending sign-in record disappeared".into(),
@@ -1009,14 +1189,14 @@ fn wait_and_complete(
                 .optional()
                 .map_err(StateDbError::sqlite(read.path()))?;
             let token = if status.as_ref().is_some_and(|(s, _, _)| s == "completed") {
-                query_login(
+                query_raw_login(
                     read.conn(),
                     read.path(),
                     company.as_str(),
                     person,
                     server.name.as_str(),
                 )?
-                .map(|row| row.access_token)
+                .map(|row| row.raw_access_token)
             } else {
                 None
             };
@@ -1030,7 +1210,16 @@ fn wait_and_complete(
         };
         match state.as_str() {
             "completed" => {
-                if let Some(access_token) = completed_token {
+                if let Some(raw_access) = completed_raw_token {
+                    let key = StateCredentialKey::load(home)?;
+                    let access_token = key.decrypt(
+                        CredentialAad::McpLoginAccessToken {
+                            company: company.as_str(),
+                            person,
+                            server: server.name.as_str(),
+                        },
+                        &raw_access,
+                    )?;
                     return Ok(bearer_logins(&server.name, access_token));
                 }
             }
@@ -1292,6 +1481,17 @@ fn complete_claimed_return(
         ));
     }
 
+    // Encrypt access and refresh tokens outside state/writer.lock before opening StateDb.
+    let state_key = StateCredentialKey::ensure(home)?;
+    let (encrypted_access_token, encrypted_refresh_token) = encrypt_login_tokens(
+        &state_key,
+        company.as_str(),
+        person,
+        server.name.as_str(),
+        &access_token,
+        refresh_token.as_deref(),
+    )?;
+
     let now_str = now.to_string();
     let saved = {
         let mut db = StateDb::open(home)?;
@@ -1325,9 +1525,9 @@ fn complete_claimed_return(
                     server.url,
                     subject,
                     registration.return_id,
-                    access_token,
+                    encrypted_access_token,
                     parsed.expires_at,
-                    refresh_token,
+                    encrypted_refresh_token,
                     parsed.granted_scopes,
                     now_str,
                 ],
@@ -1751,6 +1951,10 @@ fn try_refresh_login(
         });
     }
 
+    // Pre-load INSTRUKT_STATE_KEY once outside locks so lease-loop decrypts and
+    // renewal encrypts never perform secrets.env I/O under state/writer.lock.
+    let state_key = StateCredentialKey::load(home)?;
+
     enum LeaseStep {
         AlreadyFresh(String),
         StartSignIn,
@@ -1759,7 +1963,9 @@ fn try_refresh_login(
             generation: i64,
             subject: Option<String>,
             access_token: String,
+            raw_access_token: String,
             refresh_token: Option<String>,
+            raw_refresh_token: Option<String>,
             needs_refresh: bool,
         },
     }
@@ -1767,12 +1973,20 @@ fn try_refresh_login(
     const RENEWAL_LEASE_SECS: i64 = 90;
     let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
     let inspection = home.clone();
-    let (generation, subject, existing_access, existing_refresh, needs_refresh) = loop {
+    let (
+        generation,
+        subject,
+        existing_access,
+        existing_raw_access,
+        existing_refresh,
+        existing_raw_refresh,
+        needs_refresh,
+    ) = loop {
         let now = Timestamp::now();
         let now_str = now.to_string();
 
         if let Some(read) = StateRead::open(&inspection)? {
-            let peek = query_login(
+            let peek = query_raw_login(
                 read.conn(),
                 read.path(),
                 company.as_str(),
@@ -1783,6 +1997,13 @@ fn try_refresh_login(
             let Some(peek) = peek else {
                 return Ok(None);
             };
+            let peek = decrypt_login(
+                peek,
+                &state_key,
+                company.as_str(),
+                person,
+                server.name.as_str(),
+            )?;
             if peek.resource != server.url || peek.return_id != registration.return_id {
                 return Ok(None);
             }
@@ -1816,11 +2037,18 @@ fn try_refresh_login(
             let mut db = StateDb::open(home)?;
             let path = db.path().to_path_buf();
             db.write::<_, StateDbError>(|tx| {
-                let Some(row) =
-                    query_login(tx, &path, company.as_str(), person, server.name.as_str())?
+                let Some(raw_row) =
+                    query_raw_login(tx, &path, company.as_str(), person, server.name.as_str())?
                 else {
                     return Ok(LeaseStep::StartSignIn);
                 };
+                let row = decrypt_login(
+                    raw_row,
+                    &state_key,
+                    company.as_str(),
+                    person,
+                    server.name.as_str(),
+                )?;
                 if row.resource != server.url || row.return_id != registration.return_id {
                     return Ok(LeaseStep::StartSignIn);
                 }
@@ -1839,6 +2067,7 @@ fn try_refresh_login(
                 }
                 let needs_refresh = row.checked != 0 || !fresh || still_bad;
                 if needs_refresh && row.refresh_token.is_none() {
+                    // CAS matches the exact stored ciphertext string.
                     tx.execute(
                         "DELETE FROM mcp_logins
                          WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?4 AND access_token = ?5",
@@ -1847,7 +2076,7 @@ fn try_refresh_login(
                             person,
                             server.name.as_str(),
                             registration.return_id,
-                            row.access_token,
+                            row.raw_access_token,
                         ],
                     )
                     .map_err(StateDbError::sqlite(&path))?;
@@ -1878,7 +2107,9 @@ fn try_refresh_login(
                     generation: gen_val,
                     subject: row.subject,
                     access_token: row.access_token,
+                    raw_access_token: row.raw_access_token,
                     refresh_token: row.refresh_token,
+                    raw_refresh_token: row.raw_refresh_token,
                     needs_refresh,
                 })
             })?
@@ -1900,24 +2131,30 @@ fn try_refresh_login(
                 generation,
                 subject,
                 access_token,
+                raw_access_token,
                 refresh_token,
+                raw_refresh_token,
                 needs_refresh,
             } => {
                 break (
                     generation,
                     subject,
                     access_token,
+                    raw_access_token,
                     refresh_token,
+                    raw_refresh_token,
                     needs_refresh,
                 );
             }
         }
     };
 
-    let (candidate_access, candidate_refresh) = if !needs_refresh {
-        (existing_access, existing_refresh)
+    let (candidate_access, candidate_raw_access, candidate_refresh) = if !needs_refresh {
+        (existing_access, existing_raw_access, existing_refresh)
     } else {
-        let Some(refresh_token) = existing_refresh else {
+        let (Some(refresh_token), Some(raw_refresh_token)) =
+            (existing_refresh, existing_raw_refresh)
+        else {
             clear_renewal_lease(home, company, person, server.name.as_str());
             return Ok(None);
         };
@@ -1934,6 +2171,7 @@ fn try_refresh_login(
                 let mut db = StateDb::open(home)?;
                 let path = db.path().to_path_buf();
                 db.write::<_, StateDbError>(|tx| {
+                    // CAS matches the exact stored refresh-token ciphertext string.
                     let deleted = tx
                         .execute(
                             "DELETE FROM mcp_logins
@@ -1943,7 +2181,7 @@ fn try_refresh_login(
                                 person,
                                 server.name.as_str(),
                                 registration.return_id,
-                                refresh_token,
+                                raw_refresh_token,
                             ],
                         )
                         .map_err(StateDbError::sqlite(&path))?;
@@ -1982,6 +2220,16 @@ fn try_refresh_login(
         let access_token = parsed.access_token;
         let new_refresh = parsed.refresh_token.unwrap_or(refresh_token);
 
+        // Encrypt renewed credentials outside state/writer.lock.
+        let (encrypted_access, encrypted_refresh) = encrypt_login_tokens(
+            &state_key,
+            company.as_str(),
+            person,
+            server.name.as_str(),
+            &access_token,
+            Some(&new_refresh),
+        )?;
+
         let saved = {
             let mut db = StateDb::open(home)?;
             let path = db.path().to_path_buf();
@@ -2001,9 +2249,9 @@ fn try_refresh_login(
                             company.as_str(),
                             person,
                             server.name.as_str(),
-                            access_token,
+                            encrypted_access,
                             parsed.expires_at,
-                            new_refresh,
+                            encrypted_refresh,
                             parsed.granted_scopes,
                             now_done.to_string(),
                             registration.return_id,
@@ -2027,7 +2275,7 @@ fn try_refresh_login(
                 cause: "login was signed out while renewing".into(),
             });
         }
-        (access_token, Some(new_refresh))
+        (access_token, encrypted_access, Some(new_refresh))
     };
 
     match recheck_renewed_identity(
@@ -2052,6 +2300,7 @@ fn try_refresh_login(
                     {
                         return Ok(false);
                     }
+                    // CAS matches the exact stored ciphertext string.
                     let updated = tx
                         .execute(
                             "UPDATE mcp_logins
@@ -2062,7 +2311,7 @@ fn try_refresh_login(
                                 person,
                                 server.name.as_str(),
                                 registration.return_id,
-                                candidate_access,
+                                candidate_raw_access,
                             ],
                         )
                         .map_err(StateDbError::sqlite(&path))?;

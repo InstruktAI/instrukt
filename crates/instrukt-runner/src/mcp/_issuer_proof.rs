@@ -349,6 +349,7 @@ pub(crate) struct NewSignInRow<'a> {
     pub message: &'a str,
     pub recipient: &'a str,
     pub code_verifier: &'a str,
+    pub encrypted_code_verifier: &'a str,
     pub nonce: Option<&'a str>,
     pub link: &'a str,
     pub created_at: Timestamp,
@@ -385,7 +386,7 @@ impl PendingSignIn {
                 row.conversation,
                 row.message,
                 row.recipient,
-                row.code_verifier,
+                row.encrypted_code_verifier,
                 row.nonce,
                 row.link,
                 row.created_at.to_string(),
@@ -409,16 +410,18 @@ impl PendingSignIn {
     }
 
     /// Load an active (`open` or `exchanging`) pending sign-in row for
-    /// `(company, person, server)` and validate its pinned issuer proof.
+    /// `(company, person, server)`, decrypt its PKCE verifier in memory with
+    /// `key`, and validate its pinned issuer proof.
     pub(crate) fn load_existing(
         tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
         path: &std::path::Path,
         company: &str,
         person: &str,
         server: &str,
+        key: &instrukt_core::state_db::StateCredentialKey,
     ) -> Result<Option<Result<Self, String>>, instrukt_core::state_db::StateDbError> {
-        use instrukt_core::state_db::StateDbError;
         use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+        use instrukt_core::state_db::{CredentialAad, StateDbError};
 
         type Row = (
             String,
@@ -458,39 +461,53 @@ impl PendingSignIn {
             .optional()
             .map_err(StateDbError::sqlite(path))?;
 
-        Ok(row.map(
-            |(
+        let Some((
+            state_digest,
+            return_id,
+            generation,
+            raw_code_verifier,
+            nonce,
+            created_at_raw,
+            kind_raw,
+            issuer_raw,
+            key_set,
+            algorithms_raw,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let code_verifier = raw_code_verifier
+            .as_deref()
+            .map(|raw| {
+                key.decrypt(
+                    CredentialAad::McpSignInCodeVerifier {
+                        state_digest: &state_digest,
+                    },
+                    raw,
+                )
+            })
+            .transpose()?;
+        let parsed = (|| -> Result<Self, String> {
+            let created_at = created_at_raw
+                .parse::<Timestamp>()
+                .map_err(|_| "pending sign-in has an invalid created_at timestamp".to_owned())?;
+            let kind_str = kind_raw
+                .as_deref()
+                .ok_or_else(|| "pending sign-in is missing issuer_proof".to_owned())?;
+            let issuer =
+                issuer_raw.ok_or_else(|| "pending sign-in is missing pinned issuer".to_owned())?;
+            let pin = IssuerProofPin::from_row(kind_str, issuer, key_set, algorithms_raw)?;
+            Ok(Self {
                 state_digest,
                 return_id,
                 generation,
                 code_verifier,
                 nonce,
-                created_at_raw,
-                kind_raw,
-                issuer_raw,
-                key_set,
-                algorithms_raw,
-            )| {
-                let created_at = created_at_raw.parse::<Timestamp>().map_err(|_| {
-                    "pending sign-in has an invalid created_at timestamp".to_owned()
-                })?;
-                let kind_str = kind_raw
-                    .as_deref()
-                    .ok_or_else(|| "pending sign-in is missing issuer_proof".to_owned())?;
-                let issuer = issuer_raw
-                    .ok_or_else(|| "pending sign-in is missing pinned issuer".to_owned())?;
-                let pin = IssuerProofPin::from_row(kind_str, issuer, key_set, algorithms_raw)?;
-                Ok(Self {
-                    state_digest,
-                    return_id,
-                    generation,
-                    code_verifier,
-                    nonce,
-                    created_at,
-                    pin,
-                })
-            },
-        ))
+                created_at,
+                pin,
+            })
+        })();
+        Ok(Some(parsed))
     }
 
     /// Enforce the spec's exact claim-time envelope order:
