@@ -357,6 +357,10 @@ If restoration cannot be completed, preserve the failure in this session.
 Ask human-owned questions here, leaving the thread waiting for input. A
 failure with no waiting thread is an anomaly; the runner's notification policy
 may deliver only a reference to the session, never its failure content.
+Whenever you pause waiting on a human-only operator decision or blocker in this
+thread (such as an unrecoverable red main or human-owned conflict), alert the
+operator with `instrukt events alert` under
+`general/procedure/event-handling/overview`.
 
 ### 6. Complete the handoff and park
 

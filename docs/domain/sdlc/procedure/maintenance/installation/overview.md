@@ -92,6 +92,10 @@ operational issues and surfacing operator-only decisions in this thread.
    rest. If repair requires an input or exposure decision only a person can
    supply (`general/policy/human-contract`), surface that exact question and
    pause until answered.
+   Before pausing for human-only operator input — here or under Recovery below —
+   alert the operator with `instrukt events alert` under
+   `general/procedure/event-handling/overview` using an episode key scoped to
+   the blocker (for example `release-held:<held_tag>`).
 
 ## Outputs
 

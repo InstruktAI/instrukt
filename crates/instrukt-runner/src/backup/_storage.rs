@@ -16,10 +16,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use aws_sdk_s3::Client;
+use aws_sdk_s3::config::interceptors::FinalizerInterceptorContextRef;
 use aws_sdk_s3::config::retry::RetryConfig;
 use aws_sdk_s3::config::timeout::TimeoutConfig;
-use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region, RequestChecksumCalculation};
-use aws_sdk_s3::error::DisplayErrorContext;
+use aws_sdk_s3::config::{
+    BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RequestChecksumCalculation,
+    RuntimeComponents,
+};
+use aws_sdk_s3::error::{BoxError, DisplayErrorContext};
 use aws_sdk_s3::primitives::{ByteStream, Length};
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
 use aws_smithy_http_client::{Builder as HttpClientBuilder, tls};
@@ -115,14 +119,68 @@ impl fmt::Debug for S3Storage {
     }
 }
 
+#[derive(Debug)]
+struct MeterInterceptor {
+    meter: instrukt_outside::CallMeter,
+    key: instrukt_outside::CallKey,
+}
+
+impl Intercept for MeterInterceptor {
+    fn name(&self) -> &'static str {
+        "instrukt-outside-call-meter"
+    }
+
+    fn read_after_attempt(
+        &self,
+        context: &FinalizerInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        _cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        // Count every attempt that received a wire response or failed after
+        // connecting (read timeout, post-send reset/EOF); skip pre-wire
+        // request-build, user, DNS, TLS-handshake, and connect failures.
+        let reached_wire = context.response().is_some()
+            || context.output_or_error().is_some_and(|outcome| {
+                outcome
+                    .err()
+                    .and_then(|err| err.as_connector_error())
+                    .is_some_and(|err| {
+                        !err.is_user() && instrukt_outside::http::error_chain_reached_wire(err)
+                    })
+            });
+        if reached_wire {
+            self.meter
+                .record_call(&self.key, "", true, self.meter.now());
+        }
+        Ok(())
+    }
+}
+
 impl S3Storage {
     /// Constructs a production storage client with default multipart thresholds.
     pub fn new(config: &BackupConfig) -> Self {
         Self::with_thresholds(config, TransferThresholds::default())
     }
 
+    /// Constructs a production storage client with outside-call metering attached.
+    pub fn with_meter(
+        config: &BackupConfig,
+        meter: instrukt_outside::CallMeter,
+        caller: &str,
+    ) -> Self {
+        Self::build_storage(config, TransferThresholds::default(), Some((meter, caller)))
+    }
+
     /// Constructs a storage client with explicit multipart/copy thresholds.
     pub fn with_thresholds(config: &BackupConfig, thresholds: TransferThresholds) -> Self {
+        Self::build_storage(config, thresholds, None)
+    }
+
+    fn build_storage(
+        config: &BackupConfig,
+        thresholds: TransferThresholds,
+        meter: Option<(instrukt_outside::CallMeter, &str)>,
+    ) -> Self {
         let http_client = HttpClientBuilder::new()
             .tls_provider(tls::Provider::Rustls(
                 tls::rustls_provider::CryptoMode::Ring,
@@ -139,7 +197,7 @@ impl S3Storage {
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .build();
-        let sdk_config = aws_sdk_s3::Config::builder()
+        let mut sdk_builder = aws_sdk_s3::Config::builder()
             .behavior_version(BehaviorVersion::latest())
             .http_client(http_client)
             .endpoint_url(config.endpoint.as_str())
@@ -148,8 +206,19 @@ impl S3Storage {
             .credentials_provider(credentials)
             .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
             .retry_config(RetryConfig::standard())
-            .timeout_config(timeout_config)
-            .build();
+            .timeout_config(timeout_config);
+        if let Some((meter, caller)) = meter {
+            let scope = format!(
+                "{}/{}",
+                instrukt_outside::http::redact_url(config.endpoint.as_str()).trim_end_matches('/'),
+                config.bucket
+            );
+            sdk_builder = sdk_builder.interceptor(MeterInterceptor {
+                meter,
+                key: instrukt_outside::CallKey::new("s3", scope, caller),
+            });
+        }
+        let sdk_config = sdk_builder.build();
         let client = Client::from_conf(sdk_config);
         let secrets = vec![
             Zeroizing::new(config.access_key_id.expose().to_owned()),

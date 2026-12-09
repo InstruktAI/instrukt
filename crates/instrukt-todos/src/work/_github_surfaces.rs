@@ -530,9 +530,15 @@ impl GitHub {
             .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
         let route = self.repo_route(path);
         let headers = etag.and_then(if_none_match_header);
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let first = self.call("GET", path, async move {
-            let response = crab._get_with_headers(route, headers).await?;
+            let response = super::_github::meter_raw_response(
+                &meter,
+                &call_key,
+                crab._get_with_headers(route, headers).await,
+            )?;
             let status = response.status().as_u16();
             if status == 304 {
                 return Ok((status, None, None, None));
@@ -566,9 +572,15 @@ impl GitHub {
             pages += 1;
             let crab = self.octocrab()?;
             let next_route = next.to_string();
+            let meter = self.meter();
+            let call_key = self.call_key();
             let started = Instant::now();
             let (page_status, page_next, page_text) = self.call("GET", path, async move {
-                let response = crab._get(next_route).await?;
+                let response = super::_github::meter_raw_response(
+                    &meter,
+                    &call_key,
+                    crab._get(next_route).await,
+                )?;
                 let status = response.status().as_u16();
                 let next = parse_next_link(response.headers());
                 let response = octocrab::map_github_error(response).await?;
@@ -772,7 +784,7 @@ fn is_bot_login(login: &str) -> bool {
     login.to_ascii_lowercase().ends_with("[bot]")
 }
 
-fn decode_array(path: &str, text: &str) -> Result<Vec<Value>, GitHubError> {
+pub(super) fn decode_array(path: &str, text: &str) -> Result<Vec<Value>, GitHubError> {
     match decode(path, text)? {
         Value::Array(items) => Ok(items),
         _ => Err(GitHubError::Decode {
@@ -782,7 +794,7 @@ fn decode_array(path: &str, text: &str) -> Result<Vec<Value>, GitHubError> {
     }
 }
 
-fn parse_next_link(headers: &http::HeaderMap) -> Option<http::Uri> {
+pub(super) fn parse_next_link(headers: &http::HeaderMap) -> Option<http::Uri> {
     for value in headers.get_all(http::header::LINK) {
         let Ok(raw) = value.to_str() else {
             continue;

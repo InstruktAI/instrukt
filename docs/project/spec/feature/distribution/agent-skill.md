@@ -24,7 +24,7 @@ reads it.
 | `skills/instrukt/SKILL.md` | the cockpit skill |
 
 - Its frontmatter carries only fields the Agent Skills specification
-  defines: `name: instrukt`, `description`, `license: MIT`,
+  defines: `name: instrukt`, `description`, `license: FSL-1.1-ALv2`,
   `compatibility` (needs the `instrukt` binary, which the skill installs, and
   a POSIX shell), and `metadata.version`, the instrukt release it belongs
   to, without the `v`.

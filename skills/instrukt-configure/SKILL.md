@@ -1,7 +1,7 @@
 ---
 name: instrukt-configure
 description: Configure or repair instrukt on one computer or a cluster, settle the facts shared across computers, and verify each machine's enabled module infrastructure. Routes coordination through the configured runtime when instructions are available.
-license: MIT
+license: FSL-1.1-ALv2
 ---
 
 # Configure instrukt

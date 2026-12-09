@@ -213,8 +213,8 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
     );
     let comment_key = format!("issue-comment:{comment_id}");
 
-    // Tick wakes orchestrator `s1` and hands over the mention into `runtime_inputs`.
-    tracked.tick();
+    // Sweep wakes orchestrator `s1` and hands over the mention into `runtime_inputs`.
+    tracked.tick_sweep();
     assert_eq!(tracked.rt.started_count(), 1);
     let native_s1 = tracked.rt.native_id("s1");
     tracked.rt.consume("s1");
@@ -421,7 +421,7 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         .rt
         .fake()
         .flag(&format!("{native_s1}.lose-next-send"), true);
-    tracked.tick(); // mention 2 stays `state='selected', waiting=1`
+    tracked.tick_sweep(); // mention 2 stays `state='selected', waiting=1`
     let selected_waiting: i64 = db
         .query_row(
             "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND state='selected' AND waiting=1",
@@ -579,7 +579,7 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
         }),
     );
 
-    tracked.tick();
+    tracked.tick_sweep();
     assert_eq!(tracked.rt.started_count(), 0);
     insta::assert_snapshot!(
         sorted_labels(),
@@ -625,7 +625,7 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
         }),
     );
 
-    tracked.tick();
+    tracked.tick_sweep();
     assert_eq!(
         tracked.rt.started_count(),
         1,
@@ -770,8 +770,8 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     );
     let changes_key = format!("issue-comment:{changes_comment_id}");
 
-    // Mention wakes orchestrator s1.
-    tracked.tick();
+    // Mention wakes orchestrator s1 on due sweep.
+    tracked.tick_sweep();
     assert_eq!(tracked.rt.started_count(), 1);
     let native_s1 = tracked.rt.native_id("s1");
     tracked.rt.consume("s1");
@@ -818,7 +818,7 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
         "@instruktai-author Backup export verified externally — signed off to proceed.",
     );
     let approve_key = format!("issue-comment:{approve_comment_id}");
-    tracked.tick();
+    tracked.tick_sweep();
     tracked.rt.consume("s1");
 
     tracked

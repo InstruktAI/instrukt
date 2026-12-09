@@ -4,6 +4,7 @@ mod _github;
 mod _protocol;
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
@@ -432,9 +433,12 @@ struct HttpReply {
 }
 
 pub(crate) const SIGN_IN_RETURN_PREFIX: &str = "/hooks/inbound/sign-in/";
-pub(crate) const SIGN_IN_METHOD_NOT_ALLOWED_BODY: &str = "GET required\n";
+pub(crate) const SIGN_IN_METHOD_NOT_ALLOWED_BODY: &str = "GET or POST required\n";
 pub(crate) const SIGN_IN_CACHE_CONTROL: &str = "no-store";
 pub(crate) const SIGN_IN_REFERRER_POLICY: &str = "no-referrer";
+pub(crate) const SIGN_IN_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+const SIGN_IN_RELAY_SCRIPT: &str = r#"(function(){var h=location.hash.slice(1);if(!h)return;history.replaceState(null,"",location.pathname);var s=document.getElementById("status");if(s)s.textContent="Completing sign-in return...";fetch(location.pathname,{method:"POST",credentials:"omit",referrerPolicy:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:h}).then(function(r){if(s)s.textContent=r.ok?"Sign-in return received. You can return to your conversation.":"Sign-in return was rejected. Return to your conversation and try again.";}).catch(function(){if(s)s.textContent="Sign-in return could not be delivered. Return to your conversation and try again.";});})();"#;
+const SIGN_IN_CSP: &str = "default-src 'none'; script-src 'sha256-0Hba8IHmZUrGXT8Ko+fyA1tpLjwG7c3thNJXUJZ+ndE='; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 impl HttpReply {
     fn plain(status: u16, body: String) -> Self {
@@ -448,17 +452,22 @@ impl HttpReply {
     fn sign_in_page() -> Self {
         Self {
             status: 200,
-            body: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sign-in return received</title></head><body><p>Sign-in return received. You can return to your conversation.</p></body></html>\n".into(),
+            body: format!(
+                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sign-in return received</title></head><body><p id=\"status\">Sign-in return received. You can return to your conversation.</p><script>{SIGN_IN_RELAY_SCRIPT}</script></body></html>\n"
+            ),
             headers: vec![
                 ("Content-Type", "text/html; charset=utf-8"),
                 ("Cache-Control", SIGN_IN_CACHE_CONTROL),
                 ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
+                ("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS),
+                ("Content-Security-Policy", SIGN_IN_CSP),
             ],
         }
     }
 }
 
 const MAX_SIGN_IN_URL_BYTES: usize = 8 * 1024;
+const MAX_SIGN_IN_BODY_BYTES: usize = 16 * 1024;
 
 fn is_hex_128(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -468,8 +477,9 @@ fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timesta
     let url = request.url();
     if url.starts_with(SIGN_IN_RETURN_PREFIX) {
         let mut reply = receive_sign_in(home, request);
-        // Every reply on the sign-in return path carries no-store & no-referrer,
-        // including 4xx/5xx error replies, because the request URL may carry `code`/`state`.
+        // Every reply on the sign-in return path carries no-store, no-referrer,
+        // and nosniff, including 4xx/5xx error replies, because the request URL
+        // or form body may carry `code`, `state`, or `id_token`.
         if !reply
             .headers
             .iter()
@@ -486,25 +496,124 @@ fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timesta
                 .headers
                 .push(("Referrer-Policy", SIGN_IN_REFERRER_POLICY));
         }
+        if !reply
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("X-Content-Type-Options"))
+        {
+            reply
+                .headers
+                .push(("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS));
+        }
         return reply;
     }
     let (status, body) = receive(home, computer, request, now);
     HttpReply::plain(status, body)
 }
 
-/// Handle `GET /hooks/inbound/sign-in/<return_id>?state=...&code=...` (or `error=...`).
-/// Never logs query parameters, state, code, or tokens.
-fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
-    if request.method() != &Method::Get {
-        return HttpReply::plain(405, SIGN_IN_METHOD_NOT_ALLOWED_BODY.into());
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedSignInParams {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+    iss: Option<String>,
+    id_token: Option<String>,
+}
+
+fn parse_sign_in_params(raw: &str) -> Result<Option<ParsedSignInParams>, &'static str> {
+    if !valid_percent_encoding(raw) {
+        return Err("malformed query encoding\n");
     }
-    let raw_url = request.url();
+
+    let mut state: Option<String> = None;
+    let mut code: Option<String> = None;
+    let mut error: Option<String> = None;
+    let mut iss: Option<String> = None;
+    let mut id_token: Option<String> = None;
+    for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+        match k.as_ref() {
+            "state" => {
+                if state.is_some() || v.is_empty() {
+                    return Err("invalid sign-in return parameters\n");
+                }
+                state = Some(v.into_owned());
+            }
+            "code" => {
+                if code.is_some() || v.is_empty() {
+                    return Err("invalid sign-in return parameters\n");
+                }
+                code = Some(v.into_owned());
+            }
+            "error" => {
+                if error.is_some() || v.is_empty() {
+                    return Err("invalid sign-in return parameters\n");
+                }
+                error = Some(v.into_owned());
+            }
+            "iss" => {
+                if iss.is_some() || v.is_empty() {
+                    return Err("invalid sign-in return parameters\n");
+                }
+                iss = Some(v.into_owned());
+            }
+            "id_token" => {
+                if id_token.is_some() || v.is_empty() {
+                    return Err("invalid sign-in return parameters\n");
+                }
+                id_token = Some(v.into_owned());
+            }
+            _ => {}
+        }
+    }
+
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    if code.is_some() == error.is_some() {
+        return Err("sign-in return requires exactly one of code or error\n");
+    }
+    if id_token.is_some() && code.is_none() {
+        return Err("id_token requires code\n");
+    }
+    Ok(Some(ParsedSignInParams {
+        state,
+        code,
+        error,
+        iss,
+        id_token,
+    }))
+}
+
+fn ingress_origin(ingress_url: Option<&str>) -> Option<String> {
+    let parsed = url::Url::parse(ingress_url?).ok()?;
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+fn is_form_urlencoded_content_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .map(str::trim)
+        .is_some_and(|media| media.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+}
+
+/// Handle `GET /hooks/inbound/sign-in/<return_id>?...` and same-origin form
+/// `POST /hooks/inbound/sign-in/<return_id>` (fragment relay).
+/// Never logs query, form, state, code, or `id_token`.
+fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
+    let response_mode = match request.method() {
+        Method::Get => crate::mcp::SignInResponseMode::Query,
+        Method::Post => crate::mcp::SignInResponseMode::Fragment,
+        _ => return HttpReply::plain(405, SIGN_IN_METHOD_NOT_ALLOWED_BODY.into()),
+    };
+    let raw_url = request.url().to_owned();
     if raw_url.len() > MAX_SIGN_IN_URL_BYTES {
         return HttpReply::plain(400, "request too large\n".into());
     }
     let (path, query) = match raw_url.split_once('?') {
         Some((path, query)) => (path, Some(query)),
-        None => (raw_url, None),
+        None => (raw_url.as_str(), None),
     };
     let Some(return_id) = path.strip_prefix(SIGN_IN_RETURN_PREFIX) else {
         return HttpReply::plain(404, "endpoint absent\n".into());
@@ -512,70 +621,140 @@ fn receive_sign_in(home: &Home, request: &Request) -> HttpReply {
     if !is_hex_128(return_id) {
         return HttpReply::plain(404, "endpoint absent\n".into());
     }
-    let Some(query) = query else {
-        // Return without `state` is discarded cleanly, showing the same plain page.
-        return HttpReply::sign_in_page();
-    };
-    if !valid_percent_encoding(query) {
-        return HttpReply::plain(400, "malformed query encoding\n".into());
-    }
-
-    let mut state: Option<String> = None;
-    let mut code: Option<String> = None;
-    let mut error: Option<String> = None;
-    let mut iss: Option<String> = None;
-    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
-        match k.as_ref() {
-            "state" => {
-                if state.is_some() || v.is_empty() {
-                    return HttpReply::plain(400, "invalid sign-in return parameters\n".into());
-                }
-                state = Some(v.into_owned());
-            }
-            "code" => {
-                if code.is_some() || v.is_empty() {
-                    return HttpReply::plain(400, "invalid sign-in return parameters\n".into());
-                }
-                code = Some(v.into_owned());
-            }
-            "error" => {
-                if error.is_some() || v.is_empty() {
-                    return HttpReply::plain(400, "invalid sign-in return parameters\n".into());
-                }
-                error = Some(v.into_owned());
-            }
-            "iss" => {
-                if iss.is_some() || v.is_empty() {
-                    return HttpReply::plain(400, "invalid sign-in return parameters\n".into());
-                }
-                iss = Some(v.into_owned());
-            }
-            _ => {}
-        }
-    }
-
-    let Some(state) = state else {
-        return HttpReply::sign_in_page();
-    };
-    if code.is_some() == error.is_some() {
-        return HttpReply::plain(
-            400,
-            "sign-in return requires exactly one of code or error\n".into(),
-        );
-    }
-
-    let state_digest = hex::encode(Sha256::digest(state.as_bytes()));
-    let entry = crate::mcp::SignInReturnEntry {
-        return_id: return_id.to_owned(),
-        code,
-        error,
-        iss,
-    };
 
     let inspection = home.clone();
-    let global = match Configuration::load_global(&inspection) {
-        Ok(config) => config,
-        Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
+    let (global, raw_params) = match response_mode {
+        crate::mcp::SignInResponseMode::Query => {
+            let Some(query) = query else {
+                // Return without `state` is discarded cleanly, showing the same plain page.
+                return HttpReply::sign_in_page();
+            };
+            (None, query.to_owned())
+        }
+        crate::mcp::SignInResponseMode::Fragment => {
+            let global = match Configuration::load_global(&inspection) {
+                Ok(config) => config,
+                Err(_) => {
+                    return HttpReply::plain(500, "cannot read ingress configuration\n".into());
+                }
+            };
+            let ingress = match global.ingress() {
+                Ok(ingress) => ingress,
+                Err(_) => {
+                    return HttpReply::plain(500, "cannot read ingress configuration\n".into());
+                }
+            };
+            let Some(expected_origin) = ingress_origin(ingress.url.as_deref()) else {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 403,
+                    reason = "origin",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(403, "forbidden sign-in return origin\n".into());
+            };
+            if header(request, "Origin").as_deref() != Some(expected_origin.as_str()) {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 403,
+                    reason = "origin",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(403, "forbidden sign-in return origin\n".into());
+            }
+            if !header(request, "Content-Type")
+                .as_deref()
+                .is_some_and(is_form_urlencoded_content_type)
+            {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 403,
+                    reason = "media_type",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(403, "unsupported sign-in return media type\n".into());
+            }
+            if request
+                .body_length()
+                .is_some_and(|len| len > MAX_SIGN_IN_BODY_BYTES)
+            {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "body_too_large",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(400, "request too large\n".into());
+            }
+            let mut bytes = Vec::new();
+            if request
+                .as_reader()
+                .take((MAX_SIGN_IN_BODY_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .is_err()
+            {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "unreadable_body",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(400, "invalid body\n".into());
+            }
+            if bytes.len() > MAX_SIGN_IN_BODY_BYTES {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "body_too_large",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(400, "request too large\n".into());
+            }
+            let Ok(form) = String::from_utf8(bytes) else {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "invalid_utf8",
+                    "sign-in return POST refused"
+                );
+                return HttpReply::plain(400, "malformed form encoding\n".into());
+            };
+            (Some(global), form)
+        }
+    };
+
+    let params = match parse_sign_in_params(&raw_params) {
+        Ok(Some(params)) => params,
+        Ok(None) => return HttpReply::sign_in_page(),
+        Err(message) => {
+            if response_mode == crate::mcp::SignInResponseMode::Fragment {
+                tracing::warn!(
+                    event = "sign_in_return_post_refused",
+                    status = 400,
+                    reason = "malformed_form",
+                    "sign-in return POST refused"
+                );
+            }
+            return HttpReply::plain(400, message.into());
+        }
+    };
+
+    let state_digest = hex::encode(Sha256::digest(params.state.as_bytes()));
+    let entry = crate::mcp::SignInReturnEntry {
+        return_id: return_id.to_owned(),
+        response_mode,
+        code: params.code,
+        error: params.error,
+        iss: params.iss,
+        id_token: params.id_token,
+    };
+
+    let global = match global {
+        Some(config) => config,
+        None => match Configuration::load_global(&inspection) {
+            Ok(config) => config,
+            Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
+        },
     };
     let stored =
         crate::mcp::SignInStore::open(&global).and_then(|store| store.store(&state_digest, &entry));
@@ -756,7 +935,13 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
 
 #[cfg(test)]
 mod tests {
-    use super::route;
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+
+    use super::{
+        HttpReply, ParsedSignInParams, SIGN_IN_CSP, SIGN_IN_RELAY_SCRIPT, ingress_origin,
+        is_form_urlencoded_content_type, parse_sign_in_params, route,
+    };
 
     #[test]
     fn route_ends_at_the_declared_domain() {
@@ -767,5 +952,113 @@ mod tests {
     #[test]
     fn route_names_only_supported_home_kinds() {
         assert!(route("/hooks/inbound/person/fork/erp").is_none());
+    }
+
+    #[test]
+    fn sign_in_page_csp_matches_inline_relay_script_sha256() {
+        let digest = Sha256::digest(SIGN_IN_RELAY_SCRIPT.as_bytes());
+        let expected_token = format!(
+            "'sha256-{}'",
+            base64::engine::general_purpose::STANDARD.encode(digest)
+        );
+        let reply = HttpReply::sign_in_page();
+        assert_eq!(reply.status, 200);
+        assert!(
+            reply
+                .body
+                .contains(&format!("<script>{SIGN_IN_RELAY_SCRIPT}</script>"))
+        );
+        assert!(
+            SIGN_IN_CSP.contains(&expected_token),
+            "SIGN_IN_CSP {SIGN_IN_CSP:?} must authorize {expected_token}"
+        );
+        assert!(
+            reply
+                .headers
+                .iter()
+                .any(|(k, v)| *k == "Content-Security-Policy" && *v == SIGN_IN_CSP)
+        );
+        assert!(
+            reply
+                .headers
+                .iter()
+                .any(|(k, v)| *k == "X-Content-Type-Options" && *v == "nosniff")
+        );
+    }
+
+    #[test]
+    fn parse_sign_in_params_accepts_code_with_id_token_and_ignores_unknown_fields() {
+        let parsed = parse_sign_in_params(
+            "state=st1&code=cd1&id_token=eyJ.eyJ.sig&iss=https%3A%2F%2Fid.example&session_state=ignored",
+        )
+        .expect("valid params");
+        assert_eq!(
+            parsed,
+            Some(ParsedSignInParams {
+                state: "st1".to_owned(),
+                code: Some("cd1".to_owned()),
+                error: None,
+                iss: Some("https://id.example".to_owned()),
+                id_token: Some("eyJ.eyJ.sig".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_sign_in_params_returns_none_when_state_is_absent() {
+        assert_eq!(parse_sign_in_params("code=cd1").expect("no state"), None);
+        assert_eq!(parse_sign_in_params("").expect("empty"), None);
+    }
+
+    #[test]
+    fn parse_sign_in_params_rejects_id_token_with_error_only() {
+        assert!(
+            parse_sign_in_params("state=st1&error=access_denied&id_token=eyJ.eyJ.sig").is_err()
+        );
+    }
+
+    #[test]
+    fn parse_sign_in_params_rejects_both_code_and_error() {
+        assert!(parse_sign_in_params("state=st1&code=cd1&error=access_denied").is_err());
+    }
+
+    #[test]
+    fn parse_sign_in_params_rejects_missing_code_and_error() {
+        assert!(parse_sign_in_params("state=st1").is_err());
+    }
+
+    #[test]
+    fn parse_sign_in_params_rejects_repeated_id_token() {
+        assert!(parse_sign_in_params("state=st1&code=cd1&id_token=a&id_token=b").is_err());
+    }
+
+    #[test]
+    fn parse_sign_in_params_rejects_malformed_percent_encoding() {
+        assert!(parse_sign_in_params("state=st1&code=cd%ZZ").is_err());
+    }
+
+    #[test]
+    fn ingress_origin_extracts_scheme_host_port_and_drops_path() {
+        assert_eq!(
+            ingress_origin(Some("https://ingress.example:8443/prefix?a=b")),
+            Some("https://ingress.example:8443".to_owned())
+        );
+    }
+
+    #[test]
+    fn ingress_origin_returns_none_for_invalid_url() {
+        assert_eq!(ingress_origin(Some("not-a-url")), None);
+    }
+
+    #[test]
+    fn form_urlencoded_content_type_accepts_case_insensitive_with_charset() {
+        assert!(is_form_urlencoded_content_type(
+            "Application/X-WWW-Form-Urlencoded; charset=utf-8"
+        ));
+    }
+
+    #[test]
+    fn form_urlencoded_content_type_rejects_json() {
+        assert!(!is_form_urlencoded_content_type("application/json"));
     }
 }

@@ -903,9 +903,11 @@ This context emits no events.
 - **runner** — Customer / Supplier, both ways. Publication supplies project
   checkout paths beside published commits in its existing state
   (`project/instrukt/spec/domain/runner`); runner supplies both the local-only,
-  lock-free home backup standing query (`HomeBackupStanding`) and the
-  local-only, lock-free self-update standing query (`SelfUpdateStanding`)
-  rendered verbatim in `instrukt status`'s additive `backup` and `self_update`
+  lock-free home backup standing query (`HomeBackupStanding`), the
+  local-only, lock-free self-update standing query (`SelfUpdateStanding`) and
+  the local-only, lock-free outside-call count standing query
+  (`project/instrukt/spec/domain/runner`, Outside call count) rendered verbatim
+  in `instrukt status`'s additive `backup`, `self_update` and `outside_calls`
   sections (reporting unreadable-state `(path, reason)` errors in each
   section's `errors` list and exiting non-zero without failing sibling sections
   or adding status-side judgment), each through an interface core declares and

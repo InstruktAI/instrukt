@@ -98,17 +98,33 @@ def stop(job: Job) -> None:
         job.pid = None
 
 
+def _timings_enabled() -> bool:
+    return os.environ.get("INSTRUKT_STT_TIMINGS_ENABLE") == "1"
+
+
+def _wall_ms() -> int:
+    return int(time.time() * 1000)
+
+
 def supervise(jobs: dict[str, "Job"]) -> None:
     """Reap exited processes and launch KeepAlive jobs again, at most once
     per ThrottleInterval, as launchd does."""
     now = time.monotonic()
     for job in jobs.values():
         if job.pid is not None:
+            wait_status: int | None = None
             try:
-                finished, _ = os.waitpid(job.pid, os.WNOHANG)
+                finished, wait_status = os.waitpid(job.pid, os.WNOHANG)
             except ChildProcessError:
                 finished = job.pid
             if finished:
+                if _timings_enabled():
+                    label = job.definition["Label"]
+                    sys.stderr.write(
+                        f"[launchd] exited label={label} pid={finished}"
+                        f" status={wait_status} wall_ms={_wall_ms()}\n"
+                    )
+                    sys.stderr.flush()
                 job.pid = None
                 if job.definition.get("KeepAlive") and not job.held:
                     job.due = now + job.definition.get("ThrottleInterval", 10)
@@ -124,6 +140,13 @@ def launch(job: Job) -> None:
     job.starts += 1
     LAUNCHES.setdefault(definition["Label"], []).append(
         home_versions(definition.get("EnvironmentVariables", {})))
+    if _timings_enabled():
+        label = definition["Label"]
+        sys.stderr.write(
+            f"[launchd] launch label={label} starts={job.starts}"
+            f" wall_ms={_wall_ms()}\n"
+        )
+        sys.stderr.flush()
     pid = os.fork()
     if pid == 0:
         listener = job.listener

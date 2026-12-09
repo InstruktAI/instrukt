@@ -6,11 +6,24 @@
 #
 # The full macOS suite (project/instrukt/policy/testing). No pull request and
 # no push to main runs it: edge-release.yml calls it on a green head of main,
-# release.yml calls it on a tagged revision, and workflow_dispatch runs it by hand.
+# release.yml calls it on a tagged revision, and workflow_dispatch runs it by
+# hand (with optional stt_timings and test_filter inputs for diagnostic or
+# filtered runs; default dispatch and workflow_call run the full suite).
 name: macos
 
 on:
   workflow_dispatch:
+    inputs:
+      stt_timings:
+        description: Capture speech-to-text stand-in per-step timings, stand-in stderr, and host loopback port-range settings.
+        required: false
+        type: boolean
+        default: false
+      test_filter:
+        description: Optional nextest -E filter expression to run a single test or subset alone; empty runs the full suite.
+        required: false
+        type: string
+        default: ""
   # edge-release.yml passes ref for a green main head; release.yml omits it.
   workflow_call:
     inputs:
@@ -56,4 +69,15 @@ jobs:
       - name: Install the pinned disposable-test NATS server
         run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
       - name: clippy, macOS tests and doctests
+        env:
+          CI_MACOS_STT_TIMINGS: ${{ inputs.stt_timings }}
+          CI_MACOS_TEST_FILTER: ${{ inputs.test_filter }}
+          CI_MACOS_STT_TIMINGS_OUT: ${{ runner.temp }}/stt-timings-readout.txt
         run: scripts/ci-macos.sh
+      - name: Retain speech-to-text stand-in timings
+        if: ${{ always() && inputs.stt_timings }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-stt-timings
+          path: ${{ runner.temp }}/stt-timings-readout.txt
+          if-no-files-found: error

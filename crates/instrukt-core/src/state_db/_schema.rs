@@ -123,6 +123,54 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (project, pull_request, scope_key)
              );",
         ),
+        Migration::Step(migrate_v54_mcp_issuer_proof),
+        Migration::Sql(
+            "CREATE TABLE outside_call_counts (
+                 hour_utc TEXT NOT NULL,
+                 service  TEXT NOT NULL,
+                 scope    TEXT NOT NULL,
+                 resource TEXT NOT NULL,
+                 caller   TEXT NOT NULL,
+                 charged  INTEGER NOT NULL CHECK (charged IN (0, 1)),
+                 count    INTEGER NOT NULL CHECK (count >= 0),
+                 PRIMARY KEY (hour_utc, service, scope, resource, caller, charged)
+             );
+             CREATE TABLE outside_allowance_marks (
+                 service        TEXT NOT NULL,
+                 scope          TEXT NOT NULL,
+                 resource       TEXT NOT NULL,
+                 reset_at       TEXT NOT NULL,
+                 limit_total    INTEGER NOT NULL,
+                 remaining      INTEGER NOT NULL,
+                 trigger_caller TEXT NOT NULL,
+                 marked_at      TEXT NOT NULL,
+                 notified_at    TEXT,
+                 PRIMARY KEY (service, scope, resource, reset_at)
+             );
+             CREATE TABLE read_heads (
+                 project      TEXT NOT NULL,
+                 subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+                 subject_key  TEXT NOT NULL,
+                 head         TEXT NOT NULL,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, subject_kind, subject_key)
+             );
+             CREATE TABLE review_publications (
+                 project            TEXT NOT NULL,
+                 commit_id          TEXT NOT NULL,
+                 destination_kind   TEXT NOT NULL CHECK (destination_kind IN ('status', 'pull_review')),
+                 pull_request       INTEGER NOT NULL,
+                 verdict            TEXT NOT NULL,
+                 name               TEXT NOT NULL,
+                 moment             TEXT NOT NULL,
+                 status_state       TEXT,
+                 status_description TEXT,
+                 review_url         TEXT,
+                 written_at         TEXT NOT NULL,
+                 PRIMARY KEY (project, commit_id, destination_kind, pull_request)
+             );
+             ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
+        ),
     ],
 };
 
@@ -722,4 +770,30 @@ fn migrate_v52_approval_source_action(tx: &rusqlite::Transaction<'_>) -> rusqlit
     tx.execute_batch(
         "ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;",
     )
+}
+
+/// Version 54: add `mcp_registrations.signed_return` (dynamic registration
+/// grant bookkeeping) and the four pinned issuer-proof columns on
+/// `mcp_sign_ins`, closing any pre-migration `open` or `exchanging` sign-in
+/// rows as `expired` because their issuer proof cannot be reconstructed.
+fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;",
+    )?;
+    let now = jiff::Timestamp::now().to_string();
+    tx.execute(
+        "UPDATE mcp_sign_ins
+         SET state = 'expired',
+             closed_at = COALESCE(closed_at, ?1),
+             code_verifier = NULL,
+             nonce = NULL,
+             link = NULL
+         WHERE state IN ('open', 'exchanging')",
+        params![now],
+    )?;
+    Ok(())
 }

@@ -45,6 +45,7 @@ pub mod clock;
 pub mod github;
 pub mod nats;
 pub mod nats_proxy;
+pub mod stt_timings;
 pub mod t3_readiness;
 
 /// `text` with every published commit a source line names
@@ -622,7 +623,20 @@ impl TestEnv {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.instrukt(cwd).args(args).assert()
+        let args: Vec<std::ffi::OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        let mut guard = if args.first().is_some_and(|first| first == "install") {
+            stt_timings::time_install(&args)
+        } else {
+            None
+        };
+        let assert = self.instrukt(cwd).args(&args).assert();
+        if let Some(guard) = guard.as_mut() {
+            guard.set_status(assert.get_output().status);
+        }
+        assert
     }
 
     /// Runs `git <args>` in `dir` with this test's environment; returns

@@ -241,6 +241,7 @@ fn reflect_board(
         Err(
             err @ (GitHubError::RateLimited { .. }
             | GitHubError::Unreachable(_)
+            | GitHubError::TransportInterrupted(_)
             | GitHubError::App(
                 instrukt_core::github::AppError::RateLimited { .. }
                 | instrukt_core::github::AppError::Unreachable,

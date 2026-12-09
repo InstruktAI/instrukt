@@ -1,6 +1,6 @@
 ---
-source_sha256: 7234d63132b9033fe64cfbfa96bd323c24722411a377103d0435320fcf6e91fb
-model: claude-fable-5-2
+source_sha256: 8dd0b2fa7c2de4b6f5e0507ff63d861bd7b6a61c09368e055124fa471c2124c0
+model: claude-opus-5-5
 ---
 ## Required reads
 - [general/policy/commits](../../../general/policy/commits.md)
@@ -24,11 +24,12 @@ model: claude-fable-5-2
 - MUST use Official MCP Registry (`https://registry.modelcontextprotocol.io/v0.1/servers`) and current vendor docs to find official remote Streamable HTTP MCP URL; registry discovery lead only, never substitutes vendor docs (`general/principle/grounding`); no remote server -> note why not directly connectable and continue.
 - MUST run `instrukt mcp discover <url> --json` against remote URL, probe RFC 9728 / RFC 8414 / OIDC metadata live.
 - Bucket A (`registration_supported: true`) = Dynamic Client Registration; MUST declare `speaker_login: sign-in` without client entry.
-- Bucket B (`registration_supported: false`) = pre-registered OAuth client; MUST run `instrukt mcp clients --json` for shared global `mcp_clients.<name>` whose pinned `issuer` exactly matches `issuer` that `discover` reports, never `authorization_servers` entry or vendor name alone.
+- Bucket B (`registration_supported: false`) = pre-registered OAuth client; service guide under `company/procedure/onboarding/services/overview` directs company-specific client -> MUST follow it, skip host-client check; otherwise MUST run `instrukt mcp clients --json` for shared global `mcp_clients.<name>` whose pinned `issuer` exactly matches `issuer` that `discover` reports, never `authorization_servers` entry or vendor name alone.
 - MUST on exact match reference `sign_in.client_ref: <name>` -- inherit verified host client without vendor registration.
-- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer` = `issuer` that `discover` reports, `id`, optional `secret` referencing `~/.instrukt/secrets.env`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `company/procedure/onboarding/services/overview`, references via `sign_in.client_ref`.
+- MUST if no match, operator registers host client once in global `mcp_clients.<name>` (required `issuer` = `issuer` that `discover` reports, `id`, optional `secret` referencing `~/.instrukt/secrets.env`, and `signed_return: true` when `iss_parameter_supported` is `false`, `signed_return_offered` is `true`, and client is registered at vendor for `code id_token`), materializes/reads single shared return address via `instrukt mcp clients`, registers address at vendor applying service guide settings in `company/procedure/onboarding/services/overview`, references via `sign_in.client_ref`.
 - MUST company agent in admin DM on no match tell admin operator must register host OAuth client once for authorization server before attachment; NEVER invent secrets or touch global config.
-- missing `iss_parameter_supported` = explicit acceptance of `sign_in.accept_return_without_issuer: true` required.
+- missing `iss_parameter_supported` with `signed_return_offered: true` = dynamically registered client asks for signed return automatically; declared client (`mcp_clients.<name>` | `sign_in.client`, platform operator only) uses signed return when registered for `code id_token` at provider and declared with `signed_return: true`.
+- missing both `iss_parameter_supported` and usable signed return = explicit acceptance of `sign_in.accept_return_without_issuer: true` required.
 - `openid_provider: false` requires `sign_in.identity` (platform operator only); MUST admin DM stop before patch and tell admin operator must connect because operator-trusted identity endpoint required.
 4. Verify local callback reachability
 - MUST for any `speaker_login: sign-in` run `instrukt mcp check-ingress --json` -- validates local `ingress.url`, cluster NATS endpoint and proves external end-to-end callback via real sign-in return path, never inspect other computer config.
@@ -37,7 +38,7 @@ model: claude-fable-5-2
 - MUST run `instrukt config schema --company <name> mcp` (and `members` for operator when stored login needed), then `instrukt config get --company <name> mcp` and `instrukt config get --company <name> --revision`.
 6. Declare server
 - MUST choose login in order:
-  1. `speaker_login: sign-in` (`authorization-code`), no client Bucket A (DCR), `sign_in.client_ref` preferred Bucket B matching pinned `issuer`, | `sign_in.client` operator only when company-specific pre-registered client needed; operator materializes return address before first sign-in via `instrukt mcp clients --company <name>`.
+  1. `speaker_login: sign-in` (`authorization-code`), no client Bucket A (DCR), `sign_in.client_ref` preferred Bucket B matching pinned `issuer`, | `sign_in.client` operator only when company-specific pre-registered client needed or service guide directs one; operator materializes return address before first sign-in via `instrukt mcp clients --company <name>`.
   2. `speaker_login: stored` only without OAuth sign-in, operator only.
   3. Open server if no login needed.
 - MUST admin DM patch only plain YAML (no YAML tags, no `${NAME}` secret references) under `mcp.<server>` with `url`, `description`, `speaker_login: sign-in`, `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}` | `null` to remove server.
@@ -45,7 +46,7 @@ model: claude-fable-5-2
 - MUST operator changing existing choice remove keys new choice does not take via `null`.
 - MUST apply `instrukt config patch --company <name> --revision <rev>`; declare exposure `accept_return_without_issuer: true` only after operator/admin informed of exposure accepts it (`general/policy/leadership`).
 7. Complete one-time vendor admin approval and secrets
-- MUST operator only store host/company values via `instrukt secrets set` (without `--company` for host `mcp_clients`, with `--company <name>` for company-only) from `--from-file` or redirected stdin; NEVER ask in conversation, commit or print (`sdlc/policy/security-awareness`).
+- MUST operator only store host/company values via `instrukt secrets set` (without `--company` for host `mcp_clients`, with `--company <name>` for company-only) from `--from-file` or redirected stdin; NEVER ask in conversation, commit or print.
 - MUST complete any one-time vendor admin approval named in service guide under `company/procedure/onboarding/services/overview` -- avoid unverified-app/policy blocks on one-time sign-in.
 8. Validate home
 - MUST run `instrukt config validate --company <name>` -- this computer's own config and secrets only, never another computer.

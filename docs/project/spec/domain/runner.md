@@ -99,6 +99,18 @@ and stamps; workflow owns authorization and derived workflow state.
 : The login a sign-in yields, kept per company, person and server in the
   state database and renewed by instrukt until it ends.
 
+**Issuer proof**
+: How a sign-in's return must show which authorization server issued its
+  code, decided once when the sign-in starts and never changed by a return:
+  the return names its issuer (RFC 9207 `iss`), the operator accepted a return
+  that names none, or the return is a signed return.
+
+**Signed return**
+: A sign-in's return that carries, in the browser address's fragment, an
+  OpenID Connect ID token the provider signed for that sign-in's nonce, its
+  client and its code; it is verified before the code is exchanged
+  (`project/instrukt/spec/feature/runner/mcp-access`).
+
 
 **Review request**
 : The runner's fact `runner.review_needed`: a commit owed a review on
@@ -441,13 +453,19 @@ review's: met, unmet with a finding, or GitHub cannot be asked
   readiness, and report an unmet answer or one GitHub cannot give as a finding
   with its repair door
   (`project/instrukt/spec/feature/runner/module-installation`).
-- **On each pass.** The review observation of a company home asks it once.
+- **On a proposal pass.** The review observation of a company home asks it once
+  when at least one admitted proposal branch is checked (an unrecorded head in
+  `read_heads`, a pull-request notice, an owed proposal pass, or a sweep) and
+  skips it on rounds where no proposal branch is checked.
   - **Met:** pull requests are opened as above.
   - **Unmet:** only the opening of proposal pull requests is withheld, with a
-    warning naming the finding and its door.
+    warning naming the finding and its door, and the checked proposal heads are
+    recorded in `read_heads`; readiness is asked again when a proposal branch is
+    next checked under the triggers above.
   - **GitHub cannot be asked:** only the opening is withheld for that pass,
     the source's cause is recorded and a warning is logged, as for automatic
-    review's readiness; the next tick asks again.
+    review's readiness; the proposal pass stays owed and the next round asks
+    again.
 
 Automatic review of the home's other pull requests, the handoff of heads
 already approved and CI observation never wait on this credential. An opening
@@ -842,8 +860,10 @@ runtime supporting two delivery modes
 (`project/instrukt/spec/feature/runner/event-consumers`):
 
 - **Serialized (`max_ack_pending: 1`)** for domain event consumers
-  (`procedure-activation`, `review-delivery`), which `instrukt tick` also
-  drains in bounded pending-then-new passes when `instrukt run` is absent.
+  (`procedure-activation`, `review-delivery`, `operator-alert`,
+  `change-notices`), which `instrukt tick` also drains in bounded
+  pending-then-new passes when `instrukt run` is absent (`change-notices` is
+  drained from the cluster stream before sources run on a tick).
 - **Keyed-concurrency (bounded `max_ack_pending > 1`)** for
   `company-conversations` on `INSTRUKT_CONVERSATIONS` (hosted by `instrukt run`
   only, never `instrukt tick`), executing distinct binding keys concurrently
@@ -1742,6 +1762,62 @@ files as errors rather than healthy state.
 | Bound and retirement | At most one ~100-byte file, overwritten in place on startup and every wake; never grows; excluded from home backups. |
 
 
+### Change notices and the sweep
+
+The change-notice reader is one of the runner's retained consumers on every
+computer whose event platform runs. It selects the external facts of
+projects from the cluster stream on every computer, not only on the reacting
+one, and interprets those a GitHub-verified source relayed through the shared
+GitHub normalization. For each it notes the subject the document names, for
+the project's sources on this computer
+(`project/instrukt/spec/feature/runner/event-activation`). It reads nothing
+from GitHub and starts nothing. A source takes the notices of its subjects at
+its next round and reads each subject once. The reader runs on the shared
+consumer runtime (`project/instrukt/spec/feature/runner/event-consumers`) and
+acknowledges each notice once it has noted the subject. A read a round could
+not finish stays owed in the runner process and is made at a later round,
+after any wait the outside gate set. An owed read that a process ending
+loses is caught by the next sweep. For a subject Git observation found, it is
+caught by that subject's unrecorded head instead.
+
+A subject the runner's own Git observation turns into a GitHub read is found
+new when Git shows it at a head other than the one its read heads record
+names. Those subjects are the integrate candidate, remote canonical main's
+head, each selected dependency-update branch, and each company
+knowledge-proposal branch. The record is written once the subject's read — or,
+for a company knowledge proposal, its opening or an unmet readiness check —
+has finished. A bounded tick therefore reads nothing again that an earlier
+tick already read.
+
+| Aspect | Declaration |
+| --- | --- |
+| Notices | Transient: held in the runner process until the round that reads their subjects, and acknowledged to the stream once noted. A bounded tick reads the stream before its sources, so its notices are read in the same tick. A notice whose read the tick could not finish is caught by the next sweep. |
+| Read heads | External bookkeeping: per project and Git-observed subject, the head the runner last finished reading GitHub for (or, for a knowledge proposal, opening or checking readiness as unmet), kept in `state/instrukt.db` and written in one short transaction after that read, off the network. Owner: the runner. Loss costs one conditional read per subject, and for a proposal one lookup or readiness check. Scope: one home. Bound: one row per subject Git observation currently finds; a row is removed when observation no longer finds its subject (candidate promoted or replaced, branch deleted, proposal merged or closed). |
+| Last sweep | External bookkeeping: the moment of this computer's last completed sweep, kept beside the last wake-up in `state/instrukt.db`, so a sweep runs once the cadence has passed since it, whichever invocation runs it. Loss costs one sweep. Scope: one home. |
+| Cadence | `runner.sweep`, global only (`project/instrukt/spec/feature/configuration/layered-configuration`). |
+
+### Outside call count
+
+The runner keeps what this home's processes spent on outside services: the
+counts the outside gate hands over
+(`project/instrukt/design/architecture/outside-gate`, Counting calls), and
+which allowance a service said is nearing its end in which window. It shows
+the count in `instrukt status` and notifies a nearing allowance as an anomaly
+on its wake (`project/instrukt/spec/feature/runner/anomaly-notification`),
+once per allowance and window, naming the service, the caller whose call
+received the answer, and the callers that spent most of that allowance in its
+window. Every process hands its counts over through the runner's published
+count contract and never writes the record otherwise.
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative: which caller spent what is held nowhere else; the service knows only its own totals per allowance. |
+| Owner | The runner; every process writes through its count contract. |
+| Loss cost | The evidence of who spent an allowance in the lost hours. The service's stated allowance still raises attention. |
+| Medium | `state/instrukt.db`, one row per hour, service, scope, resource, caller and charged or not, added to in one short transaction per hand-over; the allowance marks beside it. |
+| Scope | One home. |
+| Bound and retirement | Hours older than seven days are pruned when counts are handed over; allowance marks of ended windows are pruned with them. |
+
 ### Event naming and producer declarations
 
 Existing vocabulary is retained explicitly: `runner.upstream_changed` →
@@ -1765,23 +1841,15 @@ serialization. Producer declarations expose the existing payloads as typed data.
 
 ### Domain events emitted
 
-<!-- planned-change:github-events-replace-minute-polling -->
-The first build reads watched upstream refs with `git ls-remote` and uses
-conditional requests for integrate candidates, canonical main and configured dependency-update branch heads.
-Polling follows the cost contract in
-`project/instrukt/spec/feature/runner/event-activation`. Missed
-ticks are caught by the next state read. Signed native and GitHub requests also enter as ordinary cluster events; polling remains source reconciliation, with its own authoritative state.
-<!-- change:github-events-replace-minute-polling -->
-Watched upstream refs are read with `git ls-remote` on each tick. A change
-to an integrate candidate, canonical main or a configured dependency-update
-branch head arrives as a signed GitHub event and is read with conditional
-requests; a sweep reads the same subjects at start and at the sweep cadence.
-Events, the sweep and their cost follow
+Watched upstream refs are read with `git ls-remote` on each tick. The CI of
+an integrate candidate, of canonical main's head and of a configured
+dependency-update branch head is read with conditional requests when Git
+observation finds that commit new, when a signed GitHub event names it, and
+at the sweep. Events, the sweep and their cost follow
 `project/instrukt/spec/feature/runner/event-activation`. A missed delivery is
 caught by the next sweep. Signed native and GitHub requests also enter as
 ordinary cluster events; the sweep remains source reconciliation, with its
 own authoritative state.
-<!-- /planned-change:github-events-replace-minute-polling -->
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
@@ -1869,6 +1937,13 @@ project origin; which facts count, and from what point, is
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
+Operator attention for standing-agent human waits is an occurrence on the local
+event spine (`project/instrukt/spec/feature/runner/anomaly-notification`):
+
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.operator_attention_needed` | A bound standing procedure session calls `instrukt events alert --episode <key> --summary <text>` while parking on a human-only operator decision/blocker, or a runner wake observes a bound standing procedure session parked in runtime `needs-input` on a run that has not already alerted | `session`, `role`, optional `procedure`, exact `home`, `episode`, sanitized single-line `summary`, optional `run_id`, optional `deep_link` | Computer machine ID, `session`, and `episode` (with automatic `needs-input` suppressed when `events` already holds a `runner.operator_attention_needed` row for that `(session, run_id)`) | Retained local-scope NATS `operator-alert` consumer (delivering once via `runner.notify` — shell command or company connector through `CompanyPorts::send_operator_alert` — and retrying/dead-lettering on configured delivery failure; no shipped procedure subscribes to this event, while the generic activation matcher retains its ordinary subscription contract) |
+
 The hold, repeated-failure and episode-end types are appended through the
 fleet-attention contract in the transaction of work's record change. A stopped
 execution's type is appended in the transaction that records the unrecovered
@@ -1944,6 +2019,7 @@ notification of the same conditions stays as
 | Event | Producer | Payload | Idempotency key | Reaction |
 | --- | --- | --- | --- | --- |
 | `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
+| A project's external fact from a GitHub-verified source (`<domain>.<event>`, inbound-source subject) | The ingress receiver, from a signed GitHub delivery | The delivered GitHub document | The ingress's publication claim | The change-notice reader notes the subject the document names for the project's sources on this computer (Change notices and the sweep) |
 
 The local event log preserves source facts and retryable publication with stable
 occurrence IDs. Each consumer's durable reader on the stream owns its progress;
@@ -2043,6 +2119,11 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 - `project/instrukt/design/architecture/overview` — module boundaries
   and the CLI's execution shape.
 
+- `project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration`
+  — why the MCP sign-in's signed return is verified on `jsonwebtoken` with a
+  runner-owned OpenID Connect claim layer and its dynamic registration is a
+  direct RFC 7591 request, rather than adopting `openidconnect`.
+
 ## Context map position
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
@@ -2058,6 +2139,16 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 | company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
 | runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
 | runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
+
+Learning GitHub's changes as events and counting outside calls add these
+crossings:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Admitted global-only `runner.sweep` (a duration of at least one minute, default `30m`), read through Configuration's typed read (`project/instrukt/spec/domain/configuration`) |
+| runner → work | Customer / Supplier | Reflection's inbound pass opened for a sweep or with the issue and pull-request numbers GitHub change notices named since the last round, work mapping them to its todos (`project/instrukt/spec/feature/runner/event-activation`) |
+| runner → work, company, screening | Customer / Supplier | The runner's published outside-call count contract, through which every process hands the counts of its call meter to the runner's record at the end of each pass and when a one-shot command ends (`project/instrukt/design/architecture/outside-gate`, Counting calls) |
+| runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, every caller that spent a service's allowance, most spent first, and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
 Carrying a company's knowledge proposals adds these crossings:
 

@@ -59,6 +59,7 @@ pub struct Tracked {
     pub github: FakeGitHub,
     pub repo: Repo,
     pub rt: FakeRuntime,
+    sweep_clock: std::sync::Mutex<Option<jiff::Timestamp>>,
 }
 
 fn procedure(name: &str, role: &str, parameters: bool) -> (String, String) {
@@ -182,6 +183,7 @@ impl Tracked {
             github,
             repo,
             rt,
+            sweep_clock: std::sync::Mutex::new(None),
         }
     }
 
@@ -325,6 +327,32 @@ impl Tracked {
         self.env.set_env("INSTRUKT_NOW", at);
         let run = self.tick();
         self.env.remove_env("INSTRUKT_NOW");
+        run
+    }
+
+    /// A safety-sweep wake-up reached through the real sweep cadence by
+    /// advancing the controlled clock (`INSTRUKT_NOW`) by 31 minutes past the
+    /// prior sweep and syncing FakeGitHub's auth clock to match.
+    pub fn tick_sweep(&self) -> Assert {
+        let next = {
+            let mut guard = self.sweep_clock.lock().unwrap();
+            let next =
+                guard.unwrap_or_else(jiff::Timestamp::now) + jiff::SignedDuration::from_mins(31);
+            *guard = Some(next);
+            next
+        };
+        let at = next.to_string();
+        let mut cmd = self.env.instrukt(self.env.home());
+        cmd.env("INSTRUKT_NOW", &at).arg("tick");
+        crate::common::github::sync_auth_clock(self.env.home(), Some(&at));
+        let run = cmd.assert();
+        crate::common::github::sync_auth_clock(self.env.home(), None);
+        let output = run.get_output();
+        assert!(
+            output.status.success(),
+            "tick failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         run
     }
 

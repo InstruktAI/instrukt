@@ -1,12 +1,13 @@
 ---
-source_sha256: 289435a75ee8450eae3f7344ac11e7afda82bf429e4b5e9c54eabe7c6c7fc98d
-model: gemini-4-neon
+source_sha256: 6eebe7df1bfc28303d2401fce173827312655255491022b9fd7bfefe0b12258b
+model: claude-fable-5-2
 ---
-- MUST cite snippet by id (`general/policy/leadership`, `sdlc/spec/domain-spec`, `project/<slug>/spec/domain/<context>`) in `## Required reads`, See Also and prose; never file path or home location; CLI resolves id; code reference stays repository-relative path.
-- MAY name domain bare (`sdlc`) in `## Required reads` = domain's `expanded` set with closure, as `instrukt docs get --domain <x>` renders in full.
+- MUST cite snippet by id (`general/policy/leadership`, `<domain>/spec/<name>`, `project/<slug>/spec/domain/<context>`) in `## Required reads`, See Also and prose; never file path or home location; CLI resolves id; code reference stays repository-relative path.
+- MAY name domain bare (`<domain>`) in `## Required reads` = domain's `expanded` set with closure, as `instrukt docs get --domain <x>` renders in full.
 - Required reads = static declarations, single enforced mandatory-read mechanism for static artifacts; runtime-generated brief/formatter/peer message names id and when needed `instrukt docs get <id>`, receiver reads under own discipline -- no embedded rendering.
 - MUST require only knowledge beyond other required-read closures; redundant read = validation finding naming implying read.
-- MUST for local Required reads (incl. bare domains) and See Also reference upward only: `system` -> `system` only; `general` -> `general` and `system`; other domain -> own domain, `general` and `system`, never sibling; project -> own project, `system`, any domain (incl. `general`), never another project; `index.yaml` -> own position only (`general/spec/snippet-authoring-schema`).
+- MUST for local retrieval reference upward only wherever reference stands (Required reads incl. bare domains, See Also, prose): `system` -> `system` only, `agents` snippet (correction for one agent CLI) MAY also name `general`; `general` -> `general` and `system`; other domain -> own domain, `general` and `system`, never sibling; project -> own project, `system`, any domain (incl. `general`), never another project; `index.yaml` -> own position only (`general/spec/snippet-authoring-schema`).
+- id shown as illustration = same direction; MUST use placeholder such as `<domain>/policy/<name>` where illustration needs an id the text may not name -- reader holds upstream bodies only.
 - NEVER reference project material in published snippet, Required read or citation; project implementation lives in its own loaded snippets.
 - reader's own project pattern (project/<slug>/... where <slug> = reader's project) = placeholder, not reference; MAY occur anywhere.
 ## Skill bodies
@@ -22,9 +23,10 @@ model: gemini-4-neon
 - citation/anti-duplication = within permitted boundary, no authority to reference/import outside published skill.
 - scope = all AI agents, all repos, static/runtime documentation references; static declarations apply to prerequisite-bearing snippets and `index.yaml` entries.
 - MUST place static Required reads in `Required reads` section immediately after H1; soft references in bottom `See also` section.
-- validation = unknown required id/domain, redundant closure read, Required read/See Also against direction.
+- validation = unknown required id/domain, redundant closure read, Required read/See Also against direction; MUST reviewers hold every other id mention to direction.
 - MUST reviewers judge skill knowledge completeness + prerequisites against boundary by intelligence; structural links/clean rendering alone do not establish completeness.
 - MUST reviewers replace restatement with owner citation only within permitted boundary.
 - MUST changing snippet author checks all its citations before commit, reviewer rechecks all (touched or not); fixes limited to citations not own content.
 - MUST when changed what owner establishes, author finds citing snippets by id; reviewer checks each citation still holds.
-- inline citation vs example vs placeholder = reading judgment, no scanner (`general/principle/intelligence-boundaries`); no exceptions.
+- inline citation vs example vs placeholder = reading judgment, no scanner (`general/principle/intelligence-boundaries`).
+- exception = domain entry rule of `system/policy/context-retrieval` names `general` domain and its read command -- it is the instruction that loads `general`, reader acts on it holding `system` alone.

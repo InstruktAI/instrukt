@@ -659,6 +659,11 @@ impl RuntimeAdapter for T3 {
         })
     }
 
+    fn thread_link(&self, session: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        let shown = self.show(session, 0)?;
+        Ok(extract_http_link(&shown.thread.details))
+    }
+
     fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
         Ok(self)
     }
@@ -880,6 +885,16 @@ fn project_title(root: &Path, home: &Home) -> Option<String> {
         .map(|repository| repository.to_string())
 }
 
+fn extract_http_link(details: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let raw = details.get("link")?.as_str()?.trim();
+    let parsed = url::Url::parse(raw).ok()?;
+    if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() {
+        Some(parsed.into())
+    } else {
+        None
+    }
+}
+
 fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
     RuntimeError::Failed {
         runtime: "t3".into(),
@@ -964,5 +979,52 @@ mod tests {
     fn a_failed_preparation_on_the_requested_branch_is_a_failed_placement() {
         let outcome = verify_request(&new_worktree_request(), &shown_without_worktree("failed"));
         assert!(matches!(outcome, Err(RuntimeError::Failed { .. })));
+    }
+
+    fn link_details(val: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = serde_json::Map::new();
+        map.insert("link".into(), val);
+        map
+    }
+
+    #[test]
+    fn extract_http_link_returns_valid_https_url() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!(
+                "https://example.test/threads/s1"
+            ))),
+            Some("https://example.test/threads/s1".into())
+        );
+    }
+
+    #[test]
+    fn extract_http_link_returns_valid_http_url() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!(
+                "http://127.0.0.1:3773/threads/s1"
+            ))),
+            Some("http://127.0.0.1:3773/threads/s1".into())
+        );
+    }
+
+    #[test]
+    fn extract_http_link_returns_none_when_link_field_is_absent() {
+        assert_eq!(extract_http_link(&serde_json::Map::new()), None);
+    }
+
+    #[test]
+    fn extract_http_link_rejects_unparseable_url() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!("https://"))),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_http_link_rejects_non_http_scheme() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!("javascript:alert(1)"))),
+            None
+        );
     }
 }

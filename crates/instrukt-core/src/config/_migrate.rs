@@ -829,4 +829,79 @@ connectors:
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
     }
+
+    fn assert_v14_global_migrates_to_v15(notify_line: &str, expected: crate::config::Notify) {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        let golden_v14 = format!("schema_version: 14\nrunner:\n  runtime: t3\n{notify_line}");
+        crate::fsx::atomic_write(&home.global_config(), golden_v14.as_bytes()).unwrap();
+        let upcycled = upcycle(yaml(&golden_v14), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
+        let loaded = crate::config::Configuration::load_global(&home).unwrap();
+        assert_eq!(loaded.runner_notify().unwrap(), expected);
+    }
+
+    #[test]
+    fn golden_v14_global_without_notify_migrates_to_v15() {
+        assert_v14_global_migrates_to_v15("", crate::config::Notify::RuntimeDefault);
+    }
+
+    #[test]
+    fn golden_v14_global_with_off_notify_migrates_to_v15() {
+        assert_v14_global_migrates_to_v15("  notify: 'off'\n", crate::config::Notify::Off);
+    }
+
+    #[test]
+    fn golden_v14_global_with_command_notify_migrates_to_v15() {
+        assert_v14_global_migrates_to_v15(
+            "  notify: echo alert\n",
+            crate::config::Notify::Command("echo alert".into()),
+        );
+    }
+
+    #[test]
+    fn golden_v15_global_migrates_to_v16_preserving_settings_and_defaulting_runner_sweep()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let golden_v15 = "\
+schema_version: 15
+channel: edge
+modules:
+  history: false
+runner:
+  runtime: t3
+  notify: 'echo notify'
+  autostart:
+    enabled: true
+";
+        let upcycled = upcycle(yaml(golden_v15), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["channel"].as_str(), Some("edge"));
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(false));
+        assert_eq!(upcycled["runner"]["runtime"].as_str(), Some("t3"));
+        assert_eq!(upcycled["runner"]["notify"].as_str(), Some("echo notify"));
+        assert_eq!(
+            upcycled["runner"]["autostart"]["enabled"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            upcycled["runner"].get("sweep").is_none(),
+            "omitted runner.sweep remains absent in migrated YAML"
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Global);
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        let home = crate::home::Home::at_user_home("/unused".into());
+        let effective = crate::config::Configuration::from_layers(&home, Some(upcycled), None)?;
+        assert_eq!(effective.runner_sweep()?, crate::config::DEFAULT_SWEEP);
+        Ok(())
+    }
 }

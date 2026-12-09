@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/governed-activity.rs
 expression: normalize(&cfg_err)
 ---
-instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 14; migrate it with `instrukt install`
+instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`

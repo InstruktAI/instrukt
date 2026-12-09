@@ -164,6 +164,8 @@ mod tests {
             servers: BTreeMap::new(),
             unbound: None,
             speaker,
+            meter: None,
+            caller: "mcp.oauth".to_owned(),
         }
     }
 
@@ -217,6 +219,8 @@ mod tests {
             servers: BTreeMap::new(),
             unbound: Some(company()),
             speaker: None,
+            meter: None,
+            caller: "mcp.oauth".to_owned(),
         };
         assert!(matches!(
             authorize_obo(&caller, &unbound_view, "anna@example.com"),

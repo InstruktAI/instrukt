@@ -92,30 +92,30 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
 
     // Sync and a scheduled tick are refused, the machine layer left as found.
     let sync = env.run(repo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Reading the configuration or the documentation is refused too.
     let read = env
         .run(repo.path(), ["config", "get", "ticks", "--global"])
         .failure();
-    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     let docs = env
         .run(
             repo.path(),
             ["docs", "get", "project/migrating/policy/kept"],
         )
         .failure();
-    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Validation reads it converted in memory and says what converts it.
     let validated = env
         .run(repo.path(), ["config", "validate", "--global"])
         .success();
-    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 14; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // A company home also holds an older valid committed v7 company.yaml:

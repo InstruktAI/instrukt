@@ -34,6 +34,7 @@ mod _merge;
 mod _migrate;
 mod _module;
 mod _nats;
+mod _notify;
 mod _regenerable;
 mod _render;
 mod _review;
@@ -42,6 +43,7 @@ mod _runtime;
 mod _schema;
 mod _secrets;
 mod _skill_values;
+mod _sweep;
 mod _thread_retention;
 mod _validate;
 mod _webhooks;
@@ -75,7 +77,7 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef};
+pub use _effective::{BoardRef, Configuration, OfflineDefaults, Tier, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{
@@ -112,6 +114,7 @@ pub use _nats::{
     NATS_KEY, NATS_LOOPBACK_PREFIX, NatsClusterEndpoint, NatsDeclaration, NatsSettings,
     NatsTransport, nats_loopback_port, parse_nats_cluster_url,
 };
+pub use _notify::{ConnectorNotify, Notify};
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
 pub use _review::{
@@ -130,6 +133,7 @@ pub use _schema::{
     SHIPPED_BLUEPRINT_ENGINES, describe_schema, editor_schema, layer_json_schema,
 };
 pub use _skill_values::SkillValues;
+pub use _sweep::{DEFAULT_SWEEP, MIN_SWEEP, RUNNER_SWEEP_KEY, SweepRefusal, default_sweep_text};
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
     connector_nats_finding, connector_procedure_finding, connector_role_procedure_finding,

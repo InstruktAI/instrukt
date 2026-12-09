@@ -46,8 +46,7 @@ visibility: internal
 
 ### Give a todo its kind
 
-- Every todo you create states its kind explicitly
-  (`sdlc/policy/todo-creation-discipline`).
+- Every todo you create states its kind explicitly.
 
 ### Quote prose for the shell
 

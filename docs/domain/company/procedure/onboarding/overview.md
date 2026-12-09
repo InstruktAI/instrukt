@@ -45,7 +45,7 @@ this procedure names none.
 - A secret — a token, a key, a password — never passes through the
   conversation. The human enters it in the runtime's private secret entry,
   which hands you a file; you store it with `instrukt secrets set --company
-  <key> <NAME> --from-file <file>` (`sdlc/policy/security-awareness`).
+  <key> <NAME> --from-file <file>`.
 - Name no service or provider the company has not named.
 - State one caveat, once, in step 1: every message the company's assistant
   answers uses the AI subscription or usage configured on this computer. Make
@@ -232,8 +232,7 @@ onboarded company runs step 11, then step 7, then step 10.
    Where the head cannot be integrated yet, keep the reviewed worktree and
    report it as open in step 10. The proof of step 9 runs on the home once it
    holds the knowledge.
-   The integrator reproduces and checks the root entrypoint only, through
-   `sdlc/procedure/lifecycle/integrate`. Skill/catalog updates come from the
+   The integrator reproduces and checks the root entrypoint only. Skill/catalog updates come from the
    compatible released shared publication workflow under the bounded writer
    contract in `general/policy/commits`. Arrange that target's source conversion
    and workflow adoption with its owner before replacing its previous outputs;

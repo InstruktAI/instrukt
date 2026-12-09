@@ -106,12 +106,15 @@ it. The dispatcher records the handoff and retains conversations needed for
 later rounds or human questions. The runtime owns session ending and cleanup;
 which finished threads are archived, and when, is the runner's thread
 retention (`project/instrukt/spec/feature/runner/thread-retention`).
-Every tick is the single path that talks to GitHub for work-record reflection:
-it reads inbound human controls (`on-hold` hold-label actions, owner-only
+Every tick is the single path that talks to GitHub for work-record reflection.
+Its inbound reads cover the reflected issues and pull requests a GitHub change
+named since the last round, and every live one at the sweep
+(`project/instrukt/spec/feature/work/github-record`, Reading GitHub). Before
+pickup it reads those inbound human controls (`on-hold` hold-label actions, owner-only
 `needs-sign-off` sign-off label removals, and addressed GitHub mentions on
 reflected issues and pull requests, consulting local `workflow` and `runner`
 standing for fixed-reply state selection and invoking
-`instrukt-screening::is_safe` outside every lock) before pickup, runs pickup,
+`instrukt-screening::is_safe` outside every lock), runs pickup,
 enqueues admitted mentions into `runtime_inputs` (waking or rolling over a
 bound orchestrator waiting at `waiting_for_human_approval` when needed) so work
 commits its surface and thread cursors once retained, flushes pending

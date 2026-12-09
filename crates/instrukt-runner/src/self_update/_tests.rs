@@ -70,7 +70,15 @@ fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
     // First poll discovers v0.1.1 but must NOT persist the candidate ETag
     // before binary installation succeeds.
     let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
-    let first = poll_channel(&home, &config, &env, &mut state, "0.1.0", t0, None);
+    let cx0 = PassContext {
+        home: &home,
+        config: &config,
+        env: &env,
+        company: None,
+        meter: None,
+        now: t0,
+    };
+    let first = poll_channel(&cx0, &mut state, "0.1.0", None);
     assert!(matches!(first, PollAction::Install(_)));
     assert!(
         state.etag.is_none(),
@@ -80,7 +88,8 @@ fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
     // Next due poll after a failed install retries with a full 200 instead
     // of sending If-None-Match and getting locked behind 304 Not Modified.
     let t1: Timestamp = "2030-01-01T12:06:00Z".parse().unwrap();
-    let second = poll_channel(&home, &config, &env, &mut state, "0.1.0", t1, None);
+    let cx1 = PassContext { now: t1, ..cx0 };
+    let second = poll_channel(&cx1, &mut state, "0.1.0", None);
     let PollAction::Install(retried) = second else {
         panic!("expected retry PollAction::Install, got {second:?}");
     };
@@ -91,7 +100,8 @@ fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
     // due poll sends If-None-Match and receives 304 Not Modified.
     state.etag = retried.response_etag;
     let t2: Timestamp = "2030-01-01T12:12:00Z".parse().unwrap();
-    let third = poll_channel(&home, &config, &env, &mut state, "0.1.1", t2, None);
+    let cx2 = PassContext { now: t2, ..cx0 };
+    let third = poll_channel(&cx2, &mut state, "0.1.1", None);
     assert!(matches!(third, PollAction::UpToDate));
 
     server.join().unwrap();
@@ -273,15 +283,15 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
 
     // Drive the real updater pass through verified replacement into the
     // non-service convergence-failure branch.
-    assert!(!execute_pass_on_target(
-        &home,
-        &config,
-        &env,
-        t0,
-        None,
-        false,
-        &target_bin
-    ));
+    let cx = PassContext {
+        home: &home,
+        config: &config,
+        env: &env,
+        company: None,
+        meter: None,
+        now: t0,
+    };
+    assert!(!execute_pass_on_target(&cx, None, false, &target_bin));
     server.join().unwrap();
 
     // New binary stayed installed (no automatic rollback), only `install` ran,

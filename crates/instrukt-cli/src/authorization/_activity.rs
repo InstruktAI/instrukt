@@ -98,6 +98,7 @@ pub(super) fn governed_action_for_path(
         ["history", "extract"] => HistoryExtract,
         ["events", "bind"] => EventsBind,
         ["events", "raise"] => EventsRaise,
+        ["events", "alert"] => EventsAlert,
         ["events", "list"] => EventsList,
         ["events", "schema"] => EventsSchema,
         ["agents", "list"] => AgentsList,
@@ -261,6 +262,7 @@ fn extract_subject(
             .or_else(|| raw_first(leaf, "pull"))
             .or_else(|| raw_first(leaf, "head")),
         EventsBind => raw_first(leaf, "procedure"),
+        EventsAlert => raw_first(leaf, "episode"),
         EventsSchema => raw_first(leaf, "event_type").or_else(|| raw_first(leaf, "name")),
         SpecsTrace => raw_first(leaf, "id").or_else(|| raw_first(leaf, "spec")),
         SpecsReserve => raw_first(leaf, "slug"),

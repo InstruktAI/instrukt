@@ -27,6 +27,9 @@ pub struct SignInClient {
     pub id: String,
     /// Optional `${NAME}` reference in the company home's `secrets.env`.
     pub secret: Option<String>,
+    /// Whether the operator states this client's registration at the
+    /// authorization server permits the OIDC `code id_token` signed return.
+    pub signed_return: bool,
 }
 
 /// Custom identity endpoint for a non-OpenID Provider authorization server.
@@ -94,6 +97,9 @@ pub struct McpClient {
     pub secret: Option<String>,
     /// Optional one-line description.
     pub description: Option<String>,
+    /// Whether the operator states this client's registration at the
+    /// authorization server permits the OIDC `code id_token` signed return.
+    pub signed_return: bool,
 }
 
 /// Whether a login may be sent to `url`: an `https` address, or an `http`
@@ -230,11 +236,20 @@ pub(super) fn check_clients(value: &Value, path: &str, out: &mut Vec<KeyFinding>
                         format!("mcp client `{name}`: `description` expects nonempty text"),
                     )),
                 },
+                "signed_return" => {
+                    if !value.is_bool() {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            format!("mcp client `{name}`: `signed_return` expects true or false"),
+                        ));
+                    }
+                }
                 _ => out.push(finding(
                     &field_at,
                     FindingKind::UnknownKey,
                     format!(
-                        "mcp client `{name}`: unknown field; a host OAuth client takes issuer, id, secret and description"
+                        "mcp client `{name}`: unknown field; a host OAuth client takes issuer, id, secret, description and signed_return"
                     ),
                 )),
             }
@@ -524,10 +539,23 @@ fn check_sign_in_client(server: &str, value: &Value, path: &str, out: &mut Vec<K
                     ));
                 }
             }
+            "signed_return" => {
+                if !value.is_bool() {
+                    out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        format!(
+                            "server `{server}`: `sign_in.client.signed_return` expects true or false"
+                        ),
+                    ));
+                }
+            }
             _ => out.push(finding(
                 &field_at,
                 FindingKind::UnknownKey,
-                format!("server `{server}`: unknown `sign_in.client` field; takes id and secret"),
+                format!(
+                    "server `{server}`: unknown `sign_in.client` field; takes id, secret and signed_return"
+                ),
             )),
         }
     }
@@ -712,6 +740,10 @@ fn parse_sign_in(raw: &Value) -> McpSignIn {
             .get("secret")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_owned()),
+        signed_return: c
+            .get("signed_return")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     });
     let accept_return_without_issuer = raw
         .get("accept_return_without_issuer")
@@ -775,6 +807,10 @@ pub(super) fn clients(
                 id: text("id").unwrap_or_default(),
                 secret: text("secret"),
                 description: text("description"),
+                signed_return: declaration
+                    .get("signed_return")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
         );
     }
@@ -858,7 +894,12 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
                             "secret": secret_reference(
                                 "That client's secret, only for a client that has one",
                                 LayerKind::Company,
-                            )
+                            ),
+                            "signed_return": {
+                                "type": "boolean",
+                                "default": false,
+                                "description": "Whether this client's registration at the authorization server permits the signed return (`code id_token`)."
+                            }
                         }
                     },
                     "accept_return_without_issuer": {
@@ -928,6 +969,11 @@ pub(super) fn mcp_clients_json_schema() -> serde_json::Value {
                 "description": {
                     "type": "string",
                     "description": "Optional one-line description of this shared host OAuth client."
+                },
+                "signed_return": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether this client's registration at the authorization server permits the signed return (`code id_token`)."
                 }
             }
         }
@@ -1083,6 +1129,79 @@ mod tests {
             [(
                 "mcp.drive.sign_in.client_ref".to_owned(),
                 FindingKind::UnresolvedReference
+            )]
+        );
+    }
+
+    #[test]
+    fn sign_in_client_signed_return_parses_explicit_true() {
+        let yaml = "\
+enabled:
+  url: 'https://b.example/mcp'
+  description: B
+  speaker_login: sign-in
+  sign_in:
+    client: {id: '${B_ID}', signed_return: true}
+";
+        let parsed = servers(
+            Some(&serde_yaml_ng::from_str(yaml).unwrap()),
+            LayerKind::Company,
+        )
+        .unwrap();
+        assert!(
+            parsed[&ProjectSlug::parse("enabled").unwrap()]
+                .sign_in
+                .as_ref()
+                .unwrap()
+                .client
+                .as_ref()
+                .unwrap()
+                .signed_return
+        );
+    }
+
+    #[test]
+    fn sign_in_client_signed_return_rejects_non_boolean_value() {
+        let yaml = "\
+a:
+  url: 'https://a.example/mcp'
+  description: A
+  speaker_login: sign-in
+  sign_in:
+    client: {id: '${A_ID}', signed_return: 'yes'}
+";
+        assert_eq!(
+            judged(yaml, LayerKind::Company),
+            [(
+                "mcp.a.sign_in.client.signed_return".to_owned(),
+                FindingKind::InvalidValue
+            )]
+        );
+    }
+
+    #[test]
+    fn mcp_clients_signed_return_parses_explicit_true() {
+        let yaml = "enabled: {issuer: 'https://id.example', id: '${B_ID}', signed_return: true}\n";
+        let parsed = clients(Some(&serde_yaml_ng::from_str(yaml).unwrap())).unwrap();
+        assert!(parsed[&ProjectSlug::parse("enabled").unwrap()].signed_return);
+    }
+
+    #[test]
+    fn mcp_clients_signed_return_rejects_non_boolean_value() {
+        let invalid_yaml =
+            "str_val: {issuer: 'https://id.example', id: '${A_ID}', signed_return: 'yes'}\n";
+        let mut out = Vec::new();
+        check_clients(
+            &serde_yaml_ng::from_str(invalid_yaml).unwrap(),
+            "mcp_clients",
+            &mut out,
+        );
+        let pairs: Vec<_> = out.into_iter().map(|f| (f.key, f.kind)).collect();
+        assert_eq!(
+            pairs,
+            [(
+                "mcp_clients.str_val.signed_return".to_owned(),
+                FindingKind::InvalidValue
             )]
         );
     }

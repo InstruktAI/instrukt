@@ -1,6 +1,6 @@
 ---
-source_sha256: b99e5d8ac4f48c06010e077e66c1c6ceba08848b58d3482244b7288d8ee79e94
-model: gemini-4-neon
+source_sha256: be7d93dd7502b93a9b14c9df08bd1623903632a93045b477810c9478c64859cd
+model: claude-fable-5-2
 ---
 - MUST operate within role, identity and surface boundaries via four rules and one hard wall:
 - awareness = close knowledge gaps by publishing knowledge, NEVER delegating across boundaries; delegation exists for different responsibility or access, not missing docs.
@@ -14,6 +14,6 @@ model: gemini-4-neon
 - company-facing shared instructions = zero platform concepts, host paths, platform CLI, shared doctrine names or routes to alter platform/domain doctrine.
 - hosted company role procedures = sole place a hosted company agent receives authorized host-side commands; NEVER leaks into published company skills or company home knowledge and grants no platform-modification authority.
 - company home knowledge (`docs/project/` in company repo) = business facts, operating policies and documented company-side routes only -- NEVER cross-role steering, surface-specific client mechanics, duplicated domain-skill mechanics, behavioral prompt overrides, or live operational state in baseline knowledge.
-- review = enforced as standing principle (`sdlc/policy/definition-of-done-lanes`, Doc-snippet hygiene); good-faith company owner/admin intent authorizes business knowledge, never crossing this principle.
+- review = enforced as standing principle; good-faith company owner/admin intent authorizes business knowledge, never crossing this principle.
 - architecture = separate awareness, responsibility, permissions and handover explicitly across agents, skills and connectors.
 - tensions = helpfulness vs imitation (imitation breaks ownership/review/repeatability); self-service vs single-channel control (repo workflow preserves review without single-chat bottleneck); clarity vs leakage (state boundaries in plain business terms).
