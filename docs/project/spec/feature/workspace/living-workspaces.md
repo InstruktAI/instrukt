@@ -42,8 +42,13 @@ never change when a workspace is archived.
 
 ### Explicit scope flags
 
+<!-- planned-change:restore-company-analysis -->
 Every `instrukt workspace` subcommand (`init`, `update`, `show`, `list`, `rm`,
 `restore`) obeys identical, non-mixing scope resolution:
+<!-- change:restore-company-analysis -->
+Every `instrukt workspace` subcommand (`init`, `update`, `record`, `show`,
+`list`, `rm`, `restore`) obeys identical, non-mixing scope resolution:
+<!-- /planned-change:restore-company-analysis -->
 
 - **No scope flag (inside a project repository):** targets only the invoking
   repository's project scope (`project/<current-project>/`).
@@ -95,7 +100,7 @@ Each workspace folder holds:
   - `repos` — optional list of plain external repository references
     (`<host>/<owner>/<repo>`);
   - `revisions` — revision counter initialized to `1` on creation and
-    incremented on every `update`;
+    incremented on every `update` and `record`;
   - `created_at` and `updated_at` — RFC 3339 timestamps;
   - `sources` — the workspace's source record: its extraction and
     repository-read entries (Source records).
@@ -146,7 +151,9 @@ shared fields; its entries are of two kinds.
   forward without a known source, and alters neither files nor record.
 - **Recording is explicit.** An entry enters the record only when an agent
   records it, with what it produced, so the record is the workspace's one
-  account of what was extracted or read and when.
+  account of what was extracted or read and when. A source whose identity is
+  already recorded gets no second entry: recording it again adds only the
+  snippets it newly produced.
 - **Removal keeps history.** An entry stays in the record when its note is
   removed.
 

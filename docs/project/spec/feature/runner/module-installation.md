@@ -82,6 +82,7 @@ older configuration converted in memory and report an older store with the
 `instrukt install` door (`project/instrukt/spec/feature/work/state-database`,
 `project/instrukt/spec/feature/configuration/owned-files`).
 
+<!-- planned-change:restore-company-analysis -->
 - **Inspection.** `instrukt install --check` reports each SQLite store the
   home owns and each machine-owned configuration document that is older than
   this build as an unmet finding naming `instrukt install`, and exits nonzero
@@ -94,17 +95,43 @@ older configuration converted in memory and report an older store with the
   declares it, and the boundary backs up and migrates what those declarations
   name. If the backup cannot be written or verified, nothing migrates and the
   boundary reports why.
+<!-- change:restore-company-analysis -->
+- **Inspection.** `instrukt install --check` reports each SQLite store the
+  home owns, each machine-owned configuration document and each workspace
+  envelope, live or retained after removal, that is older than this build as
+  an unmet finding naming `instrukt install`, and exits nonzero while any is
+  pending. It reads schema versions without copying a store and writes
+  nothing.
+- **Backup first.** When anything is pending, the boundary first writes an
+  owner-only backup of the home as found: the state database and every store
+  about to migrate, each a verified SQLite copy, the machine-owned
+  configuration documents, and the workspace envelopes about to convert. Each
+  context that owns a store or a document declares it, and the boundary backs
+  up and migrates what those declarations name. If the backup cannot be
+  written or verified, nothing migrates and the boundary reports why.
+<!-- /planned-change:restore-company-analysis -->
+<!-- planned-change:restore-company-analysis -->
 - **Migration.** Each store then migrates under its own lock and
   configuration converts the machine-owned documents
   (`project/instrukt/spec/domain/configuration`). The notices name the backup
   and each completed migration. A migration that fails reports the backup's
   location and the migrations that completed before it.
+<!-- change:restore-company-analysis -->
+- **Migration.** Each store then migrates under its own lock, configuration
+  converts the machine-owned documents
+  (`project/instrukt/spec/domain/configuration`), and workspace converts its
+  older envelopes, live and retained, under its own lock
+  (`project/instrukt/spec/domain/workspace`). The notices name the backup
+  and each completed migration. A migration that fails reports the backup's
+  location and the migrations that completed before it.
+<!-- /planned-change:restore-company-analysis -->
 - **Restart.** Only once every migration has completed is a registered owned
   runner service restarted onto the migrated home, whichever module the
   install names.
 - **Caller.** The boundary admits or refuses its caller as on a current home
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`),
   before anything is backed up or migrated.
+<!-- planned-change:restore-company-analysis -->
 - **Backups kept.** `<home>/backups/pre-migrate-<time>/` holds one owner-only
   directory per upgrade that migrated something. Nature: authoritative, the
   only local copy of the migrated stores and machine-owned configuration
@@ -115,6 +142,19 @@ older configuration converted in memory and report an older store with the
   over the network (`project/instrukt/spec/feature/runner/home-backup`). Scope
   and retirement: this home; the operator removes a directory once the upgrade
   it precedes is verified.
+<!-- change:restore-company-analysis -->
+- **Backups kept.** `<home>/backups/pre-migrate-<time>/` holds one owner-only
+  directory per upgrade that migrated something. Nature: authoritative, the
+  only local copy of the migrated stores, machine-owned configuration
+  documents and converted workspace envelopes as they were before that
+  upgrade. Owner: the upgrade boundary,
+  its only writer; instrukt never reads or prunes them. Loss cost: nothing for
+  the migrated home; the state from before that upgrade is lost, unless an
+  offsite home backup taken earlier still holds it, at the cost of a transfer
+  over the network (`project/instrukt/spec/feature/runner/home-backup`). Scope
+  and retirement: this home; the operator removes a directory once the upgrade
+  it precedes is verified.
+<!-- /planned-change:restore-company-analysis -->
 
 Runner declares `state/history.db` alongside `state/instrukt.db` to this
 upgrade boundary for lock-free `instrukt install --check` inspection,

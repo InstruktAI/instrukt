@@ -82,8 +82,9 @@ named and reaches the agent readable.
   and marked as not delivered with its cause, so the agent can tell the
   member: it is larger than the size the fetch allows, the connector is not
   permitted to fetch it, the runtime the conversation runs on takes no
-  files with a turn, or the message carries more files or more bytes than
-  one turn takes.
+  files with a turn, the runtime takes no file of this kind (an empty file,
+  or one whose name or media type is longer than the runtime takes), or the
+  message carries more files or more bytes than one turn takes.
 - A message that carried only files starts its turn with them named, read or
   transcribed; no turn starts with empty text and no sign of what was sent.
 <!-- /planned-change:restore-company-analysis -->
