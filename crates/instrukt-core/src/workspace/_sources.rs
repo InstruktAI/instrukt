@@ -4,7 +4,6 @@
 use std::{
     collections::BTreeSet,
     fmt, fs,
-    io::Read as _,
     num::NonZeroU64,
     path::{Component, Path, PathBuf},
 };
@@ -22,8 +21,7 @@ use crate::{
 use super::{
     _model::{MigratedMetadata, canonical, ordered},
     _store::{
-        Diagnostic, ENVELOPE_BYTES, LOCK_WAIT, METADATA_FILE, entries, exists, require_file,
-        write_yaml,
+        Diagnostic, LOCK_WAIT, METADATA_FILE, entries, exists, read_bounded_envelope, write_yaml,
     },
     Error, Metadata, Repository, Status, Tag,
 };
@@ -749,8 +747,7 @@ fn collect_v1_in_dir(
             continue;
         }
         let confined_meta = fsx::confined(home.root(), &target_rel)?;
-        require_file(&confined_meta)?;
-        let bytes = read_bounded_bytes(&confined_meta)?;
+        let bytes = read_bounded_envelope(&confined_meta)?;
         if probe_schema_version(&bytes) == Some(1) {
             // Return the path anchored at `home.root()` so the upgrade boundary's
             // `strip_prefix(home.root())` maps each file to its exact relative backup slot.
@@ -758,18 +755,6 @@ fn collect_v1_in_dir(
         }
     }
     Ok(())
-}
-
-fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, Error> {
-    let file = fs::File::open(path).map_err(|error| Error::io(path, error))?;
-    let mut bytes = Vec::new();
-    file.take((ENVELOPE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Error::io(path, error))?;
-    if bytes.len() > ENVELOPE_BYTES {
-        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
-    }
-    Ok(bytes)
 }
 
 /// Converts every v1 workspace `.meta.yaml` envelope (live and retained) under
@@ -789,8 +774,7 @@ pub fn migrate_v1_envelopes(home: &Home) -> Result<Vec<PathBuf>, Error> {
             .strip_prefix(home.root())
             .map_err(|error| Error::invalid(&path, error.to_string()))?;
         let confined = fsx::confined(home.root(), rel)?;
-        require_file(&confined)?;
-        let bytes = read_bounded_bytes(&confined)?;
+        let bytes = read_bounded_envelope(&confined)?;
         let v1: WireV1 = serde_yaml_ng::from_slice(&bytes)
             .map_err(|error| Error::invalid(&confined, error.to_string()))?;
         let v2 = v1.into_v2()?;

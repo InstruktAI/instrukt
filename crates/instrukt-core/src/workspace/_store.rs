@@ -424,7 +424,9 @@ pub(super) fn entries(path: &Path) -> Result<Vec<fs::DirEntry>, Error> {
     entries.sort_by_key(fs::DirEntry::file_name);
     Ok(entries)
 }
-pub(super) fn read_metadata(path: &Path) -> Result<Metadata, Error> {
+const ENVELOPE_LIMIT_MESSAGE: &str = "envelope exceeds the 256 KiB limit";
+
+pub(super) fn read_bounded_envelope(path: &Path) -> Result<Vec<u8>, Error> {
     require_file(path)?;
     let file = fs::File::open(path).map_err(|error| Error::io(path, error))?;
     let mut bytes = Vec::new();
@@ -432,8 +434,13 @@ pub(super) fn read_metadata(path: &Path) -> Result<Metadata, Error> {
         .read_to_end(&mut bytes)
         .map_err(|error| Error::io(path, error))?;
     if bytes.len() > ENVELOPE_BYTES {
-        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
+        return Err(Error::invalid(path, ENVELOPE_LIMIT_MESSAGE));
     }
+    Ok(bytes)
+}
+
+pub(super) fn read_metadata(path: &Path) -> Result<Metadata, Error> {
+    let bytes = read_bounded_envelope(path)?;
     // Probe schema_version before typed `deny_unknown_fields` deserialization so
     // a v1 envelope (even one carrying `promoted`) fails cleanly naming `instrukt install`.
     if let Some(found) = probe_schema_version(&bytes)
@@ -453,15 +460,7 @@ pub(super) fn read_metadata(path: &Path) -> Result<Metadata, Error> {
 }
 
 pub(super) fn read_yaml<T: DeserializeOwned + Serialize>(path: &Path) -> Result<T, Error> {
-    require_file(path)?;
-    let file = fs::File::open(path).map_err(|error| Error::io(path, error))?;
-    let mut bytes = Vec::new();
-    file.take((ENVELOPE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Error::io(path, error))?;
-    if bytes.len() > ENVELOPE_BYTES {
-        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
-    }
+    let bytes = read_bounded_envelope(path)?;
     let value = serde_yaml_ng::from_slice(&bytes)
         .map_err(|error| Error::invalid(path, error.to_string()))?;
     encode_yaml(path, &value)?;
@@ -479,7 +478,7 @@ fn encode_yaml<T: Serialize>(path: &Path, value: &T) -> Result<String, Error> {
     let text =
         serde_yaml_ng::to_string(value).map_err(|error| Error::invalid(path, error.to_string()))?;
     if text.len() > ENVELOPE_BYTES {
-        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
+        return Err(Error::invalid(path, ENVELOPE_LIMIT_MESSAGE));
     }
     Ok(text)
 }
