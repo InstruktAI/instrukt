@@ -1054,8 +1054,8 @@ characters) lives outside this database in machine-local
 (`project/instrukt/spec/feature/configuration/owned-files`), never in SQLite
 or any company home. Key loading/provisioning and encryption run outside
 `state/writer.lock` (or in memory using a pre-loaded key during migration and
-compare-and-swap renewal) so credential encryption adds zero SQLite lock
-waits or busy timeouts. On schema 56 or newer, any non-`NULL` value in an
+compare-and-swap renewal) so runtime credential encryption adds zero SQLite
+lock waits or busy timeouts. On schema 56 or newer, any non-`NULL` value in an
 encrypted column lacking the `enc:v1:` envelope, failing AEAD or AAD
 verification, or read without a valid 256-bit `INSTRUKT_STATE_KEY` fails
 closed without disclosing ciphertext or key material.
@@ -1480,17 +1480,11 @@ opening-turn `ColdMembership`).
 
 <!-- planned:encrypt-stored-credentials -->
 **Schema migration 56 (at-rest encryption of stored credentials):** At the
-backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`),
-upgrading a pre-v56 `state/instrukt.db`:
+backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`,
+which scrubs plaintext credentials from the pre-migration backup copy it
+writes), upgrading a pre-v56 `state/instrukt.db`:
 
-1. When writing `<home>/backups/pre-migrate-<time>/state/instrukt.db`, scrubs
-   any plaintext credential values from the backup copy alone (`DELETE FROM
-   mcp_logins`, `UPDATE mcp_registrations SET client_secret = NULL`, `UPDATE
-   mcp_sign_ins SET code_verifier = NULL`) and runs `VACUUM` + `quick_check`
-   with mode `0600` on that copy so zero plaintext credentials remain on disk
-   in the pre-migration backup while all non-credential work, runner, and
-   conversation records stay intact for rollback.
-2. Inspects the live database read-only before acquiring `state/writer.lock`;
+1. Inspects the live database read-only before acquiring `state/writer.lock`;
    only when at least one plaintext credential row exists in `mcp_logins`,
    `mcp_registrations` (`client_secret IS NOT NULL`), or `mcp_sign_ins`
    (`code_verifier IS NOT NULL`) does the upgrade boundary load or atomically
@@ -1498,17 +1492,21 @@ upgrading a pre-v56 `state/instrukt.db`:
    under `secrets.lock` (reusing any valid pre-provisioned key) and pass it
    into migration 56. Homes with zero credential rows advance to version 56
    without creating or modifying `secrets.env`.
-3. In one transaction under `state/writer.lock`, encrypts every existing row
+2. In one transaction under `state/writer.lock`, encrypts every existing row
    in `mcp_logins.{access_token,refresh_token}`, non-`NULL`
    `mcp_registrations.client_secret`, and non-`NULL` `mcp_sign_ins.code_verifier`
    in place with `AES-256-GCM` (`enc:v1:...`) and its row/column AAD, refusing
    if credential rows exist without a supplied key.
-4. Immediately after migration 56 commits, runs `VACUUM` and
-   `PRAGMA wal_checkpoint(TRUNCATE)` under `state/writer.lock` so zero pre-v56
-   plaintext bytes remain in SQLite freelist pages, unallocated cell space, or
-   `state/instrukt.db-wal`. Subsequent `instrukt backup run` archives carry
-   encrypted `state/instrukt.db` alongside `secrets.env` inside the
-   `age`-encrypted archive with zero plaintext tokens.
+3. Immediately after migration 56 commits (only when credential rows were
+   migrated), runs `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)` under
+   `state/writer.lock` (bounded by `BUSY_TIMEOUT`) so zero pre-v56 plaintext
+   bytes remain in SQLite freelist pages, unallocated cell space, or
+   `state/instrukt.db-wal`. If `PRAGMA wal_checkpoint(TRUNCATE)` cannot empty
+   the WAL because another process holds a pre-v56 reader past `BUSY_TIMEOUT`,
+   the upgrade fails closed naming `state/instrukt.db-wal` and the recovery
+   command rather than succeeding with plaintext WAL frames on disk. Subsequent
+   `instrukt backup run` archives carry encrypted `state/instrukt.db` alongside
+   `secrets.env` inside the `age`-encrypted archive with zero plaintext tokens.
 <!-- /planned:encrypt-stored-credentials -->
 
 ### Retention
@@ -1661,10 +1659,7 @@ And a subsequent home backup archive contains no plaintext credential inside its
   with `instrukt mcp sign-out` and re-signed in. Any process of the same
   operating-system user that can read both `secrets.env` and `state/instrukt.db`
   shares that OS-user trust boundary; company isolation uses separate Linux
-  guests (`project/instrukt/design/architecture/company-hosting`). Any
-  `backups/pre-migrate-*` directories written by upgrades prior to schema 56
-  remain operator-owned to remove once verified
-  (`project/instrukt/spec/feature/runner/module-installation`).
+  guests (`project/instrukt/design/architecture/company-hosting`).
 <!-- /planned-change:encrypt-stored-credentials -->
 - Conversation text is kept without a limit: addressed messages, what
   accompanied them, their framed input and the answers stay in the database,
