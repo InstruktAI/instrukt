@@ -1002,7 +1002,7 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         }),
     );
 
-    tracked.tick();
+    tracked.tick_sweep();
     assert_eq!(
         tracked.rt.started_count(),
         0,
@@ -1232,9 +1232,9 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
         },
     );
 
-    // During deferred tick: artifact upload is skipped, both remote bidirectional labels are
+    // During deferred sweep: artifact upload is skipped, both remote bidirectional labels are
     // preserved, pending remains 1, and sign_off_reflected stays 1.
-    tracked.tick();
+    tracked.tick_sweep();
     assert_eq!(
         plan_versions(),
         1,
@@ -1254,12 +1254,12 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
     assert_eq!(pending, 1);
     assert_eq!(sign_off_reflected, 1);
 
-    // Next tick: alice resolves as admin, but plan v2 was NOT yet reflected when alice clicked,
+    // Next sweep: alice resolves as admin, but plan v2 was NOT yet reflected when alice clicked,
     // so the action is recorded without an approval stamp, flush uploads plan v2, and needs-sign-off is restored.
     tracked
         .github
         .set_collaborator_permission(REPOSITORY, "alice", "admin");
-    tracked.tick();
+    tracked.tick_sweep();
 
     let recorded_actions: i64 = db.query_row(
         "SELECT count(*) FROM github_label_actions WHERE issue_number = ?1 AND action_id = ?2",

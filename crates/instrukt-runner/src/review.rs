@@ -149,19 +149,19 @@ pub(crate) fn observe(
     let proposals = pass.company.filter(|_| prepared.is_company_repo);
     let mut fetched = false;
     let mut proposal_obs = None;
-    let mut opened_any = false;
+    let mut pulls_changed = false;
     if proposals.is_some()
         && let Some(plan_result) = prepared.proposal_plan
     {
         let plan = plan_result?;
-        let (obs, opened) = _proposals::open(pass, plan, trigger)?;
+        let (obs, changed) = _proposals::open(pass, plan, trigger)?;
         proposal_obs = Some(obs);
-        opened_any = opened;
+        pulls_changed = changed;
         fetched = true;
     }
     let need_listing = trigger.sweep
         || !trigger.notices.pull_requests.is_empty()
-        || opened_any
+        || pulls_changed
         || trigger.owed.review_listing;
     let pulls = if need_listing {
         let mut interval = None;

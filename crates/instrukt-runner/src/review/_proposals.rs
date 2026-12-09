@@ -241,7 +241,7 @@ pub(super) fn open(
         return Ok((obs, false));
     }
 
-    let mut opened_any = false;
+    let mut pulls_changed = false;
     let mut any_failed = false;
     let mut to_record: Vec<(ReadSubjectKind, &str, &CommitSha)> = Vec::new();
     for (branch, head) in &to_check {
@@ -250,6 +250,7 @@ pub(super) fn open(
         match pass.port.heads_pull(pass.repository, head, pass.clock) {
             ProposalAnswer::Answered(true) => {
                 if !already_recorded {
+                    pulls_changed = true;
                     to_record.push((ReadSubjectKind::Proposal, branch.as_str(), head));
                 }
                 continue;
@@ -284,7 +285,7 @@ pub(super) fn open(
         ) {
             ProposalAnswer::Answered(ProposalOpening::Opened(number)) => {
                 tracing::info!(event = "proposal_pull_opened", project = %project, branch = %branch, head = %head, pull = number);
-                opened_any = true;
+                pulls_changed = true;
                 if !already_recorded {
                     to_record.push((ReadSubjectKind::Proposal, branch.as_str(), head));
                 }
@@ -292,6 +293,7 @@ pub(super) fn open(
             ProposalAnswer::Answered(ProposalOpening::AlreadyOpen) => {
                 tracing::debug!(event = "proposal_pull_open_already", project = %project, branch = %branch, head = %head);
                 if !already_recorded {
+                    pulls_changed = true;
                     to_record.push((ReadSubjectKind::Proposal, branch.as_str(), head));
                 }
             }
@@ -314,7 +316,7 @@ pub(super) fn open(
         tracing::warn!(event = "read_heads_record_failed", project = %project, error = %error);
     }
     trigger.owed.proposals = any_failed;
-    Ok((obs, opened_any))
+    Ok((obs, pulls_changed))
 }
 
 /// Step five: for each open eligible pull request, maps its classified author
