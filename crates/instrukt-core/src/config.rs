@@ -148,8 +148,9 @@ use crate::home::Home;
 use crate::ids::ProjectSlug;
 
 pub use _secrets::{
-    SecretSource, SecretValue, generate_secret, generate_secret_in, resolve_secret,
-    resolve_secret_from, set_secret, set_secret_in,
+    SecretSource, SecretValue, ensure_generated_secret, ensure_generated_secret_in,
+    generate_secret, generate_secret_in, resolve_secret, resolve_secret_from, set_secret,
+    set_secret_in,
 };
 
 /// The project slug the repository rooted at `repo_root` declares in its
