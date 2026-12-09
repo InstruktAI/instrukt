@@ -4266,7 +4266,9 @@ if os.path.realpath(os.getcwd()) != os.path.realpath(os.path.join(os.path.dirnam
 if shutil.which('ffmpeg') is None:
     sys.stderr.write('ffmpeg not on PATH\n'); sys.exit(2)
 
-class ReusableServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+# Use ThreadingTCPServer rather than http.server.HTTPServer to avoid
+# HTTPServer.server_bind's socket.getfqdn reverse lookup on loopback.
+class ReusableServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
