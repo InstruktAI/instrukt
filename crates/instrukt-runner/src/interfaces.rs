@@ -1546,10 +1546,10 @@ pub trait CompanyPorts: Send + Sync {
     }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;
-    /// Opens the hosted connections and supervises them. Each connector kind
-    /// is built here, once; a setting a kind refuses is the error, and stops
-    /// the runner at its start. `supervise` tells the run loop a connection
-    /// thread ended.
+    /// Prepares hosted connection supervision without opening outward
+    /// connections yet; the caller invokes [`CompanySupervision::check`] once
+    /// the conversation stream and consumer are prepared. Each connector kind
+    /// is built here, once; a setting a kind refuses stops startup.
     fn start(&self, start: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError>;
     /// Builds the keyed-concurrency consumer handler serving
     /// `INSTRUKT_CONVERSATIONS` inside `instrukt run`.
@@ -1684,7 +1684,7 @@ pub struct CompanyStart<'a> {
 /// The hosted connections, supervised by the run loop; dropping them ends
 /// them.
 pub trait CompanySupervision: Send {
-    /// Restarts every connection whose thread ended unexpectedly.
+    /// Reconciles admitted connections and restarts any ended worker.
     fn check(&mut self);
 }
 
