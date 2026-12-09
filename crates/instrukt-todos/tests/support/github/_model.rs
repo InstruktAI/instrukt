@@ -32,7 +32,7 @@ fn default_installation_permissions() -> Value {
 pub(super) struct Canned {
     pub(super) method: String,
     pub(super) path_suffix: String,
-    pub(super) response: CannedResponse,
+    pub(super) response: Option<CannedResponse>,
     pub(super) apply_first: bool,
 }
 

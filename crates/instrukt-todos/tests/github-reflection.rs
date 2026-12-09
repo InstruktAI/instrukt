@@ -890,10 +890,7 @@ fn octocrab_connect_refusal_leaves_reflection_pending_and_records_zero_calls()
         return Err("expected pending reflection after connect refusal".into());
     };
     let description = describe(&reason);
-    assert!(
-        description.contains("GitHub is unreachable"),
-        "connect refusal must leave reflection pending as unreachable, got: {description}"
-    );
+    insta::assert_snapshot!(description, @"GitHub is unreachable");
     let snapshot = meter.drain();
     assert!(
         snapshot.counts.is_empty(),
@@ -937,10 +934,7 @@ fn octocrab_post_send_eof_leaves_reflection_pending_and_records_charged_call()
         return Err("expected pending reflection after post-send EOF".into());
     };
     let description = describe(&reason);
-    assert!(
-        description.contains("GitHub is unreachable"),
-        "post-send EOF must leave reflection pending as unreachable, got: {description}"
-    );
+    insta::assert_snapshot!(description, @"GitHub is unreachable");
     let snapshot = meter.drain();
     let charged: u64 = snapshot
         .counts
@@ -948,10 +942,190 @@ fn octocrab_post_send_eof_leaves_reflection_pending_and_records_charged_call()
         .filter(|b| b.charged)
         .map(|b| b.count)
         .sum();
-    assert!(
-        charged >= 1,
-        "post-send EOF must record at least 1 charged wire call, got: {:?}",
+    assert_eq!(
+        charged, 1,
+        "post-send EOF must record exactly 1 charged wire call before the gate parks the scope, got: {:?}",
         snapshot.counts
     );
+    Ok(())
+}
+
+#[test]
+fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicate()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_core::ids::{CommitSha, SessionRef};
+    use instrukt_runner::interfaces::{AutomaticReview as _, PublishPass, PublishTrigger};
+    use instrukt_runner::review::{PresenceAnswer, SessionPresence};
+    use instrukt_todos::work::review::{self, RecordRequest, ReviewWork, Verdict};
+
+    struct AlwaysHeld;
+    impl SessionPresence for AlwaysHeld {
+        fn presence(&self, _: &str) -> PresenceAnswer {
+            PresenceAnswer::Held
+        }
+    }
+
+    let fixture = Fixture::new()?;
+    // Create canonical origin/main and a feature branch commit for PR #1.
+    let base = CommitSha::parse(&git::run(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
+    git::run(
+        &fixture.project.root,
+        ["update-ref", "refs/remotes/origin/main", "main"],
+    )?;
+    git::run(&fixture.project.root, ["checkout", "-qb", "feature"])?;
+    fsx::write(fixture.project.root.join("change.txt"), "feature change\n")?;
+    git::run(&fixture.project.root, ["add", "change.txt"])?;
+    git::run(&fixture.project.root, ["commit", "-qm", "feature commit"])?;
+    let head = CommitSha::parse(&git::run(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
+    git::run(&fixture.project.root, ["checkout", "-q", "main"])?;
+
+    fixture
+        .github
+        .set_installation_permissions(
+            3,
+            json!({"contents":"read","pull_requests":"write","statuses":"write","issues":"write","checks":"read"}),
+        );
+    fixture
+        .github
+        .set_branch("fixture/project", "main", base.as_str())
+        .set_branch("fixture/project", "feature", head.as_str());
+    let pull = fixture.github.seed_pull(
+        "fixture/project",
+        github::PullSeed {
+            title: "Feature PR".into(),
+            head: "feature".into(),
+            base: "main".into(),
+            ..github::PullSeed::default()
+        },
+    );
+
+    let review_project = review::project(fixture.project.slug.clone(), &fixture.project.root);
+    let reviewer = SessionRef::parse("t3:reviewer-1")?;
+    let t0: jiff::Timestamp = "2030-04-06T12:00:00Z".parse()?;
+    let t1 = t0 + jiff::SignedDuration::from_mins(2);
+    let t2 = t0 + jiff::SignedDuration::from_mins(4);
+    let access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let review_work = ReviewWork::new(fixture.home.clone(), access, None);
+    let eligible = [(pull, head.clone())];
+
+    // 1. Publish initial approving verdict so `review_publications` records it.
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t0.to_string()));
+    review::record(
+        &fixture.home,
+        &review_project,
+        &RecordRequest {
+            head: head.to_string(),
+            base: base.to_string(),
+            verdict: Verdict::Approve,
+            report: "Initial approve".into(),
+            caller: Some(reviewer.clone()),
+        },
+        &AlwaysHeld,
+        &|| t0,
+    )?;
+    let sweep = PublishTrigger {
+        sweep: true,
+        ..PublishTrigger::default()
+    };
+    review_work.publish(
+        &PublishPass {
+            project: &fixture.project,
+            repository: "fixture/project",
+            eligible: &eligible,
+            candidate: None,
+            trigger: &sweep,
+        },
+        t0,
+        &|| t0,
+    )?;
+    assert_eq!(fixture.github.reviews("fixture/project", pull).len(), 1);
+
+    // 2. Revise verdict to `needs_work`; GitHub accepts the POST review and
+    //    then drops the TCP connection without writing HTTP response bytes
+    //    (real post-send octocrab EOF). `map_octocrab_error` must classify
+    //    this as `TransportInterrupted` (`write_outcome_unknown() == true`) so
+    //    the prior `review_publications` row is invalidated.
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t1.to_string()));
+    review::record(
+        &fixture.home,
+        &review_project,
+        &RecordRequest {
+            head: head.to_string(),
+            base: base.to_string(),
+            verdict: Verdict::NeedsWork,
+            report: "Revised needs work".into(),
+            caller: Some(reviewer),
+        },
+        &AlwaysHeld,
+        &|| t1,
+    )?;
+    fixture.github.accept_then_drop_once(
+        "POST",
+        &format!("/repos/fixture/project/pulls/{pull}/reviews"),
+    );
+    let between_sweeps = PublishTrigger::default();
+    let _ = review_work.publish(
+        &PublishPass {
+            project: &fixture.project,
+            repository: "fixture/project",
+            eligible: &eligible,
+            candidate: None,
+            trigger: &between_sweeps,
+        },
+        t1,
+        &|| t1,
+    )?;
+    assert_eq!(
+        fixture.github.reviews("fixture/project", pull).len(),
+        2,
+        "GitHub must have accepted the revised review before dropping the TCP stream"
+    );
+
+    // 3. Next pass between sweeps (no sweep, no notice): because the post-send
+    //    EOF invalidated the prior row, publish reads reviews conditionally,
+    //    recognises the already-accepted revision, posts ZERO duplicate
+    //    reviews, and updates the commit status to `failure`. A fresh
+    //    `GitHubAccess` models the next tick after the outside-gate backoff.
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t2.to_string()));
+    let retry_access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
+        fixture.home.clone(),
+    ));
+    let retry_work = ReviewWork::new(fixture.home.clone(), retry_access, None);
+    let reqs_before = fixture.github.requests().len();
+    retry_work.publish(
+        &PublishPass {
+            project: &fixture.project,
+            repository: "fixture/project",
+            eligible: &eligible,
+            candidate: None,
+            trigger: &between_sweeps,
+        },
+        t2,
+        &|| t2,
+    )?;
+    let retry_reqs = &fixture.github.requests()[reqs_before..];
+    assert!(
+        retry_reqs
+            .iter()
+            .any(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews"))),
+        "retry after post-send EOF must GET reviews conditionally: {retry_reqs:?}"
+    );
+    assert_eq!(
+        retry_reqs
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .count(),
+        0,
+        "retry must recognise accepted review and POST zero duplicates: {retry_reqs:?}"
+    );
+    assert_eq!(
+        fixture.github.reviews("fixture/project", pull).len(),
+        2,
+        "accepted review must not be duplicated on retry"
+    );
+    let newest_status = &fixture.github.statuses("fixture/project", head.as_str())[0];
+    assert_eq!(newest_status["state"].as_str(), Some("failure"));
     Ok(())
 }

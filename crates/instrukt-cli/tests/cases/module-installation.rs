@@ -4592,23 +4592,15 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn install_counts_transcription_model_download_and_skips_connect_refusal()
+fn install_skips_counting_transcription_model_connect_refusal()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::fixtures::conversing::Company;
 
     let mut c = Company::new("");
     let _manager = ServiceManager::new(&mut c.env);
-    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
     let home = c.env.home().to_path_buf();
-    let live_addr = stt
-        .server
-        .server_addr()
-        .to_ip()
-        .ok_or("expected loopback IP address for transcription stand-in")?;
-    let live_scope = format!("http://{live_addr}");
-    let live_url = format!("{live_scope}/{}", TranscriptionStandIn::MODEL_FILE);
 
-    // 1. Pre-wire connect refusal on the model download records zero huggingface calls.
     let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
     let closed_port = probe.local_addr()?.port();
     drop(probe);
@@ -4633,9 +4625,26 @@ fn install_counts_transcription_model_download_and_skips_connect_refusal()
         refusal_hf.is_none(),
         "pre-wire connect refusal must record 0 huggingface calls: {refusal_json}"
     );
+    Ok(())
+}
 
-    // 2. Successful model download records exactly 1 charged call under huggingface / install.
-    c.env.set_env("INSTRUKT_TRANSCRIPTION_MODEL_URL", &live_url);
+#[cfg(target_os = "macos")]
+#[test]
+fn install_counts_transcription_model_download_under_huggingface_install()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+    let live_addr = stt
+        .server
+        .server_addr()
+        .to_ip()
+        .ok_or("expected loopback IP address for transcription stand-in")?;
+    let live_scope = format!("http://{live_addr}");
+
     c.env.run(&home, ["install"]).success();
 
     let status = c.env.run(&home, ["status", "--json"]).success();
