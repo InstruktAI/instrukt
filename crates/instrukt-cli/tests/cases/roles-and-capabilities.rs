@@ -1168,3 +1168,95 @@ fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focuse
         String::from_utf8_lossy(&focused_denied.get_output().stderr)
     );
 }
+
+#[test]
+fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions() {
+    let env = TestEnv::new();
+    let repo = documented::project(&env, "demo", &[]);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: demo\ngithub: {{repository: fixture/demo}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    documented::sync(&env, &repo);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.run(
+        repo.path(),
+        [
+            "workspace",
+            "init",
+            "notes",
+            "--title",
+            "Notes",
+            "--summary",
+            "Workspace for capability checks",
+        ],
+    )
+    .success();
+
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    {
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-ws-rec','company-agent')",
+                [],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('rev-ws','sdlc/procedure/handler','project:demo',1,'rev-ws',?1,?2,'{}','t3:rev-ws-rec')",
+                instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(), r#"{"role":"build-reviewer"}"#],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('bld-ws','sdlc/procedure/handler','project:demo',1,'bld-ws',?1,?2,'{}','t3:bld-ws-rec')",
+                instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(), r#"{"role":"builder"}"#],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Company session is refused `workspace record` unconditionally.
+    let company_refused = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "company-ws-rec")
+        .args(["workspace", "record", "notes", "--note", "index.md"])
+        .assert()
+        .failure();
+    let company_err = String::from_utf8_lossy(&company_refused.get_output().stderr);
+    assert!(
+        company_err.contains("company") || company_err.contains("refused"),
+        "expected company refusal, got: {company_err}"
+    );
+
+    // A focused role with `workspace-read` only (`build-reviewer`) is refused `workspace record`,
+    // while `builder` (`workspace-write: own`) is admitted in its own project.
+    let reviewer_refused = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "rev-ws-rec")
+        .args(["workspace", "record", "notes", "--note", "index.md"])
+        .assert()
+        .failure();
+    let reviewer_err = String::from_utf8_lossy(&reviewer_refused.get_output().stderr);
+    assert!(
+        reviewer_err.contains("workspace-write") || reviewer_err.contains("refused"),
+        "expected workspace-write refusal for build-reviewer, got: {reviewer_err}"
+    );
+
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "bld-ws-rec")
+        .args(["workspace", "record", "notes", "--note", "index.md"])
+        .assert()
+        .success();
+}

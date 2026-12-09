@@ -12,15 +12,20 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
     fsx,
     home::{Home, WORKSPACE_LOCK_FILE_NAME, WORKSPACES_DIR_NAME},
-    ids::WorkspaceSlug,
+    ids::{CommitSha, WorkspaceSlug},
 };
 
-use super::{Error, Init, Metadata, Repository, Scope, StatusFilter, Tag, Update};
+use super::{
+    _model::SCHEMA_VERSION,
+    _sources::{hash_confined_note, inspect_sources, probe_schema_version},
+    Error, Init, Metadata, NotePath, Record, Repository, Scope, SourceRecord, SourceStatusEntry,
+    StatusFilter, Tag, Update,
+};
 
 pub const METADATA_FILE: &str = ".meta.yaml";
 const ENTRY_FILE: &str = "index.md";
-const ENVELOPE_BYTES: usize = 16 * 1024;
-const LOCK_WAIT: Duration = Duration::from_secs(10);
+pub(super) const ENVELOPE_BYTES: usize = 256 * 1024;
+pub(super) const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 pub fn resolve_scope(cwd: &Path, explicit: Option<Scope>) -> Result<Scope, Error> {
     if let Some(scope) = explicit {
@@ -66,6 +71,7 @@ pub struct FileEntry {
 pub struct Inspection {
     pub workspace: Workspace,
     pub files: Vec<FileEntry>,
+    pub sources: Vec<SourceStatusEntry>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -80,16 +86,20 @@ pub struct Listing {
 pub enum Change {
     Init(Init),
     Update(Update),
+    Record(Record),
     Remove,
     Restore,
 }
+#[derive(Debug)]
 pub enum Transition {
     Created(Inspection),
     Joined(Inspection),
     Updated(Inspection),
+    Recorded(Inspection),
     Removed(super::Removal),
     Restored(Inspection),
 }
+#[derive(Debug)]
 pub struct Mutation {
     pub transition: Transition,
     pub diagnostics: Vec<Diagnostic>,
@@ -123,7 +133,7 @@ impl<'a> Workspaces<'a> {
         let path = self.live(slug)?;
         require_directory(&path)?;
         let file = self.path(&self.live_relative(slug).join(METADATA_FILE))?;
-        let metadata = match read_yaml(&file) {
+        let metadata = match read_metadata(&file) {
             Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 if exists(&path)?.is_none() {
                     return Err(Error::Missing(path));
@@ -192,9 +202,13 @@ impl<'a> Workspaces<'a> {
                 kind,
             });
         }
+        let (sources, source_diagnostics) =
+            inspect_sources(self.home, root_relative, workspace.metadata.sources());
+        diagnostics.extend(source_diagnostics);
         Ok(Inspection {
             workspace,
             files,
+            sources,
             diagnostics,
         })
     }
@@ -260,6 +274,7 @@ impl<'a> Workspaces<'a> {
         let transition = match change {
             Change::Init(input) => self.init(slug, input, now)?,
             Change::Update(input) => self.update(slug, input, now)?,
+            Change::Record(input) => self.record(slug, input, now)?,
             Change::Remove => super::_recovery::remove(self, slug, now)?,
             Change::Restore => super::_recovery::restore(self, slug, now)?,
         };
@@ -332,6 +347,51 @@ impl<'a> Workspaces<'a> {
         inspection.workspace.metadata = metadata;
         Ok(Transition::Updated(inspection))
     }
+
+    fn record(
+        &self,
+        slug: &WorkspaceSlug,
+        input: Record,
+        now: Timestamp,
+    ) -> Result<Transition, Error> {
+        let workspace = self.entry(slug)?;
+        let entry = match input {
+            Record::Note { path, produced } => {
+                let note = NotePath::parse(&path)?;
+                let identity = hash_confined_note(self.home, &self.live_relative(slug), &note)?;
+                SourceRecord::Extraction {
+                    note: Some(note),
+                    identity: Some(identity),
+                    handled_at: Some(now),
+                    produced,
+                }
+            }
+            Record::RepositoryRead {
+                repo,
+                revision,
+                produced,
+            } => {
+                let repo = Repository::parse(&repo)?;
+                let revision =
+                    CommitSha::parse(&revision).map_err(|error| Error::Input(error.to_string()))?;
+                SourceRecord::RepositoryRead {
+                    repo,
+                    revision,
+                    handled_at: now,
+                    produced,
+                }
+            }
+        };
+        let metadata = workspace.metadata.record_source(entry, now)?;
+        let file = self.path(&self.live_relative(slug).join(METADATA_FILE))?;
+        write_yaml(&file, &metadata)?;
+        let updated = Workspace {
+            metadata,
+            ..workspace
+        };
+        let inspection = self.inspect_at(updated, &self.live_relative(slug))?;
+        Ok(Transition::Recorded(inspection))
+    }
 }
 
 pub(super) fn exists(path: &Path) -> Result<Option<fs::Metadata>, Error> {
@@ -362,6 +422,34 @@ pub(super) fn entries(path: &Path) -> Result<Vec<fs::DirEntry>, Error> {
     entries.sort_by_key(fs::DirEntry::file_name);
     Ok(entries)
 }
+pub(super) fn read_metadata(path: &Path) -> Result<Metadata, Error> {
+    require_file(path)?;
+    let file = fs::File::open(path).map_err(|error| Error::io(path, error))?;
+    let mut bytes = Vec::new();
+    file.take((ENVELOPE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::io(path, error))?;
+    if bytes.len() > ENVELOPE_BYTES {
+        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
+    }
+    // Probe schema_version before typed `deny_unknown_fields` deserialization so
+    // a v1 envelope (even one carrying `promoted`) fails cleanly naming `instrukt install`.
+    if let Some(found) = probe_schema_version(&bytes)
+        && found < SCHEMA_VERSION
+    {
+        return Err(Error::OlderSchema {
+            path: path.to_path_buf(),
+            found,
+            current: SCHEMA_VERSION,
+            marker: crate::VersionRefusal,
+        });
+    }
+    let value: Metadata = serde_yaml_ng::from_slice(&bytes)
+        .map_err(|error| Error::invalid(path, error.to_string()))?;
+    encode_yaml(path, &value)?;
+    Ok(value)
+}
+
 pub(super) fn read_yaml<T: DeserializeOwned + Serialize>(path: &Path) -> Result<T, Error> {
     require_file(path)?;
     let file = fs::File::open(path).map_err(|error| Error::io(path, error))?;
@@ -370,10 +458,7 @@ pub(super) fn read_yaml<T: DeserializeOwned + Serialize>(path: &Path) -> Result<
         .read_to_end(&mut bytes)
         .map_err(|error| Error::io(path, error))?;
     if bytes.len() > ENVELOPE_BYTES {
-        return Err(Error::invalid(
-            path,
-            "envelope exceeds the supported byte limit",
-        ));
+        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
     }
     let value = serde_yaml_ng::from_slice(&bytes)
         .map_err(|error| Error::invalid(path, error.to_string()))?;
@@ -381,7 +466,7 @@ pub(super) fn read_yaml<T: DeserializeOwned + Serialize>(path: &Path) -> Result<
     Ok(value)
 }
 
-fn require_file(path: &Path) -> Result<(), Error> {
+pub(super) fn require_file(path: &Path) -> Result<(), Error> {
     let metadata = fs::symlink_metadata(path).map_err(|error| Error::io(path, error))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(Error::invalid(path, "expected a regular file"));
@@ -392,10 +477,7 @@ fn encode_yaml<T: Serialize>(path: &Path, value: &T) -> Result<String, Error> {
     let text =
         serde_yaml_ng::to_string(value).map_err(|error| Error::invalid(path, error.to_string()))?;
     if text.len() > ENVELOPE_BYTES {
-        return Err(Error::invalid(
-            path,
-            "envelope exceeds the supported byte limit",
-        ));
+        return Err(Error::invalid(path, "envelope exceeds the 256 KiB limit"));
     }
     Ok(text)
 }
