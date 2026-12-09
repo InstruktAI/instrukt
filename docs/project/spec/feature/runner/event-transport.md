@@ -265,6 +265,19 @@ Then the connection is rejected without downgrading to plaintext or silently fal
 And the failure is reported visibly while unrelated local messaging work continues
 ```
 
+<!-- planned:fix-runner-starts-connectors-before-conversations-stream -->
+### UC-ET10: Prepare the local conversation stream and durable reader before opening company connectors
+
+```gherkin
+Given an operator starts the runner on a computer with a declared company connector while the local messaging server is unavailable
+When the runner completes startup while the local messaging server remains unavailable
+Then the company connector stays disconnected
+When the local messaging server becomes available
+Then the runner prepares the local conversation stream and its durable reader before opening the company connector
+And an early addressed message received immediately after the connector connects is retained in the stream, acknowledged by the connector, and delivered through the durable reader
+```
+<!-- /planned:fix-runner-starts-connectors-before-conversations-stream -->
+
 ## Known caveats
 
 - The stream and SQLite share no transaction. A side effect before an acknowledgement can be repeated after a crash, and requires owner idempotency.
