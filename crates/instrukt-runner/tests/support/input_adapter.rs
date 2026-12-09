@@ -75,6 +75,7 @@ impl RuntimeAdapter for StubAdapter {
     fn create_thread(
         &self,
         _request: &RuntimeStart,
+        _files: &[instrukt_runtime::TurnFile],
     ) -> Result<SessionRef, instrukt_runtime::RuntimeError> {
         Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
     }
@@ -151,6 +152,7 @@ impl RuntimeAdapter for StubAdapter {
         _session: &SessionRef,
         _command_id: &str,
         _text: &str,
+        _files: &[instrukt_runtime::TurnFile],
         _before_write: &mut (dyn FnMut() -> Result<(), instrukt_runtime::RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         Ok(())

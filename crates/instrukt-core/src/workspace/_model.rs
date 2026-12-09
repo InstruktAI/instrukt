@@ -3,11 +3,14 @@ use std::{fmt, num::NonZeroU64, path::PathBuf, str::FromStr};
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::ids::{ProjectSlug, SnippetId};
+use crate::ids::ProjectSlug;
 
-use super::Error;
+use super::{
+    _sources::{SourceRecord, merge_source, validate_sources},
+    Error,
+};
 
-const SCHEMA_VERSION: u32 = 1;
+pub(super) const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -202,7 +205,6 @@ pub struct Update {
     pub untags: Vec<String>,
     pub repos: Vec<String>,
     pub unrepos: Vec<String>,
-    pub promoted: Vec<SnippetId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,10 +218,10 @@ pub struct Metadata {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     repos: Vec<Repository>,
     revisions: NonZeroU64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    promoted: Vec<SnippetId>,
     created_at: Timestamp,
     updated_at: Timestamp,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<SourceRecord>,
 }
 
 #[derive(Deserialize)]
@@ -233,10 +235,10 @@ struct Wire {
     #[serde(default)]
     repos: Vec<Repository>,
     revisions: NonZeroU64,
-    #[serde(default)]
-    promoted: Vec<SnippetId>,
     created_at: Timestamp,
     updated_at: Timestamp,
+    #[serde(default)]
+    sources: Vec<SourceRecord>,
 }
 
 impl TryFrom<Wire> for Metadata {
@@ -250,24 +252,52 @@ impl TryFrom<Wire> for Metadata {
             tags: wire.tags,
             repos: wire.repos,
             revisions: wire.revisions,
-            promoted: wire.promoted,
             created_at: wire.created_at,
             updated_at: wire.updated_at,
+            sources: wire.sources,
         }
         .validate()
     }
 }
 
-fn ordered<T: Ord>(values: &[T]) -> bool {
+pub(super) fn ordered<T: Ord>(values: &[T]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
-fn canonical<T: Ord>(mut values: Vec<T>) -> Vec<T> {
+pub(super) fn canonical<T: Ord>(mut values: Vec<T>) -> Vec<T> {
     values.sort();
     values.dedup();
     values
 }
 
+pub(super) struct MigratedMetadata {
+    pub title: String,
+    pub summary: String,
+    pub status: Status,
+    pub tags: Vec<Tag>,
+    pub repos: Vec<Repository>,
+    pub revisions: NonZeroU64,
+    pub sources: Vec<SourceRecord>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 impl Metadata {
+    pub(super) fn from_migrated(fields: MigratedMetadata) -> Result<Self, Error> {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            title: fields.title,
+            summary: fields.summary,
+            status: fields.status,
+            tags: fields.tags,
+            repos: fields.repos,
+            revisions: fields.revisions,
+            created_at: fields.created_at,
+            updated_at: fields.updated_at,
+            sources: fields.sources,
+        }
+        .validate()
+    }
+
     fn validate(self) -> Result<Self, Error> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(Error::Input(format!(
@@ -282,11 +312,12 @@ impl Metadata {
                 )));
             }
         }
-        if !ordered(&self.tags) || !ordered(&self.repos) || !ordered(&self.promoted) {
+        if !ordered(&self.tags) || !ordered(&self.repos) {
             return Err(Error::Input(
                 "stored sets must be sorted and deduplicated".into(),
             ));
         }
+        validate_sources(&self.sources)?;
         if self.updated_at < self.created_at {
             return Err(Error::Input("updated_at precedes created_at".into()));
         }
@@ -319,9 +350,9 @@ impl Metadata {
                     .collect::<Result<_, _>>()?,
             ),
             revisions: NonZeroU64::MIN,
-            promoted: Vec::new(),
             created_at: now,
             updated_at: now,
+            sources: Vec::new(),
         }
         .validate()
     }
@@ -364,8 +395,19 @@ impl Metadata {
             .collect::<Result<Vec<_>, _>>()?;
         self.repos.retain(|repo| !unrepos.contains(repo));
         self.repos = canonical(self.repos);
-        self.promoted.extend(input.promoted);
-        self.promoted = canonical(self.promoted);
+        self.revisions = self.revisions.checked_add(1).ok_or_else(|| {
+            Error::Input("revision counter overflow; metadata was preserved".into())
+        })?;
+        self.updated_at = now;
+        self.validate()
+    }
+
+    pub(super) fn record_source(
+        mut self,
+        entry: SourceRecord,
+        now: Timestamp,
+    ) -> Result<Self, Error> {
+        merge_source(&mut self.sources, entry);
         self.revisions = self.revisions.checked_add(1).ok_or_else(|| {
             Error::Input("revision counter overflow; metadata was preserved".into())
         })?;
@@ -388,7 +430,7 @@ impl Metadata {
     pub fn repos(&self) -> &[Repository] {
         &self.repos
     }
-    pub fn promoted(&self) -> &[SnippetId] {
-        &self.promoted
+    pub fn sources(&self) -> &[SourceRecord] {
+        &self.sources
     }
 }

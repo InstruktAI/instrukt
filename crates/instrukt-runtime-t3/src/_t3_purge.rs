@@ -67,6 +67,7 @@ impl Purge for T3 {
             "instrukt-retention",
             "purge",
             serde_json::json!({"type":"thread.delete", "commandId":command.as_str(), "threadId":observed.root.id.as_str()}),
+            &[],
             &mut || {
                 let current = self.observe(&observed.root, now)?;
                 if current != PurgeObservation::Observed(observed.clone()) {

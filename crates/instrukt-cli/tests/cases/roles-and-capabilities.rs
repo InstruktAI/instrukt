@@ -1168,3 +1168,114 @@ fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focuse
         String::from_utf8_lossy(&focused_denied.get_output().stderr)
     );
 }
+
+#[test]
+fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions() {
+    let env = TestEnv::new();
+    let repo = documented::project(&env, "demo", &[]);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: demo\ngithub: {{repository: fixture/demo}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    documented::sync(&env, &repo);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.run(
+        repo.path(),
+        [
+            "workspace",
+            "init",
+            "notes",
+            "--title",
+            "Notes",
+            "--summary",
+            "Workspace for capability checks",
+        ],
+    )
+    .success();
+
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    {
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-ws-rec','company-agent')",
+                [],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('rev-ws','sdlc/procedure/handler','project:demo',1,'rev-ws',?1,?2,'{}','t3:rev-ws-rec')",
+                instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(), r#"{"role":"build-reviewer"}"#],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('bld-ws','sdlc/procedure/handler','project:demo',1,'bld-ws',?1,?2,'{}','t3:bld-ws-rec')",
+                instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(), r#"{"role":"builder"}"#],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Company session is refused `workspace record` unconditionally.
+    let company_refused = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "company-ws-rec")
+        .args(["workspace", "record", "notes", "--note", "index.md"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "workspace-record-company-session-refusal",
+        String::from_utf8_lossy(&company_refused.get_output().stderr)
+    );
+
+    // A focused role with `workspace-read` only (`build-reviewer`) is refused `workspace record`,
+    // while `builder` (`workspace-write: own`) is admitted in its own project.
+    let reviewer_refused = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "rev-ws-rec")
+        .args(["workspace", "record", "notes", "--note", "index.md"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "workspace-record-reviewer-refusal",
+        String::from_utf8_lossy(&reviewer_refused.get_output().stderr)
+    );
+
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "bld-ws-rec")
+        .args(["workspace", "record", "notes", "--note", "index.md"])
+        .assert()
+        .success();
+
+    // Verify typed governed-action outcome codes persisted to activity.db.
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let company_code = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.session_id.as_deref() == Some("t3:company-ws-rec"))
+        .and_then(|row| row.code);
+    assert_eq!(
+        company_code,
+        Some(instrukt_todos::activity::OutcomeCode::CompanyBoundaryRefused)
+    );
+    let reviewer_code = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.session_id.as_deref() == Some("t3:rev-ws-rec"))
+        .and_then(|row| row.code);
+    assert_eq!(
+        reviewer_code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
+}

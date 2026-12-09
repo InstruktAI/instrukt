@@ -2,6 +2,27 @@
 
 ## 0.1.0
 
+### Workspace source records (`.meta.yaml` schema v2) and retirement of `--promoted`
+
+Living-workspace envelopes (`~/.instrukt/workspaces/{global,project/<slug>}/<name>/.meta.yaml`,
+including retained removals under `.removed/`) advance from `schema_version: 1`
+to `schema_version: 2`, replacing the flat `promoted` breadcrumb list with the
+structured `sources` record written by `instrukt workspace record` (`--note`
+for extractions or `--repo` + `--revision` for repository reads). The
+`instrukt workspace update --promoted` flag is removed.
+
+1. **Upgrade through `instrukt install`.**
+   Before any other command reads a version 1 workspace envelope, run
+   `instrukt install`. `instrukt install --check` reports any pending version 1
+   workspace envelopes; `instrukt install` copies them into
+   `~/.instrukt/backups/pre-migrate-<time>/` alongside any other pending state
+   and converts each live and retained envelope once to `schema_version: 2`.
+   Any non-empty `promoted` list is carried forward losslessly as one
+   unknown-source extraction entry (`handled_at` unknown).
+2. **Use `instrukt workspace record` for future extractions and repository reads.**
+   Replace any automation or habits invoking `instrukt workspace update --promoted`
+   with `instrukt workspace record <slug> --note <path> --produced <id>...`.
+
 ### Event-driven GitHub observation, outside-call accounting, and `runner.sweep` (state v55, global config v16)
 
 GitHub CI observation, automatic pull-request review and co-review observation,

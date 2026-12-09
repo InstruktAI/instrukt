@@ -132,8 +132,6 @@ fn an_agent_updates_and_archives_a_workspace_at_its_existing_address() -> anyhow
                 "deep-research",
                 "--repo",
                 "code.example/team/source",
-                "--promoted",
-                "sdlc/policy/testing",
             ],
         )
         .success(),
@@ -509,5 +507,113 @@ fn an_agent_removes_and_restores_a_workspace_within_its_recovery_window() -> any
     assert!(occupied.changed().is_empty());
     assert!(siblings.changed().is_empty());
     insta::assert_snapshot!("remove-and-restore", transcript);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/workspace/living-workspaces UC-WS5
+#[test]
+fn an_agent_continues_a_workspace_from_recorded_extractions_and_repo_reads() -> anyhow::Result<()> {
+    let mut env = machine();
+    env.run(
+        env.home(),
+        [
+            "workspace",
+            "init",
+            "research",
+            "--global",
+            "--title",
+            "Research",
+            "--summary",
+            "Track extractions and external reads",
+        ],
+    )
+    .success();
+    let folder = env.instrukt_home().join("workspaces/global/research");
+    fs::write(folder.join("index.md"), "# Research\n\nFirst draft.\n")?;
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+
+    env.set_env("INSTRUKT_NOW", "2030-01-02T00:00:00Z");
+    env.run(
+        env.home(),
+        [
+            "workspace",
+            "record",
+            "research",
+            "--global",
+            "--note",
+            "index.md",
+            "--produced",
+            "sdlc/policy/testing",
+        ],
+    )
+    .success();
+
+    env.set_env("INSTRUKT_NOW", "2030-01-03T00:00:00Z");
+    env.run(
+        env.home(),
+        [
+            "workspace",
+            "record",
+            "research",
+            "--global",
+            "--repo",
+            "code.example/team/source",
+            "--revision",
+            rev,
+        ],
+    )
+    .success();
+
+    // Revise the entry document after extraction.
+    fs::write(folder.join("index.md"), "# Research\n\nRevised draft.\n")?;
+    let before = Snapshot::over(Vec::new(), vec![folder.clone()]);
+    let mut transcript = String::new();
+
+    observe(
+        &env,
+        &mut transcript,
+        "Show after revision",
+        env.run(env.home(), ["workspace", "show", "research", "--global"])
+            .success(),
+    );
+    assert!(
+        before.changed().is_empty(),
+        "show must not alter workspace files or record: {:?}",
+        before.changed()
+    );
+
+    env.set_env("INSTRUKT_NOW", "2030-01-04T00:00:00Z");
+    env.run(
+        env.home(),
+        [
+            "workspace",
+            "record",
+            "research",
+            "--global",
+            "--note",
+            "index.md",
+            "--produced",
+            "sdlc/policy/code-quality",
+        ],
+    )
+    .success();
+
+    observe(
+        &env,
+        &mut transcript,
+        "Show after second extraction",
+        env.run(env.home(), ["workspace", "show", "research", "--global"])
+            .success(),
+    );
+    insta::assert_snapshot!("source-records-and-status", transcript);
+
+    let list_json = env
+        .run(env.home(), ["workspace", "list", "--global", "--json"])
+        .success();
+    let parsed: serde_json::Value = serde_json::from_slice(&list_json.get_output().stdout)?;
+    let sources = parsed["workspaces"][0]["metadata"]["sources"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("list --json missing metadata.sources"))?;
+    assert_eq!(sources.len(), 3);
     Ok(())
 }

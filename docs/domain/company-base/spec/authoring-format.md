@@ -83,11 +83,54 @@ needs before using the document. Require a subject folder's overview when one
 exists, then only additional prerequisites not already in that closure. Keep
 the dependency graph acyclic.
 
-Keep all references self-contained within the company's own documents,
+Keep all document references self-contained within the company's own documents,
 including every transitive prerequisite; never reference external documentation
-sets or other companies. Use a canonical id for a prose citation,
-`## Required reads` for an actual prerequisite, and `## See Also` for mere
-related reading.
+sets or other companies. External links pointing to the company's own file
+storage are allowed in prose or `## See Also` to cite where a source lives. Use
+a canonical id for a prose citation, `## Required reads` for an actual
+prerequisite, and `## See Also` for mere related reading.
+
+### Source records
+
+The company repository holds one dedicated top-level directory, `sources/`,
+outside `docs/`, recording every source file handled during company material
+ingestion. Each handled source has one YAML file named by the 64 lowercase
+hexadecimal digits of the SHA-256 hash of its exact bytes:
+`sources/<64-hex>.yaml`.
+
+- **Identity decides sameness.** The content identity is `sha256:` followed by
+  those 64 lowercase hexadecimal digits. An identity already recorded gets no
+  second file and is not extracted again, whatever name it arrives under; a
+  repeat under a further name adds that name to the existing entry. A changed
+  file has a new content identity and receives a new entry naming the earlier
+  entry it supersedes.
+- **Entry fields.** Each entry records:
+  - `identity` — `sha256:<64 lowercase hex>`;
+  - `names` — every filename the source arrived under (hints only; the hash
+    decides);
+  - `size` — byte length of the source;
+  - `handled_at` — RFC 3339 UTC timestamp when handled;
+  - `disposition` — `accepted`, `rejected`, or `part-ignored`;
+  - `reason` — the human's reason for the disposition;
+  - `left_out` — optional notes of parts left out (recorded for `part-ignored`
+    or partial exclusions so later runs keep them out unless revisited);
+  - `produced` — canonical snippet ids produced from this source (empty list
+    when rejected or nothing produced);
+  - `location` — link or path where the original lives in the company's own
+    storage, or `none` when no original is retained;
+  - `supersedes` — optional earlier `sha256:<64-hex>` identity that a changed
+    file replaces.
+- **No raw material in the repository.** Handed files and archives are never
+  committed. A rejected file receives its entry under `sources/` and is never
+  stored itself; a file rejected for holding credentials carries that reason
+  with no credential text anywhere in its entry.
+- **Removal keeps history.** An entry and the knowledge it produced remain
+  valid whether or not the original file is retained anywhere.
+- **Source citations.** Each produced snippet cites where its source lives in
+  the company's own storage, or states that the original was not retained.
+- **Committed beside knowledge.** Entries under `sources/` are committed,
+  reviewed, and integrated on the same branch as the knowledge snippets they
+  produced.
 
 ### Visibility
 

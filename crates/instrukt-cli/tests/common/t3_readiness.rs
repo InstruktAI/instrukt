@@ -214,6 +214,12 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
         write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{value}",value.len()).unwrap();
         return;
     }
+    if stream.peek(&mut prefix).unwrap_or(0) > 0
+        && prefix.starts_with(b"POST /api/attachments/upload/")
+    {
+        handle_attachment_upload(dir, stream);
+        return;
+    }
     let header_dir = dir.to_path_buf();
     let mut authenticated = None;
     let accepted = tungstenite::accept_hdr(
@@ -285,6 +291,20 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
                 .to_string()
                 .into(),
         ));
+        let _ = socket.close(None);
+        return;
+    }
+    if request["tag"] == "attachments.createUploadUrl" || request["tag"] == "attachments.delete" {
+        let sid = authenticated.unwrap();
+        let token = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
+        assert_eq!(token.scope, SessionScope::Operate);
+        let exit = if request["tag"] == "attachments.createUploadUrl" {
+            create_upload_url(dir, &request["payload"])
+        } else {
+            delete_upload(dir, &request["payload"])
+        };
+        let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
+        let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
         let _ = socket.close(None);
         return;
     }
@@ -422,6 +442,22 @@ fn launch(dir: &Path, _home: &Path, payload: &Value, owner: u64) -> Value {
         return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":"Project not found."}}]});
     };
     let root = dir.parent().unwrap();
+    let id = payload["threadId"].as_str().unwrap();
+    let initial_attachments = payload
+        .get("initialMessage")
+        .and_then(|m| m.get("attachments"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let already_exists = root.join("t3-state").join(format!("{id}.json")).exists();
+    let claimed_attachments = if !initial_attachments.is_empty() && !already_exists {
+        match claim_attachments(dir, root, id, &initial_attachments) {
+            Ok(claimed) => Some(claimed),
+            Err(failure) => return failure,
+        }
+    } else {
+        None
+    };
     let mut command = std::process::Command::new(root.join("runtime-bin/t3"));
     command.args([
         "thread",
@@ -440,6 +476,12 @@ fn launch(dir: &Path, _home: &Path, payload: &Value, owner: u64) -> Value {
             "--branch",
             payload["workspaceStrategy"]["branch"].as_str().unwrap(),
         ]);
+    }
+    if let Some(claimed) = claimed_attachments {
+        command.env(
+            "T3_TEST_CLAIMED_ATTACHMENTS",
+            serde_json::to_string(&claimed).unwrap(),
+        );
     }
     let mut child = command
         .args(["--", project["workspaceRoot"].as_str().unwrap(), "-"])
@@ -525,17 +567,32 @@ fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
     assert_eq!(payload["messageId"], id);
     assert_eq!(payload["createdBy"], "agent");
     assert_eq!(payload["creationSource"], "mcp");
-    assert_eq!(payload["attachments"], json!([]));
+    let raw_attachments = payload["attachments"].as_array().unwrap();
     let root = dir.parent().unwrap();
-    let mut child = std::process::Command::new(root.join("runtime-bin/t3"))
-        .args(["thread", "send", "--", thread, "-"])
+    let claimed_attachments = if !raw_attachments.is_empty() && !has_dispatch_receipt(root, id) {
+        match claim_attachments(dir, root, thread, raw_attachments) {
+            Ok(claimed) => Some(claimed),
+            Err(failure) => return failure,
+        }
+    } else {
+        None
+    };
+    let mut cmd = std::process::Command::new(root.join("runtime-bin/t3"));
+    cmd.args(["thread", "send", "--", thread, "-"])
         .envs(
             serde_json::from_slice::<std::collections::BTreeMap<String, String>>(
                 &std::fs::read(dir.join("fixture-environment.json")).unwrap(),
             )
             .unwrap(),
         )
-        .env("T3_TEST_COMMAND_ID", id)
+        .env("T3_TEST_COMMAND_ID", id);
+    if let Some(claimed) = claimed_attachments {
+        cmd.env(
+            "T3_TEST_CLAIMED_ATTACHMENTS",
+            serde_json::to_string(&claimed).unwrap(),
+        );
+    }
+    let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -900,4 +957,280 @@ pub fn configure(env: &TestEnv, providers: Vec<Value>, instances: Value) {
         snapshot["providers"] = Value::Array(providers);
         snapshot["settings"]["providerInstances"] = instances;
     });
+}
+
+fn pending_attachments_dir(dir: &Path) -> PathBuf {
+    dir.join("pending-attachments")
+}
+
+fn create_upload_url(dir: &Path, payload: &Value) -> Value {
+    let Some(kind) = payload.get("type").and_then(Value::as_str) else {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"missing type"}}]});
+    };
+    let Some(name) = payload.get("name").and_then(Value::as_str) else {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"missing name"}}]});
+    };
+    let Some(mime_type) = payload.get("mimeType").and_then(Value::as_str) else {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"missing mimeType"}}]});
+    };
+    let Some(size_bytes) = payload
+        .get("sizeBytes")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+    else {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"missing sizeBytes"}}]});
+    };
+    if kind != "file" {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"unsupported attachment type"}}]});
+    }
+    let limits = instrukt_runtime_t3::T3_DECLARATION
+        .turn_files
+        .expect("T3_DECLARATION declares turn_files");
+    if limits
+        .validate_batch([(name, mime_type, size_bytes)])
+        .is_err()
+    {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"attachment violates turn file limits"}}]});
+    }
+    let pending_dir = pending_attachments_dir(dir);
+    std::fs::create_dir_all(&pending_dir).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(pending_dir.join("counter.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let counter_path = pending_dir.join("counter");
+    let next: u64 = std::fs::read_to_string(&counter_path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+        + 1;
+    std::fs::write(&counter_path, next.to_string()).unwrap();
+    drop(lock);
+    let attachment_id = format!("pending-{next}");
+    let meta = json!({
+        "id": attachment_id,
+        "name": name.trim(),
+        "mimeType": mime_type.trim(),
+        "sizeBytes": size_bytes,
+        "uploaded": false,
+    });
+    std::fs::write(
+        pending_dir.join(format!("{attachment_id}.meta.json")),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+    json!({
+        "_tag": "Success",
+        "value": {
+            "attachmentId": attachment_id,
+            "relativeUrl": format!("/api/attachments/upload/{attachment_id}"),
+            "expiresAt": "2099-01-01T00:00:00Z",
+        }
+    })
+}
+
+fn handle_attachment_upload(dir: &Path, mut stream: TcpStream) {
+    use std::io::{Read, Write};
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let mut header_bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    while stream.read_exact(&mut byte).is_ok() {
+        header_bytes.push(byte[0]);
+        if header_bytes.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let header_text = String::from_utf8_lossy(&header_bytes);
+    let mut lines = header_text.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let path = request_line.split_whitespace().nth(1).unwrap_or_default();
+    let Some(attachment_id) = path.strip_prefix("/api/attachments/upload/") else {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    };
+    let mut authorized = false;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("authorization")
+                && let Some(token) = value.trim().strip_prefix("Bearer ")
+            {
+                authorized = session(dir, token).is_some();
+            } else if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    if !authorized {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    let Some(expected_len) = content_length else {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    };
+    let mut body = vec![0u8; expected_len];
+    if stream.read_exact(&mut body).is_err() {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    let pending_dir = pending_attachments_dir(dir);
+    let meta_path = pending_dir.join(format!("{attachment_id}.meta.json"));
+    let Ok(raw_meta) = std::fs::read(&meta_path) else {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    };
+    let mut meta: Value = serde_json::from_slice(&raw_meta).unwrap();
+    let declared_size = meta["sizeBytes"].as_u64().unwrap_or(0) as usize;
+    if body.len() != declared_size {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    std::fs::write(pending_dir.join(format!("{attachment_id}.bin")), &body).unwrap();
+    meta["uploaded"] = json!(true);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+}
+
+fn delete_upload(dir: &Path, payload: &Value) -> Value {
+    let Some(attachment_id) = payload.get("attachmentId").and_then(Value::as_str) else {
+        return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SchemaError","detail":"missing attachmentId"}}]});
+    };
+    let pending_dir = pending_attachments_dir(dir);
+    let _ = std::fs::remove_file(pending_dir.join(format!("{attachment_id}.meta.json")));
+    let _ = std::fs::remove_file(pending_dir.join(format!("{attachment_id}.bin")));
+    json!({"_tag":"Success","value":{"deleted":true}})
+}
+
+fn has_dispatch_receipt(root: &Path, command_id: &str) -> bool {
+    let db_path = root.join("t3-state/dispatch-receipts.sqlite");
+    if !db_path.exists() {
+        return false;
+    }
+    let Ok(conn) = instrukt_core::state_db::rusqlite::Connection::open(&db_path) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM command_receipts WHERE command_id=?1",
+        [command_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .is_ok()
+}
+
+fn claim_attachments(
+    dir: &Path,
+    root: &Path,
+    thread_id: &str,
+    attachments: &[Value],
+) -> Result<Vec<Value>, Value> {
+    let limits = instrukt_runtime_t3::T3_DECLARATION
+        .turn_files
+        .expect("T3_DECLARATION declares turn_files");
+    let mut parsed = Vec::with_capacity(attachments.len());
+    for entry in attachments {
+        let Some(kind) = entry.get("type").and_then(Value::as_str) else {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"missing attachment type"}}]}),
+            );
+        };
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"missing attachment id"}}]}),
+            );
+        };
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"missing attachment name"}}]}),
+            );
+        };
+        let Some(mime_type) = entry.get("mimeType").and_then(Value::as_str) else {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"missing attachment mimeType"}}]}),
+            );
+        };
+        let Some(size_bytes) = entry
+            .get("sizeBytes")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"missing attachment sizeBytes"}}]}),
+            );
+        };
+        if kind != "file" {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"unsupported attachment type"}}]}),
+            );
+        }
+        parsed.push((id, name, mime_type, size_bytes));
+    }
+    if limits
+        .validate_batch(parsed.iter().map(|(_, n, m, s)| (*n, *m, *s)))
+        .is_err()
+    {
+        return Err(
+            json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":"attachment batch violates declared limits"}}]}),
+        );
+    }
+    let pending_dir = pending_attachments_dir(dir);
+    let thread_dir = root.join("t3-state/attachments").join(thread_id);
+    std::fs::create_dir_all(&thread_dir).unwrap();
+    let mut claimed = Vec::with_capacity(parsed.len());
+    for (id, name, mime_type, size_bytes) in parsed {
+        let meta_path = pending_dir.join(format!("{id}.meta.json"));
+        let bin_path = pending_dir.join(format!("{id}.bin"));
+        let Ok(raw_meta) = std::fs::read(&meta_path) else {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":format!("pending upload {id} not found")}}]}),
+            );
+        };
+        let meta: Value = serde_json::from_slice(&raw_meta).unwrap();
+        if meta["uploaded"] != json!(true) || !bin_path.exists() {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":format!("pending upload {id} not uploaded")}}]}),
+            );
+        }
+        let bytes = std::fs::read(&bin_path).unwrap();
+        if bytes.len() != size_bytes {
+            return Err(
+                json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"AttachmentClaimError","detail":format!("pending upload {id} size mismatch")}}]}),
+            );
+        }
+        let dest = thread_dir.join(id);
+        std::fs::write(&dest, &bytes).unwrap();
+        claimed.push(json!({
+            "type": "file",
+            "id": id,
+            "name": name,
+            "mimeType": mime_type,
+            "sizeBytes": size_bytes,
+            "path": dest.to_string_lossy(),
+        }));
+    }
+    Ok(claimed)
 }

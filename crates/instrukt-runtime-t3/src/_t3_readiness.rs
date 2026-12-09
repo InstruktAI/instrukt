@@ -15,7 +15,8 @@ use instrukt_core::process::{Finished, Invocation, ProcessError};
 use instrukt_runtime::DispatchError::{self, AfterFrame, BeforeFrame, BeforeWrite};
 use instrukt_runtime::{
     ExecutionRootCause, LaunchInteractionMode, LaunchRuntimeMode, ObservedSnapshot, ProviderFacts,
-    ProviderSnapshot, ReportedModel, ResolvedLaunchModes, RuntimeError, RuntimeStart, UsageWindow,
+    ProviderSnapshot, ReportedModel, ResolvedLaunchModes, RuntimeError, RuntimeStart, TurnFile,
+    UsageWindow,
 };
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -686,18 +687,105 @@ impl std::io::Write for FrameStream {
     }
 }
 
-enum RpcFailure {
+pub(crate) enum RpcFailure {
     Unauthorized(RuntimeError),
+    /// T3 returned a complete non-`Success` `Exit` frame (answered refusal/error;
+    /// nothing was claimed, so pending uploads may be deleted immediately).
+    ServerExit(RuntimeError),
     Dispatch(DispatchError),
 }
 
 impl RpcFailure {
-    fn into_dispatch(self) -> DispatchError {
+    pub(crate) fn into_dispatch(self) -> DispatchError {
         match self {
             Self::Unauthorized(err) => BeforeFrame(err),
+            Self::ServerExit(err) => AfterFrame(err),
             Self::Dispatch(err) => err,
         }
     }
+}
+
+enum AttachmentsPlacement {
+    TopLevel,
+    InitialMessage,
+}
+
+struct OperateRpc<'a> {
+    home: &'a Home,
+    env: &'a Env,
+    token_label: &'a str,
+    rpc_tag: &'static str,
+    operation: &'a str,
+    placement: AttachmentsPlacement,
+    cleanup_event: &'static str,
+}
+
+enum OperateOutcome {
+    PreRpc(RuntimeError),
+    Rpc(Result<serde_json::Value, RpcFailure>),
+}
+
+fn operate_rpc_with_files(
+    spec: OperateRpc<'_>,
+    mut payload: serde_json::Value,
+    files: &[TurnFile],
+    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+) -> OperateOutcome {
+    if let Err(error) = crate::_t3_attachments::validate_turn_files(files) {
+        return OperateOutcome::PreRpc(error);
+    }
+    let endpoint = match server_endpoint(spec.home, spec.env) {
+        Ok(endpoint) => endpoint,
+        Err(error) => return OperateOutcome::PreRpc(error),
+    };
+    let mut token = match Token::issue_scoped("orchestration:operate", spec.token_label) {
+        Ok(token) => token,
+        Err(error) => return OperateOutcome::PreRpc(error),
+    };
+    let uploaded = if files.is_empty() {
+        Vec::new()
+    } else {
+        match crate::_t3_attachments::upload_all(&endpoint, &token.secret, files) {
+            Ok(uploaded) => {
+                let items = serde_json::Value::Array(
+                    uploaded
+                        .iter()
+                        .map(crate::_t3_attachments::UploadedAttachment::to_chat_attachment_json)
+                        .collect(),
+                );
+                match spec.placement {
+                    AttachmentsPlacement::TopLevel => payload["attachments"] = items,
+                    AttachmentsPlacement::InitialMessage => {
+                        payload["initialMessage"]["attachments"] = items;
+                    }
+                }
+                uploaded
+            }
+            Err(error) => {
+                if let Err(cleanup) = token.revoke_quick() {
+                    tracing::warn!(event = spec.cleanup_event, %cleanup);
+                }
+                return OperateOutcome::PreRpc(error);
+            }
+        }
+    };
+    let timeout = crate::_t3_attachments::attachment_command_timeout(files.len());
+    let rpc_result = rpc_within(
+        &endpoint,
+        &token.secret,
+        spec.rpc_tag,
+        spec.operation,
+        payload,
+        timeout,
+        before_write,
+    );
+    if !uploaded.is_empty() && crate::_t3_attachments::should_delete_uploads(&rpc_result) {
+        crate::_t3_attachments::delete_best_effort(&endpoint, &token.secret, &uploaded);
+    }
+    if let Err(error) = token.revoke_quick() {
+        tracing::warn!(event = spec.cleanup_event, %error);
+    }
+    OperateOutcome::Rpc(rpc_result)
 }
 
 pub(crate) fn dispatch(
@@ -706,30 +794,34 @@ pub(crate) fn dispatch(
     label: &str,
     operation: &str,
     payload: serde_json::Value,
+    files: &[TurnFile],
     before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
 ) -> Result<(), DispatchError> {
-    let endpoint = server_endpoint(home, env).map_err(BeforeFrame)?;
-    let mut token = Token::issue_scoped("orchestration:operate", label).map_err(BeforeFrame)?;
-    let outcome = rpc_within(
-        &endpoint,
-        &token.secret,
-        "orchestration.dispatchCommand",
-        operation,
+    let rpc_result = match operate_rpc_with_files(
+        OperateRpc {
+            home,
+            env,
+            token_label: label,
+            rpc_tag: "orchestration.dispatchCommand",
+            operation,
+            placement: AttachmentsPlacement::TopLevel,
+            cleanup_event: "t3_dispatch_token_cleanup_failed",
+        },
         payload,
-        TIMEOUT,
+        files,
         before_write,
-    )
-    .map_err(RpcFailure::into_dispatch)
-    .and_then(|value| {
-        value["sequence"]
-            .as_u64()
-            .map(|_| ())
-            .ok_or_else(|| AfterFrame(refused("invalid dispatch receipt")))
-    });
-    if let Err(error) = token.revoke_quick() {
-        tracing::warn!(event = "t3_dispatch_token_cleanup_failed", %error);
-    }
-    outcome
+    ) {
+        OperateOutcome::PreRpc(error) => return Err(BeforeFrame(error)),
+        OperateOutcome::Rpc(result) => result,
+    };
+    rpc_result
+        .map_err(RpcFailure::into_dispatch)
+        .and_then(|value| {
+            value["sequence"]
+                .as_u64()
+                .map(|_| ())
+                .ok_or_else(|| AfterFrame(refused("invalid dispatch receipt")))
+        })
 }
 
 /// Calls `orchestration.getThreadProjection` over a held `ReadTokenLease` (in long-lived mode)
@@ -876,6 +968,8 @@ fn decode_rpc_exit_error(
             | "orchestration.launchThread"
             | "orchestration.getThreadProjection"
             | "orchestration.getThreadFamily"
+            | "attachments.createUploadUrl"
+            | "attachments.delete"
     ) {
         let detail = exit
             .pointer("/cause/0/error/detail")
@@ -884,12 +978,18 @@ fn decode_rpc_exit_error(
                 exit.pointer("/cause/0/error/message")
                     .and_then(serde_json::Value::as_str)
             })
+            .or_else(|| {
+                exit.pointer("/cause/0/defect/message")
+                    .and_then(serde_json::Value::as_str)
+            })
             .unwrap_or("T3 refused the WebSocket dispatch");
         // Schema.Defect serializes nested native errors by name and cause,
         // while the outer RPC error retains its tagged schema and identities.
-        for cause in
-            std::iter::successors(exit.pointer("/cause/0/error"), |cause| cause.get("cause"))
-        {
+        for cause in std::iter::successors(
+            exit.pointer("/cause/0/error")
+                .or_else(|| exit.pointer("/cause/0/defect")),
+            |cause| cause.get("cause"),
+        ) {
             let error_tag = cause
                 .get("_tag")
                 .or_else(|| cause.get("name"))
@@ -915,6 +1015,12 @@ fn decode_rpc_exit_error(
                     detail: detail.into(),
                 };
             }
+            if matches!(
+                error_tag,
+                Some("AttachmentClaimError" | "ParseError" | "SchemaError")
+            ) {
+                return RuntimeError::Refused(detail.into());
+            }
         }
         return RuntimeError::Failed {
             runtime: "t3".into(),
@@ -925,7 +1031,7 @@ fn decode_rpc_exit_error(
     refused("unrecognized or refused snapshot response")
 }
 
-fn rpc_within(
+pub(crate) fn rpc_within(
     endpoint: &url::Url,
     token: &str,
     tag: &str,
@@ -1049,12 +1155,12 @@ fn rpc_within(
             if frame["exit"]["_tag"] == "Success" {
                 return Ok(frame["exit"]["value"].clone());
             }
-            return Err(RpcFailure::Dispatch(AfterFrame(decode_rpc_exit_error(
+            return Err(RpcFailure::ServerExit(decode_rpc_exit_error(
                 tag,
                 operation,
                 &payload,
                 &frame["exit"],
-            ))));
+            )));
         }
     }
     Err(RpcFailure::Dispatch(AfterFrame(refused(
@@ -1666,23 +1772,29 @@ pub(crate) fn launch(
     home: &Home,
     env: &Env,
     payload: serde_json::Value,
+    files: &[TurnFile],
 ) -> Result<serde_json::Value, RuntimeError> {
-    let endpoint = server_endpoint(home, env)?;
-    let mut token = Token::issue_scoped("orchestration:operate", "instrukt-keyed-launch")?;
-    let result = rpc_within(
-        &endpoint,
-        &token.secret,
-        "orchestration.launchThread",
-        "launch",
+    let rpc_result = match operate_rpc_with_files(
+        OperateRpc {
+            home,
+            env,
+            token_label: "instrukt-keyed-launch",
+            rpc_tag: "orchestration.launchThread",
+            operation: "launch",
+            placement: AttachmentsPlacement::InitialMessage,
+            cleanup_event: "t3_launch_token_cleanup_failed",
+        },
         payload,
-        TIMEOUT,
+        files,
         &mut || Ok(()),
-    )
-    .map_err(|error| launch_error(&error.into_dispatch().into_inner().to_string()));
-    if let Err(error) = token.revoke_quick() {
-        tracing::warn!(event = "t3_launch_token_cleanup_failed", %error);
-    }
-    result
+    ) {
+        OperateOutcome::PreRpc(error) => return Err(error),
+        OperateOutcome::Rpc(result) => result,
+    };
+    rpc_result.map_err(|error| match error.into_dispatch().into_inner() {
+        refused @ RuntimeError::Refused(_) => refused,
+        other => launch_error(&other.to_string()),
+    })
 }
 
 #[cfg(test)]
@@ -1716,6 +1828,74 @@ mod tests {
                 .unavailable_reason
                 .is_some()
         );
+    }
+
+    #[test]
+    fn decode_rpc_exit_error_classifies_attachment_claim_error_as_refused() {
+        let claim_exit = json!({
+            "_tag": "Failure",
+            "cause": [{
+                "_tag": "Fail",
+                "error": {
+                    "_tag": "AttachmentClaimError",
+                    "message": "Total image attachments exceed 80 MiB"
+                }
+            }]
+        });
+        assert!(matches!(
+            decode_rpc_exit_error(
+                "orchestration.dispatchCommand",
+                "send",
+                &json!({}),
+                &claim_exit,
+            ),
+            RuntimeError::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn decode_rpc_exit_error_classifies_parse_error_defect_as_refused() {
+        let parse_exit = json!({
+            "_tag": "Failure",
+            "cause": [{
+                "_tag": "Defect",
+                "defect": {
+                    "_tag": "ParseError",
+                    "message": "name must be non-empty"
+                }
+            }]
+        });
+        assert!(matches!(
+            decode_rpc_exit_error(
+                "attachments.createUploadUrl",
+                "upload",
+                &json!({}),
+                &parse_exit,
+            ),
+            RuntimeError::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn decode_rpc_exit_error_classifies_delete_failure_as_failed_cleanup() {
+        let delete_err = json!({
+            "_tag": "Failure",
+            "cause": [{
+                "_tag": "Fail",
+                "error": {
+                    "message": "pending attachment missing"
+                }
+            }]
+        });
+        assert!(matches!(
+            decode_rpc_exit_error(
+                "attachments.delete",
+                "attachment cleanup",
+                &json!({}),
+                &delete_err,
+            ),
+            RuntimeError::Failed { operation, .. } if operation == "attachment cleanup"
+        ));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::mcp::Speaker;
@@ -7,8 +7,8 @@ use instrukt_runner::mcp::Speaker;
 use crate::conversations::SpeakerError;
 
 use super::{
-    Admission, Holding, Recorded, SpeakerDecision, admission, decide_speaker,
-    knowledge_paths_admission, retired,
+    Admission, ChangedPath, Holding, Recorded, SpeakerDecision, admission, decide_speaker,
+    is_company_source_record, knowledge_paths_admission, parse_raw_diff_z, retired,
 };
 
 fn acme() -> ProjectSlug {
@@ -100,8 +100,14 @@ fn commits(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
 }
 
-fn paths(list: &[&str]) -> Vec<PathBuf> {
-    list.iter().map(PathBuf::from).collect()
+fn paths(list: &[&str]) -> Vec<ChangedPath> {
+    list.iter()
+        .map(|path| ChangedPath {
+            path: PathBuf::from(path),
+            old_mode: "000000".to_owned(),
+            new_mode: "100644".to_owned(),
+        })
+        .collect()
 }
 
 #[test]
@@ -229,4 +235,154 @@ fn an_entry_retires_once_canonical_contains_it_or_nothing_holds_it() {
         retired(&facts),
         vec!["merged".to_owned(), "abandoned".to_owned()]
     );
+}
+
+const VALID_SOURCE_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn valid_source_record_path() -> String {
+    format!("sources/{VALID_SOURCE_HEX}.yaml")
+}
+
+#[test]
+fn publication_keeps_sources_outside_company_knowledge() {
+    let valid = valid_source_record_path();
+    assert!(!instrukt_core::publication::is_company_knowledge(
+        Path::new(&valid)
+    ));
+}
+
+#[test]
+fn company_source_record_admits_regular_file() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_admits_executable_regular_file() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "100755"
+    ));
+}
+
+#[test]
+fn company_source_record_admits_regular_file_deletion() {
+    let valid = valid_source_record_path();
+    assert!(is_company_source_record(
+        Path::new(&valid),
+        "100644",
+        "000000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_non_regular_mode() {
+    let valid = valid_source_record_path();
+    assert!(!is_company_source_record(
+        Path::new(&valid),
+        "000000",
+        "120000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_non_regular_deletion() {
+    let valid = valid_source_record_path();
+    assert!(!is_company_source_record(
+        Path::new(&valid),
+        "120000",
+        "000000"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_nested_path() {
+    let nested = format!("sources/sub/{VALID_SOURCE_HEX}.yaml");
+    assert!(!is_company_source_record(
+        Path::new(&nested),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_uppercase_hex() {
+    let upper = format!("sources/{}.yaml", VALID_SOURCE_HEX.to_ascii_uppercase());
+    assert!(!is_company_source_record(
+        Path::new(&upper),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_wrong_hex_length() {
+    assert!(!is_company_source_record(
+        Path::new("sources/0123456789abcdef.yaml"),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_non_yaml_extension() {
+    let yml = format!("sources/{VALID_SOURCE_HEX}.yml");
+    assert!(!is_company_source_record(
+        Path::new(&yml),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn company_source_record_refuses_non_sources_directory() {
+    let other = format!("other/{VALID_SOURCE_HEX}.yaml");
+    assert!(!is_company_source_record(
+        Path::new(&other),
+        "000000",
+        "100644"
+    ));
+}
+
+#[test]
+fn knowledge_paths_admission_rejects_mixed_head_with_raw_source_file() {
+    let valid = valid_source_record_path();
+    assert_eq!(
+        knowledge_paths_admission(
+            &commits(&["h1"]),
+            &paths(&[&valid, "sources/raw-handbook.pdf"]),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("sources/raw-handbook.pdf"))
+    );
+}
+
+#[test]
+fn parse_raw_diff_z_parses_modes_and_paths_without_quoting_ambiguity() {
+    let raw = format!(
+        ":000000 100644 0000000 1111111 A\0sources/{VALID_SOURCE_HEX}.yaml\0\
+         :100644 000000 2222222 0000000 D\0docs/project/concept/a.md\0"
+    );
+    let parsed = parse_raw_diff_z(&raw).unwrap();
+    assert_eq!(
+        parsed,
+        vec![
+            ChangedPath {
+                path: PathBuf::from(format!("sources/{VALID_SOURCE_HEX}.yaml")),
+                old_mode: "000000".into(),
+                new_mode: "100644".into(),
+            },
+            ChangedPath {
+                path: PathBuf::from("docs/project/concept/a.md"),
+                old_mode: "100644".into(),
+                new_mode: "000000".into(),
+            },
+        ]
+    );
+    assert!(parse_raw_diff_z("").unwrap().is_empty());
 }

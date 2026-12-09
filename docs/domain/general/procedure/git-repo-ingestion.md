@@ -38,10 +38,11 @@ checkout and grounding the answer in the revision read
    (`general/principle/grounding`).
 4. **Retain evolving knowledge when warranted.** For multi-session research
    or collaborative notes, find or join a living workspace through
-   `general/procedure/living-workspace`, linking the repository and revision.
-   Revise topical findings in place and link them from the entry document.
-   A quick source lookup produces its answer directly
-   (`general/spec/living-workspaces`).
+   `general/procedure/living-workspace`, linking the repository and recording
+   the full commit revision read in the workspace's source record through
+   `instrukt workspace record` (`general/spec/source-records`). Revise topical
+   findings in place and link them from the entry document. A quick source
+   lookup produces its answer directly (`general/spec/living-workspaces`).
 5. Deliver the answer with its source evidence and any unresolved gaps.
 
 ## Outputs

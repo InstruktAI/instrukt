@@ -53,7 +53,7 @@ sender of every answer and in front of the status line. A further connector of
 this kind has an app of its own, created from the same manifest with both names
 in it replaced by that connector's handle without the `@`.
 
-`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading member voice attachments.
+`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading the files members send.
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is
@@ -510,7 +510,7 @@ remain opaque to runner. No new required scope is introduced.
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
 - Reactions are not carried. A message's audio files are transcribed and its
-  other files are named to the agent without their content
+  other files reach the agent readable
   (`project/instrukt/spec/feature/company/message-attachments`).
 - An image the agent writes in an answer shows as a link with its text, not as
   an image.

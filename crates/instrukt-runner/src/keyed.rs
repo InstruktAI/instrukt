@@ -461,7 +461,7 @@ fn start_with_work(
         generation,
         recorded.replaced_session.as_ref(),
     )?;
-    let session = adapter.create_thread(&input)?;
+    let session = adapter.create_thread(&input, assignment.turn_files)?;
     let thread = observe_launch(adapter, guard, &input, &session)?;
     accept_thread(guard, adapter, assignment, &input, &thread, &recorded, work)?;
     Ok(thread)
@@ -683,6 +683,7 @@ pub fn succeed(
                     project: assignment.project,
                     request: source,
                     existing_worktree: None,
+                    turn_files: &[],
                     now,
                 },
                 &thread,
@@ -825,6 +826,7 @@ fn rollover_present_idle_claimed(
             project: recorded.project.as_deref(),
             request: &request,
             existing_worktree: None,
+            turn_files: &[],
             now: assignment.now,
         },
         guard,
@@ -900,6 +902,7 @@ fn succeed_claimed(
                     .as_ref()
                     .ok_or_else(|| SessionsError::Refused("missing request".into()))?,
                 existing_worktree: None,
+                turn_files: &[],
                 now,
             },
             guard,
@@ -1047,6 +1050,7 @@ fn succeed_claimed(
             project: recorded.project.as_deref(),
             request: &request,
             existing_worktree: None,
+            turn_files: &[],
             now,
         },
         guard,
@@ -1435,6 +1439,7 @@ pub fn retry(
                 .as_ref()
                 .ok_or_else(|| SessionsError::Refused("missing request".into()))?,
             existing_worktree: None,
+            turn_files: &[],
             now,
         },
     )
@@ -1487,6 +1492,7 @@ pub fn followup(
                 project: assignment.project,
                 request: assignment.request,
                 existing_worktree: None,
+                turn_files: &[],
                 now: assignment.now,
             },
             &thread,
@@ -1683,7 +1689,7 @@ mod tests {
             ActiveTurn, Capability, DeliveryRealization, DispatchError, ExecutionRootMode,
             ExecutionRootStatus, FollowupAssignment, InputObservation, InputState, OpeningInput,
             Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart,
-            SelectionOperation, SendEvidence, SessionState, Thread,
+            SelectionOperation, SendEvidence, SessionState, Thread, TurnFile,
         };
         use crate::sessions::SessionsError;
         use instrukt_core::config::{AgentSelection, Env};
@@ -1696,8 +1702,9 @@ mod tests {
 
         struct StubRolloverAdapter {
             state: Mutex<(Presence, SessionState, Option<ActiveTurn>)>,
-            created: Mutex<Vec<RuntimeStart>>,
+            created: Mutex<Vec<(RuntimeStart, Vec<TurnFile>)>>,
             next_session: Mutex<Option<SessionRef>>,
+            fail_create_once: Mutex<bool>,
         }
 
         impl CallerIdentityLookup for StubRolloverAdapter {
@@ -1742,8 +1749,22 @@ mod tests {
             fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
                 Ok(false)
             }
-            fn create_thread(&self, request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
-                self.created.lock().unwrap().push(request.clone());
+            fn create_thread(
+                &self,
+                request: &RuntimeStart,
+                files: &[TurnFile],
+            ) -> Result<SessionRef, RuntimeError> {
+                self.created
+                    .lock()
+                    .unwrap()
+                    .push((request.clone(), files.to_vec()));
+                let mut fail_once = self.fail_create_once.lock().unwrap();
+                if *fail_once {
+                    *fail_once = false;
+                    return Err(RuntimeError::Unavailable {
+                        cause: instrukt_runtime::NativeCause::Unrecognized,
+                    });
+                }
                 let session = SessionRef::parse(&format!(
                     "t3:{}",
                     request.native_launch.as_ref().unwrap().thread_id
@@ -1819,6 +1840,7 @@ mod tests {
                 _session: &SessionRef,
                 _command_id: &str,
                 _text: &str,
+                _files: &[TurnFile],
                 _before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
             ) -> Result<(), DispatchError> {
                 Ok(())
@@ -1924,7 +1946,7 @@ mod tests {
             brief: "fresh explicit-frontstage opening brief".into(),
             title: "Fresh".into(),
             preferences: Vec::new(),
-            selection: Some(selection),
+            selection: Some(selection.clone()),
             selection_evidence: None,
             launch_modes: None,
             native_launch: None,
@@ -1958,6 +1980,7 @@ mod tests {
             )),
             created: Mutex::new(Vec::new()),
             next_session: Mutex::new(None),
+            fail_create_once: Mutex::new(false),
         };
         let err = super::rollover_present_idle(&busy_adapter, &assignment).unwrap_err();
         assert!(
@@ -1975,13 +1998,18 @@ mod tests {
         );
 
         // 3. Present + InputReady + no active_turn retires gen 1 into runtime_generations
-        //    and launches gen 2 with the fresh opening brief verbatim.
+        //    and launches gen 2 with the fresh opening brief verbatim and no turn files.
         *busy_adapter.state.lock().unwrap() = (Presence::Present, SessionState::InputReady, None);
         let successor = super::rollover_present_idle(&busy_adapter, &assignment).unwrap();
         assert_ne!(successor.session, old_session);
         let created = busy_adapter.created.lock().unwrap();
         assert_eq!(created.len(), 1);
-        assert_eq!(created[0].brief, "fresh explicit-frontstage opening brief");
+        assert_eq!(
+            created[0].0.brief,
+            "fresh explicit-frontstage opening brief"
+        );
+        assert!(created[0].1.is_empty());
+        drop(created);
 
         let check = StateDb::open(&home).unwrap();
         let (active_session, active_gen, replaced): (String, u64, Option<String>) = check
@@ -2005,5 +2033,109 @@ mod tests {
             )
             .unwrap();
         assert_eq!(retired_gen, 1);
+
+        // 4. Keyed start passes turn_files on initial attempt AND on captured-request replay
+        //    after transient create_thread failure, without persisting file bytes/paths in SQLite,
+        //    and succeed() launches the successor with empty turn_files.
+        let file_key = "instrukt:conversation:acme:slack:C2";
+        let sentinel_bytes: std::sync::Arc<[u8]> =
+            std::sync::Arc::from(b"SENSITIVE_PDF_PAYLOAD_BYTES".as_slice());
+        let turn_files = vec![TurnFile {
+            name: "secret-report.pdf".into(),
+            media_type: "application/pdf".into(),
+            bytes: std::sync::Arc::clone(&sentinel_bytes),
+        }];
+        let start_request = RuntimeStart {
+            key: file_key.into(),
+            checkout: checkout.clone(),
+            worktree: None,
+            brief: "instrukt conversation assignment\nProcedure: company/procedure/assistance\nLoad `instrukt docs get company/procedure/assistance --closure` before handling the member's message.\n\n[Member (Alice · tok)]\nopening with attachment\n[/Member (tok)]".into(),
+            title: "Attachment Start".into(),
+            preferences: Vec::new(),
+            selection: Some(selection),
+            selection_evidence: None,
+            launch_modes: None,
+            native_launch: None,
+            profiles: crate::runtime::Profiles::default(),
+        };
+        let start_adapter = StubRolloverAdapter {
+            state: Mutex::new((Presence::Present, SessionState::Running, None)),
+            created: Mutex::new(Vec::new()),
+            next_session: Mutex::new(None),
+            fail_create_once: Mutex::new(true),
+        };
+        let start_assignment = super::RuntimeAssignment {
+            invocation: &invocation,
+            bindings: None,
+            request: &start_request,
+            project: None,
+            existing_worktree: None,
+            turn_files: &turn_files,
+            now,
+        };
+        // First attempt fails transiently after capturing request.
+        let first_err = super::start(&start_adapter, &start_assignment).unwrap_err();
+        assert!(matches!(first_err, SessionsError::Runtime(_)));
+        // Replay on second attempt reuses captured request and still forwards turn_files.
+        let started = super::start(&start_adapter, &start_assignment).unwrap();
+        {
+            let calls = start_adapter.created.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].1, turn_files);
+            assert_eq!(calls[1].1, turn_files);
+            assert_eq!(
+                calls[0].0.native_launch.as_ref().unwrap().thread_id,
+                calls[1].0.native_launch.as_ref().unwrap().thread_id
+            );
+        }
+
+        // Neither runtime_bindings.request nor runtime_generations.request contains file bytes or names.
+        let check2 = StateDb::open(&home).unwrap();
+        let binding_request: String = check2
+            .conn()
+            .query_row(
+                "SELECT request FROM runtime_bindings WHERE runtime='t3' AND semantic_key=?1",
+                [file_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!binding_request.contains("SENSITIVE_PDF_PAYLOAD_BYTES"));
+        assert!(!binding_request.contains("secret-report.pdf"));
+
+        // Mark old session absent and run succeed() -> successor launches with empty turn_files,
+        // and retired generation's request also contains no file bytes or names.
+        *start_adapter.next_session.lock().unwrap() = None;
+        *start_adapter.state.lock().unwrap() = (Presence::Absent, SessionState::Gone, None);
+        let succeed_assignment = FollowupAssignment {
+            invocation: &invocation,
+            bindings: None,
+            original_request: None,
+            session: &started.session,
+            request: &start_request,
+            project: None,
+            worktree_path: None,
+            replace_brief: false,
+            now,
+        };
+        let succeeded = super::succeed(&start_adapter, &succeed_assignment).unwrap();
+        assert_ne!(succeeded.session, started.session);
+        {
+            let calls = start_adapter.created.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(
+                calls[2].1.is_empty(),
+                "succeed successor must receive empty turn_files"
+            );
+        }
+        let retired_request: String = check2
+            .conn()
+            .query_row(
+                "SELECT request FROM runtime_generations WHERE runtime='t3' AND semantic_key=?1 AND session=?2",
+                params![file_key, started.session.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!retired_request.contains("SENSITIVE_PDF_PAYLOAD_BYTES"));
+        assert!(!retired_request.contains("secret-report.pdf"));
     }
 }

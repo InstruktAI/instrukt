@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-core/src/workspace/_sources.rs
+expression: rendered
+---
+[TMP]/.instrukt/workspaces/global/alpha/note.md: symbolic link was not followed
+[TMP]/.instrukt/workspaces/global/alpha/note.md: recorded extraction note `note.md` cannot be inspected safely: [TMP]/.instrukt/workspaces/global/alpha/note.md is a symbolic link or escapes its owning root

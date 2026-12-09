@@ -83,7 +83,11 @@ impl RuntimeAdapter for StubAdapter {
     fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
         Ok(true)
     }
-    fn create_thread(&self, _request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+    fn create_thread(
+        &self,
+        _request: &RuntimeStart,
+        _files: &[instrukt_runner::runtime::TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
         Err(RuntimeError::Refused("stub".into()))
     }
     fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
@@ -133,6 +137,7 @@ impl RuntimeAdapter for StubAdapter {
         _session: &SessionRef,
         _command_id: &str,
         _message: &str,
+        _files: &[instrukt_runner::runtime::TurnFile],
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         before_frame().map_err(DispatchError::BeforeFrame)?;
@@ -1061,5 +1066,581 @@ fn stored_states_read_back_as_their_variants() {
         AttemptStatus::Settled,
     ] {
         assert_eq!(AttemptStatus::parse(status.as_str()), Some(status));
+    }
+}
+
+mod turn_file_flow {
+    use std::path::Path;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use async_trait::async_trait;
+    use instrukt_connector::{
+        Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
+        Declaration, FetchedAttachment, Inbox, Incoming, Limits, Place, RefusalReason, Sender,
+        Status,
+    };
+    use instrukt_core::config::{
+        Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Env,
+        GLOBAL_SCHEMA_VERSION, MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration,
+        TurnFileLimits, install_connector_declarations, install_runtime_declarations,
+    };
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
+    use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
+    use instrukt_core::state_db::StateDb;
+    use instrukt_runner::runtime::{
+        Capability, Conversation as RuntimeConversation, DeliveryRealization, DispatchError,
+        ExecutionRootMode, ExecutionRootStatus, NativeCause, Presence, ProviderSnapshot,
+        RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState,
+        Thread, TurnFile,
+    };
+    use instrukt_runner::state::RunnerState;
+    use jiff::Timestamp;
+    use tokio::sync::watch;
+
+    use super::super::_attachments::{PreparedAttachment, prepare_attachments, turn_files};
+    use super::super::_delivery::{
+        DeliveryContext, FramedDelivery, ReplaySend, execute_rollover, execute_succeed,
+        frame_delivery, replay_dispatched_send, start_conversation_session,
+    };
+    use super::super::_store::{Conversation, TurnKey, ensure_binding, reread};
+    use super::super::_transcribe::{AudioInput, TranscribeError, Transcriber};
+    use super::{COMPANY_AGENT_ROLE, packet_for};
+
+    const LIMITS: TurnFileLimits = TurnFileLimits {
+        min_bytes: 1,
+        max_bytes: 50 * 1024 * 1024,
+        max_files: 100,
+        max_name_units: 255,
+        max_media_type_units: 100,
+        media_type_totals: &[MediaTypeByteLimit {
+            media_types: &["image/png"],
+            max_bytes: 80 * 1024 * 1024,
+        }],
+    };
+    static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
+        name: "t3",
+        purges_threads: true,
+        worktree_create: true,
+        worktree_attach: true,
+        cold_text_source: true,
+        link: false,
+        notify: false,
+        unattended_agent_selection: true,
+        native_capabilities: NativeCapabilities {
+            shared_delegation: true,
+            worktree_attach: true,
+            agent_selection: true,
+        },
+        turn_files: Some(LIMITS),
+        shipped_yaml: "",
+        legacy_history_normalizer: None,
+    };
+    static TEST_RUNTIMES: [&RuntimeDeclaration; 1] = [&TEST_RUNTIME];
+    static SLACK_DECLARATION: Declaration = Declaration {
+        key: "slack",
+        message_chars: 12_000,
+        fields: &[],
+        setup: "",
+        manifest: None,
+    };
+    static TEST_CONNECTORS: [&Declaration; 1] = [&SLACK_DECLARATION];
+
+    struct RecordingConnector {
+        fetches: AtomicUsize,
+    }
+    #[async_trait]
+    impl Connector for RecordingConnector {
+        fn limits(&self) -> Limits {
+            Limits {
+                message_chars: 1000,
+                working_refresh: None,
+            }
+        }
+        async fn listen(
+            &self,
+            _: Arc<dyn Inbox>,
+            _: watch::Receiver<bool>,
+        ) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn admit(&self, _: &str) -> Admission {
+            Admission::NotOwn
+        }
+        async fn capture(&self, _: &str, _: &str, t: &str) -> Result<Captured, ConnectorError> {
+            Ok(Captured {
+                display: None,
+                text: t.into(),
+                accompanying: Default::default(),
+            })
+        }
+        async fn answer(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
+            Ok(Default::default())
+        }
+        async fn turn_away(&self, _: &str, _: RefusalReason) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        fn place(&self, c: &str, m: &str) -> Place {
+            Place(c.into(), m.into())
+        }
+        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn fetch_attachment(
+            &self,
+            _: &str,
+            _: &str,
+            _: &Attachment,
+            _: usize,
+        ) -> Result<FetchedAttachment, AttachmentFetchError> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(FetchedAttachment {
+                bytes: b"SECRET_COMPANY_PDF_CONTENT".to_vec(),
+                media_type: Some("application/pdf".into()),
+                name: Some("brief.pdf".into()),
+            })
+        }
+    }
+
+    struct NoopTranscriber;
+    #[async_trait]
+    impl Transcriber for NoopTranscriber {
+        async fn transcribe(
+            &self,
+            _: &instrukt_core::config::LlmEndpointConfig,
+            _: AudioInput,
+        ) -> Result<String, TranscribeError> {
+            Err(TranscribeError::CannotTranscribe { detail: "unused" })
+        }
+    }
+
+    struct RecordingAdapter {
+        fail_first_create: Mutex<bool>,
+        presence: Mutex<(Presence, SessionState)>,
+        created_files: Mutex<Vec<Vec<TurnFile>>>,
+        dispatched_files: Mutex<Vec<Vec<TurnFile>>>,
+        next_session: Mutex<Option<SessionRef>>,
+    }
+    impl CallerIdentityLookup for RecordingAdapter {
+        fn caller_variables(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn lookup_caller(&self, _: &Env) -> Option<CallerIdentity> {
+            None
+        }
+    }
+    impl RuntimeAdapter for RecordingAdapter {
+        fn runtime_name(&self) -> &'static str {
+            "t3"
+        }
+        fn provider_snapshot(&self, _: &Home) -> Result<ProviderSnapshot, RuntimeError> {
+            Err(RuntimeError::Refused("stub".into()))
+        }
+        fn selection_realization(&self, _: SelectionOperation) -> String {
+            "stub".into()
+        }
+        fn native_selection(&self, s: &AgentSelection) -> AgentSelection {
+            s.clone()
+        }
+        fn launch_scope(&self, _: &Home) -> String {
+            "stub".into()
+        }
+        fn resolve_launch(
+            &self,
+            r: &RuntimeStart,
+            _: Option<&SessionRef>,
+        ) -> Result<RuntimeStart, RuntimeError> {
+            let mut out = r.clone();
+            if let Some(n) = out.native_launch.as_mut() {
+                n.project_id = "proj-1".into();
+            }
+            Ok(out)
+        }
+        fn accepted_start(&self, _: &RuntimeStart) -> Result<bool, RuntimeError> {
+            Ok(false)
+        }
+        fn create_thread(
+            &self,
+            request: &RuntimeStart,
+            files: &[TurnFile],
+        ) -> Result<SessionRef, RuntimeError> {
+            self.created_files.lock().unwrap().push(files.to_vec());
+            let mut fail = self.fail_first_create.lock().unwrap();
+            if *fail {
+                *fail = false;
+                return Err(RuntimeError::Unavailable {
+                    cause: NativeCause::Unrecognized,
+                });
+            }
+            let session = SessionRef::parse(&format!(
+                "t3:{}",
+                request.native_launch.as_ref().unwrap().thread_id
+            ))
+            .unwrap();
+            *self.next_session.lock().unwrap() = Some(session.clone());
+            Ok(session)
+        }
+        fn verify_start(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn verify_placement(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn verify_thread_project(
+            &self,
+            _: &Path,
+            _: &Thread,
+            _: Option<&str>,
+        ) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn execution_root(
+            &self,
+            _: &Path,
+            _: ExecutionRootMode,
+        ) -> Result<ExecutionRootStatus, RuntimeError> {
+            Ok(ExecutionRootStatus {
+                project_id: Some("proj-1".into()),
+                created: false,
+            })
+        }
+        fn delivery_realization(&self) -> DeliveryRealization {
+            DeliveryRealization::Queued
+        }
+        fn supports(&self, _: Capability) -> bool {
+            true
+        }
+        fn observe_send(
+            &self,
+            _: &SessionRef,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<SendEvidence, RuntimeError> {
+            Ok(SendEvidence::Unresolved)
+        }
+        fn list(&self, _: &Path) -> Result<Vec<Thread>, RuntimeError> {
+            Ok(Vec::new())
+        }
+        fn dispatch_send(
+            &self,
+            _: &SessionRef,
+            _: &str,
+            _: &str,
+            files: &[TurnFile],
+            before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+        ) -> Result<(), DispatchError> {
+            self.dispatched_files.lock().unwrap().push(files.to_vec());
+            before_frame().map_err(DispatchError::BeforeFrame)?;
+            Ok(())
+        }
+        fn send(&self, _: &SessionRef, _: &str) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
+            let is_next = self
+                .next_session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|s| s == session);
+            let (presence, state) = if is_next {
+                (Presence::Present, SessionState::Running)
+            } else {
+                *self.presence.lock().unwrap()
+            };
+            Ok(Thread {
+                session: session.clone(),
+                project_id: Some("proj-1".into()),
+                title: Some("Acme".into()),
+                semantic_key: None,
+                lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+                    state, presence, None,
+                )
+                .unwrap(),
+                branch: None,
+                worktree: None,
+                provider: None,
+                model: None,
+                interrupted: false,
+                settled: false,
+                settled_at: None,
+                native_status: state.as_str().to_owned(),
+                run_id: None,
+                recent_turns: Vec::new(),
+                activity: None,
+                native_details: serde_json::Value::Null,
+            })
+        }
+        fn read_conversation(&self, s: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
+            Ok(RuntimeConversation {
+                session: s.clone(),
+                messages: Vec::new(),
+                limit: 0,
+                bounded: false,
+            })
+        }
+    }
+
+    struct Fixture {
+        _root: tempfile::TempDir,
+        home: Home,
+        admitted: Admitted,
+        state: RunnerState,
+        now: Timestamp,
+        binding: Conversation,
+        connector: RecordingConnector,
+        incoming: Incoming,
+        sender: Sender,
+        framed: FramedDelivery,
+        files: Vec<TurnFile>,
+        adapter: RecordingAdapter,
+    }
+
+    impl Fixture {
+        async fn new(fail_first_create: bool) -> Self {
+            install_runtime_declarations(&TEST_RUNTIMES);
+            install_connector_declarations(&TEST_CONNECTORS);
+            let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+            let home = Home::at_user_home(root.path().to_path_buf());
+            let acme = ProjectSlug::parse("acme").unwrap();
+            let company_dir = home.company_dir(&acme);
+            instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
+            instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
+            instrukt_core::fsx::write(
+                home.global_config(),
+                format!(
+                    "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"
+                ),
+            )
+            .unwrap();
+            instrukt_core::fsx::write(
+                company_dir.join(COMPANY_DOCUMENT),
+                format!(
+                    "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"
+                ),
+            )
+            .unwrap();
+            instrukt_core::fsx::write(
+                home.index_file(),
+                "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+            )
+            .unwrap();
+            let admitted = Admitted::load(&home).unwrap().generation;
+            let state = RunnerState::new(&home);
+            let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+            let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+            let binding = ensure_binding(
+                &state,
+                &acme,
+                "slack",
+                "D1",
+                &role,
+                instrukt_core::config::SessionScope::Conversation,
+            )
+            .unwrap();
+
+            let connector = RecordingConnector {
+                fetches: AtomicUsize::new(0),
+            };
+            let k = TurnKey {
+                company: &acme,
+                connector: "slack",
+                conversation: "D1",
+                message: "m1",
+            };
+            let incoming = Incoming {
+                connector: "slack".into(),
+                conversation: "D1".into(),
+                thread: None,
+                message: "m1".into(),
+                sender: "U1".into(),
+                text: "Please read this.".into(),
+                written_at: now,
+                is_direct: true,
+                attachments: vec![Attachment {
+                    id: "F1".into(),
+                    name: "brief.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: Some(26),
+                    locator: None,
+                }],
+            };
+            let prepared: Arc<[PreparedAttachment]> = Arc::from(
+                prepare_attachments(
+                    &connector,
+                    &NoopTranscriber,
+                    admitted.llm_transcription(),
+                    Some(&LIMITS),
+                    &k,
+                    &incoming.attachments,
+                )
+                .await
+                .unwrap(),
+            );
+            let files = turn_files(&prepared);
+            let sender = Sender {
+                name: "Ada".into(),
+                email: None,
+                is_admin: false,
+            };
+            let captured = Captured {
+                display: None,
+                text: incoming.text.clone(),
+                accompanying: Default::default(),
+            };
+            let framed =
+                frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
+            let adapter = RecordingAdapter {
+                fail_first_create: Mutex::new(fail_first_create),
+                presence: Mutex::new((Presence::Present, SessionState::InputReady)),
+                created_files: Mutex::new(Vec::new()),
+                dispatched_files: Mutex::new(Vec::new()),
+                next_session: Mutex::new(None),
+            };
+            Self {
+                _root: root,
+                home,
+                admitted,
+                state,
+                now,
+                binding,
+                connector,
+                incoming,
+                sender,
+                framed,
+                files,
+                adapter,
+            }
+        }
+
+        fn delivery_ctx(&self) -> DeliveryContext<'_> {
+            DeliveryContext {
+                home: &self.home,
+                admitted: &self.admitted,
+                adapter: &self.adapter,
+                binding: &self.binding,
+                incoming: &self.incoming,
+                sender: &self.sender,
+                framed: &self.framed,
+                turn_files: &self.files,
+                now: self.now,
+                session_attribution: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_retry_reuses_turn_files_without_second_fetch() {
+        let f = Fixture::new(true).await;
+        assert_eq!(f.connector.fetches.load(Ordering::SeqCst), 1);
+        assert_eq!(f.files.len(), 1);
+        assert!(f.framed.packet_ref.is_some());
+        assert_eq!(
+            packet_for(&f.framed.content, &f.framed.boundary),
+            f.framed.packet_ref
+        );
+
+        let ctx = f.delivery_ctx();
+        assert!(start_conversation_session(&ctx).is_err());
+        let _ = start_conversation_session(&ctx).unwrap();
+
+        assert_eq!(f.connector.fetches.load(Ordering::SeqCst), 1);
+        let created = f.adapter.created_files.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert_eq!(created[0], f.files);
+        assert_eq!(created[1], f.files);
+    }
+
+    #[tokio::test]
+    async fn persisted_conversation_request_holds_zero_file_bytes() {
+        let f = Fixture::new(false).await;
+        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
+        let db = StateDb::open(&f.home).unwrap();
+        let stored_req: String = db
+            .conn()
+            .query_row(
+                "SELECT request FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='D1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!stored_req.contains("SECRET_COMPANY_PDF_CONTENT"));
+    }
+
+    #[tokio::test]
+    async fn replay_dispatched_send_forwards_turn_files_to_adapter() {
+        let f = Fixture::new(false).await;
+        let (session, _) = start_conversation_session(&f.delivery_ctx()).unwrap();
+        replay_dispatched_send(&ReplaySend {
+            home: &f.home,
+            adapter: &f.adapter,
+            binding: &f.binding,
+            session: &session,
+            command_id: &f.framed.command_id,
+            content: &f.framed.content,
+            turn_files: &f.files,
+            now: f.now,
+        })
+        .unwrap();
+        assert_eq!(
+            f.adapter.dispatched_files.lock().unwrap().as_slice(),
+            &[f.files]
+        );
+    }
+
+    #[tokio::test]
+    async fn rollover_launches_successor_with_empty_turn_files() {
+        let f = Fixture::new(false).await;
+        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
+        let bound = reread(&f.state, &f.binding).unwrap().unwrap();
+        *f.adapter.next_session.lock().unwrap() = None;
+        *f.adapter.presence.lock().unwrap() = (Presence::Present, SessionState::InputReady);
+        execute_rollover(
+            &f.home,
+            &f.admitted,
+            &f.adapter,
+            &f.state,
+            &bound,
+            f.now,
+            None,
+        )
+        .unwrap();
+
+        let created = f.adapter.created_files.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(created[1].is_empty());
+    }
+
+    #[tokio::test]
+    async fn succession_launches_successor_with_empty_turn_files() {
+        let f = Fixture::new(false).await;
+        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
+        let bound = reread(&f.state, &f.binding).unwrap().unwrap();
+        *f.adapter.next_session.lock().unwrap() = None;
+        *f.adapter.presence.lock().unwrap() = (Presence::Absent, SessionState::Gone);
+        execute_succeed(
+            &f.home,
+            &f.admitted,
+            &f.adapter,
+            &f.state,
+            &bound,
+            f.now,
+            None,
+        )
+        .unwrap();
+
+        let created = f.adapter.created_files.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(created[1].is_empty());
     }
 }

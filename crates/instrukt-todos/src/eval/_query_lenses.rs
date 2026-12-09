@@ -345,9 +345,17 @@ pub(super) fn build_workspaces(
                 continue;
             }
         };
+        for diag in &listing.diagnostics {
+            limitations.push(format!(
+                "Workspace at `{}` in scope `{ws_scope}` could not be read: {}.",
+                diag.path.display(),
+                diag.reason
+            ));
+        }
         for ws in listing.workspaces {
-            // Exclude workspaces that already record an extraction (`promoted` non-empty).
-            if !ws.metadata.promoted().is_empty() {
+            // Exclude workspaces that already record an extraction producing at
+            // least one snippet (carried-forward unknown-source extractions included).
+            if has_recorded_extraction(ws.metadata.sources()) {
                 continue;
             }
             let slug_str = ws.slug.as_str();
@@ -378,7 +386,9 @@ pub(super) fn build_workspaces(
                             distinct.insert(sid.clone());
                         }
                     }
-                    GovernedAction::WorkspaceUpdate | GovernedAction::WorkspaceInit
+                    GovernedAction::WorkspaceUpdate
+                    | GovernedAction::WorkspaceInit
+                    | GovernedAction::WorkspaceRecord
                         if matches_slug =>
                     {
                         governed_updates += 1;
@@ -441,6 +451,20 @@ pub(super) fn build_workspaces(
     });
 
     WorkspacesData { workspaces: rows }
+}
+
+/// Work-owned exclusion predicate for the `workspaces` lens: a workspace is
+/// excluded iff at least one extraction entry in its source record produced one
+/// or more snippets (carried-forward unknown-source extractions included;
+/// repository reads and empty-produced extractions do not exclude).
+fn has_recorded_extraction(sources: &[instrukt_core::workspace::SourceRecord]) -> bool {
+    sources.iter().any(|record| {
+        matches!(
+            record,
+            instrukt_core::workspace::SourceRecord::Extraction { produced, .. }
+                if !produced.is_empty()
+        )
+    })
 }
 
 fn path_under_workspace(target: &str, ws_path: &Path, ws_path_str: &str, rel_suffix: &str) -> bool {
@@ -743,4 +767,80 @@ pub(super) fn build_refusals(
         );
     }
     RefusalsData { groups }
+}
+
+#[cfg(test)]
+mod tests {
+    use instrukt_core::{
+        ids::{CommitSha, SnippetId},
+        workspace::{ContentIdentity, NotePath, Repository, SourceRecord},
+    };
+    use jiff::Timestamp;
+
+    use super::has_recorded_extraction;
+
+    fn snippet(raw: &str) -> SnippetId {
+        SnippetId::parse(raw).expect("valid snippet id")
+    }
+
+    fn ts() -> Timestamp {
+        "2030-01-01T00:00:00Z".parse().expect("valid timestamp")
+    }
+
+    #[test]
+    fn workspaces_lens_does_not_exclude_empty_sources() {
+        assert!(!has_recorded_extraction(&[]));
+    }
+
+    #[test]
+    fn workspaces_lens_excludes_recorded_extraction_with_produced_snippets() {
+        let extracted = SourceRecord::Extraction {
+            origin: instrukt_core::workspace::ExtractionOrigin::Recorded {
+                note: NotePath::parse("index.md").unwrap(),
+                identity: ContentIdentity::parse(
+                    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                )
+                .unwrap(),
+                handled_at: ts(),
+            },
+            produced: vec![snippet("sdlc/policy/testing")],
+        };
+        assert!(has_recorded_extraction(&[extracted]));
+    }
+
+    #[test]
+    fn workspaces_lens_excludes_unknown_source_extraction_with_produced_snippets() {
+        let carried = SourceRecord::Extraction {
+            origin: instrukt_core::workspace::ExtractionOrigin::UnknownSource,
+            produced: vec![snippet("sdlc/policy/testing")],
+        };
+        assert!(has_recorded_extraction(&[carried]));
+    }
+
+    #[test]
+    fn workspaces_lens_does_not_exclude_repository_read_with_produced_snippets() {
+        let repo_read = SourceRecord::RepositoryRead {
+            repo: Repository::parse("code.example/team/repo").unwrap(),
+            revision: CommitSha::parse("0123456789abcdef0123456789abcdef01234567").unwrap(),
+            handled_at: ts(),
+            produced: vec![snippet("sdlc/policy/testing")],
+        };
+        assert!(!has_recorded_extraction(&[repo_read]));
+    }
+
+    #[test]
+    fn workspaces_lens_does_not_exclude_extraction_with_no_produced_snippets() {
+        let empty_extraction = SourceRecord::Extraction {
+            origin: instrukt_core::workspace::ExtractionOrigin::Recorded {
+                note: NotePath::parse("index.md").unwrap(),
+                identity: ContentIdentity::parse(
+                    "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                )
+                .unwrap(),
+                handled_at: ts(),
+            },
+            produced: vec![],
+        };
+        assert!(!has_recorded_extraction(&[empty_extraction]));
+    }
 }

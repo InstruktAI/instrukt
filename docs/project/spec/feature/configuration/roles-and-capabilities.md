@@ -195,8 +195,8 @@ and nothing runs (`project/instrukt/spec/feature/runner/home-backup`,
 (`project/instrukt/spec/feature/workspace/living-workspaces`):
 `instrukt workspace list` and `instrukt workspace show` are `workspace-read`,
 and `instrukt workspace init`, `instrukt workspace update`,
-`instrukt workspace rm`, and `instrukt workspace restore` are
-`workspace-write`. A project-scoped workspace (`project/<slug>/<name>`)
+`instrukt workspace record`, `instrukt workspace rm`, and
+`instrukt workspace restore` are `workspace-write`. A project-scoped workspace (`project/<slug>/<name>`)
 addresses that project, so `own` reaches the project bound by the caller's
 recorded assignment and `any` reaches any project's workspaces; a global
 workspace (`global/<name>`) is a machine-wide object reached only by `any`

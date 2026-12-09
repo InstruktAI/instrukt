@@ -42,8 +42,8 @@ never change when a workspace is archived.
 
 ### Explicit scope flags
 
-Every `instrukt workspace` subcommand (`init`, `update`, `show`, `list`, `rm`,
-`restore`) obeys identical, non-mixing scope resolution:
+Every `instrukt workspace` subcommand (`init`, `update`, `record`, `show`,
+`list`, `rm`, `restore`) obeys identical, non-mixing scope resolution:
 
 - **No scope flag (inside a project repository):** targets only the invoking
   repository's project scope (`project/<current-project>/`).
@@ -62,7 +62,7 @@ Every `instrukt workspace` subcommand (`init`, `update`, `show`, `list`, `rm`,
 Each workspace folder holds:
 
 - **`.meta.yaml`** (hidden, written atomically and exclusively by
-  `instrukt workspace`): typed metadata envelope (`schema_version: 1`, unknown
+  `instrukt workspace`): typed metadata envelope (`schema_version: 2`, unknown
   fields refused) carrying:
   - `title` — human-readable title;
   - `summary` — concise one-line summary;
@@ -72,10 +72,13 @@ Each workspace folder holds:
   - `repos` — optional list of plain external repository references
     (`<host>/<owner>/<repo>`);
   - `revisions` — revision counter initialized to `1` on creation and
-    incremented on every `update`;
-  - `promoted` — optional breadcrumb list of canonical snippet IDs already
-    extracted from this workspace;
-  - `created_at` and `updated_at` — RFC 3339 timestamps.
+    incremented on every `update` and `record`;
+  - `created_at` and `updated_at` — RFC 3339 timestamps;
+  - `sources` — the workspace's source record: its extraction and
+    repository-read entries (Source records).
+
+  Every workspace command refuses a version 1 envelope and names
+  `instrukt install`, the upgrade boundary that converts it once.
 - **`index.md`** — the single conventional living prose entry point and file
   map, created with a minimal starter template by `init` only when absent and
   revised in place by agents (carrying no duplicate `Status:` metadata header).
@@ -91,14 +94,52 @@ Listing and inspection are read-only: neither command purges retained removals
 or changes workspace files, metadata, or unrelated runtime state. Expiry purge
 runs only with a mutating workspace command.
 
+### Source records
+
+A workspace keeps one record of what was extracted from it or read for it and
+what came of it, so a later session continues from what was already done
+instead of redoing it. The record follows the one content-identity record
+method every host shares: each entry names its source, the source's identity,
+when it was handled and what it produced, none when it produced none, and the
+identity, not the name, decides sameness. A workspace adds nothing to those
+shared fields; its entries are of two kinds.
+
+- **Extraction from the workspace's own prose.** The entry names the entry
+  document or note extracted from, its content identity at that time, when,
+  and the canonical snippet identities produced. An extraction recorded
+  before the record existed keeps the snippets it produced, with its source
+  and time recorded as unknown.
+- **An external repository read.** The entry names the repository and the
+  revision the work read. Whether the repository moved on since is answered
+  with plain git against the clone cache
+  (`general/procedure/git-repo-ingestion`), never by the workspace; the
+  workspace's linked repositories stay the discovery link to it.
+- **Asking changes nothing.** Asked for its record, the workspace lists every
+  entry with what it produced and reports each extraction unchanged, changed
+  since extraction when its note's content now differs from its recorded
+  identity, removed when its note is gone, or unknown when it was carried
+  forward without a known source, and alters neither files nor record.
+- **Recording is explicit.** An entry enters the record only when an agent
+  records it, with what it produced, so the record is the workspace's one
+  account of what was extracted or read and when. A source whose identity is
+  already recorded gets no second entry: recording it again adds only the
+  snippets it newly produced.
+- **Removal keeps history.** An entry stays in the record when its note is
+  removed.
+
+The record is structured data only instrukt's commands write, apart from
+prose, which stays native files
+(`general/principle/intelligence-boundaries`).
+
 ### Commands
 
 | Command | Contract |
 | --- | --- |
 | `instrukt workspace init <slug> [--title <title>] [--summary <summary>] [--tag <tag>...] [--repo <repo>...] [--global \| --project <slug>]` | Idempotent join-or-create: when absent, requires `--title` and `--summary` (refusing non-zero naming both if omitted), creates the workspace folder, writes `.meta.yaml` atomically, and creates starter `index.md` if absent; when already present, `--title` and `--summary` are optional and ignored, existing metadata and files are preserved unchanged, and its path, metadata, and file listing are printed. |
-| `instrukt workspace update <slug> [--title <title>] [--summary <summary>] [--status active\|archived] [--tag <tag>...] [--untag <tag>...] [--repo <repo>...] [--unrepo <repo>...] [--promoted <id>...] [--global \| --project <slug>]` | Atomically updates `.meta.yaml`, increments `revisions`, and refreshes `updated_at` without touching prose files; refuses non-zero if the workspace does not exist or has invalid metadata. |
-| `instrukt workspace show <slug> [--global \| --project <slug>]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, and directory file listing without modifying any file; refuses non-zero if missing. |
-| `instrukt workspace list [--status active\|archived\|all] [--tag <tag>] [--repo <repo>] [--global \| --project <slug>] [--json]` | Read-only listing over the single selected scope (defaulting to `active` status), headed by the live tag cloud with counts across that scope; supports filtering by status, tag, and repository reference. |
+| `instrukt workspace update <slug> [--title <title>] [--summary <summary>] [--status active\|archived] [--tag <tag>...] [--untag <tag>...] [--repo <repo>...] [--unrepo <repo>...] [--global \| --project <slug>]` | Atomically updates `.meta.yaml`, increments `revisions`, and refreshes `updated_at` without touching prose files; refuses non-zero if the workspace does not exist or has invalid metadata. |
+| `instrukt workspace show <slug> [--global \| --project <slug>]` | Read-only inspection printing `.meta.yaml` metadata, absolute folder path, directory file listing, and the source record with each extraction's status (unchanged, changed since extraction, removed, or unknown) without modifying any file; refuses non-zero if missing. |
+| `instrukt workspace record <slug> (--note <path> \| --repo <repo> --revision <rev>) [--produced <id>...] [--global \| --project <slug>]` | Records one source-record entry and changes no prose: `--note` records an extraction from a note inside the workspace, whose content identity the command computes from the file itself; `--repo` with `--revision` records a read of that external repository at that full commit revision; `--produced` names the canonical snippet identities the entry produced, none when omitted. An entry whose identity and kind are already recorded adds only what it newly produced. Increments `revisions` and refreshes `updated_at`; refuses non-zero, changing nothing, if the workspace does not exist or has invalid metadata, the note is missing or outside the workspace, the revision is not a full commit revision, or the envelope would exceed its bound. |
+| `instrukt workspace list [--status active\|archived\|all] [--tag <tag>] [--repo <repo>] [--global \| --project <slug>] [--json]` | Read-only listing over the single selected scope (defaulting to `active` status), headed by the live tag cloud with counts across that scope; supports filtering by status, tag, and repository reference; with `--json`, each workspace carries its source-record entries. |
 | `instrukt workspace rm <slug> [--global \| --project <slug>]` | Soft-removes the named workspace from the selected scope, hiding it from `list` and `show` while retaining its folder and files intact for a fixed seven-day recovery window (`general/principle/trust-and-guardrails`), and reports the recovery command and window; refuses non-zero if missing. Subsequent mutating workspace commands purge retained removals past the seven-day window; recovery after expiry is not promised. |
 | `instrukt workspace restore <slug> [--global \| --project <slug>]` | Restores a retained soft-removed workspace to its original scope and slug within the seven-day recovery window; refuses non-zero if no retained removal matches or if a live workspace with `<slug>` already exists in that scope. |
 
@@ -122,11 +163,11 @@ But when an agent initializes a missing workspace without a title or summary
 Then the command is refused and names the missing metadata fields
 ```
 
-### UC-WS2: An agent updates workspace metadata, archives without moving paths, and records extracted breadcrumbs
+### UC-WS2: An agent updates workspace metadata, archives without moving paths
 
 ```gherkin
 Given an existing active workspace in a developer's home containing authored prose files
-When an agent acting for the developer updates its summary, tags, repository references, and extracted documentation breadcrumbs
+When an agent acting for the developer updates its summary, tags and repository references
 Then the metadata updates atomically with normalized deduplicated tags and an incremented revision count
 And the workspace's prose files remain untouched
 When the agent archives that workspace
@@ -162,6 +203,20 @@ But when a live workspace already occupies that slug in the selected scope or no
 Then restoration is refused
 And when the agent removes a workspace that does not exist in the selected scope
 Then removal is refused
+```
+
+### UC-WS5: An agent continues a workspace from what was already extracted and read
+
+```gherkin
+Given a developer's workspace whose entry document an agent acting for the developer extracted a snippet from, recorded with that snippet
+And research for it recorded against an external repository at the revision read
+And since then the entry document was revised
+When an agent acting for the developer asks the workspace for its record
+Then the extraction is listed with its snippet and reported changed since extraction
+And the repository read is listed with its revision
+And neither the workspace's files nor its record change
+When the agent records a new extraction from the revised entry document, with the snippet it produced
+Then asking again lists both extractions and reports the new one unchanged
 ```
 
 ## Known caveats

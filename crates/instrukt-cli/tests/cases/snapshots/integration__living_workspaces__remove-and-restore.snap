@@ -26,7 +26,7 @@ Restore:
 restored
 path: [TMP]/home/.instrukt/workspaces/global/research
 .meta.yaml:
-schema_version: 1
+schema_version: 2
 title: Research
 summary: Global research
 status: active

@@ -33,12 +33,14 @@ canonical documentation carries the agreed contract
   place. Metadata status belongs to the CLI envelope, not a repeated prose
   header (`general/procedure/living-workspace`).
 - **Knowledge stays with its subject.** Preserve findings, alternatives,
-  material decisions, unresolved questions, contributors and source evidence.
-  Session coordination and execution bookkeeping stay in their session or
-  workflow records (`general/principle/intent-first-documentation`).
+  material decisions, unresolved questions, contributors, source evidence, and
+  what came of the workspace's material. Session coordination and execution
+  bookkeeping stay in their session or workflow records
+  (`general/principle/intent-first-documentation`).
 - **Extraction is selective.** The procedure owning the durable authority
   authors agreed material into canonical documentation and takes it through
-  validation and independent review. The workspace records destinations;
+  validation and independent review. The workspace records each extraction and
+  repository read in its source record (`general/spec/source-records`);
   intelligence selects what is extracted
   (`general/procedure/doc-snippet-authoring`).
 - **Clones have their own home.** Repository checkouts follow

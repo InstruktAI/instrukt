@@ -96,6 +96,8 @@ pub enum MigrationError {
     },
     #[error(transparent)]
     Configuration(#[from] config::ConfigError),
+    #[error(transparent)]
+    Workspace(#[from] instrukt_core::workspace::Error),
     #[error(
         "{source}; the pre-migration backup is at {}; completed before the failure: {}",
         backup.display(),
@@ -135,6 +137,7 @@ struct Pending {
     /// Whether any earlier plaintext backup copy also holds `enc:v1:` envelopes
     /// (requiring the existing `INSTRUKT_STATE_KEY` rather than generating one).
     plaintext_backup_has_envelopes: bool,
+    pending_workspaces: Vec<PathBuf>,
     /// Stores this build cannot migrate: newer than it knows, or below their
     /// baseline.
     refused: Vec<StoreError>,
@@ -147,6 +150,7 @@ impl Pending {
             || !self.legacy_review.is_empty()
             || !self.retired_runner_stores.is_empty()
             || !self.legacy_proposal_stores.is_empty()
+            || !self.pending_workspaces.is_empty()
     }
 
     fn is_empty(&self) -> bool {
@@ -344,6 +348,7 @@ fn inspect(
     };
     let (plaintext_backup_dbs, plaintext_backup_has_envelopes) =
         inspect_plaintext_backup_dbs(home)?;
+    let pending_workspaces = instrukt_core::workspace::pending_v1_envelopes(home)?;
     Ok(Pending {
         configuration,
         stores: pending,
@@ -352,6 +357,7 @@ fn inspect(
         legacy_proposal_stores,
         plaintext_backup_dbs,
         plaintext_backup_has_envelopes,
+        pending_workspaces,
         refused,
     })
 }
@@ -428,6 +434,12 @@ pub(super) fn findings(
         report.finding(
             format!("pre-migration backup ({})", path.display()),
             "holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place",
+        );
+    }
+    for path in &pending.pending_workspaces {
+        report.finding(
+            format!("workspace envelope ({})", path.display()),
+            "schema_version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it",
         );
     }
     for error in &pending.refused {
@@ -733,6 +745,22 @@ fn migrate_each(
     pending
         .configuration
         .apply(home, |document| completed.push(converted(document)))?;
+    if !pending.pending_workspaces.is_empty() {
+        for path in instrukt_core::workspace::migrate_v1_envelopes(home)? {
+            tracing::info!(
+                event = "live_home_migrated",
+                target = "workspace",
+                path = %path.display(),
+                from = 1,
+                to = 2,
+                "a workspace envelope moved to schema version 2"
+            );
+            completed.push(format!(
+                "migrated workspace envelope {} from schema_version 1 to 2",
+                path.display()
+            ));
+        }
+    }
     for backup_db in &pending.plaintext_backup_dbs {
         let key = state_key.ok_or_else(|| {
             state_db::StateDbError::invalid(
@@ -822,6 +850,7 @@ fn back_up(
             .iter()
             .map(|document| document.path.clone()),
     );
+    documents.extend(pending.pending_workspaces.iter().cloned());
     let mut seen = BTreeSet::new();
     for document in documents
         .into_iter()

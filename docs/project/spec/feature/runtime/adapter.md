@@ -28,13 +28,26 @@ structured inputs and structured results. A session reference is
 
 | Primitive | Contract |
 | --- | --- |
-| `start` / `start_or_wake` | Takes an execution checkout, durable semantic key, frozen display title, opening brief, optional workspace placement, and assignment facts; returns the existing or newly started session reference and runtime acceptance, separately from domain completion. |
-| `send` | Takes a native session reference, structured input, delivery intent (`as soon as possible` or `only at entry`), and optional idempotency command key; returns runtime acceptance separately from entry consumption and turn completion. |
+| `start` / `start_or_wake` | Takes an execution checkout, durable semantic key, frozen display title, opening brief, optional workspace placement, assignment facts, and optional turn files beside that request, never inside it; returns the existing or newly started session reference and runtime acceptance, separately from domain completion. |
+| `send` | Takes a native session reference, structured input, optional turn files, delivery intent (`as soon as possible` or `only at entry`), and optional idempotency command key; returns runtime acceptance separately from entry consumption and turn completion. |
 | `read_state` | Takes a scoped native session reference; returns neutral operational state, presence, native project identity, active/latest turn correlation when available, settled metadata, workspace metadata, and native activity timestamp with provenance. |
 | `caller_identity` | Takes the selected adapter and caller environment; returns the native session reference and any verified agent identity, or no caller. Performs no runtime I/O. |
 | `execution_root` | Takes an execution root path and a mode (`check` or `ensure`); reports whether the selected runtime holds a live project rooted exactly at that root, creating one in `ensure` mode, together with the runtime's own door for adding one. Never selects, alters, or removes an ancestor or descendant project; an unreachable or refusing runtime returns its cause and no answer. |
 | `list` | Takes a registered project checkout; returns operator-facing session summaries with native identity, display title, neutral state, and available native activity timestamps with provenance. |
 | `thread_link` | Best-effort optional lookup on a native session reference returning an `http`/`https` deep link opening that session in the runtime's UI when available, or `Ok(None)` when absent or unsupported (`project/instrukt/spec/feature/runner/anomaly-notification`). |
+
+A turn file is a name, a media type and its bytes, held in memory by the
+caller; a name and a media type are never blank. A start takes its turn files
+beside its request, so a start request a caller captures and replays holds
+none. Every adapter declares whether its runtime accepts turn files and, when
+it does, the smallest and largest file, the most files one turn takes, the
+longest name and media type, and each byte total one turn takes over a named
+set of media types. The adapter hands turn files to the runtime's own
+attachment surface, which makes each available to the agent as a file of that
+turn, and writes them nowhere else. Callers fit their files within the
+declared limits; the adapter refuses a file outside them as a permanent
+refusal, never a transient failure, and never drops one
+(`project/instrukt/spec/domain/runtime`).
 
 ### Neutral state, presence, delivery, and activity vocabulary
 
