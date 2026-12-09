@@ -434,7 +434,7 @@ sequenceDiagram
 
 No token or password enters the agent's context. instrukt removes them from tool output and logs.
 
-The same path handles bookkeeping. *"The bank kept a €12 fee on the Turner payment"* loads `erpnext/procedure/customer-payment-difference`, and *"March is finished, close it"* loads `erpnext/procedure/close-accounting-period`.
+The same path handles bookkeeping. *"The bank kept a €12 fee on the Turner payment"* loads `erpnext/procedure/customer-payment-difference`, and *"March is finished, close it"* loads `erpnext/procedure/close-accounting-period`. All three procedures are in the [`erpnext-ops`](https://github.com/InstruktAI/erpnext-ops) repository, which publishes the `erpnext` domain.
 
 ### What else a company gets
 
@@ -537,6 +537,11 @@ After the first install, a computer [updates itself](#it-keeps-itself-running). 
 - [The `sdlc` domain](docs/domain/sdlc/): the delivery lifecycle as documents
 - [The `general` domain](docs/domain/general/): how agents work with people and with each other
 - [The instrukt skill](skills/instrukt/SKILL.md): what your agent follows when it sets instrukt up
+
+Related repositories:
+
+- [erpnext-ops](https://github.com/InstruktAI/erpnext-ops): the `erpnext` domain, for keeping a company's books in ERPNext
+- [itsUP](https://github.com/InstruktAI/itsUP): the `itsup` domain, for changing container-host deployments through GitOps
 
 Work in progress is on the [public project board](https://github.com/orgs/InstruktAI/projects/3).
 
