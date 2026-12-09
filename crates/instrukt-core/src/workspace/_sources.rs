@@ -1122,10 +1122,11 @@ mod tests {
                 ts("2030-01-02T00:00:00Z"),
             )
             .unwrap_err();
+        let canonical_meta = fs::canonicalize(&meta_path).unwrap();
         assert!(
-            matches!(err, Error::Invalid { ref path, .. } if path == &meta_path),
+            matches!(err, Error::Invalid { ref path, .. } if path == &canonical_meta),
             "expected Error::Invalid for oversized envelope at {}, got: {err:?}",
-            meta_path.display()
+            canonical_meta.display()
         );
         assert_eq!(fs::read(&meta_path).unwrap(), before);
     }
@@ -1167,6 +1168,7 @@ updated_at: 2029-01-02T00:00:00Z
 
         // Normal workspace read refuses v1 with typed `Error::OlderSchema`
         // (probing schema_version before `deny_unknown_fields`).
+        let canonical_live_meta = fs::canonicalize(&live_meta).unwrap();
         let err = Workspaces::new(&home, &Scope::Global)
             .show(&slug("legacy"))
             .unwrap_err();
@@ -1178,7 +1180,7 @@ updated_at: 2029-01-02T00:00:00Z
                     found: 1,
                     current: 2,
                     ..
-                } if path == &live_meta
+                } if path == &canonical_live_meta
             ),
             "expected typed Error::OlderSchema(1 -> 2), got: {err:?}"
         );
