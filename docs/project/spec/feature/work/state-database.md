@@ -1485,24 +1485,35 @@ which replaces plaintext stored credentials with encrypted values in both the
 new pre-migration backup copy and any earlier pre-migrate backup copies),
 upgrading a pre-v56 `state/instrukt.db`:
 
-1. Inspects the live database read-only before acquiring `state/writer.lock`;
-   only when at least one plaintext credential row exists in `mcp_logins`,
-   `mcp_registrations` (`client_secret IS NOT NULL`), or `mcp_sign_ins`
-   (`code_verifier IS NOT NULL`) — or when an earlier pre-migration backup copy
-   holds plaintext credentials — does the upgrade boundary load or atomically
-   generate `INSTRUKT_STATE_KEY` in `<selected INSTRUKT_HOME>/secrets.env`
-   under `secrets.lock` (reusing any valid pre-provisioned key) and pass it
-   into migration 56. Homes with zero credential rows in both the live store
-   and earlier pre-migration backups advance to version 56 without creating or
-   modifying `secrets.env`.
-2. In one transaction under `state/writer.lock`, encrypts every plaintext row
-   in `mcp_logins.{access_token,refresh_token}`, non-`NULL`
-   `mcp_registrations.client_secret`, and non-`NULL` `mcp_sign_ins.code_verifier`
-   in place with `AES-256-GCM` (`enc:v1:...`) and its row/column AAD, skipping
-   values already validly encrypted under `INSTRUKT_STATE_KEY` and that AAD so
-   restoring an encrypted pre-v56 backup onto a schema-56 or newer build never
-   double-encrypts, and refusing if credential rows exist without a supplied
-   key.
+1. Inspects the live database read-only before acquiring `state/writer.lock`,
+   classifying non-`NULL` values in `mcp_logins.{access_token,refresh_token}`,
+   `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier` as
+   either `enc:v1:` envelopes or plaintext:
+   - When the live database holds any `enc:v1:` envelope (such as a restored
+     encrypted pre-v56 backup), the upgrade boundary loads the existing
+     `INSTRUKT_STATE_KEY` read-only from
+     `<selected INSTRUKT_HOME>/secrets.env` (failing closed without generating
+     a new key if absent) and passes it into migration 56.
+   - Otherwise, when the live database or any earlier pre-migration backup copy
+     holds plaintext credentials, the upgrade boundary loads or atomically
+     generates `INSTRUKT_STATE_KEY` in `<selected INSTRUKT_HOME>/secrets.env`
+     under `secrets.lock` (reusing any valid pre-provisioned key) and passes it
+     into migration 56.
+   - Homes with zero credential rows in the live store and zero plaintext
+     earlier pre-migration backups advance to version 56 without creating or
+     modifying `secrets.env`.
+2. In one transaction under `state/writer.lock`, processes every non-`NULL`
+   value in `mcp_logins.{access_token,refresh_token}`,
+   `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`
+   (refusing if any credential row exists without a supplied key): values
+   lacking the `enc:v1:` prefix are encrypted in place with `AES-256-GCM`
+   (`enc:v1:...`) and their row/column AAD; values already carrying the
+   `enc:v1:` prefix are authenticated under `INSTRUKT_STATE_KEY` and that AAD —
+   valid envelopes are kept untouched (so restoring an encrypted pre-v56 backup
+   onto a schema-56 or newer build never double-encrypts), and any `enc:v1:`
+   value that fails verification (such as a foreign key or tampered envelope)
+   is never re-encrypted and fails closed naming the database path, credential
+   field, and `INSTRUKT_STATE_KEY`.
 3. Immediately after migration 56 commits (only when plaintext credential rows
    were encrypted in the live store), runs `VACUUM` and
    `PRAGMA wal_checkpoint(TRUNCATE)` under `state/writer.lock` (bounded by
