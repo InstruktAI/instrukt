@@ -36,21 +36,28 @@ impl ConversationHandler {
         binding: &Conversation,
         k: &TurnKey<'_>,
         incoming: &Incoming,
-        cached: &mut Option<Vec<PreparedAttachment>>,
-    ) -> Result<Vec<PreparedAttachment>, KeyedOutcome> {
+        cached: &mut Option<Arc<[PreparedAttachment]>>,
+    ) -> Result<Arc<[PreparedAttachment]>, KeyedOutcome> {
         if let Some(prepared) = cached.as_ref() {
-            return Ok(prepared.clone());
+            return Ok(Arc::clone(prepared));
         }
         if incoming.attachments.is_empty() {
-            *cached = Some(Vec::new());
-            return Ok(Vec::new());
+            let empty: Arc<[PreparedAttachment]> = Arc::from([]);
+            *cached = Some(Arc::clone(&empty));
+            return Ok(empty);
         }
+        let runtime_limits = admitted_gen
+            .global()
+            .runner_runtime()
+            .ok()
+            .and_then(|decl| decl.turn_files);
         let prepared = match self.connectors.open(admitted_gen, k.company, k.connector) {
             Ok(connector) => {
                 prepare_attachments(
                     connector.as_ref(),
                     self.transcriber.as_ref(),
                     admitted_gen.llm_transcription(),
+                    runtime_limits.as_ref(),
                     k,
                     &incoming.attachments,
                 )
@@ -63,8 +70,9 @@ impl ConversationHandler {
         };
         match prepared {
             Ok(prepared) => {
-                *cached = Some(prepared.clone());
-                Ok(prepared)
+                let shared: Arc<[PreparedAttachment]> = Arc::from(prepared);
+                *cached = Some(Arc::clone(&shared));
+                Ok(shared)
             }
             Err(unavailable) => {
                 tracing::warn!(

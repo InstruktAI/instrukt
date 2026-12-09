@@ -490,16 +490,34 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 
 // spec: project/instrukt/spec/feature/company/message-attachments UC-MA2
 #[test]
-fn non_audio_attachments_are_surfaced_without_downloading() {
+fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_marked()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut c = Company::new("");
+    let pdf_bytes = b"%PDF-1.7-INVOICE-PAYLOAD";
+    let zip_bytes = b"PK\x03\x04ZIP-BUNDLE-PAYLOAD";
+    let md_bytes = b"# Company Notes\nRevenue grew 20%.\n";
+    let vid_bytes = b"MP4-VIDEO-PAYLOAD";
+    let readme_bytes = b"Still delivered after refusals.\n";
+
     c.slack
-        .host_file("F_PDF", "application/pdf", b"%PDF-1.7-UNUSED".to_vec());
+        .host_file("F_PDF", "application/pdf", pdf_bytes.to_vec());
     c.slack
-        .host_file("F_VID", "video/mp4", b"MP4-VIDEO-UNUSED".to_vec());
+        .host_file("F_ZIP", "application/zip", zip_bytes.to_vec());
+    c.slack
+        .host_file("F_MD", "text/markdown", md_bytes.to_vec());
+    c.slack.host_file("F_VID", "video/mp4", vid_bytes.to_vec());
+    c.slack
+        .host_file("F_README", "text/markdown", readme_bytes.to_vec());
     c.run();
 
     let pdf_url = c.slack.file_url("F_PDF");
+    let zip_url = c.slack.file_url("F_ZIP");
+    let md_url = c.slack.file_url("F_MD");
     let vid_url = c.slack.file_url("F_VID");
+    let readme_url = c.slack.file_url("F_README");
+    let unpermitted_url = c.slack.file_url("F_UNPERMITTED");
+    let huge_url = c.slack.file_url("F_HUGE");
+    let empty_url = c.slack.file_url("F_EMPTY");
 
     // Turn 0: non-audio file alone (no typed text).
     c.slack.direct_with_files(
@@ -511,15 +529,20 @@ fn non_audio_attachments_are_surfaced_without_downloading() {
             "id": "F_PDF",
             "name": "invoice.pdf",
             "mimetype": "application/pdf",
-            "size": 15,
+            "size": pdf_bytes.len(),
             "url_private_download": pdf_url,
         }]),
     );
     let session = c.session();
+    let turn0_files = c.runtime.message_attachments(&session, 0);
+    assert_eq!(turn0_files.len(), 1);
+    assert_eq!(turn0_files[0].name, "invoice.pdf");
+    assert_eq!(turn0_files[0].mime_type, "application/pdf");
+    assert_eq!(std::fs::read(&turn0_files[0].path)?, pdf_bytes);
     c.finish_turn(&session, 0, "Got the PDF.");
     wait("first non-audio reply posts", || c.slack.posts().len() == 1);
 
-    // Turn 1: typed text + PDF + ordinary video/mp4 (NOT `subtype: "slack_audio"`).
+    // Turn 1: typed text + zip + markdown + ordinary video/mp4 (NOT `subtype: "slack_audio"`).
     c.slack.direct_with_files(
         "D2",
         "USTEVEN",
@@ -527,17 +550,24 @@ fn non_audio_attachments_are_surfaced_without_downloading() {
         None,
         json!([
             {
-                "id": "F_PDF",
-                "name": "invoice.pdf",
-                "mimetype": "application/pdf",
-                "size": 15,
-                "url_private_download": pdf_url,
+                "id": "F_ZIP",
+                "name": "bundle.zip",
+                "mimetype": "application/zip",
+                "size": zip_bytes.len(),
+                "url_private_download": zip_url,
+            },
+            {
+                "id": "F_MD",
+                "name": "notes.md",
+                "mimetype": "text/markdown",
+                "size": md_bytes.len(),
+                "url_private_download": md_url,
             },
             {
                 "id": "F_VID",
                 "name": "demo.mp4",
                 "mimetype": "video/mp4",
-                "size": 16,
+                "size": vid_bytes.len(),
                 "url_private_download": vid_url,
             }
         ]),
@@ -545,15 +575,130 @@ fn non_audio_attachments_are_surfaced_without_downloading() {
     wait("second non-audio turn arrives", || {
         c.runtime.message_count(&session) == 2
     });
-    assert_eq!(c.slack.file_downloads(), 0);
-
-    insta::assert_snapshot!(
-        "non-audio-attachments-delivered",
-        format!("{}\n---\n{}", c.input(&session, 0), c.input(&session, 1))
-    );
-    c.finish_turn(&session, 1, "Compared both files.");
+    let turn1_files = c.runtime.message_attachments(&session, 1);
+    assert_eq!(turn1_files.len(), 3);
+    assert_eq!(turn1_files[0].name, "bundle.zip");
+    assert_eq!(std::fs::read(&turn1_files[0].path)?, zip_bytes);
+    assert_eq!(turn1_files[1].name, "notes.md");
+    assert_eq!(std::fs::read(&turn1_files[1].path)?, md_bytes);
+    assert_eq!(turn1_files[2].name, "demo.mp4");
+    assert_eq!(std::fs::read(&turn1_files[2].path)?, vid_bytes);
+    c.finish_turn(&session, 1, "Compared the files.");
     wait("second non-audio reply posts", || {
         c.slack.posts().len() == 2
     });
-    assert_eq!(c.slack.file_downloads(), 0);
+
+    // Turn 2: undeliverable files (not permitted, too large, empty) followed by a deliverable file.
+    let downloads_before_turn2 = c.slack.file_downloads();
+    c.slack.direct_with_files(
+        "D2",
+        "USTEVEN",
+        "Here are more files.",
+        None,
+        json!([
+            {
+                "id": "F_UNPERMITTED",
+                "name": "private.pdf",
+                "mimetype": "application/pdf",
+                "size": 40,
+                "url_private_download": unpermitted_url,
+            },
+            {
+                "id": "F_HUGE",
+                "name": "huge.pdf",
+                "mimetype": "application/pdf",
+                "size": 55_000_000,
+                "url_private_download": huge_url,
+            },
+            {
+                "id": "F_EMPTY",
+                "name": "empty.txt",
+                "mimetype": "text/plain",
+                "size": 0,
+                "url_private_download": empty_url,
+            },
+            {
+                "id": "F_README",
+                "name": "readme.md",
+                "mimetype": "text/markdown",
+                "size": readme_bytes.len(),
+                "url_private_download": readme_url,
+            }
+        ]),
+    );
+    wait("third non-audio turn arrives", || {
+        c.runtime.message_count(&session) == 3
+    });
+    // F_UNPERMITTED hit 404 NotPermitted and F_README succeeded; F_HUGE & F_EMPTY were refused pre-fetch (0 downloads).
+    assert_eq!(c.slack.file_downloads(), downloads_before_turn2 + 2);
+    let turn2_files = c.runtime.message_attachments(&session, 2);
+    assert_eq!(turn2_files.len(), 1);
+    assert_eq!(turn2_files[0].name, "readme.md");
+    assert_eq!(std::fs::read(&turn2_files[0].path)?, readme_bytes);
+    c.finish_turn(
+        &session,
+        2,
+        "Read readme.md and noted the undelivered files.",
+    );
+    wait("third non-audio reply posts", || c.slack.posts().len() == 3);
+
+    insta::assert_snapshot!(
+        "non-audio-attachments-delivered",
+        format!(
+            "{}\n---\n{}\n---\n{}",
+            c.input(&session, 0),
+            c.input(&session, 1),
+            c.input(&session, 2)
+        )
+    );
+
+    // Zero copy of file bytes anywhere inside INSTRUKT_HOME.
+    let mut home_files = Vec::new();
+    collect_files(&c.env.instrukt_home(), &mut home_files);
+    for path in home_files {
+        let bytes = std::fs::read(&path)?;
+        for marker in [
+            pdf_bytes.as_slice(),
+            zip_bytes.as_slice(),
+            md_bytes.as_slice(),
+            vid_bytes.as_slice(),
+            readme_bytes.as_slice(),
+        ] {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker),
+                "file bytes persisted under INSTRUKT_HOME at {}",
+                path.display()
+            );
+        }
+    }
+
+    // No file URL, file bytes, file names, or bot token leaked into INSTRUKT_LOG_DIR.
+    let forbidden_log_markers = [
+        pdf_url.as_str(),
+        unpermitted_url.as_str(),
+        huge_url.as_str(),
+        empty_url.as_str(),
+        "INVOICE-PAYLOAD",
+        "ZIP-BUNDLE-PAYLOAD",
+        "Revenue grew 20%",
+        "MP4-VIDEO-PAYLOAD",
+        "Still delivered after refusals.",
+        "private.pdf",
+        "huge.pdf",
+        "empty.txt",
+        crate::fixtures::slack::BOT_TOKEN,
+    ];
+    let mut log_files = Vec::new();
+    collect_files(&c.env.log_dir(), &mut log_files);
+    for path in log_files {
+        let text = String::from_utf8_lossy(&std::fs::read(&path)?).into_owned();
+        for marker in forbidden_log_markers {
+            assert!(
+                !text.contains(marker),
+                "log file {} leaked forbidden marker `{marker}`",
+                path.display()
+            );
+        }
+    }
+    Ok(())
 }
