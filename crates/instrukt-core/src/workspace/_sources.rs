@@ -1076,12 +1076,20 @@ mod tests {
             inspection.sources[0].status(),
             Some(ExtractionStatus::Unknown)
         );
-        assert!(
-            inspection.diagnostics.iter().any(|d| d.path == note),
-            "expected diagnostic for symlinked note `{}`: {:?}",
-            note.display(),
-            inspection.diagnostics
-        );
+        let canonical_root = fs::canonicalize(dir.path()).unwrap();
+        let canonical_str = canonical_root.to_string_lossy();
+        let raw_str = dir.path().to_string_lossy();
+        let rendered = inspection
+            .diagnostics
+            .iter()
+            .map(|d| {
+                format!("{}: {}", d.path.display(), d.reason)
+                    .replace(canonical_str.as_ref(), "[TMP]")
+                    .replace(raw_str.as_ref(), "[TMP]")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        insta::assert_snapshot!("symlinked-recorded-note-diagnostics", rendered);
     }
 
     #[test]
