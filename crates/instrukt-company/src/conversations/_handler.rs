@@ -20,10 +20,10 @@ use tokio::sync::watch;
 
 use crate::connector_host::Connectors;
 
-use super::_attachments::PreparedAttachment;
+use super::_attachments::{PreparedAttachment, turn_files};
 use super::_delivery::{
-    DeliveryContext, DispatchStep, diagnostic_for, dispatch_once_blocking, execute_succeed,
-    frame_delivery, is_rejected_send, replay_dispatched_send,
+    DeliveryContext, DispatchStep, ReplaySend, diagnostic_for, dispatch_once_blocking,
+    execute_succeed, frame_delivery, is_rejected_send, replay_dispatched_send,
 };
 use super::_ephemeral::{ActiveTurnRef, EphemeralTracker};
 use super::_intake::InboundConversationMessage;
@@ -323,7 +323,7 @@ impl ConversationHandler {
     ) -> DispatchLoopOutcome {
         let state = RunnerState::new(&self.home);
         let mut cached_capture: Option<Captured> = None;
-        let mut cached_attachments: Option<Vec<PreparedAttachment>> = None;
+        let mut cached_attachments: Option<Arc<[PreparedAttachment]>> = None;
 
         loop {
             if *shutdown.borrow() {
@@ -455,6 +455,7 @@ impl ConversationHandler {
                     }
                 };
 
+            let files = turn_files(&attachments);
             let (home, admitted_clone, incoming_clone, sender_clone, now) = (
                 self.home.clone(),
                 admitted_gen.clone(),
@@ -472,6 +473,7 @@ impl ConversationHandler {
                     incoming: &incoming_clone,
                     sender: &sender_clone,
                     framed: &framed,
+                    turn_files: &files,
                     now,
                     session_attribution: attribution.as_deref(),
                 })
@@ -550,7 +552,7 @@ impl ConversationHandler {
         &self,
         args: ReattachArgs<'_>,
         cached_capture: &mut Option<Captured>,
-        cached_attachments: &mut Option<Vec<PreparedAttachment>>,
+        cached_attachments: &mut Option<Arc<[PreparedAttachment]>>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> ReattachDecision {
         let ReattachArgs {
@@ -685,6 +687,7 @@ impl ConversationHandler {
                 ReattachDecision::RetryLoop
             }
             Ok(Ok(SendEvidence::IdleWithoutInput)) => {
+                let files = turn_files(&attachments);
                 let (home, adapter_replay, binding_clone, session_replay, cmd_replay, now) = (
                     self.home.clone(),
                     Arc::clone(adapter),
@@ -695,15 +698,16 @@ impl ConversationHandler {
                 );
                 match tokio::task::spawn_blocking(move || {
                     let _guard = lock(&home, &binding_clone)?;
-                    replay_dispatched_send(
-                        &home,
-                        adapter_replay.as_ref(),
-                        &binding_clone,
-                        &session_replay,
-                        &cmd_replay,
-                        &content,
+                    replay_dispatched_send(&ReplaySend {
+                        home: &home,
+                        adapter: adapter_replay.as_ref(),
+                        binding: &binding_clone,
+                        session: &session_replay,
+                        command_id: &cmd_replay,
+                        content: &content,
+                        turn_files: &files,
                         now,
-                    )
+                    })
                 })
                 .await
                 {

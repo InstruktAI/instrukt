@@ -1,9 +1,12 @@
 //! Provider-neutral message attachment classification, bounded post-admission
-//! audio preparation, and member-envelope body composition
-//! (`project/instrukt/spec/feature/company/message-attachments`).
+//! audio preparation, non-audio file preparation, and member-envelope body
+//! composition (`project/instrukt/spec/feature/company/message-attachments`).
+use std::sync::Arc;
+
 use instrukt_connector::{Attachment, AttachmentFetchError, Connector};
-use instrukt_core::config::LlmAdmission;
+use instrukt_core::config::{LlmAdmission, TurnFileLimitViolation, TurnFileLimits};
 use instrukt_outside::Wait;
+use instrukt_runner::runtime::TurnFile;
 
 use super::_envelopes::control_field;
 use super::_store::TurnKey;
@@ -13,6 +16,65 @@ use super::LOG_TARGET;
 /// Structured log event emitted at WARN when an audio attachment falls back to
 /// `PreparedAttachment::Untranscribable`.
 const EVENT_ATTACHMENT_UNTRANSCRIBABLE: &str = "conversation_attachment_untranscribable";
+
+/// Structured log event emitted at WARN when a non-audio attachment falls back
+/// to `PreparedAttachment::NotDelivered`.
+const EVENT_ATTACHMENT_NOT_DELIVERED: &str = "conversation_attachment_not_delivered";
+
+/// Maximum single non-audio file size (bytes) company fetch allows (50 MiB).
+pub(super) const MAX_TURN_FILE_BYTES: usize = 50 * 1024 * 1024;
+
+/// Maximum combined non-audio file bytes fetched for one message (100 MiB).
+pub(super) const MAX_MESSAGE_FILE_BYTES: usize = 100 * 1024 * 1024;
+
+/// Closed operator-facing cause classifying why a non-audio attachment was not
+/// delivered with the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotDeliveredCause {
+    /// Declared or streamed file size exceeded the per-file fetch cap.
+    TooLarge,
+    /// Connector refused to fetch the attachment.
+    FetchNotPermitted,
+    /// Selected runtime takes no files with a turn (`turn_files: None`).
+    RuntimeUnsupported,
+    /// Selected runtime rejects files of this kind (empty, blank or overlong
+    /// name/media type).
+    KindUnsupported,
+    /// Message carries more files or more bytes than one turn allows.
+    TurnLimitExceeded,
+}
+
+impl NotDeliveredCause {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::TooLarge => "too_large",
+            Self::FetchNotPermitted => "fetch_not_permitted",
+            Self::RuntimeUnsupported => "runtime_unsupported",
+            Self::KindUnsupported => "kind_unsupported",
+            Self::TurnLimitExceeded => "turn_limit_exceeded",
+        }
+    }
+
+    pub(super) const fn phrase(self) -> &'static str {
+        match self {
+            Self::TooLarge => "larger than the size the fetch allows",
+            Self::FetchNotPermitted => "the connector is not permitted to fetch it",
+            Self::RuntimeUnsupported => "the runtime takes no files with a turn",
+            Self::KindUnsupported => "the runtime takes no file of that kind",
+            Self::TurnLimitExceeded => "more files or more bytes than one turn takes",
+        }
+    }
+}
+
+impl From<TurnFileLimitViolation> for NotDeliveredCause {
+    fn from(value: TurnFileLimitViolation) -> Self {
+        match value {
+            TurnFileLimitViolation::TooLarge => Self::TooLarge,
+            TurnFileLimitViolation::KindUnsupported => Self::KindUnsupported,
+            TurnFileLimitViolation::TurnLimitExceeded => Self::TurnLimitExceeded,
+        }
+    }
+}
 
 /// Closed operator-facing reason classifying why a voice attachment could not
 /// be transcribed.
@@ -52,7 +114,7 @@ pub(super) const MAX_TRANSCRIPTION_AUDIO_BYTES: usize = 25_000_000;
 
 /// Whether a normalized media type routes to speech-to-text transcription.
 /// Only `audio/*` routes to transcription; `video/*` and all other types stay
-/// non-audio files named by name and type.
+/// non-audio files handled as turn files.
 pub(super) fn is_audio_media_type(media_type: &str) -> bool {
     let trimmed = media_type.trim();
     trimmed
@@ -60,7 +122,8 @@ pub(super) fn is_audio_media_type(media_type: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case("audio/"))
 }
 
-/// Prepared attachment ready to render inside the member envelope.
+/// Prepared attachment ready to render inside the member envelope and (for
+/// delivered non-audio files) hand to the runtime with the turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PreparedAttachment {
     Transcribed {
@@ -72,13 +135,41 @@ pub(super) enum PreparedAttachment {
         name: String,
         media_type: String,
     },
-    Named {
+    Delivered {
         name: String,
         media_type: String,
+        bytes: Arc<[u8]>,
+    },
+    NotDelivered {
+        name: String,
+        media_type: String,
+        cause: NotDeliveredCause,
     },
 }
 
-/// Transient failure while fetching or transcribing an audio attachment; rides
+/// Extract the turn files to hand to the runtime in message order, sharing
+/// byte buffers without copying.
+pub(super) fn turn_files(prepared: &[PreparedAttachment]) -> Vec<TurnFile> {
+    prepared
+        .iter()
+        .filter_map(|item| match item {
+            PreparedAttachment::Delivered {
+                name,
+                media_type,
+                bytes,
+            } => Some(TurnFile {
+                name: name.clone(),
+                media_type: media_type.clone(),
+                bytes: Arc::clone(bytes),
+            }),
+            PreparedAttachment::Transcribed { .. }
+            | PreparedAttachment::Untranscribable { .. }
+            | PreparedAttachment::NotDelivered { .. } => None,
+        })
+        .collect()
+}
+
+/// Transient failure while fetching or transcribing an attachment; rides
 /// the conversation consumer's bounded JetStream redelivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AttachmentPrepUnavailable {
@@ -120,8 +211,33 @@ fn untranscribable(
     }
 }
 
+fn not_delivered(
+    k: &TurnKey<'_>,
+    attachment: &Attachment,
+    cause: NotDeliveredCause,
+) -> PreparedAttachment {
+    tracing::warn!(
+        target: LOG_TARGET,
+        event = EVENT_ATTACHMENT_NOT_DELIVERED,
+        company = %k.company,
+        connector = k.connector,
+        conversation = k.conversation,
+        message = k.message,
+        attachment = attachment.id.as_str(),
+        cause = cause.as_str(),
+    );
+    PreparedAttachment::NotDelivered {
+        name: attachment.name.clone(),
+        media_type: attachment.media_type.clone(),
+        cause,
+    }
+}
+
 /// Prepare every attachment on an admitted message in message order:
-/// - Non-audio files are named without fetching.
+/// - Non-audio files check runtime declared limits (`TurnFileLimitTracker`) and
+///   company message caps before fetching, fetch under the tighter cap, re-check
+///   actual bytes/metadata, and either deliver in memory or mark not delivered
+///   with a structured WARNING record.
 /// - Audio files check `llm.transcription` admission and upfront size bounds
 ///   before fetching, then stream in memory under `MAX_TRANSCRIPTION_AUDIO_BYTES`
 ///   into `transcriber` and drop the audio bytes immediately afterwards.
@@ -129,15 +245,118 @@ pub(super) async fn prepare_attachments(
     connector: &dyn Connector,
     transcriber: &dyn Transcriber,
     transcription_admission: &LlmAdmission,
+    runtime_limits: Option<&TurnFileLimits>,
     k: &TurnKey<'_>,
     attachments: &[Attachment],
 ) -> Result<Vec<PreparedAttachment>, AttachmentPrepUnavailable> {
     let mut prepared = Vec::with_capacity(attachments.len());
+    let mut tracker = runtime_limits.map(TurnFileLimits::tracker);
+    let mut remaining_message_bytes = MAX_MESSAGE_FILE_BYTES;
+
     for attachment in attachments {
         if !is_audio_media_type(&attachment.media_type) {
-            prepared.push(PreparedAttachment::Named {
-                name: attachment.name.clone(),
-                media_type: attachment.media_type.clone(),
+            let (Some(limits), Some(tracker)) = (runtime_limits, tracker.as_mut()) else {
+                prepared.push(not_delivered(
+                    k,
+                    attachment,
+                    NotDeliveredCause::RuntimeUnsupported,
+                ));
+                continue;
+            };
+            if let Err(violation) =
+                tracker.check_pre_fetch(&attachment.name, &attachment.media_type, attachment.size)
+            {
+                prepared.push(not_delivered(k, attachment, violation.into()));
+                continue;
+            }
+            if attachment
+                .size
+                .is_some_and(|size| size > MAX_TURN_FILE_BYTES as u64)
+            {
+                prepared.push(not_delivered(k, attachment, NotDeliveredCause::TooLarge));
+                continue;
+            }
+            if remaining_message_bytes == 0
+                || attachment
+                    .size
+                    .is_some_and(|size| size > remaining_message_bytes as u64)
+            {
+                prepared.push(not_delivered(
+                    k,
+                    attachment,
+                    NotDeliveredCause::TurnLimitExceeded,
+                ));
+                continue;
+            }
+            let effective_max_file_bytes = MAX_TURN_FILE_BYTES.min(limits.max_bytes);
+            let fetch_cap = effective_max_file_bytes.min(remaining_message_bytes);
+            let fetched = match connector
+                .fetch_attachment(k.conversation, k.message, attachment, fetch_cap)
+                .await
+            {
+                Ok(fetched) => fetched,
+                Err(AttachmentFetchError::TooLarge) => {
+                    let cause = if remaining_message_bytes < effective_max_file_bytes {
+                        NotDeliveredCause::TurnLimitExceeded
+                    } else {
+                        NotDeliveredCause::TooLarge
+                    };
+                    prepared.push(not_delivered(k, attachment, cause));
+                    continue;
+                }
+                Err(AttachmentFetchError::NotPermitted) => {
+                    prepared.push(not_delivered(
+                        k,
+                        attachment,
+                        NotDeliveredCause::FetchNotPermitted,
+                    ));
+                    continue;
+                }
+                Err(AttachmentFetchError::Unavailable(error)) => {
+                    return Err(AttachmentPrepUnavailable {
+                        cause: error.cause,
+                        wait: error.wait,
+                    });
+                }
+            };
+            let resolved_name = fetched
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| attachment.name.trim())
+                .to_owned();
+            let resolved_media_type = fetched
+                .media_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| attachment.media_type.trim())
+                .to_owned();
+            let byte_len = fetched.bytes.len();
+            if byte_len > MAX_TURN_FILE_BYTES {
+                prepared.push(not_delivered(k, attachment, NotDeliveredCause::TooLarge));
+                continue;
+            }
+            if byte_len > remaining_message_bytes {
+                prepared.push(not_delivered(
+                    k,
+                    attachment,
+                    NotDeliveredCause::TurnLimitExceeded,
+                ));
+                continue;
+            }
+            if let Err(violation) =
+                tracker.check_and_accept(&resolved_name, &resolved_media_type, byte_len)
+            {
+                prepared.push(not_delivered(k, attachment, violation.into()));
+                continue;
+            }
+            remaining_message_bytes = remaining_message_bytes.saturating_sub(byte_len);
+            prepared.push(PreparedAttachment::Delivered {
+                name: resolved_name,
+                media_type: resolved_media_type,
+                bytes: Arc::from(fetched.bytes),
             });
             continue;
         }
@@ -251,9 +470,24 @@ pub(super) fn compose_member_body(typed_text: &str, attachments: &[PreparedAttac
                     "Voice message ({safe_name}, {safe_type}): could not be transcribed."
                 ));
             }
-            PreparedAttachment::Named { name, media_type } => {
+            PreparedAttachment::Delivered {
+                name, media_type, ..
+            } => {
                 let (safe_name, safe_type) = safe_metadata(name, media_type);
-                parts.push(format!("Attached file: {safe_name} ({safe_type})"));
+                parts.push(format!(
+                    "Attached file: {safe_name} ({safe_type}) — delivered to this turn"
+                ));
+            }
+            PreparedAttachment::NotDelivered {
+                name,
+                media_type,
+                cause,
+            } => {
+                let (safe_name, safe_type) = safe_metadata(name, media_type);
+                parts.push(format!(
+                    "Attached file: {safe_name} ({safe_type}) — not delivered ({})",
+                    cause.phrase()
+                ));
             }
         }
     }
@@ -291,15 +525,32 @@ mod tests {
         Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
         FetchedAttachment, Inbox, Limits, Place, Status,
     };
-    use instrukt_core::config::{LlmAdmission, LlmEndpointConfig};
+    use instrukt_core::config::{
+        LlmAdmission, LlmEndpointConfig, MediaTypeByteLimit, TurnFileLimits,
+    };
     use instrukt_core::ids::ProjectSlug;
     use tokio::sync::watch;
 
     use super::{
-        MAX_TRANSCRIPTION_AUDIO_BYTES, PreparedAttachment, TurnKey, compose_member_body,
-        is_audio_media_type, prepare_attachments,
+        MAX_MESSAGE_FILE_BYTES, MAX_TRANSCRIPTION_AUDIO_BYTES, MAX_TURN_FILE_BYTES,
+        NotDeliveredCause, PreparedAttachment, TurnKey, compose_member_body, is_audio_media_type,
+        prepare_attachments, turn_files,
     };
     use crate::conversations::_transcribe::{AudioInput, TranscribeError, Transcriber};
+
+    const TEST_IMAGE_GROUP: &[MediaTypeByteLimit] = &[MediaTypeByteLimit {
+        media_types: &["image/gif", "image/jpeg", "image/png", "image/webp"],
+        max_bytes: 80 * 1024 * 1024,
+    }];
+
+    const TEST_LIMITS: TurnFileLimits = TurnFileLimits {
+        min_bytes: 1,
+        max_bytes: MAX_TURN_FILE_BYTES,
+        max_files: 100,
+        max_name_units: 255,
+        max_media_type_units: 100,
+        media_type_totals: TEST_IMAGE_GROUP,
+    };
 
     fn test_company() -> ProjectSlug {
         ProjectSlug::parse("acme").unwrap()
@@ -307,6 +558,7 @@ mod tests {
 
     struct StubConnector {
         fetches: AtomicUsize,
+        seen_caps: Mutex<Vec<usize>>,
         replies: Mutex<VecDeque<Result<FetchedAttachment, AttachmentFetchError>>>,
     }
 
@@ -314,12 +566,17 @@ mod tests {
         fn new(replies: Vec<Result<FetchedAttachment, AttachmentFetchError>>) -> Self {
             Self {
                 fetches: AtomicUsize::new(0),
+                seen_caps: Mutex::new(Vec::new()),
                 replies: Mutex::new(VecDeque::from(replies)),
             }
         }
 
         fn fetch_count(&self) -> usize {
             self.fetches.load(Ordering::SeqCst)
+        }
+
+        fn seen_caps(&self) -> Vec<usize> {
+            self.seen_caps.lock().unwrap().clone()
         }
     }
 
@@ -376,9 +633,10 @@ mod tests {
             _: &str,
             _: &str,
             _: &Attachment,
-            _: usize,
+            max_bytes: usize,
         ) -> Result<FetchedAttachment, AttachmentFetchError> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
+            self.seen_caps.lock().unwrap().push(max_bytes);
             self.replies
                 .lock()
                 .unwrap()
@@ -439,7 +697,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unconfigured_withheld_oversized_and_non_audio_make_zero_fetches() {
+    async fn unconfigured_withheld_oversized_and_pre_fetch_refusals_make_zero_fetches() {
         let connector = StubConnector::new(vec![]);
         let transcriber = StubTranscriber::new(vec![]);
         let audio_att = Attachment {
@@ -454,6 +712,13 @@ mod tests {
             name: "demo.mp4".into(),
             media_type: "video/mp4".into(),
             size: Some(128),
+            locator: None,
+        };
+        let empty_att = Attachment {
+            id: "F2E".into(),
+            name: "empty.txt".into(),
+            media_type: "text/plain".into(),
+            size: Some(0),
             locator: None,
         };
         let oversized_att = Attachment {
@@ -472,13 +737,14 @@ mod tests {
             message: "1.0",
         };
 
-        // Unconfigured skips fetch for audio and names video.
+        // Unconfigured transcription + turn_files: None skips fetch for audio and marks video RuntimeUnsupported.
         let unconf = prepare_attachments(
             &connector,
             &transcriber,
             &LlmAdmission::Unconfigured,
+            None,
             &k,
-            &[audio_att.clone(), video_att.clone()],
+            &[audio_att.clone(), video_att],
         )
         .await
         .unwrap();
@@ -489,11 +755,32 @@ mod tests {
                     name: "clip.m4a".into(),
                     media_type: "audio/mp4".into(),
                 },
-                PreparedAttachment::Named {
+                PreparedAttachment::NotDelivered {
                     name: "demo.mp4".into(),
                     media_type: "video/mp4".into(),
+                    cause: NotDeliveredCause::RuntimeUnsupported,
                 },
             ]
+        );
+
+        // Representative tracker pre-fetch refusal (0-byte file -> KindUnsupported) makes zero fetches.
+        let kind_refused = prepare_attachments(
+            &connector,
+            &transcriber,
+            &admitted(),
+            Some(&TEST_LIMITS),
+            &k,
+            &[empty_att],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            kind_refused,
+            vec![PreparedAttachment::NotDelivered {
+                name: "empty.txt".into(),
+                media_type: "text/plain".into(),
+                cause: NotDeliveredCause::KindUnsupported,
+            }]
         );
 
         // Withheld skips fetch for audio.
@@ -501,6 +788,7 @@ mod tests {
             &connector,
             &transcriber,
             &LlmAdmission::Withheld(vec![]),
+            Some(&TEST_LIMITS),
             &k,
             &[audio_att],
         )
@@ -515,10 +803,16 @@ mod tests {
         );
 
         // Oversized skips fetch even when admitted.
-        let oversized =
-            prepare_attachments(&connector, &transcriber, &admitted(), &k, &[oversized_att])
-                .await
-                .unwrap();
+        let oversized = prepare_attachments(
+            &connector,
+            &transcriber,
+            &admitted(),
+            Some(&TEST_LIMITS),
+            &k,
+            &[oversized_att],
+        )
+        .await
+        .unwrap();
         assert_eq!(
             oversized,
             vec![PreparedAttachment::Untranscribable {
@@ -528,6 +822,189 @@ mod tests {
         );
         assert_eq!(connector.fetch_count(), 0);
         assert_eq!(transcriber.call_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn post_fetch_refusals_and_message_cap_do_not_retry_and_image_group_preserves_later_files()
+     {
+        let company = test_company();
+        let k = TurnKey {
+            company: &company,
+            connector: "slack",
+            conversation: "D1",
+            message: "2.0",
+        };
+        // 1. Post-fetch empty file (`size: None`) -> KindUnsupported without retrying.
+        let c_empty = StubConnector::new(vec![Ok(FetchedAttachment {
+            bytes: Vec::new(),
+            media_type: Some("text/plain".into()),
+            name: Some("empty.txt".into()),
+        })]);
+        let t_none = StubTranscriber::new(vec![]);
+        let res = prepare_attachments(
+            &c_empty,
+            &t_none,
+            &LlmAdmission::Unconfigured,
+            Some(&TEST_LIMITS),
+            &k,
+            &[Attachment {
+                id: "F_EMPTY".into(),
+                name: "empty.txt".into(),
+                media_type: "text/plain".into(),
+                size: None,
+                locator: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            res,
+            vec![PreparedAttachment::NotDelivered {
+                name: "empty.txt".into(),
+                media_type: "text/plain".into(),
+                cause: NotDeliveredCause::KindUnsupported,
+            }]
+        );
+
+        // 2. Unknown-size downloads hitting the 100 MiB message cap -> TurnLimitExceeded.
+        //    Two 40 MiB PDFs leave 20 MiB remaining; third unknown-size PDF passes fetch_cap=20 MiB
+        //    and receives AttachmentFetchError::TooLarge -> mapped to TurnLimitExceeded.
+        let forty_mib = 40 * 1024 * 1024;
+        let c_cap = StubConnector::new(vec![
+            Ok(FetchedAttachment {
+                bytes: vec![b'A'; forty_mib],
+                media_type: Some("application/pdf".into()),
+                name: Some("p1.pdf".into()),
+            }),
+            Ok(FetchedAttachment {
+                bytes: vec![b'B'; forty_mib],
+                media_type: Some("application/pdf".into()),
+                name: Some("p2.pdf".into()),
+            }),
+            Err(AttachmentFetchError::TooLarge),
+        ]);
+        let cap_res = prepare_attachments(
+            &c_cap,
+            &t_none,
+            &LlmAdmission::Unconfigured,
+            Some(&TEST_LIMITS),
+            &k,
+            &[
+                Attachment {
+                    id: "P1".into(),
+                    name: "p1.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: None,
+                    locator: None,
+                },
+                Attachment {
+                    id: "P2".into(),
+                    name: "p2.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: None,
+                    locator: None,
+                },
+                Attachment {
+                    id: "P3".into(),
+                    name: "p3.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: None,
+                    locator: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            c_cap.seen_caps(),
+            vec![
+                MAX_TURN_FILE_BYTES,
+                MAX_TURN_FILE_BYTES,
+                MAX_MESSAGE_FILE_BYTES - 2 * forty_mib,
+            ]
+        );
+        assert!(matches!(cap_res[0], PreparedAttachment::Delivered { .. }));
+        assert!(matches!(cap_res[1], PreparedAttachment::Delivered { .. }));
+        assert_eq!(
+            cap_res[2],
+            PreparedAttachment::NotDelivered {
+                name: "p3.pdf".into(),
+                media_type: "application/pdf".into(),
+                cause: NotDeliveredCause::TurnLimitExceeded,
+            }
+        );
+
+        // 3. Two 45 MiB PNGs (against 80 MiB MediaTypeByteLimit): first delivers, second is
+        //    marked NotDelivered(TurnLimitExceeded) without advancing image bytes, and a smaller
+        //    file after it still delivers.
+        let forty_five_mib = 45 * 1024 * 1024;
+        let c_img = StubConnector::new(vec![
+            Ok(FetchedAttachment {
+                bytes: vec![0x89; forty_five_mib],
+                media_type: Some("image/png".into()),
+                name: Some("first.png".into()),
+            }),
+            Ok(FetchedAttachment {
+                bytes: b"small-notes".to_vec(),
+                media_type: Some("text/plain".into()),
+                name: Some("after.txt".into()),
+            }),
+        ]);
+        let img_res = prepare_attachments(
+            &c_img,
+            &t_none,
+            &LlmAdmission::Unconfigured,
+            Some(&TEST_LIMITS),
+            &k,
+            &[
+                Attachment {
+                    id: "I1".into(),
+                    name: "first.png".into(),
+                    media_type: "image/png".into(),
+                    size: Some(forty_five_mib as u64),
+                    locator: None,
+                },
+                Attachment {
+                    id: "I2".into(),
+                    name: "second.png".into(),
+                    media_type: "IMAGE/PNG".into(),
+                    size: Some(forty_five_mib as u64),
+                    locator: None,
+                },
+                Attachment {
+                    id: "T3".into(),
+                    name: "after.txt".into(),
+                    media_type: "text/plain".into(),
+                    size: Some(11),
+                    locator: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        // Second PNG refused pre-fetch (only 2 fetches: first.png and after.txt).
+        assert_eq!(c_img.fetch_count(), 2);
+        assert!(matches!(img_res[0], PreparedAttachment::Delivered { .. }));
+        assert_eq!(
+            img_res[1],
+            PreparedAttachment::NotDelivered {
+                name: "second.png".into(),
+                media_type: "IMAGE/PNG".into(),
+                cause: NotDeliveredCause::TurnLimitExceeded,
+            }
+        );
+        assert_eq!(
+            img_res[2],
+            PreparedAttachment::Delivered {
+                name: "after.txt".into(),
+                media_type: "text/plain".into(),
+                bytes: Arc::from(b"small-notes".as_slice()),
+            }
+        );
+        let files = turn_files(&img_res);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "first.png");
+        assert_eq!(files[1].name, "after.txt");
     }
 
     #[tokio::test]
@@ -546,6 +1023,11 @@ mod tests {
                 name: Some("first.m4a".into()),
             }),
             Ok(FetchedAttachment {
+                bytes: b"%PDF-1.7".to_vec(),
+                media_type: Some("application/pdf".into()),
+                name: Some("notes.pdf".into()),
+            }),
+            Ok(FetchedAttachment {
                 bytes: b"clip2".to_vec(),
                 media_type: Some("audio/webm".into()),
                 name: Some("second.webm".into()),
@@ -559,6 +1041,7 @@ mod tests {
             &connector,
             &transcriber,
             &admitted(),
+            Some(&TEST_LIMITS),
             &k,
             &[
                 Attachment {
@@ -572,7 +1055,7 @@ mod tests {
                     id: "F2".into(),
                     name: "notes.pdf".into(),
                     media_type: "application/pdf".into(),
-                    size: Some(100),
+                    size: Some(8),
                     locator: None,
                 },
                 Attachment {
@@ -589,10 +1072,18 @@ mod tests {
         let body = compose_member_body("Typed context.", &prepared);
         let file_only = compose_member_body(
             "",
-            &[PreparedAttachment::Named {
-                name: "invoice.pdf".into(),
-                media_type: "application/pdf".into(),
-            }],
+            &[
+                PreparedAttachment::Delivered {
+                    name: "invoice.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    bytes: Arc::from(b"%PDF".as_slice()),
+                },
+                PreparedAttachment::NotDelivered {
+                    name: "blocked.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    cause: NotDeliveredCause::FetchNotPermitted,
+                },
+            ],
         );
         insta::assert_snapshot!("composed-member-body", format!("{body}\n---\n{file_only}"));
 
@@ -610,6 +1101,7 @@ mod tests {
             &c2,
             &t2,
             &admitted(),
+            Some(&TEST_LIMITS),
             &k,
             &[Attachment {
                 id: "F4".into(),

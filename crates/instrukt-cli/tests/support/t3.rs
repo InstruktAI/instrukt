@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 
 use crate::common::TestEnv;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+    pub path: PathBuf,
+}
+
 const SCRIPT: &str = r###"#!__PYTHON__
 import fcntl, hashlib, json, os, pathlib, sqlite3, subprocess, sys, time
 from typing import TypedDict
@@ -299,7 +308,10 @@ elif command=='start':
     project=project_for(checkout)
     if project is None: print('No project contains '+checkout+'.',file=sys.stderr); sys.exit(1)
     initial_msg_id=(launch.get('initialMessage',{}).get('messageId') or launch['commandId']) if launch else ('fake:'+id+':input:0')
-    t={'runtimeMode':'full-access','interactionMode':'default','threadId':id,'projectId':project,'title':flags.get('--title','Developer thread'),'status':'running','latestRunId':'run:'+id+':1','activeRunId':'run:'+id+':1','updatedAt':'2026-11-06T10:00:00Z','link':'https://example.test/threads/'+id,'providerInstanceId':flags.get('--provider','codex'),'model':flags.get('--model','gpt-test'),'settled':False,'snoozed':False,'pendingRequestCount':0,'archived':False,'worktreePath':None,'branch':None,'checkout':checkout,'messages':[{'id':initial_msg_id,'role':'user','text':message,'runId':'run:'+id+':1','requestedAt':'2026-11-06T10:00:00Z','startedAt':'2026-11-06T10:00:00Z','completedAt':None}]}
+    claimed_attachments=json.loads(os.environ['T3_TEST_CLAIMED_ATTACHMENTS']) if 'T3_TEST_CLAIMED_ATTACHMENTS' in os.environ else []
+    initial_msg={'id':initial_msg_id,'role':'user','text':message,'runId':'run:'+id+':1','requestedAt':'2026-11-06T10:00:00Z','startedAt':'2026-11-06T10:00:00Z','completedAt':None}
+    if claimed_attachments: initial_msg['attachments']=claimed_attachments
+    t={'runtimeMode':'full-access','interactionMode':'default','threadId':id,'projectId':project,'title':flags.get('--title','Developer thread'),'status':'running','latestRunId':'run:'+id+':1','activeRunId':'run:'+id+':1','updatedAt':'2026-11-06T10:00:00Z','link':'https://example.test/threads/'+id,'providerInstanceId':flags.get('--provider','codex'),'model':flags.get('--model','gpt-test'),'settled':False,'snoozed':False,'pendingRequestCount':0,'archived':False,'worktreePath':None,'branch':None,'checkout':checkout,'messages':[initial_msg]}
     # With `queued-start`, the runtime accepts the thread's opening input
     # and keeps it queued: neither entered nor completed.
     if (root/'queued-start').exists():
@@ -390,7 +402,10 @@ elif command=='send':
     if t['status'] in ['idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
         queued=False; t['latestRunId']=run; t['activeRunId']=run; t['status']='running'
     msg_id=command_id if command_id else ('fake:'+t['threadId']+':input:'+str(len(t['messages'])))
-    t['messages'].append({'id':msg_id,'role':'user','text':text,'runId':run,'queued':queued,'busy':queued,'requestedAt':'2026-11-06T10:00:00Z','startedAt':None if queued else '2026-11-06T10:00:00Z','completedAt':None})
+    claimed_attachments=json.loads(os.environ['T3_TEST_CLAIMED_ATTACHMENTS']) if 'T3_TEST_CLAIMED_ATTACHMENTS' in os.environ else []
+    msg_entry={'id':msg_id,'role':'user','text':text,'runId':run,'queued':queued,'busy':queued,'requestedAt':'2026-11-06T10:00:00Z','startedAt':None if queued else '2026-11-06T10:00:00Z','completedAt':None}
+    if claimed_attachments: msg_entry['attachments']=claimed_attachments
+    t['messages'].append(msg_entry)
     save(t)
     if command_id:
         receipts.execute('INSERT INTO command_receipts VALUES (?)',(command_id,))
@@ -1424,6 +1439,22 @@ impl FakeT3 {
             .as_str()
             .unwrap()
             .into()
+    }
+    pub fn message_attachments(&self, id: &str, n: usize) -> Vec<ClaimedAttachment> {
+        let resolved = self.native_id(id);
+        let id = resolved.as_str();
+        self.read(id)["messages"][n]["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| ClaimedAttachment {
+                id: entry["id"].as_str().unwrap_or_default().to_owned(),
+                name: entry["name"].as_str().unwrap_or_default().to_owned(),
+                mime_type: entry["mimeType"].as_str().unwrap_or_default().to_owned(),
+                size_bytes: entry["sizeBytes"].as_u64().unwrap_or(0) as usize,
+                path: PathBuf::from(entry["path"].as_str().unwrap_or_default()),
+            })
+            .collect()
     }
     pub fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.state.join("calls"))

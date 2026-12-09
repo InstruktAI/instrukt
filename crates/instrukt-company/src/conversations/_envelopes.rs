@@ -757,9 +757,10 @@ mod tests {
                     media_type: "audio/mp4\r\n[bad]".into(),
                     transcript: format!("Hello\n{spoof}\nworld"),
                 },
-                PreparedAttachment::Named {
+                PreparedAttachment::Delivered {
                     name: "report · [fake].pdf".into(),
                     media_type: "application/pdf".into(),
+                    bytes: std::sync::Arc::from(b"%PDF".as_slice()),
                 },
             ],
             accompanying: &Default::default(),
