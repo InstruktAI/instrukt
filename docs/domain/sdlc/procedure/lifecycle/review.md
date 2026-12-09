@@ -12,6 +12,7 @@ description: Shared review execution contract for lanes, evidence, citations, se
 - [sdlc/policy/no-semantic-validators](../../policy/no-semantic-validators.md)
 - [sdlc/principle/module-depth](../../principle/module-depth.md)
 - [sdlc/policy/substrate-anchoring](../../policy/substrate-anchoring.md)
+- [general/principle/trust-and-guardrails](../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
@@ -298,7 +299,11 @@ A finding is valid only when all four hold:
    the closure as the compliant state of the reviewed target; routing any
    upstream revision belongs to the orchestrator (`sdlc/procedure/orchestration`).
    A closure that waits on a decision or an authorization names no state of the
-   target.
+   target. A closure that has the target refuse an agent operating inside the
+   platform because of its role, session, or assignment, where the governing
+   intent does not, is outside the frozen scope: it changes the intended
+   behavioral outcome, which is the human's to change
+   (`general/policy/human-contract`).
 
 A finding that claims a defect establishes, from current sources, that a
 reachable condition triggers it (`sdlc/concept/defect-evidence` — including a
