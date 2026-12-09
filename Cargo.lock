@@ -2297,6 +2297,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "backon",
+ "base64 0.23.1",
  "dotenvy",
  "hex",
  "include_dir",
@@ -2305,6 +2306,7 @@ dependencies = [
  "jiff 0.2.39",
  "proptest",
  "regress",
+ "ring",
  "rusqlite",
  "rustix",
  "schemars",
