@@ -878,16 +878,12 @@ mod tests {
         assert_eq!(shown.sources[0].status(), Some(ExtractionStatus::Removed));
     }
 
-    #[test]
-    fn record_refuses_outside_path_symlink_missing_note_and_short_revision() {
+    fn init_alpha() -> (tempfile::TempDir, Home, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
-        let scope = Scope::Global;
-        let ws = Workspaces::new(&home, &scope);
-        let name = slug("alpha");
-
+        let ws = Workspaces::new(&home, &Scope::Global);
         ws.mutate(
-            &name,
+            &slug("alpha"),
             Change::Init(Init {
                 title: Some("Alpha".into()),
                 summary: Some("Summary".into()),
@@ -897,52 +893,142 @@ mod tests {
             ts("2030-01-01T00:00:00Z"),
         )
         .unwrap();
-
         let folder = home.root().join("workspaces/global/alpha");
+        (dir, home, folder)
+    }
+
+    #[test]
+    fn record_refuses_parent_traversal_note_path() {
+        let (_dir, home, folder) = init_alpha();
+        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::Note {
+                    path: "../secret.md".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
+        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn record_refuses_absolute_note_path() {
+        let (_dir, home, folder) = init_alpha();
+        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::Note {
+                    path: "/etc/passwd".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
+        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn record_refuses_reserved_meta_yaml_note_path() {
+        let (_dir, home, folder) = init_alpha();
+        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::Note {
+                    path: ".meta.yaml".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
+        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn record_refuses_symlinked_note() {
+        let (dir, home, folder) = init_alpha();
         let outside = dir.path().join("secret.md");
         fs::write(&outside, b"outside").unwrap();
         symlink(&outside, folder.join("link.md")).unwrap();
         let before = fs::read(folder.join(METADATA_FILE)).unwrap();
 
-        for bad_note in [
-            "../secret.md",
-            "/etc/passwd",
-            "link.md",
-            "missing.md",
-            ".meta.yaml",
-        ] {
-            let err = ws
-                .mutate(
-                    &name,
-                    Change::Record(Record::Note {
-                        path: bad_note.into(),
-                        produced: vec![],
-                    }),
-                    ts("2030-01-02T00:00:00Z"),
-                )
-                .unwrap_err();
-            assert!(
-                matches!(err, Error::Input(_) | Error::Filesystem(_)),
-                "unexpected error for `{bad_note}`: {err}"
-            );
-        }
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::Note {
+                    path: "link.md".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Filesystem(_)),
+            "unexpected error: {err}"
+        );
+        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+    }
 
-        // Short / non-hex revisions must be refused.
-        for bad_rev in ["abc1234", "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"] {
-            let err = ws
-                .mutate(
-                    &name,
-                    Change::Record(Record::RepositoryRead {
-                        repo: "code.example/team/repo".into(),
-                        revision: bad_rev.into(),
-                        produced: vec![],
-                    }),
-                    ts("2030-01-02T00:00:00Z"),
-                )
-                .unwrap_err();
-            assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
-        }
+    #[test]
+    fn record_refuses_missing_note() {
+        let (_dir, home, folder) = init_alpha();
+        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::Note {
+                    path: "missing.md".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
+        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+    }
 
+    #[test]
+    fn record_refuses_short_repository_revision() {
+        let (_dir, home, folder) = init_alpha();
+        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::RepositoryRead {
+                    repo: "code.example/team/repo".into(),
+                    revision: "abc1234".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
+        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn record_refuses_non_hex_repository_revision() {
+        let (_dir, home, folder) = init_alpha();
+        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let err = Workspaces::new(&home, &Scope::Global)
+            .mutate(
+                &slug("alpha"),
+                Change::Record(Record::RepositoryRead {
+                    repo: "code.example/team/repo".into(),
+                    revision: "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ".into(),
+                    produced: vec![],
+                }),
+                ts("2030-01-02T00:00:00Z"),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Input(_)), "unexpected error: {err}");
         assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
     }
 

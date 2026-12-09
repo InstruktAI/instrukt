@@ -1069,34 +1069,46 @@ fn stored_states_read_back_as_their_variants() {
     }
 }
 
-#[tokio::test]
-async fn turn_files_flow_through_opening_retry_and_replay_without_persistence_or_followup_carryover()
- {
+mod turn_file_flow {
+    use std::path::Path;
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
     use async_trait::async_trait;
     use instrukt_connector::{
         Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
-        Declaration, FetchedAttachment, Inbox, Incoming, Limits, Place, Sender,
+        Declaration, FetchedAttachment, Inbox, Incoming, Limits, Place, RefusalReason, Sender,
+        Status,
     };
     use instrukt_core::config::{
-        Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION,
-        MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration, TurnFileLimits,
-        install_connector_declarations, install_runtime_declarations,
+        Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Env,
+        GLOBAL_SCHEMA_VERSION, MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration,
+        TurnFileLimits, install_connector_declarations, install_runtime_declarations,
     };
-    use instrukt_runner::runtime::{NativeCause, TurnFile};
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
+    use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
+    use instrukt_core::state_db::StateDb;
+    use instrukt_runner::runtime::{
+        Capability, Conversation as RuntimeConversation, DeliveryRealization, DispatchError,
+        ExecutionRootMode, ExecutionRootStatus, NativeCause, Presence, ProviderSnapshot,
+        RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState,
+        Thread, TurnFile,
+    };
+    use instrukt_runner::state::RunnerState;
+    use jiff::Timestamp;
     use tokio::sync::watch;
 
-    use super::_attachments::{PreparedAttachment, prepare_attachments, turn_files};
-    use super::_delivery::{
-        DeliveryContext, ReplaySend, execute_rollover, execute_succeed, frame_delivery,
-        replay_dispatched_send, start_conversation_session,
+    use super::super::_attachments::{PreparedAttachment, prepare_attachments, turn_files};
+    use super::super::_delivery::{
+        DeliveryContext, FramedDelivery, ReplaySend, execute_rollover, execute_succeed,
+        frame_delivery, replay_dispatched_send, start_conversation_session,
     };
-    use super::_store::ensure_binding;
-    use super::_transcribe::{AudioInput, TranscribeError, Transcriber};
+    use super::super::_store::{Conversation, TurnKey, ensure_binding, reread};
+    use super::super::_transcribe::{AudioInput, TranscribeError, Transcriber};
+    use super::{COMPANY_AGENT_ROLE, packet_for};
 
     const LIMITS: TurnFileLimits = TurnFileLimits {
         min_bytes: 1,
@@ -1136,8 +1148,6 @@ async fn turn_files_flow_through_opening_retry_and_replay_without_persistence_or
         manifest: None,
     };
     static TEST_CONNECTORS: [&Declaration; 1] = [&SLACK_DECLARATION];
-    install_runtime_declarations(&TEST_RUNTIMES);
-    install_connector_declarations(&TEST_CONNECTORS);
 
     struct RecordingConnector {
         fetches: AtomicUsize,
@@ -1381,173 +1391,256 @@ async fn turn_files_flow_through_opening_retry_and_replay_without_persistence_or
         }
     }
 
-    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-    let home = Home::at_user_home(root.path().to_path_buf());
-    let acme = ProjectSlug::parse("acme").unwrap();
-    let company_dir = home.company_dir(&acme);
-    instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
-    instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
-    instrukt_core::fsx::write(
-        home.global_config(),
-        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"),
-    )
-    .unwrap();
-    instrukt_core::fsx::write(
-        company_dir.join(COMPANY_DOCUMENT),
-        format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"),
-    )
-    .unwrap();
-    instrukt_core::fsx::write(
-        home.index_file(),
-        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
-    )
-    .unwrap();
-    let admitted = Admitted::load(&home).unwrap().generation;
-    let state = RunnerState::new(&home);
-    let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
-    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
-    let binding = ensure_binding(
-        &state,
-        &acme,
-        "slack",
-        "D1",
-        &role,
-        instrukt_core::config::SessionScope::Conversation,
-    )
-    .unwrap();
-
-    let connector = RecordingConnector {
-        fetches: AtomicUsize::new(0),
-    };
-    let k = TurnKey {
-        company: &acme,
-        connector: "slack",
-        conversation: "D1",
-        message: "m1",
-    };
-    let incoming = Incoming {
-        connector: "slack".into(),
-        conversation: "D1".into(),
-        thread: None,
-        message: "m1".into(),
-        sender: "U1".into(),
-        text: "Please read this.".into(),
-        written_at: now,
-        is_direct: true,
-        attachments: vec![Attachment {
-            id: "F1".into(),
-            name: "brief.pdf".into(),
-            media_type: "application/pdf".into(),
-            size: Some(26),
-            locator: None,
-        }],
-    };
-    let prepared: Arc<[PreparedAttachment]> = Arc::from(
-        prepare_attachments(
-            &connector,
-            &NoopTranscriber,
-            admitted.llm_transcription(),
-            Some(&LIMITS),
-            &k,
-            &incoming.attachments,
-        )
-        .await
-        .unwrap(),
-    );
-    let files = turn_files(&prepared);
-    assert_eq!(connector.fetches.load(Ordering::SeqCst), 1);
-    assert_eq!(files.len(), 1);
-
-    let sender = Sender {
-        name: "Ada".into(),
-        email: None,
-        is_admin: false,
-    };
-    let captured = Captured {
-        display: None,
-        text: incoming.text.clone(),
-        accompanying: Default::default(),
-    };
-    let framed =
-        frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
-    assert!(framed.packet_ref.is_some());
-    assert_eq!(
-        packet_for(&framed.content, &framed.boundary),
-        framed.packet_ref
-    );
-
-    let adapter = RecordingAdapter {
-        fail_first_create: Mutex::new(true),
-        presence: Mutex::new((Presence::Present, SessionState::InputReady)),
-        created_files: Mutex::new(Vec::new()),
-        dispatched_files: Mutex::new(Vec::new()),
-        next_session: Mutex::new(None),
-    };
-    let ctx = DeliveryContext {
-        home: &home,
-        admitted: &admitted,
-        adapter: &adapter,
-        binding: &binding,
-        incoming: &incoming,
-        sender: &sender,
-        framed: &framed,
-        turn_files: &files,
-        now,
-        session_attribution: None,
-    };
-    // First start fails transiently; second start succeeds reusing the cached TurnFiles with zero second fetch.
-    assert!(start_conversation_session(&ctx).is_err());
-    let (session, _) = start_conversation_session(&ctx).unwrap();
-    assert_eq!(connector.fetches.load(Ordering::SeqCst), 1);
-    {
-        let created = adapter.created_files.lock().unwrap();
-        assert_eq!(created.len(), 2);
-        assert_eq!(created[0], files);
-        assert_eq!(created[1], files);
+    struct Fixture {
+        _root: tempfile::TempDir,
+        home: Home,
+        admitted: Admitted,
+        state: RunnerState,
+        now: Timestamp,
+        binding: Conversation,
+        connector: RecordingConnector,
+        incoming: Incoming,
+        sender: Sender,
+        framed: FramedDelivery,
+        files: Vec<TurnFile>,
+        adapter: RecordingAdapter,
     }
 
-    // Persisted connected_conversations.request holds zero file bytes.
-    let db = StateDb::open(&home).unwrap();
-    let stored_req: String = db
-        .conn()
-        .query_row(
-            "SELECT request FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='D1'",
-            [],
-            |r| r.get(0),
+    impl Fixture {
+        async fn new(fail_first_create: bool) -> Self {
+            install_runtime_declarations(&TEST_RUNTIMES);
+            install_connector_declarations(&TEST_CONNECTORS);
+            let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+            let home = Home::at_user_home(root.path().to_path_buf());
+            let acme = ProjectSlug::parse("acme").unwrap();
+            let company_dir = home.company_dir(&acme);
+            instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
+            instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
+            instrukt_core::fsx::write(
+                home.global_config(),
+                format!(
+                    "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"
+                ),
+            )
+            .unwrap();
+            instrukt_core::fsx::write(
+                company_dir.join(COMPANY_DOCUMENT),
+                format!(
+                    "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"
+                ),
+            )
+            .unwrap();
+            instrukt_core::fsx::write(
+                home.index_file(),
+                "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+            )
+            .unwrap();
+            let admitted = Admitted::load(&home).unwrap().generation;
+            let state = RunnerState::new(&home);
+            let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+            let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+            let binding = ensure_binding(
+                &state,
+                &acme,
+                "slack",
+                "D1",
+                &role,
+                instrukt_core::config::SessionScope::Conversation,
+            )
+            .unwrap();
+
+            let connector = RecordingConnector {
+                fetches: AtomicUsize::new(0),
+            };
+            let k = TurnKey {
+                company: &acme,
+                connector: "slack",
+                conversation: "D1",
+                message: "m1",
+            };
+            let incoming = Incoming {
+                connector: "slack".into(),
+                conversation: "D1".into(),
+                thread: None,
+                message: "m1".into(),
+                sender: "U1".into(),
+                text: "Please read this.".into(),
+                written_at: now,
+                is_direct: true,
+                attachments: vec![Attachment {
+                    id: "F1".into(),
+                    name: "brief.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: Some(26),
+                    locator: None,
+                }],
+            };
+            let prepared: Arc<[PreparedAttachment]> = Arc::from(
+                prepare_attachments(
+                    &connector,
+                    &NoopTranscriber,
+                    admitted.llm_transcription(),
+                    Some(&LIMITS),
+                    &k,
+                    &incoming.attachments,
+                )
+                .await
+                .unwrap(),
+            );
+            let files = turn_files(&prepared);
+            let sender = Sender {
+                name: "Ada".into(),
+                email: None,
+                is_admin: false,
+            };
+            let captured = Captured {
+                display: None,
+                text: incoming.text.clone(),
+                accompanying: Default::default(),
+            };
+            let framed =
+                frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
+            let adapter = RecordingAdapter {
+                fail_first_create: Mutex::new(fail_first_create),
+                presence: Mutex::new((Presence::Present, SessionState::InputReady)),
+                created_files: Mutex::new(Vec::new()),
+                dispatched_files: Mutex::new(Vec::new()),
+                next_session: Mutex::new(None),
+            };
+            Self {
+                _root: root,
+                home,
+                admitted,
+                state,
+                now,
+                binding,
+                connector,
+                incoming,
+                sender,
+                framed,
+                files,
+                adapter,
+            }
+        }
+
+        fn delivery_ctx(&self) -> DeliveryContext<'_> {
+            DeliveryContext {
+                home: &self.home,
+                admitted: &self.admitted,
+                adapter: &self.adapter,
+                binding: &self.binding,
+                incoming: &self.incoming,
+                sender: &self.sender,
+                framed: &self.framed,
+                turn_files: &self.files,
+                now: self.now,
+                session_attribution: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_retry_reuses_turn_files_without_second_fetch() {
+        let f = Fixture::new(true).await;
+        assert_eq!(f.connector.fetches.load(Ordering::SeqCst), 1);
+        assert_eq!(f.files.len(), 1);
+        assert!(f.framed.packet_ref.is_some());
+        assert_eq!(
+            packet_for(&f.framed.content, &f.framed.boundary),
+            f.framed.packet_ref
+        );
+
+        let ctx = f.delivery_ctx();
+        assert!(start_conversation_session(&ctx).is_err());
+        let _ = start_conversation_session(&ctx).unwrap();
+
+        assert_eq!(f.connector.fetches.load(Ordering::SeqCst), 1);
+        let created = f.adapter.created_files.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert_eq!(created[0], f.files);
+        assert_eq!(created[1], f.files);
+    }
+
+    #[tokio::test]
+    async fn persisted_conversation_request_holds_zero_file_bytes() {
+        let f = Fixture::new(false).await;
+        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
+        let db = StateDb::open(&f.home).unwrap();
+        let stored_req: String = db
+            .conn()
+            .query_row(
+                "SELECT request FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='D1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!stored_req.contains("SECRET_COMPANY_PDF_CONTENT"));
+    }
+
+    #[tokio::test]
+    async fn replay_dispatched_send_forwards_turn_files_to_adapter() {
+        let f = Fixture::new(false).await;
+        let (session, _) = start_conversation_session(&f.delivery_ctx()).unwrap();
+        replay_dispatched_send(&ReplaySend {
+            home: &f.home,
+            adapter: &f.adapter,
+            binding: &f.binding,
+            session: &session,
+            command_id: &f.framed.command_id,
+            content: &f.framed.content,
+            turn_files: &f.files,
+            now: f.now,
+        })
+        .unwrap();
+        assert_eq!(
+            f.adapter.dispatched_files.lock().unwrap().as_slice(),
+            &[f.files]
+        );
+    }
+
+    #[tokio::test]
+    async fn rollover_launches_successor_with_empty_turn_files() {
+        let f = Fixture::new(false).await;
+        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
+        let bound = reread(&f.state, &f.binding).unwrap().unwrap();
+        *f.adapter.next_session.lock().unwrap() = None;
+        *f.adapter.presence.lock().unwrap() = (Presence::Present, SessionState::InputReady);
+        execute_rollover(
+            &f.home,
+            &f.admitted,
+            &f.adapter,
+            &f.state,
+            &bound,
+            f.now,
+            None,
         )
         .unwrap();
-    assert!(!stored_req.contains("SECRET_COMPANY_PDF_CONTENT"));
 
-    // Dispatched-not-observed replay forwards turn_files to dispatch_send.
-    replay_dispatched_send(&ReplaySend {
-        home: &home,
-        adapter: &adapter,
-        binding: &binding,
-        session: &session,
-        command_id: &framed.command_id,
-        content: &framed.content,
-        turn_files: &files,
-        now,
-    })
-    .unwrap();
-    assert_eq!(
-        adapter.dispatched_files.lock().unwrap().as_slice(),
-        &[files]
-    );
+        let created = f.adapter.created_files.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(created[1].is_empty());
+    }
 
-    // Rollover and succession launch with empty turn_files.
-    let mut bound = super::_store::reread(&state, &binding).unwrap().unwrap();
-    *adapter.next_session.lock().unwrap() = None;
-    *adapter.presence.lock().unwrap() = (Presence::Present, SessionState::InputReady);
-    execute_rollover(&home, &admitted, &adapter, &state, &bound, now, None).unwrap();
-    let rolled = adapter.next_session.lock().unwrap().clone().unwrap();
-    bound.session = Some(rolled);
-    *adapter.next_session.lock().unwrap() = None;
-    *adapter.presence.lock().unwrap() = (Presence::Absent, SessionState::Gone);
-    execute_succeed(&home, &admitted, &adapter, &state, &bound, now, None).unwrap();
+    #[tokio::test]
+    async fn succession_launches_successor_with_empty_turn_files() {
+        let f = Fixture::new(false).await;
+        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
+        let bound = reread(&f.state, &f.binding).unwrap().unwrap();
+        *f.adapter.next_session.lock().unwrap() = None;
+        *f.adapter.presence.lock().unwrap() = (Presence::Absent, SessionState::Gone);
+        execute_succeed(
+            &f.home,
+            &f.admitted,
+            &f.adapter,
+            &f.state,
+            &bound,
+            f.now,
+            None,
+        )
+        .unwrap();
 
-    let created = adapter.created_files.lock().unwrap();
-    assert_eq!(created.len(), 4);
-    assert!(created[2].is_empty(), "rollover carries no turn files");
-    assert!(created[3].is_empty(), "succession carries no turn files");
+        let created = f.adapter.created_files.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(created[1].is_empty());
+    }
 }

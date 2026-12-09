@@ -825,8 +825,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_fetch_refusals_and_message_cap_do_not_retry_and_image_group_preserves_later_files()
-     {
+    async fn post_fetch_empty_file_is_marked_kind_unsupported() {
         let company = test_company();
         let k = TurnKey {
             company: &company,
@@ -834,7 +833,6 @@ mod tests {
             conversation: "D1",
             message: "2.0",
         };
-        // 1. Post-fetch empty file (`size: None`) -> KindUnsupported without retrying.
         let c_empty = StubConnector::new(vec![Ok(FetchedAttachment {
             bytes: Vec::new(),
             media_type: Some("text/plain".into()),
@@ -865,10 +863,18 @@ mod tests {
                 cause: NotDeliveredCause::KindUnsupported,
             }]
         );
+    }
 
-        // 2. Unknown-size downloads hitting the 100 MiB message cap -> TurnLimitExceeded.
-        //    Two 40 MiB PDFs leave 20 MiB remaining; third unknown-size PDF passes fetch_cap=20 MiB
-        //    and receives AttachmentFetchError::TooLarge -> mapped to TurnLimitExceeded.
+    #[tokio::test]
+    async fn unknown_size_downloads_hitting_message_cap_are_marked_turn_limit_exceeded() {
+        let company = test_company();
+        let k = TurnKey {
+            company: &company,
+            connector: "slack",
+            conversation: "D1",
+            message: "2.0",
+        };
+        let t_none = StubTranscriber::new(vec![]);
         let forty_mib = 40 * 1024 * 1024;
         let c_cap = StubConnector::new(vec![
             Ok(FetchedAttachment {
@@ -933,10 +939,18 @@ mod tests {
                 cause: NotDeliveredCause::TurnLimitExceeded,
             }
         );
+    }
 
-        // 3. Two 45 MiB PNGs (against 80 MiB MediaTypeByteLimit): first delivers, second is
-        //    marked NotDelivered(TurnLimitExceeded) without advancing image bytes, and a smaller
-        //    file after it still delivers.
+    #[tokio::test]
+    async fn image_group_cap_marks_second_png_turn_limit_exceeded_while_later_file_delivers() {
+        let company = test_company();
+        let k = TurnKey {
+            company: &company,
+            connector: "slack",
+            conversation: "D1",
+            message: "2.0",
+        };
+        let t_none = StubTranscriber::new(vec![]);
         let forty_five_mib = 45 * 1024 * 1024;
         let c_img = StubConnector::new(vec![
             Ok(FetchedAttachment {
@@ -982,7 +996,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // Second PNG refused pre-fetch (only 2 fetches: first.png and after.txt).
         assert_eq!(c_img.fetch_count(), 2);
         assert!(matches!(img_res[0], PreparedAttachment::Delivered { .. }));
         assert_eq!(
