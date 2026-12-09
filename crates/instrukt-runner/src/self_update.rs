@@ -103,13 +103,15 @@ pub fn has_active_platform_subscriber(home: &Home, config: &Configuration) -> bo
 }
 
 /// Context shared across a self-update poll/convergence pass, including
-/// optional company connector ports for `runner.notify` delivery.
+/// optional company connector ports for `runner.notify` delivery and the
+/// meter counting its GitHub release calls.
 #[derive(Clone, Copy)]
 pub struct PassContext<'a> {
     pub home: &'a Home,
     pub config: &'a Configuration,
     pub env: &'a Env,
     pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
+    pub meter: Option<&'a instrukt_outside::CallMeter>,
     pub now: Timestamp,
 }
 
@@ -123,7 +125,9 @@ pub fn poll_channel(
     active_release: &str,
     gate: Option<&instrukt_outside::Gate>,
 ) -> PollAction {
-    let PassContext { config, now, .. } = *cx;
+    let PassContext {
+        config, now, meter, ..
+    } = *cx;
     clear_superseded_hold(state, active_release);
     let channel = match config.release_channel() {
         Ok(channel) => channel,
@@ -142,7 +146,7 @@ pub fn poll_channel(
         }
     };
 
-    let action = match _poll::poll_releases(channel, &api_url, state, now, gate) {
+    let action = match _poll::poll_releases(channel, &api_url, state, now, gate, meter) {
         _poll::PollResult::NotDue => PollAction::NotDue,
         _poll::PollResult::NotModified { next_poll_at } => {
             record_poll_scope(state, channel, &api_url);
@@ -374,6 +378,7 @@ pub fn record_breaking_hold(
         env,
         company,
         now,
+        ..
     } = *cx;
     let held_version = breaking.version.to_string();
     let hold_key = SelfUpdateState::hold_key(active_release, &held_version);
@@ -661,7 +666,11 @@ fn execute_pass_on_target(
     target_binary: &Path,
 ) -> bool {
     let PassContext {
-        home, config, now, ..
+        home,
+        config,
+        now,
+        meter,
+        ..
     } = *cx;
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
@@ -725,7 +734,7 @@ fn execute_pass_on_target(
             }
 
             if let Err(reason) =
-                _install::download_and_install_binary(home, &api_url, target_binary, &target)
+                _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
             {
                 let redacted = _state::redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);

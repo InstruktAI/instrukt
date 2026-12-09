@@ -34,5 +34,13 @@ expression: "redact_machine(&unprovisioned[\"transport\"])"
     "stream": "INSTRUKT_LOCAL",
     "reader": null,
     "dead_letters": null
+  },
+  {
+    "consumer": "change-notices",
+    "scope": "cluster",
+    "reachable": true,
+    "stream": "INSTRUKT_EVENTS",
+    "reader": null,
+    "dead_letters": null
   }
 ]

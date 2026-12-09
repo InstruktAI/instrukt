@@ -46,6 +46,7 @@ pub fn run_run(args: RunArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         tz: &tz,
         wiring: &wiring,
         reports: &reports,
+        meter: &ctx.meter,
     };
     let clock = ctx.clock.clone();
     runner::run(&cx, move || clock.now(), RUN_INTERVAL, args.service)?;
@@ -98,6 +99,7 @@ pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         tz: &tz,
         wiring: &wiring,
         reports: &reports,
+        meter: &ctx.meter,
     };
     let clock = ctx.clock.clone();
     match runner::tick(&cx, &move || clock.now())? {
@@ -367,7 +369,7 @@ where
 {
     let path_env = std::env::var("PATH").unwrap_or_default();
     let executable = executable()?;
-    let company = crate::wiring::company();
+    let company = crate::wiring::company(&ctx.meter);
     // An inspection reports what it can read: a machine layer that cannot
     // be read leaves it without the caller's identity, and the inspection
     // names what it could not read.
@@ -400,6 +402,7 @@ where
         module_stores: crate::wiring::module_stores(&ctx.home)?,
         migrated: false,
         defer_runner_restart: false,
+        meter: &ctx.meter,
     })
     .map_err(Into::into)
 }
@@ -424,7 +427,7 @@ fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
     // admits it; no tick hosts a connector. The sessions conversations start
     // are resolved through `sessions`.
     if matches!(command, "run" | "sessions")
-        && crate::wiring::company()
+        && crate::wiring::company(&ctx.meter)
             .demand(&instrukt_core::config::Admitted::load(&ctx.home)?.generation)
     {
         return Ok(());

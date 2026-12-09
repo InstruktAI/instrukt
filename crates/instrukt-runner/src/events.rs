@@ -370,6 +370,14 @@ impl GateHoldCause {
             GateHoldCause::OwnerGate => "owner_gate",
         }
     }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "revised_changes_requested" => Some(GateHoldCause::RevisedChangesRequested),
+            "owner_gate" => Some(GateHoldCause::OwnerGate),
+            _ => None,
+        }
+    }
 }
 
 /// One gate-held commit of a held candidate, as `runner.candidate_held`

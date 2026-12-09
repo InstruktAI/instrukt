@@ -328,6 +328,28 @@ third `nightly` channel) in `~/.instrukt/instrukt.yaml`
   runtime/GitHub defaults defined authoritatively in that catalog and governed
   by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 
+### Runner sweep cadence
+
+- **Owns** — `runner.sweep`, the interval after which the runner sweeps its
+  GitHub sources again (`project/instrukt/spec/feature/runner/event-activation`):
+  global-only placement (`Rule::GlobalOnly`), a duration of at least one
+  minute in the published global schema grammar, and its `30m` default. A
+  value outside that grammar or below one minute, or any `runner.sweep` in a
+  project layer or company home, is a validation finding at `runner.sweep`:
+  `instrukt config patch` refuses a write introducing it, `instrukt config
+  validate` reports it without changing anything, and machine-layer admission
+  refuses the invalid global layer.
+- **Schema evolution** — the key changes only the global schema's shape, so
+  only the global schema version advances; forward conversion preserves every
+  existing setting and leaves an omitted `runner.sweep` absent, resolving to
+  the default. Project and company documents keep their versions.
+- **Typed read** — `instrukt config schema --global` and the generated editor
+  JSON Schema expose it with its default; the runner reads the resolved
+  cadence through Configuration's typed read, never re-parsing raw YAML or
+  restating the default (`sdlc/policy/domain-ownership`).
+- **Does not own** — when a sweep runs, what it reads, and the last-sweep
+  moment (`project/instrukt/spec/domain/runner`).
+
 ### Workspace admission and entry
 
 Workspace operations use the existing action catalog, effective grants and

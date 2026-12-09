@@ -578,6 +578,12 @@ The company context emits no events.
 
 ## Context map position
 
+- **runner → company — Customer / Supplier:** the runner's published
+  outside-call count contract. This context's calls to outside services are
+  counted by the host's call meter and handed to the runner's record at the end
+  of each pass and when a one-shot command ends
+  (`project/instrukt/design/architecture/outside-gate`, Counting calls).
+
 - **Runtime** — customer / supplier: runtime supplies live `read_state` with
   structured active/recent turn correlation and neutral closed opening-input
   data for fail-closed active-speaker resolution and live turn tracking, plus

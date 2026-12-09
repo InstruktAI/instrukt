@@ -67,7 +67,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let env = crate::wiring::environment(ctx)?;
             let sources = history::Sources {
                 runtimes: crate::runtimes::registry(),
-                company: crate::wiring::company(),
+                company: crate::wiring::company(&ctx.meter),
             };
             let report = history::extract(&ctx.home, &env, &sources, ctx.clock.now())?;
             if json {
@@ -84,7 +84,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let env = crate::wiring::environment(ctx)?;
             let sources = history::Sources {
                 runtimes: crate::runtimes::registry(),
-                company: crate::wiring::company(),
+                company: crate::wiring::company(&ctx.meter),
             };
             while history::maintain(&ctx.home, &env, &sources, ctx.clock.now())?
                 == history::Maintenance::Pending
@@ -100,7 +100,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         } => {
             let result = history::search(
                 &ctx.home,
-                crate::wiring::company().as_ref(),
+                crate::wiring::company(&ctx.meter).as_ref(),
                 &history::Search {
                     query: &query,
                     limit: usize::from(limit),

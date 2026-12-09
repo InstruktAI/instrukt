@@ -412,7 +412,18 @@ fn run() -> ExitCode {
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
     };
-    match outcome.and_then(|code| ctx.out.flush().map(|()| code)) {
+    let result = outcome.and_then(|code| ctx.out.flush().map(|()| code));
+    if !ctx.meter.is_empty()
+        && !instrukt_core::fsx::fence_refused()
+        && (ctx.home.opening() == Opening::Write || ctx.home.state_db_file().exists())
+    {
+        instrukt_runner::outside_calls::record_handover(
+            &ctx.home,
+            ctx.meter.drain(),
+            ctx.clock.now(),
+        );
+    }
+    match result {
         Ok(code) => {
             if let Some(cmd) = &governed {
                 let (act_outcome, act_code) = if code == ExitCode::SUCCESS {

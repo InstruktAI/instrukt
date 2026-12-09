@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use instrukt_core::config::{Finding, LlmAdmission, LlmEndpointConfig};
 use instrukt_outside::http::{
     BodyReadError, ClientConfig, Judgment, build_client, judge_reqwest_error, judge_response,
-    read_bounded_body, redact_url,
+    read_bounded_body, redact_url, send_metered,
 };
-use instrukt_outside::{Attempted, CallerWait, Gate, Key, Settings, Tried, Wait};
+use instrukt_outside::{
+    Attempted, CallKey, CallMeter, CallerWait, ChargeRule, Gate, Key, Settings, Tried, Wait,
+};
 use serde::{Deserialize, Serialize};
 
 /// Default completion token bound for capability-free calls.
@@ -249,12 +251,25 @@ pub async fn call_async(
     caller_wait: CallerWait,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<CallOutcome, CallDefect> {
+    call_async_metered(admission, prompt, max_tokens, gate, None, caller_wait, stop).await
+}
+
+/// Like [`call_async`], recording every HTTP request into `meter` under `caller`.
+pub async fn call_async_metered(
+    admission: &LlmAdmission,
+    prompt: &str,
+    max_tokens: Option<u32>,
+    gate: &Gate,
+    meter: Option<(&CallMeter, &str)>,
+    caller_wait: CallerWait,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<CallOutcome, CallDefect> {
     let budget = match caller_wait {
         CallerWait::UntilReturns => WaitBudget::UntilReturns,
         CallerWait::Within(duration) if duration.is_zero() => WaitBudget::SingleTry,
         CallerWait::Within(duration) => WaitBudget::Until(gate.monotonic().checked_add(duration)),
     };
-    call_with_budget(admission, prompt, max_tokens, gate, budget, stop).await
+    call_with_budget(admission, prompt, max_tokens, gate, meter, budget, stop).await
 }
 
 pub(crate) async fn call_with_budget(
@@ -262,6 +277,7 @@ pub(crate) async fn call_with_budget(
     prompt: &str,
     max_tokens: Option<u32>,
     gate: &Gate,
+    meter: Option<(&CallMeter, &str)>,
     budget: WaitBudget,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<CallOutcome, CallDefect> {
@@ -304,18 +320,37 @@ pub(crate) async fn call_with_budget(
         max_completion_tokens: max_tokens,
     };
 
+    let meter_key = meter.map(|(m, caller)| {
+        (
+            m,
+            CallKey::new(
+                "llm",
+                redact_url(endpoint.url.as_str())
+                    .trim_end_matches('/')
+                    .to_owned(),
+                caller,
+            ),
+        )
+    });
     let try_once = || {
         let client = &client;
         let request_url = &request_url;
         let safe_url = &safe_url;
         let body = &body;
         let api_key = endpoint.api_key.as_ref();
+        let meter_key = &meter_key;
         async move {
             let mut request = client.post(request_url.as_str()).json(body);
             if let Some(secret) = api_key {
                 request = request.bearer_auth(secret.expose());
             }
-            let response = match request.send().await {
+            let send_result = match meter_key {
+                Some((meter, call_key)) => {
+                    send_metered(request, meter, call_key, ChargeRule::AllCharged).await
+                }
+                None => request.send().await,
+            };
+            let response = match send_result {
                 Ok(response) => response,
                 Err(error) => {
                     let scrubbed = error.without_url();

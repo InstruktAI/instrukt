@@ -124,6 +124,53 @@ pub(super) const SCHEMA: Schema = Schema {
              );",
         ),
         Migration::Step(migrate_v54_mcp_issuer_proof),
+        Migration::Sql(
+            "CREATE TABLE outside_call_counts (
+                 hour_utc TEXT NOT NULL,
+                 service  TEXT NOT NULL,
+                 scope    TEXT NOT NULL,
+                 resource TEXT NOT NULL,
+                 caller   TEXT NOT NULL,
+                 charged  INTEGER NOT NULL CHECK (charged IN (0, 1)),
+                 count    INTEGER NOT NULL CHECK (count >= 0),
+                 PRIMARY KEY (hour_utc, service, scope, resource, caller, charged)
+             );
+             CREATE TABLE outside_allowance_marks (
+                 service        TEXT NOT NULL,
+                 scope          TEXT NOT NULL,
+                 resource       TEXT NOT NULL,
+                 reset_at       TEXT NOT NULL,
+                 limit_total    INTEGER NOT NULL,
+                 remaining      INTEGER NOT NULL,
+                 trigger_caller TEXT NOT NULL,
+                 marked_at      TEXT NOT NULL,
+                 notified_at    TEXT,
+                 PRIMARY KEY (service, scope, resource, reset_at)
+             );
+             CREATE TABLE read_heads (
+                 project      TEXT NOT NULL,
+                 subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+                 subject_key  TEXT NOT NULL,
+                 head         TEXT NOT NULL,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, subject_kind, subject_key)
+             );
+             CREATE TABLE review_publications (
+                 project            TEXT NOT NULL,
+                 commit_id          TEXT NOT NULL,
+                 destination_kind   TEXT NOT NULL CHECK (destination_kind IN ('status', 'pull_review')),
+                 pull_request       INTEGER NOT NULL,
+                 verdict            TEXT NOT NULL,
+                 name               TEXT NOT NULL,
+                 moment             TEXT NOT NULL,
+                 status_state       TEXT,
+                 status_description TEXT,
+                 review_url         TEXT,
+                 written_at         TEXT NOT NULL,
+                 PRIMARY KEY (project, commit_id, destination_kind, pull_request)
+             );
+             ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
+        ),
     ],
 };
 

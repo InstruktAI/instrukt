@@ -2862,8 +2862,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 15; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 54; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 16; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 55; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -2922,7 +2922,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 15; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 16; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -2977,12 +2977,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 15; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 54",
+      "migrated the state database ([DB]) from schema version 45 to 55",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
@@ -4646,6 +4646,84 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
     c.env.run(&home, ["install"]).success();
     assert!(model_path.is_file());
     c.env.run(&home, ["install", "--check"]).success();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn install_skips_counting_transcription_model_connect_refusal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = probe.local_addr()?.port();
+    drop(probe);
+    c.env.set_env(
+        "INSTRUKT_TRANSCRIPTION_MODEL_URL",
+        &format!(
+            "http://127.0.0.1:{closed_port}/{}",
+            TranscriptionStandIn::MODEL_FILE
+        ),
+    );
+    c.env.run(&home, ["install"]).failure();
+
+    let refusal_status = c.env.run(&home, ["status", "--json"]).success();
+    let refusal_json: serde_json::Value =
+        serde_json::from_slice(&refusal_status.get_output().stdout)?;
+    let refusal_hf = refusal_json["outside_calls"]["services"]
+        .as_array()
+        .ok_or("expected outside_calls.services array")?
+        .iter()
+        .find(|entry| entry["service"].as_str() == Some("huggingface"));
+    assert!(
+        refusal_hf.is_none(),
+        "pre-wire connect refusal must record 0 huggingface calls: {refusal_json}"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn install_counts_transcription_model_download_under_huggingface_install()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::fixtures::conversing::Company;
+
+    let mut c = Company::new("");
+    let _manager = ServiceManager::new(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let home = c.env.home().to_path_buf();
+    let live_addr = stt
+        .server
+        .server_addr()
+        .to_ip()
+        .ok_or("expected loopback IP address for transcription stand-in")?;
+    let live_scope = format!("http://{live_addr}");
+
+    c.env.run(&home, ["install"]).success();
+
+    let status = c.env.run(&home, ["status", "--json"]).success();
+    let status_json: serde_json::Value = serde_json::from_slice(&status.get_output().stdout)?;
+    let hf = status_json["outside_calls"]["services"]
+        .as_array()
+        .ok_or("expected outside_calls.services array")?
+        .iter()
+        .find(|entry| entry["service"].as_str() == Some("huggingface"))
+        .ok_or_else(|| format!("expected huggingface outside_calls entry in {status_json}"))?;
+    assert_eq!(hf["scope"].as_str(), Some(live_scope.as_str()));
+    assert_eq!(hf["last_hour_charged"].as_u64(), Some(1));
+    assert_eq!(hf["last_hour_uncharged"].as_u64(), Some(0));
+    let callers = hf["top_callers"]
+        .as_array()
+        .ok_or("expected top_callers array")?;
+    assert_eq!(callers.len(), 1, "{hf}");
+    assert_eq!(callers[0]["caller"].as_str(), Some("install"));
+    assert_eq!(callers[0]["charged"].as_u64(), Some(1));
+    assert_eq!(callers[0]["uncharged"].as_u64(), Some(0));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

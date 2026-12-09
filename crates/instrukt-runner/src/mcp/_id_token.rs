@@ -190,7 +190,10 @@ pub(crate) fn parse_jwks(text: &str) -> Result<JwkSet, &'static str> {
 /// Fetch a fresh JWKS from `jwks_uri` over the admitted no-redirect HTTP client,
 /// preserving the non-secret failure class (HTTP status, timeout, connect, body
 /// limit, client init, invalid JWKS) in both the returned cause and warning log.
-pub(crate) async fn fetch_jwks(jwks_uri: &str) -> Result<JwkSet, String> {
+pub(crate) async fn fetch_jwks(
+    jwks_uri: &str,
+    counting: _http::CallCounting<'_>,
+) -> Result<JwkSet, String> {
     if !instrukt_core::config::mcp_address_admitted(jwks_uri) {
         tracing::warn!(
             event = "mcp_jwks_fetch_failed",
@@ -213,7 +216,7 @@ pub(crate) async fn fetch_jwks(jwks_uri: &str) -> Result<JwkSet, String> {
         );
         "key set fetch failed (client initialization)".to_owned()
     })?;
-    let (status, text) = _http::get_json_text_classified(&http_client, jwks_uri, None)
+    let (status, text) = _http::get_json_text_classified(&http_client, jwks_uri, None, counting)
         .await
         .map_err(|err| {
             tracing::warn!(
@@ -336,12 +339,13 @@ pub(crate) async fn verify_token_endpoint_id_token(
     client_id: &str,
     jwks_uri: &str,
     expected_nonce: Option<&str>,
+    counting: _http::CallCounting<'_>,
 ) -> Result<VerifiedIdToken, String> {
     let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER.to_owned())?;
     if !is_supported_asymmetric_alg(header.alg) {
         return Err(CAUSE_UNSUPPORTED_ALG.to_owned());
     }
-    let jwks = fetch_jwks(jwks_uri).await?;
+    let jwks = fetch_jwks(jwks_uri, counting).await?;
     verify_token_endpoint_with_jwks(id_token, issuer, client_id, None, expected_nonce, &jwks)
         .map_err(str::to_owned)
 }
@@ -353,13 +357,22 @@ pub(crate) fn verify_token_endpoint_sync(
     client_id: &str,
     jwks_uri: Option<&str>,
     expected_nonce: Option<&str>,
+    counting: _http::CallCounting<'_>,
 ) -> Result<VerifiedIdToken, String> {
     let jwks_uri = jwks_uri.ok_or_else(|| "OpenID Provider metadata omits jwks_uri".to_owned())?;
     if !instrukt_core::config::mcp_address_admitted(jwks_uri) {
         return Err("OIDC endpoint address is not admitted".into());
     }
     _http::run_async(jwks_uri, async {
-        verify_token_endpoint_id_token(id_token, issuer, client_id, jwks_uri, expected_nonce).await
+        verify_token_endpoint_id_token(
+            id_token,
+            issuer,
+            client_id,
+            jwks_uri,
+            expected_nonce,
+            counting,
+        )
+        .await
     })
     .map_err(|e| e.to_string())?
 }
@@ -503,12 +516,13 @@ pub(crate) async fn fetch_and_verify_signed_return(
     id_token: &str,
     jwks_uri: &str,
     expect: &SignedReturnExpectation<'_>,
+    counting: _http::CallCounting<'_>,
 ) -> Result<(VerifiedIdToken, JwkSet), String> {
     let header = decode_header(id_token).map_err(|_| CAUSE_INVALID_HEADER.to_owned())?;
     if !alg_permitted_by_pin(header.alg, expect.allowed_algorithms) {
         return Err(CAUSE_UNSUPPORTED_ALG.to_owned());
     }
-    let jwks = fetch_jwks(jwks_uri).await?;
+    let jwks = fetch_jwks(jwks_uri, counting).await?;
     let verified =
         verify_signed_return_with_jwks(id_token, expect, &jwks).map_err(str::to_owned)?;
     Ok((verified, jwks))

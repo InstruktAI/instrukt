@@ -82,6 +82,7 @@ fn upgrade_boundary_detects_and_migrates_module_stores_under_their_lock()
     let now: Timestamp = "2026-12-08T08:00:00Z".parse()?;
     let locations = SchedulerLocations::resolve(&home, &env)?;
 
+    let meter = instrukt_outside::CallMeter::new();
     let req = Request {
         home: &home,
         cwd: dir.path(),
@@ -102,6 +103,7 @@ fn upgrade_boundary_detects_and_migrates_module_stores_under_their_lock()
         module_stores: vec![module_store.clone()],
         migrated: false,
         defer_runner_restart: false,
+        meter: &meter,
     };
     let upgraded = upgrade(&req)?;
     assert!(upgraded.migrated);

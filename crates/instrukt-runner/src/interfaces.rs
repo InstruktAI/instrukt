@@ -501,11 +501,26 @@ pub struct ConfirmedCoreviewWake {
     pub comment_key: String,
 }
 
+/// Which reflected GitHub issues/PRs an inbound reflection pass should inspect
+/// (`github-record`, Reading GitHub).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReflectionScope {
+    /// Safety sweep: inspect every live reflected todo in the project.
+    Sweep,
+    /// Between sweeps: inspect only live reflected todos whose issue or pull
+    /// request number is named here.
+    Notices(std::collections::BTreeSet<u64>),
+}
+
 /// What one tick's inbound reflection pass discovered on GitHub.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InboundPull {
     pub mentions: Vec<PendingGitHubMention>,
     pub coreview: Vec<PendingCoreviewWake>,
+    /// True when the inbound pull could not complete (e.g. `reflection.lock`
+    /// busy or GitHub unreachable/rate-limited) so the caller should retain
+    /// any noticed issue/PR numbers for retry on the next round.
+    pub incomplete: bool,
 }
 
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
@@ -516,6 +531,7 @@ pub trait ReflectionPass {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &ReflectionScope,
     ) -> Result<InboundPull, WorkInterfaceError>;
     fn confirm_mention_handovers(
         &mut self,
@@ -1695,8 +1711,27 @@ pub struct ReviewIdentities {
     pub reviewer: instrukt_core::github::Bot,
 }
 
-/// The active integration candidate whose coverage the runner asks work to
-/// derive.
+/// What triggered verdict publication, candidate status verification, and
+/// cold-computer recognition for one project's pass
+/// (`github-apps`, Verdict publication).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublishTrigger {
+    pub sweep: bool,
+    pub notice_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+    pub notice_pulls: std::collections::BTreeSet<u64>,
+}
+
+/// Inputs to [`AutomaticReview::publish`].
+pub struct PublishPass<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub eligible: &'a [(u64, instrukt_core::ids::CommitSha)],
+    pub candidate: Option<&'a instrukt_core::ids::CommitSha>,
+    pub trigger: &'a PublishTrigger,
+}
+
+/// The active candidate and the project state work needs to derive its
+/// coverage (`integration-gate`, Review coverage of a candidate).
 pub struct CandidateQuery<'a> {
     pub project: &'a ProjectRef,
     pub repository: &'a str,
@@ -1706,6 +1741,8 @@ pub struct CandidateQuery<'a> {
     /// Whether the selected runtime holds each session an uncovered commit
     /// names.
     pub presence: &'a dyn crate::review::SessionPresence,
+    /// What triggered status verification for this pass.
+    pub trigger: &'a PublishTrigger,
 }
 
 /// What deriving a candidate's coverage found, as the runner acts on it.
@@ -1800,20 +1837,24 @@ pub trait AutomaticReview: Send + Sync {
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CandidateFinding, String>;
+    /// Pure local check (zero GitHub calls, zero credentials): whether this
+    /// project owes any verdict write, cold/triggered status or review read,
+    /// candidate status write/check, or cold-computer recognition given
+    /// `eligible`, `candidate`, and `trigger`.
+    fn has_owed_publications(
+        &self,
+        project: &ProjectRef,
+        eligible: &[(u64, instrukt_core::ids::CommitSha)],
+        candidate: Option<&instrukt_core::ids::CommitSha>,
+        trigger: &PublishTrigger,
+    ) -> Result<bool, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
     /// head it holds none of. Returns the commits recognised in this pass so
     /// observation asks no review for them without a local recognition mirror.
-    /// `eligible` is each eligible pull request with its current head, as this
-    /// pass observed them; `candidate` is the active integration candidate,
-    /// whose derived approval is current. `now` is the pass's moment; `clock`
-    /// is read again when publication's credential is issued.
     fn publish(
         &self,
-        project: &ProjectRef,
-        repository: &str,
-        eligible: &[(u64, instrukt_core::ids::CommitSha)],
-        candidate: Option<&instrukt_core::ids::CommitSha>,
+        pass: &PublishPass<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
@@ -1918,6 +1959,17 @@ pub trait GitHubCredentials: Send + Sync {
         operation: instrukt_core::github::Operation,
         now: Timestamp,
     ) -> Result<Arc<instrukt_core::github::Credential>, instrukt_core::github::AppError>;
+
+    /// Reports an HTTP failure status observed while using a credential for
+    /// `(repository, operation)` so the credential's owner decides whether the
+    /// cached credential stays live (e.g. rate-limited) or is discarded.
+    fn observe_http_status(
+        &self,
+        repository: &str,
+        operation: instrukt_core::github::Operation,
+        status: u16,
+        rate_limited: bool,
+    );
 }
 
 #[cfg(test)]

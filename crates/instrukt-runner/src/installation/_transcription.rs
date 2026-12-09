@@ -22,6 +22,9 @@ use super::{_nats, _package, Disposition, InstallScope, Report, Request, Resourc
 use crate::install::Scheduler;
 use crate::process::Invocation;
 
+/// Outside-call service name recorded when downloading the pinned model.
+const MODEL_SERVICE: &str = "huggingface";
+
 /// Pinned Whisper GGML model filename under `cache/transcription/`.
 const MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
 
@@ -395,7 +398,7 @@ fn ensure_model(
             model_path.display()
         );
     }
-    download_model(cache_dir, model_path, pin)?;
+    download_model(cache_dir, model_path, pin, request.meter)?;
     Ok(true)
 }
 
@@ -432,32 +435,45 @@ fn verify_model_file(
     Ok(read_total == expected_size && hex::encode(hasher.finalize()) == expected_sha256)
 }
 
-fn download_model(cache_dir: &Path, dest: &Path, pin: &ModelPin) -> anyhow::Result<()> {
+fn download_model(
+    cache_dir: &Path,
+    dest: &Path,
+    pin: &ModelPin,
+    meter: &instrukt_outside::CallMeter,
+) -> anyhow::Result<()> {
     instrukt_core::fsx::create_dir_all(cache_dir)?;
     let mut staging = instrukt_core::fsx::temp_file_in(cache_dir)?;
+    let call_key = instrukt_outside::CallKey::new(
+        MODEL_SERVICE,
+        instrukt_outside::http::origin_scope(&pin.url),
+        _package::INSTALL_CALLER,
+    );
     instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             follow_redirects: true,
             request_timeout: MODEL_DOWNLOAD_TIMEOUT,
             ..Default::default()
         })?;
-        let mut response = client
-            .get(&pin.url)
-            .send()
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "downloading speech-to-text model failed: {}",
-                    error.without_url()
-                )
-            })?
-            .error_for_status()
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "downloading speech-to-text model failed: {}",
-                    error.without_url()
-                )
-            })?;
+        let mut response = instrukt_outside::http::send_metered(
+            client.get(&pin.url),
+            meter,
+            &call_key,
+            instrukt_outside::ChargeRule::AllCharged,
+        )
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "downloading speech-to-text model failed: {}",
+                error.without_url()
+            )
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "downloading speech-to-text model failed: {}",
+                error.without_url()
+            )
+        })?;
         let mut hasher = Sha256::new();
         let mut written: u64 = 0;
         while let Some(chunk) = response.chunk().await.map_err(|error| {

@@ -1820,6 +1820,7 @@ mod tests {
         let env = instrukt_core::config::Env::from_pairs::<[(&str, &str); 0], _, _>([]);
         let runtimes = crate::runtime::RuntimeRegistry::new();
         let github = NoGitHub;
+        let meter = instrukt_outside::CallMeter::new();
         let exe = root.join("instrukt");
         let wake = crate::install::WakeUp {
             home: &home,
@@ -1847,6 +1848,7 @@ mod tests {
             module_stores: vec![],
             migrated: false,
             defer_runner_restart: false,
+            meter: &meter,
         };
         let work_dir = root.join("work&dir");
         let stt = transcription(

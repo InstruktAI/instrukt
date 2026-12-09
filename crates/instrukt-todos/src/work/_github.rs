@@ -9,90 +9,12 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const SECONDARY_WAIT_SECONDS: i64 = 60;
 pub(super) const MAX_PAGES: usize = 500;
 
-/// A GitHub request did not succeed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum GitHubError {
-    #[error(transparent)]
-    App(#[from] instrukt_core::github::AppError),
-    #[error(transparent)]
-    OperationApp(OperationAppError),
-    #[error("GitHub is unreachable ({0})")]
-    Unreachable(String),
-    #[error("GitHub deferred requests (rate limited)")]
-    RateLimited { until: Option<Timestamp> },
-    #[error("GitHub refused the credentials ({status})")]
-    Unauthorized { status: u16 },
-    #[error("GitHub has no {path}")]
-    NotFound { path: String },
-    #[error("GitHub refused {method} {path} as invalid ({status}): {detail}")]
-    Invalid {
-        method: &'static str,
-        path: String,
-        status: u16,
-        detail: String,
-    },
-    #[error("GitHub answered {method} {path} with {status}: {message}")]
-    Status {
-        method: &'static str,
-        path: String,
-        status: u16,
-        message: String,
-    },
-    #[error("GitHub answered POST /graphql with {status}: {message}")]
-    Refused { status: u16, message: String },
-    #[error("GitHub's answer to {path} is not readable: {message}")]
-    Decode { path: String, message: String },
-    #[error("GitHub edit history for {node_id} cannot be verified: {detail}")]
-    IncompleteOrDeletedEditor { node_id: String, detail: String },
-}
-
-impl GitHubError {
-    /// Whether this error represents temporary unavailability of GitHub or its
-    /// App API (waited out under the outside gate, never published as a refusal
-    /// or maintenance obstruction). Shared by `classify_for_gate` and
-    /// `work/_proposals.rs`.
-    pub(super) fn is_temporary_unavailability(&self) -> bool {
-        matches!(
-            self,
-            Self::Unreachable(_)
-                | Self::RateLimited { .. }
-                | Self::Status { status: 500.., .. }
-                | Self::App(
-                    instrukt_core::github::AppError::Unreachable
-                        | instrukt_core::github::AppError::RateLimited { .. }
-                )
-        )
-    }
-}
-
-/// Why one todo's operation-selected App cannot serve its operation. Only
-/// [`GitHub::app_failure`] makes one, so it never holds an unreachable,
-/// throttled or unavailable App API.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(transparent)]
-pub struct OperationAppError(instrukt_core::github::AppError);
-
-impl From<OperationAppError> for instrukt_core::github::AppError {
-    fn from(error: OperationAppError) -> Self {
-        error.0
-    }
-}
-
-impl GitHubError {
-    /// Whether the failure concerns GitHub's reach rather than one request.
-    pub(crate) fn is_reach(&self) -> bool {
-        matches!(
-            self,
-            GitHubError::Unreachable(_)
-                | GitHubError::App(_)
-                | GitHubError::RateLimited { .. }
-                | GitHubError::Unauthorized { .. }
-        )
-    }
-}
+pub use super::_github_error::{GitHubError, OperationAppError};
+pub(super) use super::_github_error::{
+    Limits, classify_for_gate, graphql_failure, judge_rate_limit, map_octocrab_error,
+};
 
 /// A conditional read's answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +34,10 @@ pub(crate) struct GitHub {
     operation: instrukt_core::github::Operation,
     clock: super::_apps::Clock,
     apps: Option<std::sync::Arc<super::GitHubAccess>>,
+    evict: Option<super::GitHubAccess>,
     gate: instrukt_outside::Gate,
+    meter: instrukt_outside::CallMeter,
+    caller: String,
     scoped: bool,
 }
 
@@ -122,6 +47,27 @@ fn default_gate(clock: super::_apps::Clock) -> instrukt_outside::Gate {
         std::sync::Arc::new(Instant::now),
         instrukt_outside::Report::log(),
     )
+}
+
+pub(super) fn meter_raw_response<B>(
+    meter: &instrukt_outside::CallMeter,
+    key: &instrukt_outside::CallKey,
+    result: octocrab::Result<http::Response<B>>,
+) -> octocrab::Result<http::Response<B>> {
+    match &result {
+        Ok(response) => meter.record_http_response(
+            key,
+            instrukt_outside::ChargeRule::GitHub,
+            response.status().as_u16(),
+            response.headers(),
+            meter.now(),
+        ),
+        Err(error) if instrukt_outside::http::octocrab_error_reached_wire(error) => {
+            meter.record_transport_failure(key, meter.now());
+        }
+        Err(_) => {}
+    }
+    result
 }
 
 impl GitHub {
@@ -137,7 +83,10 @@ impl GitHub {
             operation: instrukt_core::github::Operation::Record,
             clock,
             apps: None,
+            evict: None,
             gate: default_gate(clock),
+            meter: instrukt_outside::CallMeter::new(),
+            caller: "work.github".to_owned(),
             scoped: false,
         }
     }
@@ -145,6 +94,36 @@ impl GitHub {
     pub(super) fn with_gate(mut self, gate: instrukt_outside::Gate) -> Self {
         self.gate = gate;
         self
+    }
+
+    pub(super) fn with_meter(
+        mut self,
+        meter: instrukt_outside::CallMeter,
+        caller: impl Into<String>,
+    ) -> Self {
+        self.meter = meter;
+        self.caller = caller.into();
+        self
+    }
+
+    pub(super) fn with_eviction(
+        mut self,
+        access: super::GitHubAccess,
+        role: Option<&str>,
+        operation: instrukt_core::github::Operation,
+    ) -> Self {
+        self.evict = Some(access);
+        self.role = role.map(str::to_owned);
+        self.operation = operation;
+        self
+    }
+
+    pub(super) fn meter(&self) -> instrukt_outside::CallMeter {
+        self.meter.clone()
+    }
+
+    pub(super) fn call_key(&self) -> instrukt_outside::CallKey {
+        instrukt_outside::CallKey::new("github", self.api.clone(), self.caller.clone())
     }
 
     pub(crate) fn for_app(
@@ -156,9 +135,12 @@ impl GitHub {
         clock: super::_apps::Clock,
     ) -> Result<Self, GitHubError> {
         let gate = access.gate()?;
+        let meter = access.meter();
         let mut gh = Self::new(api, repository, String::new());
         gh.apps = Some(access);
         gh.gate = gate;
+        gh.meter = meter;
+        gh.caller = operation_caller(operation).to_owned();
         gh.clock = clock;
         gh.role = role.map(str::to_owned);
         gh.operation = operation;
@@ -173,6 +155,8 @@ impl GitHub {
         let mut gh = Self::new(&self.api, &self.repository, String::new());
         gh.apps = self.apps.clone();
         gh.gate = self.gate.clone();
+        gh.meter = self.meter.clone();
+        gh.caller = operation_caller(operation).to_owned();
         gh.scoped = true;
         gh.clock = self.clock;
         gh.role = role.map(str::to_owned);
@@ -254,9 +238,15 @@ impl GitHub {
         let crab = self.octocrab()?;
         let route = self.repo_route(path);
         let headers = etag.and_then(if_none_match_header);
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let (status, etag, text) = self.call("GET", path, async move {
-            let response = crab._get_with_headers(route, headers).await?;
+            let response = meter_raw_response(
+                &meter,
+                &call_key,
+                crab._get_with_headers(route, headers).await,
+            )?;
             let status = response.status().as_u16();
             if status == 304 {
                 return Ok((status, None, None));
@@ -279,18 +269,23 @@ impl GitHub {
     pub fn read(&self, path: &str) -> Result<Value, GitHubError> {
         let crab = self.octocrab()?;
         let route = self.repo_route(path);
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
-        let body = self.call("GET", path, async move {
-            crab.get::<Value, _, _>(route, None::<&()>).await
+        let (status, answer) = self.call("GET", path, async move {
+            let response = meter_raw_response(&meter, &call_key, crab._get(route).await)?;
+            let status = response.status().as_u16();
+            let response = octocrab::map_github_error(response).await?;
+            Ok((status, crab.body_to_string(response).await?))
         })?;
-        log(200, "GET", path, started);
-        Ok(body)
+        log(status, "GET", path, started);
+        decode(path, &answer)
     }
 
     /// Every item of a list endpoint, validating each `Link` pagination URL's
-    /// scheme and authority against the configured API origin before calling
-    /// [`octocrab::Octocrab::get_page`] so installation tokens can never be
-    /// downgraded to plaintext HTTP or redirected off-origin.
+    /// scheme and authority against the configured API origin before following
+    /// it so installation tokens can never be downgraded to plaintext HTTP or
+    /// redirected off-origin.
     pub fn list(&self, path: &str) -> Result<Vec<Value>, GitHubError> {
         let crab = self.octocrab()?;
         let base_uri: http::Uri = self
@@ -299,12 +294,21 @@ impl GitHub {
             .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
         let sep = if path.contains('?') { '&' } else { '?' };
         let route = format!("{}{sep}per_page=100", self.repo_route(path));
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
-        let mut page: octocrab::Page<Value> =
-            self.call("GET", path, async { crab.get(&route, None::<&()>).await })?;
-        let mut items = page.take_items();
+        let (first_status, mut next_link, first_text) = self.call("GET", path, async move {
+            let response = meter_raw_response(&meter, &call_key, crab._get(route).await)?;
+            let status = response.status().as_u16();
+            let next = super::_github_surfaces::parse_next_link(response.headers());
+            let response = octocrab::map_github_error(response).await?;
+            let text = crab.body_to_string(response).await?;
+            Ok((status, next, text))
+        })?;
+        let mut items = super::_github_surfaces::decode_array(path, &first_text)?;
         let mut pages = 1usize;
-        while let Some(next) = page.next.take() {
+        let mut last_status = first_status;
+        while let Some(next) = next_link.take() {
             if !link_admitted(&base_uri, &next) {
                 return Err(GitHubError::Decode {
                     path: path.to_owned(),
@@ -318,17 +322,23 @@ impl GitHub {
                 });
             }
             pages += 1;
-            let next_opt = Some(next);
-            let Some(next_page) = self.call("GET", path, async {
-                crab.get_page::<Value>(&next_opt).await
-            })?
-            else {
-                break;
-            };
-            page = next_page;
-            items.extend(page.take_items());
+            let crab = self.octocrab()?;
+            let next_route = next.to_string();
+            let meter = self.meter();
+            let call_key = self.call_key();
+            let (page_status, page_next, page_text) = self.call("GET", path, async move {
+                let response = meter_raw_response(&meter, &call_key, crab._get(next_route).await)?;
+                let status = response.status().as_u16();
+                let next = super::_github_surfaces::parse_next_link(response.headers());
+                let response = octocrab::map_github_error(response).await?;
+                let text = crab.body_to_string(response).await?;
+                Ok((status, next, text))
+            })?;
+            last_status = page_status;
+            items.extend(super::_github_surfaces::decode_array(path, &page_text)?);
+            next_link = page_next;
         }
-        log(200, "GET", path, started);
+        log(last_status, "GET", path, started);
         Ok(items)
     }
 
@@ -354,12 +364,15 @@ impl GitHub {
     ) -> Result<Value, GitHubError> {
         let crab = self.octocrab()?;
         let payload = body.cloned();
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let (status, answer) = self.call(method, path, async move {
-            let response = match method {
-                "POST" => crab._post(route, payload.as_ref()).await?,
-                _ => crab._patch(route, payload.as_ref()).await?,
+            let raw = match method {
+                "POST" => crab._post(route, payload.as_ref()).await,
+                _ => crab._patch(route, payload.as_ref()).await,
             };
+            let response = meter_raw_response(&meter, &call_key, raw)?;
             let status = response.status().as_u16();
             let response = octocrab::map_github_error(response).await?;
             Ok((status, crab.body_to_string(response).await?))
@@ -383,9 +396,12 @@ impl GitHub {
             None => (self.octocrab()?, "/graphql"),
         };
         let payload = serde_json::json!({ "query": document, "variables": variables });
+        let meter = self.meter();
+        let call_key = self.call_key();
         let started = Instant::now();
         let (status, headers, answer) = self.call("POST", "/graphql", async move {
-            let response = crab._post(route, Some(&payload)).await?;
+            let response =
+                meter_raw_response(&meter, &call_key, crab._post(route, Some(&payload)).await)?;
             let status = response.status().as_u16();
             let headers = response.headers().clone();
             let response = octocrab::map_github_error(response).await?;
@@ -421,6 +437,8 @@ impl GitHub {
         let token = self.token.borrow().clone();
         let clock = self.clock;
         let gate = self.gate.clone();
+        let meter = self.meter.clone();
+        let call_key = self.call_key();
         let attempted = instrukt_outside::runtime::block_on(gate.attempt_async(
             &key,
             &instrukt_outside::Settings::default(),
@@ -431,13 +449,16 @@ impl GitHub {
                         let now = clock.checked_now().unwrap_or(Timestamp::MAX);
                         map_octocrab_error(err, method, path, now, &token)
                     }
-                    Err(_) => GitHubError::Unreachable("request timed out".to_owned()),
+                    Err(_) => {
+                        meter.record_transport_failure(&call_key, meter.now());
+                        GitHubError::TransportInterrupted("request timed out".to_owned())
+                    }
                 };
                 classify_for_gate(outcome)
             },
         ))
         .map_err(|err| GitHubError::Unreachable(err.to_string()))?;
-        match attempted {
+        let result = match attempted {
             instrukt_outside::Attempted::Done(value) => Ok(value),
             instrukt_outside::Attempted::Defect(err) => Err(err),
             instrukt_outside::Attempted::Wait {
@@ -452,7 +473,36 @@ impl GitHub {
                     Err(GitHubError::Unreachable(wait.to_string()))
                 }
             }
+        };
+        if let Err(
+            GitHubError::Unauthorized { status }
+            | GitHubError::Status { status, .. }
+            | GitHubError::Refused { status, .. },
+        ) = &result
+        {
+            if matches!(*status, 401 | 403) {
+                self.credential.borrow_mut().take();
+                self.client.borrow_mut().take();
+            }
+            if let Some(apps) = &self.apps {
+                apps.observe_http_status(
+                    &self.repository,
+                    self.role.as_deref(),
+                    self.operation,
+                    *status,
+                    false,
+                );
+            } else if let Some(evict) = &self.evict {
+                evict.observe_http_status(
+                    &self.repository,
+                    self.role.as_deref(),
+                    self.operation,
+                    *status,
+                    false,
+                );
+            }
         }
+        result
     }
 
     pub(super) fn api(&self) -> &str {
@@ -477,6 +527,23 @@ impl GitHub {
     }
 }
 
+pub(super) fn operation_caller(operation: instrukt_core::github::Operation) -> &'static str {
+    use instrukt_core::github::Operation;
+    match operation {
+        Operation::Record => "work.reflection",
+        Operation::Author => "work.author",
+        Operation::Review => "work.review",
+        Operation::Board => "work.board",
+        Operation::Observe => "runner.ci",
+        Operation::ReviewObserve => "runner.review.observe",
+        Operation::ReviewPublish => "work.review.publish",
+        Operation::ReviewReply => "work.review.reply",
+        Operation::ReviewRead => "work.review.read",
+        Operation::CompanyRepository => "work.company_repo",
+        Operation::ProposalOpen => "runner.proposal",
+    }
+}
+
 /// Whether a pagination `Link` URI preserves the configured API origin and
 /// scheme (or is a path-only relative URI on that origin). Rejects scheme
 /// downgrades (`https://` -> `http://`), scheme-relative URIs (`//host/...`),
@@ -490,60 +557,6 @@ pub(super) fn link_admitted(base: &http::Uri, next: &http::Uri) -> bool {
                 && base.authority().map(http::uri::Authority::as_str) == Some(authority.as_str())
         }
         _ => false,
-    }
-}
-
-fn classify_for_gate<T>(error: GitHubError) -> instrukt_outside::Tried<T, GitHubError> {
-    if !error.is_temporary_unavailability() {
-        return instrukt_outside::Tried::Defect(error);
-    }
-    match &error {
-        GitHubError::RateLimited { until }
-        | GitHubError::App(instrukt_core::github::AppError::RateLimited { until }) => {
-            instrukt_outside::Tried::Unavailable(
-                instrukt_outside::Unavailable {
-                    reason: instrukt_outside::Reason::RateLimited,
-                    extent: instrukt_outside::Extent::Key,
-                    named: until.map(instrukt_outside::Named::At),
-                },
-                error,
-            )
-        }
-        GitHubError::Unreachable(msg) => instrukt_outside::Tried::Unavailable(
-            instrukt_outside::Unavailable {
-                reason: if msg.contains("timed out") {
-                    instrukt_outside::Reason::TimedOut
-                } else {
-                    instrukt_outside::Reason::Unreachable
-                },
-                extent: instrukt_outside::Extent::Scope,
-                named: None,
-            },
-            error,
-        ),
-        GitHubError::App(instrukt_core::github::AppError::Unreachable) => {
-            instrukt_outside::Tried::Unavailable(
-                instrukt_outside::Unavailable {
-                    reason: instrukt_outside::Reason::Unreachable,
-                    extent: instrukt_outside::Extent::Scope,
-                    named: None,
-                },
-                error,
-            )
-        }
-        GitHubError::Status { status, .. } if *status >= 500 => {
-            instrukt_outside::Tried::Unavailable(
-                instrukt_outside::Unavailable {
-                    reason: instrukt_outside::Reason::Unavailable {
-                        status: Some(*status),
-                    },
-                    extent: instrukt_outside::Extent::Scope,
-                    named: None,
-                },
-                error,
-            )
-        }
-        _ => instrukt_outside::Tried::Defect(error),
     }
 }
 
@@ -637,283 +650,6 @@ pub(super) fn extract_etag<B>(response: &http::Response<B>) -> Option<String> {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         })
-}
-
-fn map_octocrab_error(
-    err: octocrab::Error,
-    method: &'static str,
-    path: &str,
-    now: Timestamp,
-    token: &str,
-) -> GitHubError {
-    match err {
-        octocrab::Error::GitHub { source, .. } => {
-            let status = source.status_code.as_u16();
-            let empty = http::HeaderMap::new();
-            let headers = source.headers.as_ref().unwrap_or(&empty);
-            if let Some(until) = judge_rate_limit(status, headers, now) {
-                return GitHubError::RateLimited { until };
-            }
-            match status {
-                401 => GitHubError::Unauthorized { status },
-                404 => GitHubError::NotFound {
-                    path: path.to_owned(),
-                },
-                400 | 422 => GitHubError::Invalid {
-                    method,
-                    path: path.to_owned(),
-                    status,
-                    detail: redact(&validation_detail(&source), token),
-                },
-                _ => GitHubError::Status {
-                    method,
-                    path: path.to_owned(),
-                    status,
-                    message: redact(&source.message, token),
-                },
-            }
-        }
-        octocrab::Error::Serde { source, .. } => GitHubError::Decode {
-            path: path.to_owned(),
-            message: source.to_string(),
-        },
-        octocrab::Error::Json { source, .. } => GitHubError::Decode {
-            path: path.to_owned(),
-            message: source.to_string(),
-        },
-        octocrab::Error::InvalidUtf8 { source, .. } => GitHubError::Decode {
-            path: path.to_owned(),
-            message: source.to_string(),
-        },
-        octocrab::Error::Reqwest { source, .. } => {
-            if source.is_timeout() {
-                GitHubError::Unreachable("request timed out".to_owned())
-            } else {
-                GitHubError::Unreachable(redact(&source.without_url().to_string(), token))
-            }
-        }
-        octocrab::Error::Service { source, .. } => match source.downcast::<octocrab::Error>() {
-            Ok(inner) => map_octocrab_error(*inner, method, path, now, token),
-            Err(source) => {
-                let mut current: Option<&(dyn std::error::Error + 'static)> = Some(source.as_ref());
-                while let Some(err) = current {
-                    if let Some(octocrab::Error::Reqwest {
-                        source: req_err, ..
-                    }) = err.downcast_ref::<octocrab::Error>()
-                    {
-                        if req_err.is_timeout() {
-                            return GitHubError::Unreachable("request timed out".to_owned());
-                        }
-                        let mut message = req_err.to_string();
-                        if let Some(url) = req_err.url() {
-                            message = message.replace(
-                                url.as_str(),
-                                &instrukt_outside::http::redact_url(url.as_str()),
-                            );
-                        }
-                        return GitHubError::Unreachable(redact(&message, token));
-                    }
-                    current = err.source();
-                }
-                GitHubError::Unreachable(redact(&source.to_string(), token))
-            }
-        },
-        other => GitHubError::Unreachable(redact(&other.to_string(), token)),
-    }
-}
-
-fn validation_detail(source: &octocrab::GitHubError) -> String {
-    let mut detail = if source.message.is_empty() {
-        "no message".to_owned()
-    } else {
-        source.message.clone()
-    };
-    let errors: Vec<String> = source
-        .errors
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|error| match error {
-            Value::String(text) if !text.is_empty() => Some(text.clone()),
-            Value::String(_) => None,
-            error => {
-                let field = [error["resource"].as_str(), error["field"].as_str()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(".");
-                let said = error["message"]
-                    .as_str()
-                    .or_else(|| error["code"].as_str())
-                    .unwrap_or_default();
-                match (field.is_empty(), said.is_empty()) {
-                    (false, false) => Some(format!("{field}: {said}")),
-                    (false, true) => Some(field),
-                    (true, false) => Some(said.to_owned()),
-                    (true, true) => None,
-                }
-            }
-        })
-        .collect();
-    if !errors.is_empty() {
-        detail.push_str(&format!(" ({})", errors.join("; ")));
-    }
-    if let Some(url) = &source.documentation_url {
-        detail.push_str(&format!("; see {url}"));
-    }
-    detail
-}
-
-/// Classifies an HTTP status + headers via [`instrukt_outside::http::judge_response`]
-/// with GitHub's rate-limit rule (`429`, or `403` with `x-ratelimit-remaining: 0`
-/// or `retry-after`). Returns `Some(until)` when the response is throttled.
-pub(super) fn judge_rate_limit(
-    status: u16,
-    headers: &http::HeaderMap,
-    received: Timestamp,
-) -> Option<Option<Timestamp>> {
-    let rule = |answer: &instrukt_outside::http::HttpAnswer<'_>| match *answer {
-        instrukt_outside::http::HttpAnswer::Response {
-            status,
-            headers,
-            received_at,
-            ..
-        } if Limits::read(headers).refusal_throttles(status) => {
-            Some(instrukt_outside::Unavailable {
-                reason: instrukt_outside::Reason::RateLimited,
-                extent: instrukt_outside::Extent::Key,
-                named: Limits::read(headers)
-                    .until(received_at)
-                    .map(instrukt_outside::Named::At),
-            })
-        }
-        _ => None,
-    };
-    let settings = instrukt_outside::Settings {
-        rules: &[&rule],
-        ..Default::default()
-    };
-    match instrukt_outside::http::judge_response(status, headers, received, None, &settings) {
-        instrukt_outside::http::Judgment::Unavailable(instrukt_outside::Unavailable {
-            reason: instrukt_outside::Reason::RateLimited,
-            named,
-            ..
-        }) => Some(match named {
-            Some(instrukt_outside::Named::At(at)) => Some(at),
-            _ => None,
-        }),
-        _ => None,
-    }
-}
-
-/// GitHub's rate-limit header view used by GraphQL error classification and
-/// sibling work modules; delegates `Retry-After` parsing to
-/// [`instrukt_outside::http::retry_after`].
-#[derive(Debug, Clone, Default)]
-pub(super) struct Limits(http::HeaderMap);
-
-impl Limits {
-    pub(super) fn read(headers: &http::HeaderMap) -> Self {
-        Self(headers.clone())
-    }
-
-    fn remaining_zero(&self) -> bool {
-        self.0
-            .get("x-ratelimit-remaining")
-            .and_then(|v| v.to_str().ok())
-            == Some("0")
-    }
-
-    fn signalled(&self) -> bool {
-        self.remaining_zero() || self.0.contains_key(http::header::RETRY_AFTER)
-    }
-
-    pub(super) fn refusal_throttles(&self, status: u16) -> bool {
-        status == 429 || (status == 403 && self.signalled())
-    }
-
-    pub(super) fn until(&self, received: Timestamp) -> Option<Timestamp> {
-        self.deadline(received, None)
-    }
-
-    fn deadline(&self, received: Timestamp, unnamed_delay: Option<i64>) -> Option<Timestamp> {
-        let whole = received.as_second() + i64::from(received.subsec_nanosecond() > 0);
-        let add = |secs: i64| {
-            whole
-                .checked_add(secs)
-                .and_then(|s| Timestamp::from_second(s).ok())
-        };
-        let delay = match instrukt_outside::http::retry_after(&self.0, received) {
-            Some(instrukt_outside::Named::At(at)) => Some(at),
-            Some(instrukt_outside::Named::After { delay, .. }) => {
-                i64::try_from(delay.as_secs()).ok().and_then(add)
-            }
-            None => unnamed_delay.and_then(add),
-        };
-        let reset = self
-            .0
-            .get("x-ratelimit-reset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<i64>().ok())
-            .and_then(|s| Timestamp::from_second(s).ok());
-        if self.remaining_zero() {
-            delay.max(reset)
-        } else {
-            delay.or(reset)
-        }
-    }
-}
-
-/// Classifies a GraphQL answer with non-empty `errors`: secondary rate limit,
-/// quota/typed `RATE_LIMITED`, all-`FORBIDDEN` refusal, or ordinary status.
-pub(super) fn graphql_failure(
-    errors: &[Value],
-    status: u16,
-    limits: &Limits,
-    now: Timestamp,
-    credential: &str,
-) -> GitHubError {
-    let typed = |entry: &Value, kind: &str| entry["type"].as_str() == Some(kind);
-    let is_secondary = |entry: &Value| {
-        entry["message"]
-            .as_str()
-            .is_some_and(|m| m.to_ascii_lowercase().contains("secondary rate"))
-    };
-    if errors.iter().any(is_secondary) {
-        return GitHubError::RateLimited {
-            until: limits.deadline(now, Some(SECONDARY_WAIT_SECONDS)),
-        };
-    }
-    if limits.signalled() || errors.iter().any(|e| typed(e, "RATE_LIMITED")) {
-        return GitHubError::RateLimited {
-            until: limits.until(now),
-        };
-    }
-    let message = redact(
-        &errors
-            .iter()
-            .filter_map(|e| e["message"].as_str())
-            .collect::<Vec<_>>()
-            .join("; "),
-        credential,
-    );
-    if errors.iter().all(|e| typed(e, "FORBIDDEN")) {
-        return GitHubError::Refused { status, message };
-    }
-    GitHubError::Status {
-        method: "POST",
-        path: "/graphql".to_owned(),
-        status,
-        message,
-    }
-}
-
-fn redact(text: &str, token: &str) -> String {
-    if token.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(token, "<credential>")
-    }
 }
 
 pub(super) fn decode(path: &str, text: &str) -> Result<Value, GitHubError> {
