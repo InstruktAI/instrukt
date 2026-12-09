@@ -266,15 +266,12 @@ And the failure is reported visibly while unrelated local messaging work continu
 ```
 
 <!-- planned:fix-runner-starts-connectors-before-conversations-stream -->
-### UC-ET10: Prepare the local conversation stream and durable reader before opening company connectors
+### UC-ET10: Retain and deliver an early conversation message received during runner startup
 
 ```gherkin
-Given an operator starts the runner on a computer with a declared company connector while the local messaging server is unavailable
-When the runner completes startup while the local messaging server remains unavailable
-Then the company connector stays disconnected
-When the local messaging server becomes available
-Then the runner prepares the local conversation stream and its durable reader before opening the company connector
-And an early addressed message received immediately after the connector connects is retained in the stream, acknowledged by the connector, and delivered through the durable reader
+Given an operator starts the runner on a computer with a declared company connector against a fresh local messaging server
+When an addressed conversation message arrives immediately after the connector connects
+Then the message is retained in the local conversation stream, acknowledged by the connector, and delivered through the durable conversation reader
 ```
 <!-- /planned:fix-runner-starts-connectors-before-conversations-stream -->
 
