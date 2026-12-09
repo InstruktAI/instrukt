@@ -10,8 +10,8 @@ use std::path::PathBuf;
 pub use _model::{Init, Metadata, Repository, Scope, Status, StatusFilter, Tag, Update};
 pub use _recovery::Removal;
 pub use _sources::{
-    ContentIdentity, ExtractionStatus, NotePath, Record, SourceRecord, SourceStatusEntry,
-    migrate_v1_envelopes, pending_v1_envelopes,
+    ContentIdentity, ExtractionOrigin, ExtractionStatus, NotePath, Record, SourceRecord,
+    SourceStatusEntry, migrate_v1_envelopes, pending_v1_envelopes,
 };
 pub use _store::{
     Change, Diagnostic, FileEntry, FileKind, Inspection, Listing, METADATA_FILE, Mutation,

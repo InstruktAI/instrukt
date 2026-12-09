@@ -18,8 +18,8 @@ use crate::{
 use super::{
     _model::SCHEMA_VERSION,
     _sources::{hash_confined_note, inspect_sources, probe_schema_version},
-    Error, Init, Metadata, NotePath, Record, Repository, Scope, SourceRecord, SourceStatusEntry,
-    StatusFilter, Tag, Update,
+    Error, ExtractionOrigin, Init, Metadata, NotePath, Record, Repository, Scope, SourceRecord,
+    SourceStatusEntry, StatusFilter, Tag, Update,
 };
 
 pub const METADATA_FILE: &str = ".meta.yaml";
@@ -360,9 +360,11 @@ impl<'a> Workspaces<'a> {
                 let note = NotePath::parse(&path)?;
                 let identity = hash_confined_note(self.home, &self.live_relative(slug), &note)?;
                 SourceRecord::Extraction {
-                    note: Some(note),
-                    identity: Some(identity),
-                    handled_at: Some(now),
+                    origin: ExtractionOrigin::Recorded {
+                        note,
+                        identity,
+                        handled_at: now,
+                    },
                     produced,
                 }
             }
