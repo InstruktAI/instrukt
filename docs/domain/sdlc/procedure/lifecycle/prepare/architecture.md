@@ -19,6 +19,7 @@ parameters:
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
 - [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 

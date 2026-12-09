@@ -1,5 +1,5 @@
 ---
-source_sha256: 54160ee26ef23bb3be143818a0f9e387459819fc6592f5bc5915479179db6764
+source_sha256: 0c4bed0e1bffd0b47ad289107d1410057c0d5ec3f10c448ea25522b760252fc4
 model: gemini-4-neon
 ---
 - MUST ground approved PRD in code, identify touched contexts, cross-cutting concerns, existing services/event flows, necessary new components and decomposition; preserve better target over current implementation; wider prepare lifecycle remains yours.

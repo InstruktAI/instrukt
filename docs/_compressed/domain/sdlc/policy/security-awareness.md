@@ -1,6 +1,6 @@
 ---
-source_sha256: ef1fd988a0a97c1d9cef943ab6d96f1e9537efb0fca930ea24574e3c29fe4f2d
-model: gpt-6.2-sol
+source_sha256: f0142296f06ab9e11bf1aaf892335a46570b2faa47e1f99211420ce2f812a50b
+model: claude-fable-5-2
 ---
 - MUST assume breach: design each layer as if the layer above is compromised; deny by default, permit only by explicit grant; defense in depth, no single control alone prevents exploitation; scope credentials, permissions and network access to contain compromise.
 - MUST validate all external input at boundary, reject before processing; use allowlists over denylists, block everything not permitted; encode output for context (HTML, SQL, shell, URL), NEVER interpolate raw values.
@@ -23,5 +23,6 @@ model: gpt-6.2-sol
 - MUST escalate before changing auth boundaries, encryption, credential handling or key management, exposing new external entry points/APIs, adding/updating native-code or broad-permission dependencies, disabling/weakening security controls.
 - todo approved intent = settled escalation triggers (preparation + independent review); change called for already passed triggers, otherwise scope finding; NEVER escalate again in build/review/fix (`sdlc/procedure/lifecycle/overview`).
 - scope = all durable repository content + code, infra, config touching user data, credentials, network boundaries or external integrations.
+- NEVER take this policy as ground for refusing an agent operating inside the platform because of its role, session or assignment; when a tool may refuse such an agent = decided by `general/principle/trust-and-guardrails`.
 - MUST explicitly review and document approval for security-sensitive changes; build/commit reviews inspect every changed text surface for repository privacy, doc-only commits via independent review; automated secret scanning, dependency auditing and linting must pass before merge; flag OWASP-relevant patterns in code review.
 - MAY bypass steps for emergency mitigation with incident record and follow-up review.

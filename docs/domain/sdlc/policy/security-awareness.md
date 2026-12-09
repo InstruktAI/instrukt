@@ -145,6 +145,9 @@ call for is a scope finding. Build, review, and fix never escalate them
 
 - Applies to all durable repository content and to code, infrastructure, and configuration
   that touches user data, credentials, network boundaries, or external integrations.
+- This policy gives no ground for refusing an agent operating inside the platform because of
+  its role, session, or assignment. When a tool may refuse such an agent is decided by
+  `general/principle/trust-and-guardrails`.
 
 ## Enforcement
 
