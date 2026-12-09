@@ -642,12 +642,7 @@ fn register_dynamic_signed_return(
         .map_err(|cause| dynamic_registration_failed(server, cause))
 }
 
-/// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
-///
-/// When `ask_signed_return` is false, delegates unchanged to
-/// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
-/// posts the RFC 7591 JSON registration asking for `code id_token` alongside
-/// `implicit` directly so the server's grant is verified and persisted.
+/// Parameters for [`ensure_dynamic_registration`].
 pub(crate) struct DynamicRegistrationRequest<'a> {
     pub(crate) home: &'a Home,
     pub(crate) company: &'a ProjectSlug,
@@ -659,6 +654,21 @@ pub(crate) struct DynamicRegistrationRequest<'a> {
     pub(crate) now: Timestamp,
 }
 
+/// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
+///
+/// When an active confidential registration's `client_secret` cannot be read
+/// under `INSTRUKT_STATE_KEY`: fails closed when `has_cached_login` is true;
+/// when `has_cached_login` is false (fresh interactive sign-in, e.g. after
+/// `instrukt mcp sign-out`), validates or provisions `INSTRUKT_STATE_KEY` via
+/// [`StateCredentialKey::ensure`] before any external DCR request (still
+/// failing closed on malformed keys or unsafe `secrets.env` permissions), logs
+/// a warning without secret material, and registers a fresh dynamic client that
+/// retires the unreadable registration in the same write transaction.
+///
+/// When `ask_signed_return` is false, delegates unchanged to
+/// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
+/// posts the RFC 7591 JSON registration asking for `code id_token` alongside
+/// `implicit` directly so the server's grant is verified and persisted.
 pub(crate) fn ensure_dynamic_registration(
     req: DynamicRegistrationRequest<'_>,
 ) -> Result<Registration, McpError> {
