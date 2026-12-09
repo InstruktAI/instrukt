@@ -1234,10 +1234,9 @@ fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions(
         .args(["workspace", "record", "notes", "--note", "index.md"])
         .assert()
         .failure();
-    let company_err = String::from_utf8_lossy(&company_refused.get_output().stderr);
-    assert!(
-        company_err.contains("company") || company_err.contains("refused"),
-        "expected company refusal, got: {company_err}"
+    insta::assert_snapshot!(
+        "workspace-record-company-session-refusal",
+        String::from_utf8_lossy(&company_refused.get_output().stderr)
     );
 
     // A focused role with `workspace-read` only (`build-reviewer`) is refused `workspace record`,
@@ -1248,10 +1247,9 @@ fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions(
         .args(["workspace", "record", "notes", "--note", "index.md"])
         .assert()
         .failure();
-    let reviewer_err = String::from_utf8_lossy(&reviewer_refused.get_output().stderr);
-    assert!(
-        reviewer_err.contains("workspace-write") || reviewer_err.contains("refused"),
-        "expected workspace-write refusal for build-reviewer, got: {reviewer_err}"
+    insta::assert_snapshot!(
+        "workspace-record-reviewer-refusal",
+        String::from_utf8_lossy(&reviewer_refused.get_output().stderr)
     );
 
     env.instrukt(repo.path())
@@ -1259,4 +1257,25 @@ fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions(
         .args(["workspace", "record", "notes", "--note", "index.md"])
         .assert()
         .success();
+
+    // Verify typed governed-action outcome codes persisted to activity.db.
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let company_code = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.session_id.as_deref() == Some("t3:company-ws-rec"))
+        .and_then(|row| row.code);
+    assert_eq!(
+        company_code,
+        Some(instrukt_todos::activity::OutcomeCode::CompanyBoundaryRefused)
+    );
+    let reviewer_code = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.session_id.as_deref() == Some("t3:rev-ws-rec"))
+        .and_then(|row| row.code);
+    assert_eq!(
+        reviewer_code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
 }

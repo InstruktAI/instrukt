@@ -1077,11 +1077,9 @@ mod tests {
             Some(ExtractionStatus::Unknown)
         );
         assert!(
-            inspection
-                .diagnostics
-                .iter()
-                .any(|d| d.reason.contains("note.md")),
-            "expected diagnostic naming symlinked note: {:?}",
+            inspection.diagnostics.iter().any(|d| d.path == note),
+            "expected diagnostic for symlinked note `{}`: {:?}",
+            note.display(),
             inspection.diagnostics
         );
     }
@@ -1107,7 +1105,8 @@ mod tests {
         .unwrap();
 
         let folder = home.root().join("workspaces/global/alpha");
-        let before = fs::read(folder.join(METADATA_FILE)).unwrap();
+        let meta_path = folder.join(METADATA_FILE);
+        let before = fs::read(&meta_path).unwrap();
         let huge_produced: Vec<SnippetId> = (0..10_000)
             .map(|i| snippet(&format!("sdlc/policy/snippet-{i:06}-padding-long-name")))
             .collect();
@@ -1124,10 +1123,11 @@ mod tests {
             )
             .unwrap_err();
         assert!(
-            err.to_string().contains("256 KiB"),
-            "error must name 256 KiB bound: {err}"
+            matches!(err, Error::Invalid { ref path, .. } if path == &meta_path),
+            "expected Error::Invalid for oversized envelope at {}, got: {err:?}",
+            meta_path.display()
         );
-        assert_eq!(fs::read(folder.join(METADATA_FILE)).unwrap(), before);
+        assert_eq!(fs::read(&meta_path).unwrap(), before);
     }
 
     #[test]
@@ -1165,14 +1165,23 @@ updated_at: 2029-01-02T00:00:00Z
             fs::write(path, v1_yaml).unwrap();
         }
 
-        // Normal workspace read refuses v1 explicitly naming `instrukt install`
-        // (never serde's unknown field 'promoted').
+        // Normal workspace read refuses v1 with typed `Error::OlderSchema`
+        // (probing schema_version before `deny_unknown_fields`).
         let err = Workspaces::new(&home, &Scope::Global)
             .show(&slug("legacy"))
             .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("instrukt install"), "got: {msg}");
-        assert!(!msg.contains("unknown field"), "got: {msg}");
+        assert!(
+            matches!(
+                err,
+                Error::OlderSchema {
+                    ref path,
+                    found: 1,
+                    current: 2,
+                    ..
+                } if path == &live_meta
+            ),
+            "expected typed Error::OlderSchema(1 -> 2), got: {err:?}"
+        );
 
         let pending = pending_v1_envelopes(&home).unwrap();
         assert_eq!(pending.len(), 4);

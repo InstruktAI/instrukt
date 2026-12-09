@@ -567,19 +567,14 @@ fn an_agent_continues_a_workspace_from_recorded_extractions_and_repo_reads() -> 
     // Revise the entry document after extraction.
     fs::write(folder.join("index.md"), "# Research\n\nRevised draft.\n")?;
     let before = Snapshot::over(Vec::new(), vec![folder.clone()]);
+    let mut transcript = String::new();
 
-    let show_changed = env
-        .run(env.home(), ["workspace", "show", "research", "--global"])
-        .success();
-    let changed_out = String::from_utf8_lossy(&show_changed.get_output().stdout);
-    assert!(
-        changed_out.contains("sdlc/policy/testing")
-            && changed_out.contains("changed since extraction"),
-        "expected extraction listed with snippet and changed status:\n{changed_out}"
-    );
-    assert!(
-        changed_out.contains("code.example/team/source") && changed_out.contains(rev),
-        "expected repository read listed with revision:\n{changed_out}"
+    observe(
+        &env,
+        &mut transcript,
+        "Show after revision",
+        env.run(env.home(), ["workspace", "show", "research", "--global"])
+            .success(),
     );
     assert!(
         before.changed().is_empty(),
@@ -603,19 +598,14 @@ fn an_agent_continues_a_workspace_from_recorded_extractions_and_repo_reads() -> 
     )
     .success();
 
-    let show_updated = env
-        .run(env.home(), ["workspace", "show", "research", "--global"])
-        .success();
-    let updated_out = String::from_utf8_lossy(&show_updated.get_output().stdout);
-    assert!(
-        updated_out.contains("sdlc/policy/testing")
-            && updated_out.contains("changed since extraction"),
-        "expected prior extraction to remain listed and changed:\n{updated_out}"
+    observe(
+        &env,
+        &mut transcript,
+        "Show after second extraction",
+        env.run(env.home(), ["workspace", "show", "research", "--global"])
+            .success(),
     );
-    assert!(
-        updated_out.contains("sdlc/policy/code-quality") && updated_out.contains("unchanged"),
-        "expected new extraction to be listed and reported unchanged:\n{updated_out}"
-    );
+    insta::assert_snapshot!("source-records-and-status", transcript);
 
     let list_json = env
         .run(env.home(), ["workspace", "list", "--global", "--json"])
