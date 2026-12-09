@@ -705,36 +705,67 @@ impl RpcFailure {
     }
 }
 
-pub(crate) fn dispatch(
-    home: &Home,
-    env: &Env,
-    label: &str,
-    operation: &str,
+enum AttachmentsPlacement {
+    TopLevel,
+    InitialMessage,
+}
+
+struct OperateRpc<'a> {
+    home: &'a Home,
+    env: &'a Env,
+    token_label: &'a str,
+    rpc_tag: &'static str,
+    operation: &'a str,
+    placement: AttachmentsPlacement,
+    cleanup_event: &'static str,
+}
+
+enum OperateOutcome {
+    PreRpc(RuntimeError),
+    Rpc(Result<serde_json::Value, RpcFailure>),
+}
+
+fn operate_rpc_with_files(
+    spec: OperateRpc<'_>,
     mut payload: serde_json::Value,
     files: &[TurnFile],
     before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
-) -> Result<(), DispatchError> {
-    crate::_t3_attachments::validate_turn_files(files).map_err(BeforeFrame)?;
-    let endpoint = server_endpoint(home, env).map_err(BeforeFrame)?;
-    let mut token = Token::issue_scoped("orchestration:operate", label).map_err(BeforeFrame)?;
+) -> OperateOutcome {
+    if let Err(error) = crate::_t3_attachments::validate_turn_files(files) {
+        return OperateOutcome::PreRpc(error);
+    }
+    let endpoint = match server_endpoint(spec.home, spec.env) {
+        Ok(endpoint) => endpoint,
+        Err(error) => return OperateOutcome::PreRpc(error),
+    };
+    let mut token = match Token::issue_scoped("orchestration:operate", spec.token_label) {
+        Ok(token) => token,
+        Err(error) => return OperateOutcome::PreRpc(error),
+    };
     let uploaded = if files.is_empty() {
         Vec::new()
     } else {
         match crate::_t3_attachments::upload_all(&endpoint, &token.secret, files) {
             Ok(uploaded) => {
-                payload["attachments"] = serde_json::Value::Array(
+                let items = serde_json::Value::Array(
                     uploaded
                         .iter()
                         .map(crate::_t3_attachments::UploadedAttachment::to_chat_attachment_json)
                         .collect(),
                 );
+                match spec.placement {
+                    AttachmentsPlacement::TopLevel => payload["attachments"] = items,
+                    AttachmentsPlacement::InitialMessage => {
+                        payload["initialMessage"]["attachments"] = items;
+                    }
+                }
                 uploaded
             }
             Err(error) => {
                 if let Err(cleanup) = token.revoke_quick() {
-                    tracing::warn!(event = "t3_dispatch_token_cleanup_failed", %cleanup);
+                    tracing::warn!(event = spec.cleanup_event, %cleanup);
                 }
-                return Err(BeforeFrame(error));
+                return OperateOutcome::PreRpc(error);
             }
         }
     };
@@ -742,8 +773,8 @@ pub(crate) fn dispatch(
     let rpc_result = rpc_within(
         &endpoint,
         &token.secret,
-        "orchestration.dispatchCommand",
-        operation,
+        spec.rpc_tag,
+        spec.operation,
         payload,
         timeout,
         before_write,
@@ -751,18 +782,46 @@ pub(crate) fn dispatch(
     if !uploaded.is_empty() && crate::_t3_attachments::should_delete_uploads(&rpc_result) {
         crate::_t3_attachments::delete_best_effort(&endpoint, &token.secret, &uploaded);
     }
-    let outcome = rpc_result
+    if let Err(error) = token.revoke_quick() {
+        tracing::warn!(event = spec.cleanup_event, %error);
+    }
+    OperateOutcome::Rpc(rpc_result)
+}
+
+pub(crate) fn dispatch(
+    home: &Home,
+    env: &Env,
+    label: &str,
+    operation: &str,
+    payload: serde_json::Value,
+    files: &[TurnFile],
+    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+) -> Result<(), DispatchError> {
+    let rpc_result = match operate_rpc_with_files(
+        OperateRpc {
+            home,
+            env,
+            token_label: label,
+            rpc_tag: "orchestration.dispatchCommand",
+            operation,
+            placement: AttachmentsPlacement::TopLevel,
+            cleanup_event: "t3_dispatch_token_cleanup_failed",
+        },
+        payload,
+        files,
+        before_write,
+    ) {
+        OperateOutcome::PreRpc(error) => return Err(BeforeFrame(error)),
+        OperateOutcome::Rpc(result) => result,
+    };
+    rpc_result
         .map_err(RpcFailure::into_dispatch)
         .and_then(|value| {
             value["sequence"]
                 .as_u64()
                 .map(|_| ())
                 .ok_or_else(|| AfterFrame(refused("invalid dispatch receipt")))
-        });
-    if let Err(error) = token.revoke_quick() {
-        tracing::warn!(event = "t3_dispatch_token_cleanup_failed", %error);
-    }
-    outcome
+        })
 }
 
 /// Calls `orchestration.getThreadProjection` over a held `ReadTokenLease` (in long-lived mode)
@@ -1712,54 +1771,30 @@ fn launch_error(cause: &str) -> RuntimeError {
 pub(crate) fn launch(
     home: &Home,
     env: &Env,
-    mut payload: serde_json::Value,
+    payload: serde_json::Value,
     files: &[TurnFile],
 ) -> Result<serde_json::Value, RuntimeError> {
-    crate::_t3_attachments::validate_turn_files(files)?;
-    let endpoint = server_endpoint(home, env)?;
-    let mut token = Token::issue_scoped("orchestration:operate", "instrukt-keyed-launch")?;
-    let uploaded = if files.is_empty() {
-        Vec::new()
-    } else {
-        match crate::_t3_attachments::upload_all(&endpoint, &token.secret, files) {
-            Ok(uploaded) => {
-                payload["initialMessage"]["attachments"] = serde_json::Value::Array(
-                    uploaded
-                        .iter()
-                        .map(crate::_t3_attachments::UploadedAttachment::to_chat_attachment_json)
-                        .collect(),
-                );
-                uploaded
-            }
-            Err(error) => {
-                if let Err(cleanup) = token.revoke_quick() {
-                    tracing::warn!(event = "t3_launch_token_cleanup_failed", %cleanup);
-                }
-                return Err(error);
-            }
-        }
-    };
-    let timeout = crate::_t3_attachments::attachment_command_timeout(files.len());
-    let rpc_result = rpc_within(
-        &endpoint,
-        &token.secret,
-        "orchestration.launchThread",
-        "launch",
+    let rpc_result = match operate_rpc_with_files(
+        OperateRpc {
+            home,
+            env,
+            token_label: "instrukt-keyed-launch",
+            rpc_tag: "orchestration.launchThread",
+            operation: "launch",
+            placement: AttachmentsPlacement::InitialMessage,
+            cleanup_event: "t3_launch_token_cleanup_failed",
+        },
         payload,
-        timeout,
+        files,
         &mut || Ok(()),
-    );
-    if !uploaded.is_empty() && crate::_t3_attachments::should_delete_uploads(&rpc_result) {
-        crate::_t3_attachments::delete_best_effort(&endpoint, &token.secret, &uploaded);
-    }
-    let result = rpc_result.map_err(|error| match error.into_dispatch().into_inner() {
+    ) {
+        OperateOutcome::PreRpc(error) => return Err(error),
+        OperateOutcome::Rpc(result) => result,
+    };
+    rpc_result.map_err(|error| match error.into_dispatch().into_inner() {
         refused @ RuntimeError::Refused(_) => refused,
         other => launch_error(&other.to_string()),
-    });
-    if let Err(error) = token.revoke_quick() {
-        tracing::warn!(event = "t3_launch_token_cleanup_failed", %error);
-    }
-    result
+    })
 }
 
 #[cfg(test)]
