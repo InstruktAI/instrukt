@@ -825,6 +825,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_non_audio_file_is_marked_too_large_without_fetching_and_renders_agent_phrase()
+     {
+        let company = test_company();
+        let k = TurnKey {
+            company: &company,
+            connector: "slack",
+            conversation: "D1",
+            message: "2.0",
+        };
+        let connector = StubConnector::new(vec![]);
+        let transcriber = StubTranscriber::new(vec![]);
+        let res = prepare_attachments(
+            &connector,
+            &transcriber,
+            &LlmAdmission::Unconfigured,
+            Some(&TEST_LIMITS),
+            &k,
+            &[Attachment {
+                id: "F_HUGE".into(),
+                name: "huge.pdf".into(),
+                media_type: "application/pdf".into(),
+                size: Some((MAX_TURN_FILE_BYTES + 1) as u64),
+                locator: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(connector.fetch_count(), 0);
+        assert_eq!(
+            res,
+            vec![PreparedAttachment::NotDelivered {
+                name: "huge.pdf".into(),
+                media_type: "application/pdf".into(),
+                cause: NotDeliveredCause::TooLarge,
+            }]
+        );
+        insta::assert_snapshot!(
+            compose_member_body("", &res),
+            @"Attached file: huge.pdf (application/pdf) — not delivered (larger than the size the fetch allows)"
+        );
+    }
+
+    #[tokio::test]
     async fn post_fetch_empty_file_is_marked_kind_unsupported() {
         let company = test_company();
         let k = TurnKey {
