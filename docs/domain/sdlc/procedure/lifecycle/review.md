@@ -300,10 +300,10 @@ A finding is valid only when all four hold:
    upstream revision belongs to the orchestrator (`sdlc/procedure/orchestration`).
    A closure that waits on a decision or an authorization names no state of the
    target. A closure that has the target refuse an agent operating inside the
-   platform because of its role, session, or assignment, where the governing
-   intent does not, is outside the frozen scope: it changes the intended
-   behavioral outcome, which is the human's to change
-   (`general/policy/human-contract`).
+   platform because of its role, session, or assignment is within the frozen
+   scope only where the applicable intent or a governing contract calls for
+   that refusal; otherwise it changes the intended behavioral outcome, which is
+   the human's to change (`general/policy/human-contract`).
 
 A finding that claims a defect establishes, from current sources, that a
 reachable condition triggers it (`sdlc/concept/defect-evidence` — including a
