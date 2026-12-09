@@ -1586,6 +1586,16 @@ impl FakeSlack {
         let mut w = self.workspace.lock().unwrap();
         let message = w.messages.iter_mut().find(|m| m["ts"] == ts).unwrap();
         Self::dress(message, subtype, file);
+        if file {
+            w.hosted_files
+                .entry("F1".to_owned())
+                .or_insert_with(|| HostedFile {
+                    status: 200,
+                    content_type: "application/pdf".to_owned(),
+                    body: b"%PDF-1.4\n% Fake Slack invoice fixture\n".to_vec(),
+                    redirect_location: None,
+                });
+        }
     }
 
     /// One of Slack's own notices in a channel, such as a person joining it.

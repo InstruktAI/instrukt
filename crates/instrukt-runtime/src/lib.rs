@@ -20,6 +20,6 @@ pub use _types::{
     LaunchInteractionMode, LaunchRuntimeMode, Message, NativeActivity, NativeLaunch,
     ObservedSnapshot, ObservedTurn, OpeningInput, OpeningText, Presence, Profiles, ProviderFacts,
     ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionState, Thread, TurnState, UsageWindow,
+    SelectionOperation, SendEvidence, SessionState, Thread, TurnFile, TurnState, UsageWindow,
     WorktreeActivity, WorktreeRequest, thread_title,
 };

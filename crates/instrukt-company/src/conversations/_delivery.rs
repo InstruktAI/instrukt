@@ -11,7 +11,7 @@ use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::keyed::{self, RuntimeInvocation};
 use instrukt_runner::runtime::{
     DispatchError, FollowupAssignment, Presence, RuntimeAdapter, RuntimeAssignment, RuntimeError,
-    RuntimeStart, SelectionOperation,
+    RuntimeStart, SelectionOperation, TurnFile,
 };
 use instrukt_runner::sessions::SessionsError;
 use instrukt_runner::state::{self, RunnerState};
@@ -333,6 +333,7 @@ pub(super) struct DeliveryContext<'a> {
     pub incoming: &'a Incoming,
     pub sender: &'a Sender,
     pub framed: &'a FramedDelivery,
+    pub turn_files: &'a [TurnFile],
     pub now: Timestamp,
     pub session_attribution: Option<&'a dyn instrukt_runner::interfaces::SessionAttribution>,
 }
@@ -352,6 +353,7 @@ pub(super) fn start_conversation_session(
         incoming,
         sender,
         framed,
+        turn_files,
         now,
         session_attribution,
     } = *ctx;
@@ -448,6 +450,7 @@ pub(super) fn start_conversation_session(
             project: None,
             request: &request,
             existing_worktree: None,
+            turn_files,
             now,
         },
     )?;
@@ -491,6 +494,7 @@ pub(super) fn send_to_bound_session(
         incoming,
         sender,
         framed,
+        turn_files,
         now,
         ..
     } = *ctx;
@@ -514,26 +518,32 @@ pub(super) fn send_to_bound_session(
         message: &incoming.message,
     };
     let mut marked = false;
-    let result = adapter.dispatch_send(session, &framed.command_id, &framed.content, &mut || {
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: turn_key.clone(),
-                sender: &incoming.sender,
-                sender_name: &sender.name,
-                sender_email: sender.email.as_deref(),
-                sender_is_admin: sender.is_admin,
-                is_direct: incoming.is_direct,
-                dispatch_command_id: Some(&framed.command_id),
-                boundary: &framed.boundary,
-                packet_ref: framed.packet_ref.as_deref(),
-                now,
-            },
-        )
-        .map_err(|err| RuntimeError::Refused(err.to_string()))?;
-        marked = true;
-        Ok(())
-    });
+    let result = adapter.dispatch_send(
+        session,
+        &framed.command_id,
+        &framed.content,
+        turn_files,
+        &mut || {
+            record_dispatched(
+                &state,
+                &DispatchedTurn {
+                    key: turn_key.clone(),
+                    sender: &incoming.sender,
+                    sender_name: &sender.name,
+                    sender_email: sender.email.as_deref(),
+                    sender_is_admin: sender.is_admin,
+                    is_direct: incoming.is_direct,
+                    dispatch_command_id: Some(&framed.command_id),
+                    boundary: &framed.boundary,
+                    packet_ref: framed.packet_ref.as_deref(),
+                    now,
+                },
+            )
+            .map_err(|err| RuntimeError::Refused(err.to_string()))?;
+            marked = true;
+            Ok(())
+        },
+    );
     match result {
         Ok(()) => Ok(()),
         Err(DispatchError::BeforeWrite(error) | DispatchError::BeforeFrame(error)) => {
@@ -552,17 +562,31 @@ pub(super) fn send_to_bound_session(
     }
 }
 
+/// Inputs for idempotently replaying a previously dispatched conversation turn.
+pub(super) struct ReplaySend<'a> {
+    pub home: &'a Home,
+    pub adapter: &'a dyn RuntimeAdapter,
+    pub binding: &'a Conversation,
+    pub session: &'a SessionRef,
+    pub command_id: &'a str,
+    pub content: &'a str,
+    pub turn_files: &'a [TurnFile],
+    pub now: Timestamp,
+}
+
 /// Replay a previously persisted `dispatch_command_id` idempotently when
 /// recovering an already-dispatched turn whose frame was not observed running.
-pub(super) fn replay_dispatched_send(
-    home: &Home,
-    adapter: &dyn RuntimeAdapter,
-    c: &Conversation,
-    session: &SessionRef,
-    command_id: &str,
-    content: &str,
-    now: Timestamp,
-) -> Result<(), ConversationError> {
+pub(super) fn replay_dispatched_send(replay: &ReplaySend<'_>) -> Result<(), ConversationError> {
+    let ReplaySend {
+        home,
+        adapter,
+        binding: c,
+        session,
+        command_id,
+        content,
+        turn_files,
+        now,
+    } = *replay;
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
     let _key_guard = keyed::KeyGuard::claim(&invocation, adapter, &c.semantic_key, None, now)?;
     let thread = adapter.read_state(session)?;
@@ -574,7 +598,7 @@ pub(super) fn replay_dispatched_send(
         &thread,
         Some(&c.semantic_key),
     )?;
-    match adapter.dispatch_send(session, command_id, content, &mut || Ok(())) {
+    match adapter.dispatch_send(session, command_id, content, turn_files, &mut || Ok(())) {
         Ok(()) => Ok(()),
         Err(
             DispatchError::BeforeWrite(error)

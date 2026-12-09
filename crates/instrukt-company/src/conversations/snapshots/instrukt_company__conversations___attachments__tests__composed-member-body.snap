@@ -7,9 +7,11 @@ Typed context.
 Voice message (first.m4a, audio/mp4 — transcribed speech):
 First voice note.
 
-Attached file: notes.pdf (application/pdf)
+Attached file: notes.pdf (application/pdf) — delivered to this turn
 
 Voice message (second.webm, audio/webm — transcribed speech):
 Second voice note.
 ---
-Attached file: invoice.pdf (application/pdf)
+Attached file: invoice.pdf (application/pdf) — delivered to this turn
+
+Attached file: blocked.pdf (application/pdf) — not delivered (the connector is not permitted to fetch it)

@@ -751,6 +751,7 @@ fn todo_only_reflection_pass_prunes_and_retires_coreview_state_with_automatic_re
                 worktree_attach: true,
                 agent_selection: true,
             },
+            turn_files: None,
             shipped_yaml: "",
             legacy_history_normalizer: None,
         };

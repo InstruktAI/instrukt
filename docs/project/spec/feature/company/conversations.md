@@ -530,7 +530,8 @@ Knowledge-proposal admission uses the ordinary company project source model:
 company-owned taxonomy snippets, `docs/project/index.yaml` and the optional
 `docs/project/schema.yaml`. Publication supplies the knowledge-source
 classification; the company context retains the recorded-speaker, proposal
-and whole-head admission rules of `project/instrukt/spec/domain/company`.
+and whole-head admission rules of `project/instrukt/spec/domain/company`,
+including its separate admission of source records under `sources/`.
 The root `AGENTS.md` remains the explicit rendered-entrypoint case of that
 contract. Source-format adaptation grants no additional settings, credential,
 runtime, generated-output or role authority.

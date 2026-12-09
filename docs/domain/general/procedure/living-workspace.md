@@ -9,6 +9,7 @@ visibility: internal
 ## Required reads
 
 - [general/spec/living-workspaces](../spec/living-workspaces.md)
+- [general/spec/source-records](../spec/source-records.md)
 
 ## Goal
 
@@ -84,9 +85,11 @@ Apply these configured action values to the identified assignment and session.
 6. **Extract agreed knowledge selectively.** Follow the procedure owning the
    canonical destination and `general/procedure/doc-snippet-authoring` for
    documentation. Record the resulting snippet identities and commits in the
-   map, and use `instrukt workspace update` for extraction breadcrumbs. Archive
-   through the same CLI when active work ends; recovery and explicit removal
-   use `instrukt workspace` (`general/spec/living-workspaces`).
+   map, and record the extraction in the workspace's source record through
+   `instrukt workspace record` (`general/spec/source-records`). Archive
+   through `instrukt workspace update` when active work ends; recovery and
+   explicit removal use `instrukt workspace`
+   (`general/spec/living-workspaces`).
 
 ## Outputs
 

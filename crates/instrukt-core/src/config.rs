@@ -125,7 +125,8 @@ pub use _root::{RootDocument, classify_root};
 #[cfg(test)]
 pub(crate) use _runtime::install_fixture as install_runtime_fixture;
 pub use _runtime::{
-    Env, LegacyHistoryNormalizer, NativeCapabilities, RuntimeDeclaration, WorkflowCapability,
+    Env, LegacyHistoryNormalizer, MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration,
+    TurnFileLimitTracker, TurnFileLimitViolation, TurnFileLimits, WorkflowCapability,
     install_runtime_declarations, resolve_runtime, runtime_declaration, runtime_declarations,
 };
 pub use _schema::{

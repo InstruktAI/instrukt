@@ -87,6 +87,8 @@ onboarded company runs step 11, then step 7, then step 10.
    - Which services do you use?
    - Where is the company's public line — what information can be shared with
      outsiders (such as on a website or help desk), and what stays internal?
+   - Does the company already have existing material (handbooks, policies,
+     process notes, exports) to take into its knowledge?
    - Who looks after the company's GitHub account, and what is their GitHub
      username?
 
@@ -147,7 +149,10 @@ onboarded company runs step 11, then step 7, then step 10.
    Record the company's public line from step 1 in its knowledge, and classify
    each authored snippet's `visibility` under `general/policy/artifact-scope`
    (`internal` default; `local` for computer-only operational notes; `public`
-   only for snippets written to be read by outsiders). Author company-owned
+   only for snippets written to be read by outsiders). When the company has
+   existing material from step 1, take it in through
+   `company/procedure/ingestion` (`instrukt docs get
+   company/procedure/ingestion --closure`). Author company-owned
    facts and instructions for the local project selection; do not copy shared
    manuals into it. Apply `general/policy/snippet-value-contract`, validate the
    documents, render/check the root entrypoint and commit the reviewed source.

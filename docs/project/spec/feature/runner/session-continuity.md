@@ -100,6 +100,13 @@ captures its fixed native command and thread identities, resolved execution
 root, model selection, and launch request before creation; retries replay the
 captured request without recomputing it.
 
+A start may carry turn files, held in memory beside its request and never
+part of the captured request, a retired generation or any other runner state.
+A retry replays the captured request unchanged and hands the runtime the turn
+files of the call making it. A successor generation, a rollover and a re-sent
+legacy brief carry no turn files; a turn's text and files reach a successor
+only through a send, which carries that turn's files.
+
 | Assignment | Semantic key |
 | --- | --- |
 | Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |

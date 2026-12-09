@@ -1,0 +1,59 @@
+---
+source: crates/instrukt-cli/tests/cases/module-installation.rs
+expression: "format!(\"Refused v1 show:\\n{refused_err}\\n---\\nInstall --check:\\n{check_out}\\n---\\nMigrated live show:\\n{shown_out}\\n---\\nMigrated restore:\\n{restored_out}\")"
+---
+Refused v1 show:
+instrukt: clock overridden to 2030-01-05T12:00:00Z
+instrukt: workspace envelope at [TMP]/home/.instrukt/workspaces/global/legacy/.meta.yaml uses schema_version 1, older than this build's 2; run `instrukt install` to back it up and migrate it
+
+---
+Install --check:
+unmet: workspace envelope ([TMP]/home/.instrukt/workspaces/.removed/global/old-work/content/.meta.yaml): schema_version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it
+unmet: workspace envelope ([TMP]/home/.instrukt/workspaces/global/legacy/.meta.yaml): schema_version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it
+---
+Migrated live show:
+path: [TMP]/home/.instrukt/workspaces/global/legacy
+.meta.yaml:
+schema_version: 2
+title: Live Legacy
+summary: Pre-v2 live workspace
+status: active
+tags:
+- research
+repos:
+- code.example/team/repo
+revisions: 2
+created_at: 2030-01-01T00:00:00Z
+updated_at: 2030-01-02T00:00:00Z
+sources:
+- kind: extraction
+  produced:
+  - sdlc/policy/testing
+files:
+  .meta.yaml
+  index.md
+sources:
+  extraction | (unknown source) | unknown | handled_at: unknown | produced: sdlc/policy/testing
+
+---
+Migrated restore:
+restored
+path: [TMP]/home/.instrukt/workspaces/global/old-work
+.meta.yaml:
+schema_version: 2
+title: Removed Legacy
+summary: Pre-v2 removed workspace
+status: active
+tags: []
+revisions: 1
+created_at: 2030-01-01T00:00:00Z
+updated_at: 2030-01-01T00:00:00Z
+sources:
+- kind: extraction
+  produced:
+  - sdlc/policy/code-quality
+files:
+  .meta.yaml
+  index.md
+sources:
+  extraction | (unknown source) | unknown | handled_at: unknown | produced: sdlc/policy/code-quality

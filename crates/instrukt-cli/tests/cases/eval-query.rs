@@ -752,7 +752,7 @@ fn workspaces_lens_reports_unextracted_workspaces_with_reuse_and_excludes_promot
             "--title",
             "Extracted Notes",
             "--summary",
-            "Already promoted",
+            "Already extracted",
         ],
     )
     .success();
@@ -760,15 +760,18 @@ fn workspaces_lens_reports_unextracted_workspaces_with_reuse_and_excludes_promot
         repo.path(),
         [
             "workspace",
-            "update",
+            "record",
             "extracted-notes",
-            "--promoted",
+            "--note",
+            "index.md",
+            "--produced",
             "ideas/concept/idea",
         ],
     )
     .success();
 
-    // Read & update `active-research` across multiple sessions + record runtime file change on its files.
+    // Read & update `active-research` across multiple sessions (including a
+    // repository-read record, which is not an extraction) + record runtime file change on its files.
     for (sess, cmd) in [
         ("s-ws-1", vec!["workspace", "show", "active-research"]),
         ("s-ws-2", vec!["workspace", "show", "active-research"]),
@@ -780,6 +783,18 @@ fn workspaces_lens_reports_unextracted_workspaces_with_reuse_and_excludes_promot
                 "active-research",
                 "--summary",
                 "Updated findings",
+            ],
+        ),
+        (
+            "s-ws-2",
+            vec![
+                "workspace",
+                "record",
+                "active-research",
+                "--repo",
+                "code.example/team/source",
+                "--revision",
+                "0123456789abcdef0123456789abcdef01234567",
             ],
         ),
     ] {
@@ -815,11 +830,11 @@ fn workspaces_lens_reports_unextracted_workspaces_with_reuse_and_excludes_promot
         .success();
     let json: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     let workspaces = json["data"]["workspaces"].as_array().unwrap();
-    assert_eq!(workspaces.len(), 1, "promoted workspace must be excluded");
+    assert_eq!(workspaces.len(), 1, "extracted workspace must be excluded");
     let ws = &workspaces[0];
     assert_eq!(ws["slug"], "active-research");
     assert_eq!(ws["governed_reads"], 2);
-    assert_eq!(ws["governed_updates"], 2); // init + update
+    assert_eq!(ws["governed_updates"], 3); // init + update + record
     assert_eq!(ws["runtime_file_acts"], 1);
     assert_eq!(ws["distinct_sessions"], 3);
 }

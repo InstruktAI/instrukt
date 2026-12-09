@@ -17,7 +17,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -98,29 +98,114 @@ enum Admission {
     OutsideKnowledge(PathBuf),
 }
 
+/// One changed path and its git entry modes across `canonical...head`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChangedPath {
+    path: PathBuf,
+    old_mode: String,
+    new_mode: String,
+}
+
+fn is_regular_git_mode(mode: &str) -> bool {
+    matches!(mode, "100644" | "100755")
+}
+
+/// Company-owned admission rule for `sources/<64 lowercase ASCII hex>.yaml`
+/// beside `publication::is_company_knowledge`: checks path shape and git entry
+/// mode only (never file contents), refusing nested paths, symlinks (`120000`),
+/// submodules (`160000`), and non-regular modes while admitting regular adds,
+/// modifies, and clean deletions of regular files.
+fn is_company_source_record(path: &Path, old_mode: &str, new_mode: &str) -> bool {
+    let mut components = path.components();
+    let (Some(Component::Normal(dir)), Some(Component::Normal(file)), None) =
+        (components.next(), components.next(), components.next())
+    else {
+        return false;
+    };
+    if dir != "sources" {
+        return false;
+    }
+    let Some(name) = file.to_str() else {
+        return false;
+    };
+    let Some(hex) = name.strip_suffix(".yaml") else {
+        return false;
+    };
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return false;
+    }
+    is_regular_git_mode(new_mode) || (new_mode == "000000" && is_regular_git_mode(old_mode))
+}
+
+/// Parses NUL-delimited `git diff --raw --no-renames -z` output into
+/// `(old_mode, new_mode, path)` entries without quoting ambiguity.
+fn parse_raw_diff_z(output: &str) -> Result<Vec<ChangedPath>, String> {
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tokens = output.split('\0');
+    let mut entries = Vec::new();
+    while let Some(meta) = tokens.next() {
+        if meta.is_empty() {
+            if tokens.next().is_some() {
+                return Err("malformed git diff --raw -z output: unexpected empty record".into());
+            }
+            break;
+        }
+        let Some(rest) = meta.strip_prefix(':') else {
+            return Err(format!(
+                "malformed git diff --raw -z metadata header: `{meta}`"
+            ));
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 5 {
+            return Err(format!(
+                "malformed git diff --raw -z metadata fields: `{meta}`"
+            ));
+        }
+        let old_mode = fields[0].to_owned();
+        let new_mode = fields[1].to_owned();
+        let Some(path) = tokens.next().filter(|p| !p.is_empty()) else {
+            return Err(format!(
+                "malformed git diff --raw -z output: missing path after `{meta}`"
+            ));
+        };
+        entries.push(ChangedPath {
+            path: PathBuf::from(path),
+            old_mode,
+            new_mode,
+        });
+    }
+    Ok(entries)
+}
+
 /// Decides whether a head adding `commits` to the canonical branch and
-/// changing `paths` satisfies the non-empty-diff and strict company-knowledge
-/// path guard.
-fn knowledge_paths_admission(commits: &[String], paths: &[PathBuf]) -> Admission {
+/// changing `changes` satisfies the non-empty-diff and strict company-knowledge
+/// (plus `sources/<64-hex>.yaml` regular-file) path guard.
+fn knowledge_paths_admission(commits: &[String], changes: &[ChangedPath]) -> Admission {
     if commits.is_empty() {
         return Admission::NothingToAdmit;
     }
-    match paths
-        .iter()
-        .find(|path| !instrukt_core::publication::is_company_knowledge(path))
-    {
-        Some(path) => Admission::OutsideKnowledge(path.clone()),
+    match changes.iter().find(|change| {
+        !instrukt_core::publication::is_company_knowledge(&change.path)
+            && !is_company_source_record(&change.path, &change.old_mode, &change.new_mode)
+    }) {
+        Some(change) => Admission::OutsideKnowledge(change.path.clone()),
         None => Admission::Admitted,
     }
 }
 
 /// Decides whether a head adding `commits` to the canonical branch and
-/// changing `paths` is admitted as a recorded local proposal, given what the
+/// changing `changes` is admitted as a recorded local proposal, given what the
 /// store recorded.
 fn admission(
     commits: &[String],
     recorded: &BTreeMap<String, Recorded>,
-    paths: &[PathBuf],
+    changes: &[ChangedPath],
 ) -> Admission {
     if commits.is_empty() {
         return Admission::NothingToAdmit;
@@ -131,7 +216,7 @@ fn admission(
     {
         return Admission::NotAProposal(commit.clone());
     }
-    knowledge_paths_admission(commits, paths)
+    knowledge_paths_admission(commits, changes)
 }
 
 /// What the repository says of one recorded commit.
@@ -515,20 +600,18 @@ pub(crate) fn admitted(
         .map(str::to_owned)
         .collect();
     let changed = format!("{canonical}...{head}");
-    let paths: Vec<PathBuf> = git::run(
+    let raw = git::run(
         root,
-        ["diff", "--name-only", "--no-renames", changed.as_str()],
+        ["diff", "--raw", "--no-renames", "-z", changed.as_str()],
     )
-    .map_err(lookup_error)?
-    .lines()
-    .map(PathBuf::from)
-    .collect();
+    .map_err(lookup_error)?;
+    let changes = parse_raw_diff_z(&raw).map_err(lookup_error)?;
     let decision = match source {
         ProposalSource::Recorded => {
             let recorded = _store::read(home, &identity.key).map_err(lookup_error)?;
-            admission(&commits, &recorded, &paths)
+            admission(&commits, &recorded, &changes)
         }
-        ProposalSource::TrustedHumanPullRequest => knowledge_paths_admission(&commits, &paths),
+        ProposalSource::TrustedHumanPullRequest => knowledge_paths_admission(&commits, &changes),
     };
     Ok(decision == Admission::Admitted)
 }

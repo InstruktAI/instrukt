@@ -54,10 +54,9 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     &["thread", "show", "--json", "contract-thread"],
                     None,
                 )?)?;
-                let native_launch = release::native_launch_contract(
-                    root,
-                    shown["thread"]["projectId"].as_str().unwrap(),
-                )?;
+                let project_id = shown["thread"]["projectId"].as_str().unwrap();
+                let turn_files = release::turn_files_contract(root, project_id, "contract-thread")?;
+                let native_launch = release::native_launch_contract(root, project_id)?;
                 let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(root, &root.join("project"))?;
@@ -69,7 +68,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     release::behavioral_activity(&root.join("project"), "contract-thread")?;
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -224,6 +223,9 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "messages",
             real["fixture"]["messages"].clone(),
         );
+        // Migrate the fake projection schema before any thread projection so
+        // `orchestration_v2_projection_messages.updated_at` is populated for every row.
+        fake.migrate_projection();
         // Worktree-activity fixture threads matching the real worker's setup.
         let fake_idle_wt = fake_env.path("wt-idle");
         let fake_active_wt = fake_env.path("wt-active");
@@ -271,7 +273,6 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         // The retention fixture thread: settled long enough ago and opened
         // since, through the fake's controls for what the release reaches
         // with management commands.
-        fake.migrate_projection();
         fake.next_thread_id(release::RETENTION_THREAD);
         let retained = fake.developer_starts_in(project.path());
         fake.settle_at(&retained, "2026-11-10T12:00:00Z");
@@ -344,6 +345,13 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["native_launch"] = real["native_launch"].clone();
         assert_eq!(real["websocket_dispatch"], emulated["websocket_dispatch"]);
         manifest["websocket_dispatch"] = real["websocket_dispatch"].clone();
+        manifest["operation"] =
+            json!("Turn-file upload, claim, delete, replay, and pre-send declared-limit refusal");
+        assert_eq!(real["turn_files"], emulated["turn_files"]);
+        manifest["turn_files"] = real["turn_files"].clone();
+        manifest["fake_operations"]["turn_files"] = json!(
+            "compared attachments.createUploadUrl, signed HTTP upload, thread claim on both launch and dispatch, pending-upload deletion limited to issued uploads (preserving an unrelated staged pending upload), identical commandId replay without double-claiming, and pre-send over-80-MiB PNG refusal with zero server uploads or receipts"
+        );
         manifest["fake_operations"]["WebSocket dispatch"] = json!(
             "compared queued acceptance, duplicate suppression and rejection of omitted provenance"
         );

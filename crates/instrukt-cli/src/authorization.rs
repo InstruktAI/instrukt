@@ -99,7 +99,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "index" | "get" | "schema" | "validate" | "units" | "budget",
         ] => DocsRead,
         ["workspace", "show" | "list"] => WorkspaceRead,
-        ["workspace", "init" | "update" | "rm" | "restore"] => WorkspaceWrite,
+        ["workspace", "init" | "update" | "record" | "rm" | "restore"] => WorkspaceWrite,
         ["todo", "list" | "show"] => TodoRead,
         ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
         ["todo", "artifacts", "write"] => ArtifactWrite,

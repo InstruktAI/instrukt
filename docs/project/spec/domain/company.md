@@ -113,6 +113,19 @@ snapshot, rather than opening conversation tables. This boundary follows
     command identity before runtime execution so every turn, Turn 1 included,
     correlates identically against live runtime observations without clearing
     active-turn correlation when an explicit reply is posted mid-turn.
+
+  - No state this context writes holds a file's bytes. The captured opening
+    request persists the start without its turn files, as runner's keyed
+    start persists it. A turn's files travel in memory with the turn's text on
+    every path that delivers it: an opening hands them to runner's keyed
+    start beside the request, which passes them to the runtime start on its
+    first try and its replay, and a follow-up send and its replay carry them
+    to the runtime send. One delivery holds the fetched files across its
+    tries; a redelivery fetches them again. A successor or rollover opening
+    is the conversation assignment alone and carries no turn files. Turn
+    correlation keys on the addressed message's identity, never on file
+    bytes.
+
   - Active-turn speaker resolution is fail-closed with three outcomes over
     `runtime`'s `read_state` (active turn identity plus neutral closed opening
     input) and a lock-free WAL snapshot of the state database
@@ -262,9 +275,10 @@ snapshot, rather than opening conversation tables. This boundary follows
     defect of the part, not an outage.
   - Every admitted proposal adds at least one commit to the company's
     remote-tracking canonical branch and changes only the company's knowledge
-    as publication classifies it (Knowledge source classification, below) and
-    the root `AGENTS.md` rendered from it. One path outside that leaves the
-    whole head waiting for a person.
+    as publication classifies it (Knowledge source classification, below), the
+    root `AGENTS.md` rendered from it, and the company's source records under
+    `sources/`. One path outside that leaves the whole head waiting for a
+    person.
   - Admission depends on the caller's declared proposal source (selected by
     runner under `project/instrukt/spec/feature/runner/pull-request-review`):
     - **Recorded local proposal:** every commit the head adds to the
@@ -293,6 +307,17 @@ nor arbitrary generated/configuration/runtime paths. Company identity,
 source-appropriate authorship (recorded speaker/admin for local proposals or
 runner-established trusted human GitHub author for direct pull requests), and
 whole-head path invariants apply.
+
+This context separately admits the company's source records
+(`general/spec/source-records`): a regular file directly under the
+repository's top-level `sources/` directory, named by the 64 lowercase
+hexadecimal digits of its source's content identity without the `sha256:`
+prefix (`sources/<64-hex>.yaml`). Any other path under `sources/`, a nested
+directory, a symbolic link or another name leaves the whole head waiting for
+a person. Admission reads each changed path and its git entry mode, never a
+file's content; a record's content is reviewed with the knowledge it travels
+with. Publication's classification is unchanged: source records are never
+knowledge and never published.
 
 ## Ubiquitous language
 
@@ -338,8 +363,8 @@ whole-head path invariants apply.
 **Admitted proposal**
 : A head that adds at least one commit to the company's remote-tracking
   canonical branch, whose changed paths are only the company's knowledge as
-  publication classifies it and the root `AGENTS.md` rendered from it, and
-  that satisfies the caller's declared admission source — either every added
+  publication classifies it, the root `AGENTS.md` rendered from it and the
+  company's source records under `sources/`, and that satisfies the caller's declared admission source — either every added
   commit is a recorded knowledge proposal (recorded local proposal) or the
   caller supplies trusted human pull-request provenance
   (`project/instrukt/spec/feature/runner/pull-request-review`). Only an
@@ -364,13 +389,20 @@ whole-head path invariants apply.
   files (`state/company-turn-status/`).
   Also owns provider-neutral message-attachment routing (`audio/*` classified as
   voice messages and transcribed in message order; non-audio files named by name
-  and media type without fetching content), the code-owned in-memory audio size
-  cap, the internal `Transcriber` port and its direct OpenAI-compatible
+  and media type and their content delivered readable to the turn), the
+  code-owned in-memory size caps for fetched files, the internal `Transcriber` port and its direct OpenAI-compatible
   multipart HTTP adapter (`POST {url}/audio/transcriptions` through the
-  host-constructed `instrukt-outside::Gate`), member-envelope transcript and
-  attachment framing, and bounded JetStream retry (`CONVERSATION_MAX_DELIVER`)
-  with exhaustion settlement on transient attachment fetch or transcription
-  unavailability.
+  host-constructed `instrukt-outside::Gate`), handing each fetched non-audio
+  file to its turn as a runtime turn file, in message order, within code-owned
+  per-file and per-message byte caps that never exceed the selected runtime's
+  declared turn-file limits, classifying before the turn starts every file
+  outside those limits (including an empty file, a blank name or media type,
+  one longer than the runtime takes, and, in message order, a file that would
+  carry a declared per-turn byte total past its limit) as not delivered so a
+  permanent limit never becomes a retry, member-envelope transcript and attachment framing that
+  marks each file delivered or not delivered with its cause, and bounded
+  JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
+  transient attachment fetch, runtime upload or transcription unavailability.
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime
@@ -566,7 +598,7 @@ The company context emits no events.
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
 
 - **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
-  — speak to the company's agent with a voice message and be answered as if typed; other files are named to it.
+  — speak to the company's agent with a voice message and be answered as if typed; send it other files and it reads them.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
 
@@ -586,17 +618,22 @@ The company context emits no events.
 
 - **Runtime** — customer / supplier: runtime supplies live `read_state` with
   structured active/recent turn correlation and neutral closed opening-input
-  data for fail-closed active-speaker resolution and live turn tracking, plus
-  idempotent start and send primitives (`project/instrukt/spec/domain/runtime`).
+  data for fail-closed active-speaker resolution and live turn tracking,
+  idempotent start and send primitives, a follow-up send carrying its turn's
+  files (an opening's files reach the start through runner's keyed start),
+  and the selected runtime's declared turn-file limits
+  (`project/instrukt/spec/domain/runtime`).
 - **Runner** — customer / supplier, both ways: runner supplies the local NATS
   JetStream conversation publication transport (`INSTRUKT_CONVERSATIONS`), the
   shared keyed-concurrency consumer runtime (`company-conversations`), keyed
-  start and present-idle rollover orchestration, identity envelopes and the
-  state database handle; this context supplies thin connector hosting, the
-  keyed conversation message handler, upgrade-boundary watermark seeding, the
-  conversation assignment lookup that runner declares, the fail-closed speaker
-  lookup that MCP access uses, and the direct messages to one person that MCP
-  sign-in sends through a connector.
+  start (which hands an opening turn's in-memory files to the runtime start on
+  its first try and its replay, never persisting them) and present-idle
+  rollover orchestration, identity envelopes and the state database handle;
+  this context supplies thin connector hosting, the keyed conversation message
+  handler, upgrade-boundary watermark seeding, the conversation assignment
+  lookup that runner declares, the fail-closed speaker lookup that MCP access
+  uses, and the direct messages to one person that MCP sign-in sends through a
+  connector.
 - **Configuration** — customer / supplier: configuration supplies company
   homes, their members, resolved secrets and declared connectors. Published
   language: this context's connector declarations, which configuration

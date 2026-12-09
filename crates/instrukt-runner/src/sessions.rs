@@ -289,6 +289,7 @@ impl<'c> Sessions<'c> {
                 project: Some(project.as_str()),
                 request: &input,
                 existing_worktree: None,
+                turn_files: &[],
                 now: request.now,
             },
         )?;
