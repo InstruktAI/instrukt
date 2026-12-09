@@ -4,16 +4,7 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Polls an observable condition without using elapsed time to infer success.
 pub fn wait_until(what: &str, bound: Duration, condition: impl FnMut() -> bool) {
-    wait_until_with_interval(what, bound, DEFAULT_INTERVAL, condition);
-}
-
-pub fn wait_until_with_interval(
-    what: &str,
-    bound: Duration,
-    interval: Duration,
-    condition: impl FnMut() -> bool,
-) {
-    wait_until_with_context(what, bound, interval, condition, String::new);
+    wait_until_with_context(what, bound, DEFAULT_INTERVAL, condition, String::new);
 }
 
 /// Polls an observable condition and appends `on_timeout()` to the failure

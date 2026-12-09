@@ -622,7 +622,7 @@ fn wait_for_answer_fixture(what: &str, condition: impl FnMut() -> bool) {
     use std::time::Duration;
     // These scenarios check SQLite, logs and native processes in parallel.
     // A modest polling interval leaves CPU time for the runners they observe.
-    common::wait_until_with_interval(
+    crate::fixtures::conversing::wait_until_with_interval(
         what,
         Duration::from_secs(45),
         Duration::from_millis(50),
@@ -2011,13 +2011,13 @@ fn a_completed_turn_is_read_again_after_a_locked_read() {
 
     c.runtime.flag("show-failure", false);
     c.finish_projected_turn(&session, 0, "On Friday.");
-    common::wait_until(
+    crate::fixtures::conversing::wait_until(
         "the answer after projection recovers",
         std::time::Duration::from_secs(20),
         || c.slack.posts().len() == 2,
     );
     assert_eq!(c.slack.posts()[1].thread.as_deref(), Some(asked.as_str()));
-    common::wait_until(
+    crate::fixtures::conversing::wait_until(
         "operator status to clear its stale answer-read error",
         std::time::Duration::from_secs(20),
         || retained_conversations(&c).conversations.is_empty(),
