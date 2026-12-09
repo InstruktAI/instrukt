@@ -123,9 +123,9 @@ snapshot, rather than opening conversation tables. This boundary follows
     first try and its replay, and a follow-up send and its replay carry them
     to the runtime send. One delivery holds the fetched files across its
     tries; a redelivery fetches them again. A successor or rollover opening
-    carries no turn files, and a rollover's successor opening names each file
-    as delivered earlier and not retained. Turn correlation keys on the
-    addressed message's identity, never on file bytes.
+    is the conversation assignment alone and carries no turn files. Turn
+    correlation keys on the addressed message's identity, never on file
+    bytes.
 
 <!-- /planned:restore-company-analysis -->
   - Active-turn speaker resolution is fail-closed with three outcomes over
