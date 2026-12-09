@@ -1590,6 +1590,10 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
 
     // 5. Subsequent `instrukt backup run` archives carry zero plaintext inside the
     //    snapshotted state/instrukt.db alongside secrets.env.
+    //    Pin an `a`-`f` machine id so `_validated/<mid>/...` sorts before
+    //    `<mid>/...` in FakeS3's lexicographic key listing.
+    let backup_machine_id = "fedcba9876543210fedcba9876543210";
+    std::fs::write(home.machine_id_file(), format!("{backup_machine_id}\n")).unwrap();
     let s3 = crate::fixtures::s3::FakeS3::start().unwrap();
     let identity = age::x25519::Identity::generate();
     let recipient = identity.to_public().to_string();
@@ -1621,12 +1625,19 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .run(&project.env.path(""), ["backup", "run"])
         .success();
 
-    let archive_key = s3
-        .keys()
-        .into_iter()
-        .find(|k| k.ends_with(".tar.zst.age"))
+    let keys = s3.keys();
+    let live_prefix = format!("{backup_machine_id}/");
+    let archive_key = keys
+        .iter()
+        .find(|k| k.starts_with(&live_prefix) && k.ends_with(".tar.zst.age"))
         .expect("backup run must upload encrypted .tar.zst.age archive");
-    let ciphertext = s3.get_bytes(&archive_key).unwrap();
+    let marker_key = format!("_validated/{archive_key}");
+    assert_eq!(
+        keys.iter().map(String::as_str).collect::<Vec<_>>(),
+        [marker_key.as_str(), archive_key.as_str()],
+        "validation marker must sort before live archive in FakeS3"
+    );
+    let ciphertext = s3.get_bytes(archive_key).unwrap();
     let decryptor = age::Decryptor::new(ciphertext.as_slice()).unwrap();
     let age_reader = decryptor
         .decrypt(std::iter::once(&identity as &dyn age::Identity))
