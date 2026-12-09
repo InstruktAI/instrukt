@@ -8,7 +8,7 @@ visibility: internal
 
 ## Required reads
 
-- [general/procedure/ai-to-ai-operations](ai-to-ai-operations.md)
+- [general/procedure/ai-to-ai-operations](../../general/procedure/ai-to-ai-operations.md)
 
 ## Goal
 
@@ -93,7 +93,11 @@ actually did the work recorded there.
    `instrukt todo update {slug} --unclaim`.
 
 A todo shares its unified `todo-orchestrator`'s single `<slug>/work` worktree
-and branch. Completion stamps release workspace attempts atomically before the
+and branch. Repository todo children (preparation writers, builders,
+reviewers, deferrer, finalizer) all inherit it with shared isolation
+(`task-preparer` on `kind: task` runs as a worktree-less child attempt).
+Retain an interrupted reservation and recover its existing native task before
+retrying. Completion stamps release workspace attempts atomically before the
 next role is admitted. The runtime adapter supplies capabilities rather than
 workflow policy; the record supplies facts rather than a stored phase machine.
 
@@ -335,5 +339,5 @@ orchestrator threads, the runtime owns session ending and cleanup.
 
 ## See Also
 
-- [general/procedure/ai-to-ai-operations](ai-to-ai-operations.md)
-- [general/policy/orchestrator-jurisdiction](../policy/orchestrator-jurisdiction.md)
+- [general/procedure/ai-to-ai-operations](../../general/procedure/ai-to-ai-operations.md)
+- [sdlc/policy/orchestrator-jurisdiction](../policy/orchestrator-jurisdiction.md)

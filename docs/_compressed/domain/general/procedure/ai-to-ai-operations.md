@@ -1,14 +1,14 @@
 ---
-source_sha256: 8833bb0a65cda28bb7c3356835f53a975bce953d54e5a16fba52c6b5cec78312
-model: gemini-4-neon
+source_sha256: 05ecba07907cc3dd7294a8664375b825845083d9cdf6be66d717940787c7b9a3
+model: claude-fable-5-2
 ---
 - preconditions = established task/mandate/project; configured runtime addresses session on this computer; role-governed dispatch follows own procedure, no alternative workflow/wider mandate.
 1. MUST resolve project/assignment from record or explicit brief; follow existing todo-role session binding, NEVER infer from similar briefs or target another environment.
-2. MUST use configured runtime action (native instruction | instrukt missing-native route); brief describes wanted reality; review brief coordinates/widening source pointers only under `sdlc/procedure/lifecycle/review`; todo worker reserve via `instrukt todo attempt`, preserve rendered brief, role, attempt, semantic key, display title, captured shared head, reported `prior_session`; route continuation/fresh per `general/procedure/orchestration`; fresh bind recorded placement not incidental cwd; interrupted reservation retain and recover existing native task before retry; repo todo children (prep writers/builders/reviewers/deferrer/finalizer) inherit `todo-orchestrator` single `<slug>/work` worktree/branch shared isolation; `task-preparer` on `kind: task` worktree-less child.
+2. MUST use configured runtime action (native instruction | instrukt missing-native route); brief describes wanted reality; review brief coordinates/widening source pointers only; role-governed round reserved, bound and routed as that role's procedure gives it; fresh bind recorded placement not incidental cwd.
 <!-- @config: runtime.dispatch -->
 - MUST use separately addressed conversation route when assignment requires:
 <!-- @config: runtime.start_thread -->
-3. MUST message identified child via retained native identity for mid-attempt follow-up/recovery or newly reserved continuation already bound to child id (`general/procedure/orchestration`):
+3. MUST message identified child via retained native identity for mid-attempt follow-up/recovery or newly reserved continuation already bound to child id:
 <!-- @config: runtime.message_child -->
 - MUST send peer/coordinator contribution to identified conversation:
 <!-- @config: runtime.message_peer -->

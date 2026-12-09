@@ -78,7 +78,7 @@ without trading away fidelity.
 ## Enforcement
 
 - A repository's generated `AGENTS.md` is re-rendered at each commit, and the repository's CI catches one a commit left stale; user-scope entrypoints and the keys publication owns in deployed runtime directories are overwritten on each publication.
-- Adoption and project analysis (`sdlc/procedure/project-analysis`) move what a former master holds into documentation the entry index selects; commit review catches knowledge left there and a selected document under `docs/` moved, renamed or deleted on account of its name.
+- Adoption and project analysis move what a former master holds into documentation the entry index selects; commit review catches knowledge left there and a selected document under `docs/` moved, renamed or deleted on account of its name.
 - The `pre-commit` section removes an `AGENTS.md` instrukt rendered below a repository's root at the next commit, and `instrukt docs render --check` names one a commit left.
 - Use the owning publisher's read-only check to compare generated skill output. A hand edit changes no source and is replaced by the next authorized rendering.
 - Rules written by hand into a generated entrypoint — a committed `AGENTS.md` or a user-scope file — are a defect: the next rendering overwrites them; relocate them to a snippet.

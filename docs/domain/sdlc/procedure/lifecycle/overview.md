@@ -15,7 +15,7 @@ parameters:
 
 - general
 - [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
-- [general/procedure/orchestration](../../../general/procedure/orchestration.md)
+- [sdlc/procedure/orchestration](../orchestration.md)
 - [general/concept/agent-characteristics](../../../general/concept/agent-characteristics.md)
 - [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
@@ -361,7 +361,7 @@ When invoking a peer role or exchanging messages across sessions (for example
    `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`
    and either continues a retained worker (`runtime.message_child`) or starts a
    fresh shared-isolation child in `<slug>/work` (`runtime.dispatch`) under
-   `general/procedure/orchestration`. Only one workspace attempt may be active
+   `sdlc/procedure/orchestration`. Only one workspace attempt may be active
    at a time; completion stamps release it atomically. Live verification runs
    the same way: `verifier` is a shared child in `<slug>/work` that follows
    `build-reviewer` once its attempt is released (Step 4b), works at the

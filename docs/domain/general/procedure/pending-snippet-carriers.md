@@ -55,7 +55,7 @@ Represent intended documentation changes for a tracked repository todo as valid,
 
 5. **Enforce marker placement, block boundaries, and non-nesting.**
    - **Own line:** Every `planned`, `planned-change`, and `change` marker sits alone on its line (only whitespace around it). Inline markers are rejected. To replace a clause inside a sentence, wrap the containing line or paragraph.
-   - **Whole Markdown blocks:** Place every marker between whole Markdown blocks so adding or resolving its lines splits no block and passes formatting checks (`sdlc/policy/linting-requirements`). To add, change, or remove a table row, wrap the whole table.
+   - **Whole Markdown blocks:** Place every marker between whole Markdown blocks so adding or resolving its lines splits no block and passes formatting checks. To add, change, or remove a table row, wrap the whole table.
    - **Never nest:** No marker may open inside another slug's open block — including inside fenced code blocks (sample marker syntax uses placeholder `<slug>` or `{slug}`). When a pending change targets a region another slug already wraps, dependency-order the todos via `instrukt todo update` (see its help for prerequisite flags) so the later change authors against the earlier slug's approved design.
 
 6. **Handle co-tenant pending blocks and companion ordering.**

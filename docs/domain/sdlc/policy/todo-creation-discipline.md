@@ -211,17 +211,11 @@ once, deduplicated, while preserving the existing restoration obligation.
   gate.
 
 
-- **Fix bounded findings in context.** An agent that finds a
-  documentation-only change, or a bounded code change of about five minutes
-  (approach known, edit bounded, needing neither a plan, a builder nor a
-  handoff), makes it itself at once where `general/policy/commits` places ad hoc
-  work (a short-lived one-off worktree when `modules.todos` is `true` in an
-  adopted project) and files nothing; finding it supplies the authority.
-  Importance does not decide this boundary; remaining judgment does. A change
-  whose correctness is genuinely contested still belongs in the lifecycle. A
-  company's agent never holds repair authority and reports instead. A `change`
-  todo created despite meeting these criteria may still take the in-context path
-  at prepare entry (`sdlc/procedure/lifecycle/overview`).
+- **Fix bounded findings in context.** A documentation-only change, or a
+  bounded code change of about five minutes, is made at once by the agent that
+  finds it and files nothing (`general/policy/commits`). A `change` todo
+  created despite meeting those criteria may still take the in-context path at
+  prepare entry (`sdlc/procedure/lifecycle/overview`).
 
 - **Use the todo's `log` artifact for a breadcrumb.** A minimal FYI that
   changes neither scope nor a decision does not justify a new todo or a rewrite

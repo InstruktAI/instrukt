@@ -1,6 +1,6 @@
 ---
-source_sha256: 9ef0abd44aafa77fc40eb618f7b79e1722f5e0649a3a7a22b0b2cf143a946054
-model: gpt-6.2-sol
+source_sha256: 3e175f8b5d4a2c6dae5234a9e3d89bc69ff2c7eb41aec91728ff9bf228dc0647
+model: claude-fable-5-2
 ---
 - MUST read general/principle/priming (../principle/priming.md).
 - agent-facing text = any text agent acts on (snippets, commands, briefs, peer messages, CLI help, gate output, refusals).
@@ -17,5 +17,5 @@ model: gpt-6.2-sol
 - MUST put counter on invitation's load path, name act once with reason and wanted reality instead, remove when invitation gone.
 - MUST use ordinary register with reason where text type has room -- reason generalizes, emphasis distorts.
 - scope = all agent-facing text on every surface/project, including shared human/agent strings (directive text is contract, `general/policy/documentation-discipline`); human-only prose such as README excluded.
-- MUST apply while drafting (`general/procedure/doc-snippet-authoring`) and writing briefs (`general/procedure/ai-to-ai-operations`); doc-hygiene review lane covers changed snippet bodies and directive surfaces (`sdlc/policy/definition-of-done-lanes`); reviewer judges, no scanner (`general/principle/intelligence-boundaries`); existing text aligns as touched.
+- MUST apply while drafting (`general/procedure/doc-snippet-authoring`) and writing briefs (`general/procedure/ai-to-ai-operations`); independent review applies it to changed snippet bodies and directive surfaces; reviewer judges, no scanner (`general/principle/intelligence-boundaries`); existing text aligns as touched.
 - exceptions = none.
