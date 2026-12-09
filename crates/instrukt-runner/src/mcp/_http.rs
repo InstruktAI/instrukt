@@ -146,16 +146,7 @@ pub(crate) async fn read_bounded_body(
 /// Extracts origin-only (`scheme://host[:port]`) scope from a URL so
 /// path-embedded tokens can never appear in outside-call status standing.
 pub(crate) fn origin_scope(url: &str) -> String {
-    match url::Url::parse(url) {
-        Ok(parsed) => match parsed.host_str() {
-            Some(host) => match parsed.port() {
-                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
-                None => format!("{}://{host}", parsed.scheme()),
-            },
-            None => redact_url(url),
-        },
-        Err(_) => redact_url(url),
-    }
+    instrukt_outside::http::origin_scope(url)
 }
 
 /// Non-secret failure class for bounded OAuth/OIDC HTTP text fetches.

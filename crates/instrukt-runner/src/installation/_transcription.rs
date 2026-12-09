@@ -22,6 +22,9 @@ use super::{_nats, _package, Disposition, InstallScope, Report, Request, Resourc
 use crate::install::Scheduler;
 use crate::process::Invocation;
 
+/// Outside-call service name recorded when downloading the pinned model.
+const MODEL_SERVICE: &str = "huggingface";
+
 /// Pinned Whisper GGML model filename under `cache/transcription/`.
 const MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
 
@@ -356,7 +359,7 @@ fn ensure_model(
             model_path.display()
         );
     }
-    download_model(cache_dir, model_path, pin)?;
+    download_model(cache_dir, model_path, pin, request.meter)?;
     Ok(true)
 }
 
@@ -393,32 +396,45 @@ fn verify_model_file(
     Ok(read_total == expected_size && hex::encode(hasher.finalize()) == expected_sha256)
 }
 
-fn download_model(cache_dir: &Path, dest: &Path, pin: &ModelPin) -> anyhow::Result<()> {
+fn download_model(
+    cache_dir: &Path,
+    dest: &Path,
+    pin: &ModelPin,
+    meter: &instrukt_outside::CallMeter,
+) -> anyhow::Result<()> {
     instrukt_core::fsx::create_dir_all(cache_dir)?;
     let mut staging = instrukt_core::fsx::temp_file_in(cache_dir)?;
+    let call_key = instrukt_outside::CallKey::new(
+        MODEL_SERVICE,
+        instrukt_outside::http::origin_scope(&pin.url),
+        _package::INSTALL_CALLER,
+    );
     instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             follow_redirects: true,
             request_timeout: MODEL_DOWNLOAD_TIMEOUT,
             ..Default::default()
         })?;
-        let mut response = client
-            .get(&pin.url)
-            .send()
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "downloading speech-to-text model failed: {}",
-                    error.without_url()
-                )
-            })?
-            .error_for_status()
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "downloading speech-to-text model failed: {}",
-                    error.without_url()
-                )
-            })?;
+        let mut response = instrukt_outside::http::send_metered(
+            client.get(&pin.url),
+            meter,
+            &call_key,
+            instrukt_outside::ChargeRule::AllCharged,
+        )
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "downloading speech-to-text model failed: {}",
+                error.without_url()
+            )
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "downloading speech-to-text model failed: {}",
+                error.without_url()
+            )
+        })?;
         let mut hasher = Sha256::new();
         let mut written: u64 = 0;
         while let Some(chunk) = response.chunk().await.map_err(|error| {
@@ -717,5 +733,63 @@ mod tests {
     fn dev_build_refuses_incomplete_model_override_triplet() {
         let env = Env::from_pairs([(MODEL_URL_ENV, "http://127.0.0.1:9000/model.bin")]);
         assert!(ModelPin::resolve_for(BuildIdentity::Development, &env).is_err());
+    }
+
+    #[test]
+    fn download_model_counts_wire_download_under_huggingface_install() {
+        let payload = b"ggml-test-model-bytes";
+        let sha256 = hex::encode(Sha256::digest(payload));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = stream.read(&mut req);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            stream.write_all(payload).unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(MODEL_FILE);
+        let pin = ModelPin {
+            url: format!("http://{addr}/{MODEL_FILE}"),
+            sha256,
+            size: payload.len() as u64,
+        };
+        let meter = instrukt_outside::CallMeter::new();
+        download_model(dir.path(), &dest, &pin, &meter).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        let snapshot = meter.drain();
+        assert_eq!(snapshot.counts.len(), 1);
+        let bucket = &snapshot.counts[0];
+        assert_eq!(bucket.service, MODEL_SERVICE);
+        assert_eq!(bucket.scope, format!("http://{addr}"));
+        assert_eq!(bucket.caller, _package::INSTALL_CALLER);
+        assert!(bucket.charged);
+        assert_eq!(bucket.count, 1);
+    }
+
+    #[test]
+    fn download_model_connect_refusal_records_zero_calls() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(MODEL_FILE);
+        let pin = ModelPin {
+            url: format!("http://127.0.0.1:{closed_port}/{MODEL_FILE}"),
+            sha256: "0".repeat(64),
+            size: 16,
+        };
+        let meter = instrukt_outside::CallMeter::new();
+        assert!(download_model(dir.path(), &dest, &pin, &meter).is_err());
+        assert!(meter.drain().counts.is_empty());
     }
 }

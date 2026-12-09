@@ -85,7 +85,7 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
         .map(|(sum, _)| sum)
         .ok_or_else(|| anyhow::anyhow!("no pinned checksum for {asset}"))?;
     let url = format!("https://github.com/nats-io/nats-server/releases/download/v{pin}/{asset}");
-    let call_key = instrukt_outside::CallKey::new("github", "https://github.com", "install");
+    let call_key = instrukt_outside::CallKey::new("github", "https://github.com", INSTALL_CALLER);
     let archive = instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             request_timeout: Duration::from_secs(300),
@@ -135,6 +135,9 @@ pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
     instrukt_core::fsx::rename(&extracted, &installed)?;
     Ok(installed)
 }
+/// Command-path caller name recorded on outside-call meters during `instrukt install`.
+pub(super) const INSTALL_CALLER: &str = "install";
+
 pub(super) fn on_path(name: &str, path_env: &str) -> Option<PathBuf> {
     std::env::split_paths(path_env)
         .map(|d| d.join(name))
