@@ -36,9 +36,9 @@ use super::_issuer_proof::{
 };
 use super::_obo::SignInMode;
 use super::_registrations::{
-    Registration, ensure_company_client_registration, ensure_dynamic_registration,
-    ensure_host_client_registration, find_active_dynamic_registration, random_base64url_256,
-    random_hex_128,
+    DynamicRegistrationRequest, Registration, ensure_company_client_registration,
+    ensure_dynamic_registration, ensure_host_client_registration, find_active_dynamic_registration,
+    random_base64url_256, random_hex_128,
 };
 use super::_sign_in_store::{SignInReturnEntry, SignInStore};
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
@@ -928,15 +928,16 @@ pub(crate) fn resolve_sign_in_login(
                 cause: "global `ingress.url` must be configured for MCP sign-in".into(),
             })?;
         let ask_signed_return = matches!(pre_plan, PreRegistrationPlan::AskDynamicSignedReturn(_));
-        let reg = ensure_dynamic_registration(
+        let reg = ensure_dynamic_registration(DynamicRegistrationRequest {
             home,
             company,
-            &server.name,
-            &auth,
+            server: &server.name,
+            auth: &auth,
             ingress_url,
             ask_signed_return,
+            has_cached_login: cached.is_some(),
             now,
-        )?;
+        })?;
         let secret = reg.client_secret.clone();
         (reg, secret)
     };

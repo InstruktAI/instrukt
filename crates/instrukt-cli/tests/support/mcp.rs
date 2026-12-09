@@ -691,31 +691,38 @@ impl FakeOAuthMcp {
                                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                                 .collect();
                         let grant = params.get("grant_type").map(String::as_str).unwrap_or("");
-                        let expected_client = opts.expected_client.clone().or_else(|| {
-                            let s = state.lock().unwrap();
-                            s.dcr_issued_clients
-                                .iter()
-                                .next()
-                                .map(|(id, sec)| (id.clone(), sec.clone()))
-                        });
-                        if grant == "refresh_token" {
-                            if let Some((exp_id, exp_sec)) = &expected_client {
+                        let allowed_clients: Vec<(String, String)> =
+                            if let Some(pair) = opts.expected_client.clone() {
+                                vec![pair]
+                            } else {
+                                state
+                                    .lock()
+                                    .unwrap()
+                                    .dcr_issued_clients
+                                    .iter()
+                                    .map(|(id, sec)| (id.clone(), sec.clone()))
+                                    .collect()
+                            };
+                        let client_auth_ok = allowed_clients.is_empty()
+                            || allowed_clients.iter().any(|(exp_id, exp_sec)| {
                                 let expected_basic = format!(
                                     "Basic {}",
                                     base64::engine::general_purpose::STANDARD
                                         .encode(format!("{exp_id}:{exp_sec}"))
                                 );
-                                if auth_header.as_deref() != Some(expected_basic.as_str()) {
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(
-                                                r#"{"error":"invalid_client"}"#,
-                                            )
-                                            .with_status_code(401),
+                                auth_header.as_deref() == Some(expected_basic.as_str())
+                            });
+                        if grant == "refresh_token" {
+                            if !client_auth_ok {
+                                request
+                                    .respond(
+                                        tiny_http::Response::from_string(
+                                            r#"{"error":"invalid_client"}"#,
                                         )
-                                        .unwrap();
-                                    continue;
-                                }
+                                        .with_status_code(401),
+                                    )
+                                    .unwrap();
+                                continue;
                             }
                             let (delay_ms, forced_err, expires_in) = {
                                 let s = state.lock().unwrap();
@@ -779,23 +786,16 @@ impl FakeOAuthMcp {
                             continue;
                         }
                         if grant == "authorization_code" {
-                            if let Some((exp_id, exp_sec)) = &expected_client {
-                                let expected_basic = format!(
-                                    "Basic {}",
-                                    base64::engine::general_purpose::STANDARD
-                                        .encode(format!("{exp_id}:{exp_sec}"))
-                                );
-                                if auth_header.as_deref() != Some(expected_basic.as_str()) {
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(
-                                                r#"{"error":"invalid_client"}"#,
-                                            )
-                                            .with_status_code(401),
+                            if !client_auth_ok {
+                                request
+                                    .respond(
+                                        tiny_http::Response::from_string(
+                                            r#"{"error":"invalid_client"}"#,
                                         )
-                                        .unwrap();
-                                    continue;
-                                }
+                                        .with_status_code(401),
+                                    )
+                                    .unwrap();
+                                continue;
                             }
                             let code = params.get("code").cloned().unwrap_or_default();
                             let verifier = params.get("code_verifier").cloned().unwrap_or_default();

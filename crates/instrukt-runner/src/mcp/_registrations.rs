@@ -648,15 +648,30 @@ fn register_dynamic_signed_return(
 /// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
 /// posts the RFC 7591 JSON registration asking for `code id_token` alongside
 /// `implicit` directly so the server's grant is verified and persisted.
+pub(crate) struct DynamicRegistrationRequest<'a> {
+    pub(crate) home: &'a Home,
+    pub(crate) company: &'a ProjectSlug,
+    pub(crate) server: &'a ProjectSlug,
+    pub(crate) auth: &'a DiscoveredAuth,
+    pub(crate) ingress_url: &'a str,
+    pub(crate) ask_signed_return: bool,
+    pub(crate) has_cached_login: bool,
+    pub(crate) now: Timestamp,
+}
+
 pub(crate) fn ensure_dynamic_registration(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &ProjectSlug,
-    auth: &DiscoveredAuth,
-    ingress_url: &str,
-    ask_signed_return: bool,
-    now: Timestamp,
+    req: DynamicRegistrationRequest<'_>,
 ) -> Result<Registration, McpError> {
+    let DynamicRegistrationRequest {
+        home,
+        company,
+        server,
+        auth,
+        ingress_url,
+        ask_signed_return,
+        has_cached_login,
+        now,
+    } = req;
     let existing = if let Some(read) = StateRead::open(home)? {
         read.conn()
             .query_row(
@@ -688,15 +703,38 @@ pub(crate) fn ensure_dynamic_registration(
         let signed_return_ready = !ask_signed_return || reg.signed_return.is_some();
         if reg.issuer == auth.issuer && reg.return_address == expected_addr && signed_return_ready {
             if let Some(raw_secret) = reg.client_secret {
-                let key = StateCredentialKey::load(home)?;
-                reg.client_secret = Some(key.decrypt(
-                    CredentialAad::McpRegistrationClientSecret {
-                        return_id: &reg.return_id,
-                    },
-                    &raw_secret,
-                )?);
+                let decrypted = StateCredentialKey::load(home).and_then(|key| {
+                    key.decrypt(
+                        CredentialAad::McpRegistrationClientSecret {
+                            return_id: &reg.return_id,
+                        },
+                        &raw_secret,
+                    )
+                });
+                match decrypted {
+                    Ok(secret) => {
+                        reg.client_secret = Some(secret);
+                        return Ok(reg);
+                    }
+                    Err(err) if has_cached_login => return Err(err.into()),
+                    Err(err) => {
+                        // Validate or provision INSTRUKT_STATE_KEY before contacting the
+                        // authorization server so malformed keys or unsafe secrets.env
+                        // permissions fail closed without making an external DCR request.
+                        let _ = StateCredentialKey::ensure(home)?;
+                        tracing::warn!(
+                            event = "mcp_dynamic_registration_secret_unreadable",
+                            company = %company,
+                            server = %server,
+                            return_id = %reg.return_id,
+                            reason = %err,
+                            "retiring unreadable dynamic client registration before fresh sign-in"
+                        );
+                    }
+                }
+            } else {
+                return Ok(reg);
             }
-            return Ok(reg);
         }
     }
 
