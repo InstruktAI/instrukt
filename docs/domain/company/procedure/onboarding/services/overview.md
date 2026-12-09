@@ -40,7 +40,7 @@ email address their messaging workspace shows for them.
    | Service | Guide | Covers |
    | --- | --- | --- |
    | ERPNext | `company/procedure/onboarding/services/erpnext` | Per-site `/api/v2/mcp` endpoint convention (`https://<company>.erpnext.instrukt.ai/api/v2/mcp`), live OAuth/DCR discovery, and per-person ERPNext sign-in |
-   | Google Drive / Google Workspace | `company/procedure/onboarding/services/google-drive` | Shared host OAuth client AI-agent setting, Google Workspace Admin Console trusted Client ID approval, and per-person Google Workspace sign-in |
+   | Google Workspace | `company/procedure/onboarding/services/google-workspace` | The company's own Internal Google OAuth client and Cloud project, the agreed Workspace MCP services enabled and declared, Workspace admin settings, and per-person Google Workspace sign-in |
 
 2. **Use the generic flow for unlisted services.** When no guide exists for a
    service, follow `company/procedure/onboarding/service-connection`
@@ -72,4 +72,4 @@ email address their messaging workspace shows for them.
 
 - [company/procedure/onboarding/overview](../overview.md)
 - [company/procedure/onboarding/services/erpnext](erpnext.md)
-- [company/procedure/onboarding/services/google-drive](google-drive.md)
+- [company/procedure/onboarding/services/google-workspace](google-workspace.md)
