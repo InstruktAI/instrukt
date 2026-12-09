@@ -467,41 +467,6 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
         return;
     }
 
-    let decrypt_dcr_secret = |raw: Option<String>| -> Result<Option<String>, ()> {
-        let Some(raw) = raw else {
-            return Ok(None);
-        };
-        let key = match StateCredentialKey::load(&inspection) {
-            Ok(key) => key,
-            Err(error) => {
-                tracing::warn!(
-                    event = "mcp_revoke_client_secret_unreadable",
-                    company = %company,
-                    server = server_name,
-                    reason = %error,
-                    "skipping best-effort OAuth revocation because INSTRUKT_STATE_KEY could not be loaded"
-                );
-                return Err(());
-            }
-        };
-        match key.decrypt(
-            CredentialAad::McpRegistrationClientSecret { return_id },
-            &raw,
-        ) {
-            Ok(plain) => Ok(Some(plain)),
-            Err(error) => {
-                tracing::warn!(
-                    event = "mcp_revoke_client_secret_unreadable",
-                    company = %company,
-                    server = server_name,
-                    reason = %error,
-                    "skipping best-effort OAuth revocation because dynamic client_secret could not be decrypted"
-                );
-                Err(())
-            }
-        }
-    };
-
     let client_secret = if let Some(ref host_name) = host_client {
         ProjectSlug::parse(host_name).ok().and_then(|slug| {
             Configuration::load_global(&inspection)
@@ -513,35 +478,47 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
                 .as_deref()
                 .and_then(|r| resolve_secret_from(&inspection, &SecretSource::Machine, r).ok())
         })
-    } else if let Some(ref srv_name) = reg_server {
-        let declared = ProjectSlug::parse(srv_name).ok().and_then(|slug| {
-            Configuration::load_company(&inspection, company)
-                .ok()?
-                .mcp_servers(LayerKind::Company)
-                .ok()?
-                .get(&slug)?
-                .sign_in
-                .as_ref()?
-                .client
-                .as_ref()?
-                .secret
-                .as_deref()
-                .and_then(|r| {
-                    resolve_secret_from(&inspection, &SecretSource::Company(company.clone()), r)
-                        .ok()
-                })
-        });
-        match declared {
-            Some(secret) => Some(secret),
-            None => match decrypt_dcr_secret(dcr_secret) {
-                Ok(secret) => secret,
-                Err(()) => return,
-            },
-        }
     } else {
-        match decrypt_dcr_secret(dcr_secret) {
-            Ok(secret) => secret,
-            Err(()) => return,
+        let declared = reg_server.as_deref().and_then(|srv_name| {
+            ProjectSlug::parse(srv_name).ok().and_then(|slug| {
+                Configuration::load_company(&inspection, company)
+                    .ok()?
+                    .mcp_servers(LayerKind::Company)
+                    .ok()?
+                    .get(&slug)?
+                    .sign_in
+                    .as_ref()?
+                    .client
+                    .as_ref()?
+                    .secret
+                    .as_deref()
+                    .and_then(|r| {
+                        resolve_secret_from(&inspection, &SecretSource::Company(company.clone()), r)
+                            .ok()
+                    })
+            })
+        });
+        match (declared, dcr_secret) {
+            (Some(secret), _) => Some(secret),
+            (None, None) => None,
+            (None, Some(raw)) => match StateCredentialKey::load(&inspection).and_then(|key| {
+                key.decrypt(
+                    CredentialAad::McpRegistrationClientSecret { return_id },
+                    &raw,
+                )
+            }) {
+                Ok(plain) => Some(plain),
+                Err(error) => {
+                    tracing::warn!(
+                        event = "mcp_revoke_client_secret_unreadable",
+                        company = %company,
+                        server = server_name,
+                        reason = %error,
+                        "skipping best-effort OAuth revocation because dynamic client_secret could not be decrypted"
+                    );
+                    return;
+                }
+            },
         }
     };
 

@@ -143,17 +143,12 @@ impl CredentialAad<'_> {
 impl StateCredentialKey {
     /// Parse a 64-character hex string into a 256-bit credential key.
     pub fn try_from_hex(raw: &str) -> Result<Self, &'static str> {
+        const INVALID: &str = "INSTRUKT_STATE_KEY must be 64 hexadecimal characters (256 bits)";
         if raw.len() != KEY_LEN * 2 {
-            return Err("INSTRUKT_STATE_KEY must be 64 hexadecimal characters (256 bits)");
+            return Err(INVALID);
         }
-        let decoded = Zeroizing::new(
-            hex::decode(raw)
-                .map_err(|_| "INSTRUKT_STATE_KEY must be 64 hexadecimal characters (256 bits)")?,
-        );
+        let decoded = Zeroizing::new(hex::decode(raw).map_err(|_| INVALID)?);
         let mut key = Zeroizing::new([0u8; KEY_LEN]);
-        if decoded.len() != KEY_LEN {
-            return Err("INSTRUKT_STATE_KEY must be 64 hexadecimal characters (256 bits)");
-        }
         key.copy_from_slice(decoded.as_slice());
         Ok(Self(key))
     }
@@ -337,6 +332,27 @@ fn table_exists(conn: &Connection, path: &Path, table: &str) -> Result<bool, Sta
     .map_err(StateDbError::sqlite(path))
 }
 
+fn inspect_single_column(
+    conn: &Connection,
+    path: &Path,
+    table: &str,
+    column: &str,
+    inventory: &mut CredentialInventory,
+) -> Result<(), StateDbError> {
+    if !table_exists(conn, path, table)? {
+        return Ok(());
+    }
+    let sql = format!("SELECT {column} FROM {table} WHERE {column} IS NOT NULL");
+    let mut stmt = conn.prepare(&sql).map_err(StateDbError::sqlite(path))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(StateDbError::sqlite(path))?;
+    for row in rows {
+        inventory.record(&row.map_err(StateDbError::sqlite(path))?);
+    }
+    Ok(())
+}
+
 /// Read-only inventory of stored credential columns across `mcp_logins`,
 /// `mcp_registrations`, and `mcp_sign_ins`. Safely returns zeros for older
 /// databases lacking those tables and requires no `INSTRUKT_STATE_KEY`.
@@ -362,28 +378,14 @@ pub fn inspect_stored_credentials(
             }
         }
     }
-    if table_exists(conn, path, "mcp_registrations")? {
-        let mut stmt = conn
-            .prepare("SELECT client_secret FROM mcp_registrations WHERE client_secret IS NOT NULL")
-            .map_err(StateDbError::sqlite(path))?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(StateDbError::sqlite(path))?;
-        for row in rows {
-            inventory.record(&row.map_err(StateDbError::sqlite(path))?);
-        }
-    }
-    if table_exists(conn, path, "mcp_sign_ins")? {
-        let mut stmt = conn
-            .prepare("SELECT code_verifier FROM mcp_sign_ins WHERE code_verifier IS NOT NULL")
-            .map_err(StateDbError::sqlite(path))?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(StateDbError::sqlite(path))?;
-        for row in rows {
-            inventory.record(&row.map_err(StateDbError::sqlite(path))?);
-        }
-    }
+    inspect_single_column(
+        conn,
+        path,
+        "mcp_registrations",
+        "client_secret",
+        &mut inventory,
+    )?;
+    inspect_single_column(conn, path, "mcp_sign_ins", "code_verifier", &mut inventory)?;
     Ok(inventory)
 }
 
@@ -495,70 +497,68 @@ pub(super) fn encrypt_stored_credentials_in_tx(
         }
     }
 
-    if table_exists(tx, path, "mcp_registrations")? {
-        let rows: Vec<(String, String)> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT return_id, client_secret FROM mcp_registrations WHERE client_secret IS NOT NULL",
-                )
-                .map_err(StateDbError::sqlite(path))?;
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(StateDbError::sqlite(path))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(StateDbError::sqlite(path))?
-        };
-        let mut update = tx
-            .prepare("UPDATE mcp_registrations SET client_secret = ?1 WHERE return_id = ?2")
-            .map_err(StateDbError::sqlite(path))?;
-        for (return_id, client_secret) in rows {
-            if let Some(encrypted) = ensure_encrypted_value(
-                path,
-                key,
-                CredentialAad::McpRegistrationClientSecret {
-                    return_id: &return_id,
-                },
-                &client_secret,
-            )? {
-                update
-                    .execute(params![encrypted, return_id])
-                    .map_err(StateDbError::sqlite(path))?;
-                changed = true;
-            }
-        }
+    if encrypt_single_column_table(
+        tx,
+        path,
+        key,
+        "mcp_registrations",
+        "return_id",
+        "client_secret",
+        |return_id| CredentialAad::McpRegistrationClientSecret { return_id },
+    )? {
+        changed = true;
+    }
+    if encrypt_single_column_table(
+        tx,
+        path,
+        key,
+        "mcp_sign_ins",
+        "state_digest",
+        "code_verifier",
+        |state_digest| CredentialAad::McpSignInCodeVerifier { state_digest },
+    )? {
+        changed = true;
     }
 
-    if table_exists(tx, path, "mcp_sign_ins")? {
-        let rows: Vec<(String, String)> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT state_digest, code_verifier FROM mcp_sign_ins WHERE code_verifier IS NOT NULL",
-                )
-                .map_err(StateDbError::sqlite(path))?;
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(StateDbError::sqlite(path))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(StateDbError::sqlite(path))?
-        };
-        let mut update = tx
-            .prepare("UPDATE mcp_sign_ins SET code_verifier = ?1 WHERE state_digest = ?2")
+    Ok(changed)
+}
+
+fn encrypt_single_column_table(
+    tx: &Transaction<'_>,
+    path: &Path,
+    key: &StateCredentialKey,
+    table: &str,
+    pk_col: &str,
+    secret_col: &str,
+    make_aad: impl Fn(&str) -> CredentialAad<'_>,
+) -> Result<bool, StateDbError> {
+    if !table_exists(tx, path, table)? {
+        return Ok(false);
+    }
+    let select_sql =
+        format!("SELECT {pk_col}, {secret_col} FROM {table} WHERE {secret_col} IS NOT NULL");
+    let rows: Vec<(String, String)> = {
+        let mut stmt = tx
+            .prepare(&select_sql)
             .map_err(StateDbError::sqlite(path))?;
-        for (state_digest, code_verifier) in rows {
-            if let Some(encrypted) = ensure_encrypted_value(
-                path,
-                key,
-                CredentialAad::McpSignInCodeVerifier {
-                    state_digest: &state_digest,
-                },
-                &code_verifier,
-            )? {
-                update
-                    .execute(params![encrypted, state_digest])
-                    .map_err(StateDbError::sqlite(path))?;
-                changed = true;
-            }
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(StateDbError::sqlite(path))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(StateDbError::sqlite(path))?
+    };
+    let update_sql = format!("UPDATE {table} SET {secret_col} = ?1 WHERE {pk_col} = ?2");
+    let mut update = tx
+        .prepare(&update_sql)
+        .map_err(StateDbError::sqlite(path))?;
+    let mut changed = false;
+    for (pk, secret) in rows {
+        if let Some(encrypted) = ensure_encrypted_value(path, key, make_aad(&pk), &secret)? {
+            update
+                .execute(params![encrypted, pk])
+                .map_err(StateDbError::sqlite(path))?;
+            changed = true;
         }
     }
-
     Ok(changed)
 }
 
