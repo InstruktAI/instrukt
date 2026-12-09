@@ -520,16 +520,6 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 
 `instrukt -h` lists every command, and every command explains itself with `-h`.
 
-### If you use Codex
-
-Codex reads at most 32 KiB of instruction files in total, counting the global `AGENTS.md` and each repository's own, and cuts off the rest without saying so. instrukt keeps the global file it writes within 32 KiB. As your projects grow, raise Codex's limit yourself in `~/.codex/config.toml`:
-
-```toml
-project_doc_max_bytes = 40960
-```
-
-instrukt never reads or changes Codex's configuration.
-
 ### Upgrading
 
 After the first install, a computer [updates itself](#it-keeps-itself-running). [`UPGRADING.md`](UPGRADING.md) covers changes that need your attention.
@@ -546,7 +536,7 @@ After the first install, a computer [updates itself](#it-keeps-itself-running). 
 - [The `general` domain](docs/domain/general/): how agents work with people and with each other
 - [The instrukt skill](skills/instrukt/SKILL.md): what your agent follows when it sets instrukt up
 
-Work in progress is visible in this repository's [issues](https://github.com/InstruktAI/instrukt/issues).
+Work in progress is on the [public project board](https://github.com/orgs/InstruktAI/projects/3).
 
 ---
 
