@@ -583,20 +583,18 @@ removes it from everything a server returns.
 A login is kept in the state database for the company, the person's address
 and the server, with the resource it was issued for (the server's `url` at
 sign-in), its registration, the access token and when it runs out, the refresh
-token and the scopes. The access token, refresh token, any confidential
-dynamic client registration's `client_secret`, and an active sign-in's PKCE
-`code_verifier` are encrypted at rest before being written to SQLite under the
-machine-local `INSTRUKT_STATE_KEY` (`project/instrukt/spec/feature/work/state-database`,
+token and the scopes. Access tokens, refresh tokens, confidential dynamic
+client secrets, and active sign-in PKCE verifiers are encrypted at rest under
+the machine-local `INSTRUKT_STATE_KEY`
+(`project/instrukt/spec/feature/work/state-database`,
 `project/instrukt/spec/feature/configuration/owned-files`); neither the tokens
-nor their encryption key are ever written to the company home. Key loading and
-encryption run outside `state/writer.lock` so credential encryption adds no
-SQLite lock waits. A call whose stored login cannot be decrypted (missing,
-unreadable, or mismatched `INSTRUKT_STATE_KEY`, or tampered/unencrypted column
-data) fails closed naming `INSTRUKT_STATE_KEY` and recovery without disclosing
-ciphertext or key bytes; `instrukt mcp sign-out` still deletes an undecryptable
-login and skips best-effort revocation so the person or operator can recover
-and sign in again. No value of it is shown to the agent: the output rule below
-removes it from everything a server returns.
+nor their encryption key are ever written to the company home. A call whose
+stored login cannot be decrypted fails closed naming `INSTRUKT_STATE_KEY` and
+recovery (`instrukt mcp sign-out`) without disclosing ciphertext or key bytes;
+`instrukt mcp sign-out` still deletes an undecryptable login and skips
+best-effort revocation so the person or operator can recover and sign in again.
+No value of it is shown to the agent: the output rule below removes it from
+everything a server returns.
 <!-- /planned-change:encrypt-stored-credentials -->
 
 A login is used only for the resource it was issued for, and renewed only at

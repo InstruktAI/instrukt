@@ -22,9 +22,7 @@ Encrypt stored credential column values in the application layer inside `instruk
 
 - **Cipher and envelope:** `ring::aead::AES_256_GCM` with a fresh 96-bit random nonce (`ring::rand::SystemRandom`) per write, encoded as a self-identifying versioned `TEXT` envelope: `enc:v1:<base64url-no-pad(nonce_12 || ciphertext || tag_16)>`.
 - **Associated Authenticated Data (AAD):** Every encrypted value binds its table name, column name, and canonical row primary key via length-prefixed AAD so ciphertexts cannot be swapped across rows, companies, speakers, servers, or columns.
-- **Key home:** One 256-bit key (`INSTRUKT_STATE_KEY`, 64 lowercase hex characters) stored in the machine's owner-only secrets file `<selected INSTRUKT_HOME>/secrets.env` (`project/instrukt/spec/feature/configuration/owned-files`), never in `state/instrukt.db`, `instrukt.yaml`, or any company home. It is reused if pre-provisioned by the operator, or generated atomically under `secrets.lock` (mode `0600`) at the schema upgrade boundary or first encrypted credential write.
-- **Lock boundary:** Key loading/provisioning and encryption run before acquiring `state/writer.lock` (or in memory using a pre-loaded key during schema migration and compare-and-swap renewal); decryption runs outside the lock or in memory on already-loaded keys.
-- **Fail-closed reads:** Any non-NULL value in an encrypted column on schema 56 or newer that lacks the `enc:v1:` envelope, fails AEAD verification, or cannot load a valid 256-bit `INSTRUKT_STATE_KEY` refuses the operation without disclosing key bytes or ciphertext. Explicit sign-out still deletes unusable rows while skipping best-effort revocation so operators and speakers can always recover.
+- **Key home:** One 256-bit key (`INSTRUKT_STATE_KEY`, 64 lowercase hex characters) stored in the machine's owner-only secrets file `<selected INSTRUKT_HOME>/secrets.env` (`project/instrukt/spec/feature/configuration/owned-files`), never in `state/instrukt.db`, `instrukt.yaml`, or any company home.
 
 ## Alternatives Considered
 
