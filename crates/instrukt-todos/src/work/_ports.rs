@@ -1044,12 +1044,16 @@ impl AutomaticHolds for Work {
             "automatic hold",
             |s| {
                 if !held {
+                    let runner = Actor::Person {
+                        name: RUNNER.to_owned(),
+                    };
                     s.items[index].record.hold = Some(HoldRecord {
                         source: HoldSource::Automatic,
                         reason,
-                        by: Actor::Person {
-                            name: RUNNER.to_owned(),
-                        },
+                        needs_human: true,
+                        needs_human_by: runner.clone(),
+                        needs_human_at: now,
+                        by: runner,
                         at: now,
                     });
                 }

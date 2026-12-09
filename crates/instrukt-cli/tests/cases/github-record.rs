@@ -931,7 +931,15 @@ fn reflected_todos_appear_on_the_chosen_board_and_follow_a_change_of_board() {
     project.tick();
     let requests_before_freeze = project.github.requests().len();
     project.ok(["freeze", slugs[1]]);
-    project.ok(["update", slugs[2], "--hold", "--reason", "waiting"]);
+    project.ok([
+        "update",
+        slugs[2],
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     assert_eq!(
         project.github.requests().len(),
         requests_before_freeze,
@@ -964,7 +972,15 @@ fn reflected_todos_appear_on_the_chosen_board_and_follow_a_change_of_board() {
     // The developer chooses another board; the next reflection puts the
     // work there with its current status.
     choose_board(&project, "acme/8");
-    project.ok(["update", slugs[0], "--hold", "--reason", "waiting"]);
+    project.ok([
+        "update",
+        slugs[0],
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     project.ok(["update", slugs[2], "--release"]);
     project.tick();
 
@@ -1022,7 +1038,15 @@ fn a_card_write_failure_after_field_recreation_leaves_that_card_owed() {
             },
         );
     }
-    project.ok(["update", "second-card", "--hold", "--reason", "waiting"]);
+    project.ok([
+        "update",
+        "second-card",
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     project.tick();
     assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
     project.tick();
@@ -1049,7 +1073,15 @@ fn setup_failure_after_field_recreation_leaves_every_card_owed() {
             body: serde_json::json!({"message":"Service unavailable"}),
         },
     );
-    project.ok(["update", "second-card", "--hold", "--reason", "waiting"]);
+    project.ok([
+        "update",
+        "second-card",
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     project.tick();
     assert!(record_status_on_board(github, "acme", 1, &issue_node(&project, 1)).is_empty());
     project.tick();
@@ -1232,7 +1264,15 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         record_status_on_board(&project.github, "acme", 1, &node),
         "iceboxed"
     );
-    project.todo(["update", "held-work", "--hold", "--reason", "waiting"]);
+    project.todo([
+        "update",
+        "held-work",
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     project.tick();
     assert_eq!(
         record_status_on_board(&project.github, "acme", 1, &node),
@@ -1253,6 +1293,8 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "--hold",
         "--reason",
         "waiting",
+        "--needs-human",
+        "true",
     ]);
     project.tick();
     let holder_issue = project
@@ -1279,6 +1321,8 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "--hold",
         "--reason",
         "waiting",
+        "--needs-human",
+        "true",
     ]);
     project.tick();
     let holder_path = format!("/issues/{holder_issue}");
@@ -1706,6 +1750,8 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         "--hold",
         "--reason",
         "unrelated cross-issue fixture",
+        "--needs-human",
+        "true",
     ]);
     fx.deliver_to_session("s1", &native_s1, &admin_req_changes_key, 8);
     assert_eq!(
@@ -2525,6 +2571,8 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "--hold",
         "--reason",
         "Ask the owner.",
+        "--needs-human",
+        "true",
     ]);
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
@@ -2602,6 +2650,8 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "--hold",
         "--reason",
         "Another person still needs to answer.",
+        "--needs-human",
+        "true",
     ]);
     project.ok([
         "stamp",
@@ -2664,7 +2714,15 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "Needs you",
         &serde_json::json!({"layout":"board","filter":"is:closed"}),
     );
-    project.ok(["update", "person-wait", "--hold", "--reason", "waiting"]);
+    project.ok([
+        "update",
+        "person-wait",
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     project.tick();
     assert_eq!(cockpit_views(&project, 2), views);
     assert_eq!(
@@ -2800,6 +2858,8 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
         "--hold",
         "--reason",
         "waiting",
+        "--needs-human",
+        "true",
     ]);
     project.github.respond_once(
         "POST",
@@ -3553,6 +3613,8 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "--hold",
         "--reason",
         "paused for release",
+        "--needs-human",
+        "true",
     ]);
     // 6b. Iceboxed
     project.todo([
@@ -3606,6 +3668,8 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "--hold",
         "--reason",
         "parent",
+        "--needs-human",
+        "true",
         "--approved",
     ]);
     project.todo([
@@ -3619,6 +3683,8 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "--hold",
         "--reason",
         "child",
+        "--needs-human",
+        "true",
         "--approved",
     ]);
     // 6f. Finalized (`--finalize-ready`, unclaimed)

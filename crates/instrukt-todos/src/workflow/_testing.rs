@@ -102,13 +102,17 @@ impl EvidenceBuilder {
         self
     }
 
-    /// A manual hold set on the todo.
+    /// A manual hold set on the todo, waiting on a person.
     pub(crate) fn held(mut self) -> Self {
         let at = self.next();
+        let by = crate::evidence::Actor::Person { name: "dev".into() };
         self.evidence.hold = Some(crate::evidence::HoldRecord {
             source: crate::evidence::HoldSource::Manual,
             reason: "waiting".into(),
-            by: crate::evidence::Actor::Person { name: "dev".into() },
+            needs_human: true,
+            needs_human_by: by.clone(),
+            needs_human_at: at,
+            by,
             at,
         });
         self

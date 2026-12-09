@@ -1047,6 +1047,9 @@ mod tests {
         let sample_hold = HoldRecord {
             source: HoldSource::Manual,
             reason: "waiting".into(),
+            needs_human: true,
+            needs_human_by: Actor::Person { name: "dev".into() },
+            needs_human_at: jiff::Timestamp::UNIX_EPOCH,
             by: Actor::Person { name: "dev".into() },
             at: jiff::Timestamp::UNIX_EPOCH,
         };

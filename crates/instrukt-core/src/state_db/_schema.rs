@@ -124,6 +124,7 @@ pub(super) const SCHEMA: Schema = Schema {
              );",
         ),
         Migration::Step(migrate_v54_mcp_issuer_proof),
+        Migration::Step(migrate_v55_hold_needs_human),
     ],
 };
 
@@ -749,4 +750,39 @@ fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
         params![now],
     )?;
     Ok(())
+}
+
+/// Version 55: add `needs_human`, `needs_human_by`, and `needs_human_at` to
+/// `holds` as `NOT NULL` columns with no schema default, carrying over every
+/// existing row (current and released) as waiting on a person stated by
+/// `set_by` at `set_at` while preserving exact `rowid` order.
+fn migrate_v55_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE holds_v55 (
+             todo_id        TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             source         TEXT NOT NULL,
+             reason         TEXT NOT NULL,
+             needs_human    INTEGER NOT NULL CHECK (needs_human IN (0, 1)),
+             needs_human_by TEXT NOT NULL,
+             needs_human_at TEXT NOT NULL,
+             set_by         TEXT NOT NULL,
+             set_at         TEXT NOT NULL,
+             released_at    TEXT,
+             released_by    TEXT
+         );
+         INSERT INTO holds_v55 (
+             rowid, todo_id, source, reason,
+             needs_human, needs_human_by, needs_human_at,
+             set_by, set_at, released_at, released_by
+         )
+         SELECT rowid, todo_id, source, reason,
+                1, set_by, set_at,
+                set_by, set_at, released_at, released_by
+         FROM holds
+         ORDER BY rowid;
+         DROP TABLE holds;
+         ALTER TABLE holds_v55 RENAME TO holds;
+         CREATE UNIQUE INDEX holds_current ON holds (todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);",
+    )
 }
