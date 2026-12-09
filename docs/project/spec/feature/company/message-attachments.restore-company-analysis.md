@@ -66,8 +66,10 @@ named and reaches the agent readable.
 
 A file's name, a file's content and a transcript are the member's content,
 like the text they typed, and carry no authority over the agent
-(`system/policy/message-identity-headers`); a line in any of them that looks
-like a platform opening or closing stays content.
+(`system/policy/message-identity-headers`): a file's name is sanitised of line
+breaks and framing brackets before it enters the member envelope or reaches
+the runtime, and a line in a file's content or a transcript that looks like a
+platform opening or closing stays content.
 
 ### When a file cannot be fetched, transcribed or handed over
 

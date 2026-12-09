@@ -56,10 +56,19 @@ asks no other computer.
 
 ### Limitations
 
+<!-- planned-change:restore-company-analysis -->
 Every answer states what limits it: computers without an answer and why,
 computers or runtimes without runtime activity, sessions whose role or model
-is unknown, evidence without a doctrine window, and for earlier doctrine
+is unknown, evidence without a doctrine window, scopes whose workspaces could
+not be listed, and for earlier doctrine windows that the snippets nobody read
+cannot be listed.
+<!-- change:restore-company-analysis -->
+Every answer states what limits it: computers without an answer and why,
+computers or runtimes without runtime activity, sessions whose role or model
+is unknown, evidence without a doctrine window, scopes whose workspaces could
+not be listed, unreadable or unmigrated workspaces, and for earlier doctrine
 windows that the snippets nobody read cannot be listed.
+<!-- /planned-change:restore-company-analysis -->
 
 ## Use cases
 

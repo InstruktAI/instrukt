@@ -105,8 +105,8 @@ A start may carry turn files, held in memory beside its request and never
 part of the captured request, a retired generation or any other runner state.
 A retry replays the captured request unchanged and hands the runtime the turn
 files of the call making it. A successor generation, a rollover and a re-sent
-legacy brief carry no turn files; a turn a successor has not received reaches
-it as a send, which carries that turn's files.
+legacy brief carry no turn files; a turn's text and files reach a successor
+only through a send, which carries that turn's files.
 <!-- /planned:restore-company-analysis -->
 
 | Assignment | Semantic key |
