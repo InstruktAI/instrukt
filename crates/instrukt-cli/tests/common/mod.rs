@@ -39,7 +39,10 @@
 
 #[path = "../../../../tests/support/wait.rs"]
 mod polling;
-pub use polling::{wait_until, wait_until_with_interval};
+pub use polling::{
+    DEFAULT_INTERVAL as DEFAULT_WAIT_INTERVAL, wait_until, wait_until_with_context,
+    wait_until_with_interval,
+};
 
 pub mod clock;
 pub mod github;

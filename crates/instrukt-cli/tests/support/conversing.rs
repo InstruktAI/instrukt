@@ -118,17 +118,15 @@ pub struct Company {
 /// call (30 seconds), so a post slow under load is never taken for one that
 /// did not come. A wait that runs out fails with what the fixtures on this
 /// thread show of how far their runner got.
-pub fn wait(what: &str, mut condition: impl FnMut() -> bool) {
+pub fn wait(what: &str, condition: impl FnMut() -> bool) {
     let _guard = crate::common::stt_timings::time_wait(what);
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
-    while !condition() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {what}{}",
-            conversing_evidence::collect()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    common::wait_until_with_context(
+        what,
+        Duration::from_secs(45),
+        common::DEFAULT_WAIT_INTERVAL,
+        condition,
+        conversing_evidence::collect,
+    );
 }
 
 /// Waits until the runner has recorded `session` as its conversation's:
