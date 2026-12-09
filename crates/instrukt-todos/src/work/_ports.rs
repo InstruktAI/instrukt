@@ -1230,16 +1230,17 @@ pub(super) fn expand(s: &Session<'_>, record: &TodoRecord) -> Vec<Prerequisite> 
 }
 
 /// Whether the todo waits on a person (`github-record`, the `Needs you`
-/// marker): it shows as held, or a current approval gate waits for a
-/// human. Work decides this once; the board marker and workflow's
-/// assignment relay it. `awaiting_human_approval` answers whether an
-/// approval gate waits for a human under the configured `prd` and `task`
-/// approvers; it is asked only when the shown status leaves that open.
+/// marker): its hold waits on a person, or a current approval gate waits for a
+/// human. Work decides this once; the board marker and workflow's assignment
+/// relay it. `awaiting_human_approval` answers whether an approval gate waits
+/// for a human under the configured `prd` and `task` approvers; it is asked
+/// only when the shown status and hold leave that open.
 pub(crate) fn waits_on_person<E>(
     shown: ShownStatus,
+    hold_needs_human: bool,
     awaiting_human_approval: impl FnOnce() -> Result<bool, E>,
 ) -> Result<bool, E> {
-    if shown == ShownStatus::Held {
+    if shown == ShownStatus::Held && hold_needs_human {
         return Ok(true);
     }
     awaiting_human_approval()
@@ -1390,28 +1391,63 @@ mod tests {
 
     fn waits(evidence: &TodoEvidence) -> bool {
         let shown = ShownStatus::of(evidence.status, evidence.hold.is_some());
-        let Ok(waits) = waits_on_person(shown, || {
+        let hold_needs_human = evidence.hold.as_ref().is_some_and(|h| h.needs_human);
+        let Ok(waits) = waits_on_person(shown, hold_needs_human, || {
             Ok::<_, Infallible>(waiting_for_human_approval(evidence, false))
         });
         waits
     }
 
     #[test]
-    fn a_hold_waits_on_a_person_while_the_todo_shows_as_held() {
-        let held = todo(TodoKind::Change).held().build();
-        assert!(waits(&held));
+    fn a_hold_waits_on_a_person_only_when_needs_human_or_an_approval_gate_waits() {
+        // Active, unheld, no approval gate -> false.
+        let unheld = todo(TodoKind::Change).build();
+        assert!(!waits(&unheld));
 
+        // Active, held (needs_human = true), no approval gate -> true.
+        let person_held = todo(TodoKind::Change).held_for_person().build();
+        assert!(waits(&person_held));
+
+        // Active, held (needs_human = false), no approval gate -> false.
+        let condition_held = todo(TodoKind::Change).held_for_condition().build();
+        assert!(!waits(&condition_held));
+
+        // Active, held (needs_human = false), open approval gate -> true.
+        let condition_held_with_approval = todo(TodoKind::Feature)
+            .held_for_condition()
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "ok")
+            .stamped(StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("prd-v1"),
+                report: digest("ok"),
+            })
+            .build();
+        assert!(waits(&condition_held_with_approval));
+
+        // Non-active (Delivered), held (needs_human = true) -> false.
         let delivered = todo(TodoKind::Change)
-            .held()
+            .held_for_person()
             .status(TodoStatus::Delivered)
             .build();
         assert!(!waits(&delivered));
     }
 
     #[test]
-    fn a_todo_shown_as_held_waits_without_asking_about_approval() {
-        assert_eq!(waits_on_person(ShownStatus::Held, || Err(())), Ok(true));
-        assert_eq!(waits_on_person(ShownStatus::Active, || Err(())), Err(()));
+    fn a_person_hold_waits_without_asking_about_approval_while_a_condition_hold_asks() {
+        assert_eq!(
+            waits_on_person(ShownStatus::Held, true, || Err(())),
+            Ok(true)
+        );
+        assert_eq!(
+            waits_on_person(ShownStatus::Held, false, || Err(())),
+            Err(())
+        );
+        assert_eq!(
+            waits_on_person(ShownStatus::Active, false, || Err(())),
+            Err(())
+        );
     }
 
     #[test]

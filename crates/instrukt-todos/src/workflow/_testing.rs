@@ -103,13 +103,34 @@ impl EvidenceBuilder {
     }
 
     /// A manual hold set on the todo, waiting on a person.
-    pub(crate) fn held(mut self) -> Self {
+    pub(crate) fn held(self) -> Self {
+        self.held_for_person()
+    }
+
+    /// A manual hold waiting on a person.
+    pub(crate) fn held_for_person(mut self) -> Self {
         let at = self.next();
         let by = crate::evidence::Actor::Person { name: "dev".into() };
         self.evidence.hold = Some(crate::evidence::HoldRecord {
             source: crate::evidence::HoldSource::Manual,
             reason: "waiting".into(),
             needs_human: true,
+            needs_human_by: by.clone(),
+            needs_human_at: at,
+            by,
+            at,
+        });
+        self
+    }
+
+    /// A manual hold waiting on a condition agents resolve without a person.
+    pub(crate) fn held_for_condition(mut self) -> Self {
+        let at = self.next();
+        let by = crate::evidence::Actor::Person { name: "dev".into() };
+        self.evidence.hold = Some(crate::evidence::HoldRecord {
+            source: crate::evidence::HoldSource::Manual,
+            reason: "waiting on upstream".into(),
+            needs_human: false,
             needs_human_by: by.clone(),
             needs_human_at: at,
             by,
