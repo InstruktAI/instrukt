@@ -88,6 +88,7 @@ unrecognized, or malformed observations returning `Err(RuntimeError)`
 Paths in this table belong to `pingdotgg/t3code`; the instrukt identities name
 the owners of the required behavior.
 
+<!-- planned-change:restore-company-analysis -->
 | Upstream surface | Instrukt contracts to check |
 | --- | --- |
 | Contracts package, `packages/contracts/` | Runtime operations, response shapes, and capability evidence in `project/instrukt/spec/feature/runtime/adapter` and `project/instrukt/spec/feature/runtime/t3`. |
@@ -96,6 +97,17 @@ the owners of the required behavior.
 | CLI entry and commands, `apps/server/scripts/cli.ts` and `apps/server/src/cli/` | Unattended runtime operations and evidence in `project/instrukt/spec/feature/runtime/t3`. |
 | Authenticated environment descriptor types and producer, `packages/contracts/src/environment.ts`, `server.ts`, `ServerEnvironment.ts`, and release build-version packaging | The vendor identity mapping in `project/instrukt/spec/feature/runtime/t3`. The result records the descriptor actually returned by the disposable server; source packaging explains its provenance but supplies no execution evidence. |
 | Native deletion planning, `ThreadDeletion.ts`, `Orchestrator.ts` with its command-receipt replay, `EffectWorker.ts`, `ProjectionMaintenance.ts` with its retention of receipts and `thread.deleted` events, command receipts, command-attributed events and fork-transfer projections | Observation, submission under the runtime-derived retention identity, receipt replay, deleted-target attribution, the bounded outstanding-cleanup read and cleanup evidence under `project/instrukt/spec/feature/runtime/t3`. The check exercises native management operations; it never deletes native database rows itself. |
+<!-- change:restore-company-analysis -->
+| Upstream surface | Instrukt contracts to check |
+| --- | --- |
+| Contracts package, `packages/contracts/` | Runtime operations, response shapes, and capability evidence in `project/instrukt/spec/feature/runtime/adapter` and `project/instrukt/spec/feature/runtime/t3`. |
+| Server persistence migrations, `apps/server/src/persistence/Migrations.ts` and `apps/server/src/persistence/Migrations/`, and their projection writer, `apps/server/src/orchestration-v2/ProjectionStore.ts` | Strictly non-live read-only reads: cold text extraction (`project/instrukt/spec/feature/runner/history`) and thread-retention projection confirmation (`project/instrukt/spec/feature/runner/thread-retention`). No live operational path consumes these tables. |
+| WebSocket contracts/handlers, native `ThreadLaunchService`, and project HTTP snapshot | Fixed native launch/replay, queued command dispatch, live thread projection observation (`orchestration.getThreadProjection`), captured project/model/modes, and existing-worktree placement in `project/instrukt/spec/feature/runtime/t3`. |
+| CLI entry and commands, `apps/server/scripts/cli.ts` and `apps/server/src/cli/` | Unattended runtime operations and evidence in `project/instrukt/spec/feature/runtime/t3`. |
+| Authenticated environment descriptor types and producer, `packages/contracts/src/environment.ts`, `server.ts`, `ServerEnvironment.ts`, and release build-version packaging | The vendor identity mapping in `project/instrukt/spec/feature/runtime/t3`. The result records the descriptor actually returned by the disposable server; source packaging explains its provenance but supplies no execution evidence. |
+| Native deletion planning, `ThreadDeletion.ts`, `Orchestrator.ts` with its command-receipt replay, `EffectWorker.ts`, `ProjectionMaintenance.ts` with its retention of receipts and `thread.deleted` events, command receipts, command-attributed events and fork-transfer projections | Observation, submission under the runtime-derived retention identity, receipt replay, deleted-target attribution, the bounded outstanding-cleanup read and cleanup evidence under `project/instrukt/spec/feature/runtime/t3`. The check exercises native management operations; it never deletes native database rows itself. |
+| Attachment upload, claim and delete: `attachments.createUploadUrl` and `attachments.delete` in `packages/contracts/src/rpc.ts`, the upload input and turn-file limits in `packages/contracts/src/assets.ts` and `packages/contracts/src/chatAttachment.ts`, the signed upload route `apps/server/src/assets/AttachmentUpload.ts`, the upload store `apps/server/src/attachmentStore.ts`, and claiming on launch and dispatch, `apps/server/src/orchestration-v2/AttachmentClaims.ts` | Turn-file hand-over and declared limits in `project/instrukt/spec/feature/runtime/t3`: the check uploads files, names them on a launch and a dispatch, replays a command identity, and deletes the uploads against the disposable server, recording that each claimed file is available to the thread, that a replay claims nothing twice, that the delete removes only the uploads issued, and that a file set outside the declared limits is refused before it is sent. |
+<!-- /planned-change:restore-company-analysis -->
 
 ### Isolation and real evidence
 
