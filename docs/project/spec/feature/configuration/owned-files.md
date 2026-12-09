@@ -17,6 +17,7 @@ read converted in memory, and the machine's older documents are converted by
 
 ### Machine-local secrets
 
+<!-- planned-change:encrypt-stored-credentials -->
 `<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
 instrukt uses, including webhook signing material, the NATS key's seed, GitHub
 App private keys and the API keys of configured capability-free model endpoints
@@ -48,6 +49,45 @@ or `--from-file` it reads that. Writes
 are atomic, and values are never echoed or included in diagnostics. Reading,
 validation and masked configuration output never disclose them. Ingress still
 resolves current and previous signing references at each request for rotation.
+<!-- change:encrypt-stored-credentials -->
+`<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
+instrukt uses, including webhook signing material, the NATS key's seed, GitHub
+App private keys, the API keys of configured capability-free model endpoints
+(`project/instrukt/spec/feature/screening/capability-free-calls`), and the
+256-bit `INSTRUKT_STATE_KEY` that encrypts stored credentials in
+`state/instrukt.db` at rest (`project/instrukt/spec/feature/work/state-database`). App
+profiles carry protected references; installation tokens are issued in memory
+under `project/instrukt/spec/feature/work/github-apps`, not saved as
+long-lived secrets.
+The model-provider keys of agent runtimes remain with T3. Configuration holds `${NAME}` references,
+never secret values. Every instrukt path resolves such secrets from this file,
+including noninteractive ticks; a process environment or project `.env` cannot
+supply or override them. Names are shared within the selected home, so projects requiring distinct
+values there use distinct reference names.
+
+A company home has its own secrets file, `~/.instrukt/companies/<name>/secrets.env`,
+under the same protection, write and disclosure rules. References in that
+home's settings resolve only from it
+(`project/instrukt/spec/feature/configuration/company-homes`), and
+`instrukt secrets set|generate --company <name>` write it.
+
+The file is owner-only and permissions are checked on read. Missing, blank,
+unreadable or insufficiently protected required material refuses the dependent
+operation with the reference and cause, never its value. An operation needing
+no secret does not require unrelated values to be present. Only
+`instrukt secrets set`, `instrukt secrets generate`, guarded home restore
+(`instrukt backup restore`, restoring backed-up `secrets.env` files owner-only,
+`project/instrukt/spec/feature/runner/home-backup`), and instrukt's own atomic
+check-and-generate path under `secrets.lock` for absent machine operational
+keys (`INSTRUKT_NATS_SEED` at installation and `INSTRUKT_STATE_KEY` at the
+upgrade boundary or first encrypted credential write, never overwriting an
+existing value or an unprotected/malformed file) write the file. At a
+terminal, `secrets set` asks for the value with echo off; from redirected input
+or `--from-file` it reads that. Writes
+are atomic, and values are never echoed or included in diagnostics. Reading,
+validation and masked configuration output never disclose them. Ingress still
+resolves current and previous signing references at each request for rotation.
+<!-- /planned-change:encrypt-stored-credentials -->
 
 ### Owned-shape migration
 
@@ -236,3 +276,7 @@ And each resolves required secrets only from its selected Instrukt root
 - [project/instrukt/spec/feature/configuration/agent-selection](agent-selection.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)
 - [project/instrukt/design/architecture/overview](../../../design/architecture/overview.md)
+
+<!-- planned:encrypt-stored-credentials -->
+- [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md)
+<!-- /planned:encrypt-stored-credentials -->

@@ -87,6 +87,7 @@ older configuration converted in memory and report an older store with the
   this build as an unmet finding naming `instrukt install`, and exits nonzero
   while any is pending. It reads schema versions without copying a store and
   writes nothing.
+<!-- planned-change:encrypt-stored-credentials -->
 - **Backup first.** When anything is pending, the boundary first writes an
   owner-only backup of the home as found: the state database and every store
   about to migrate, each a verified SQLite copy, and the machine-owned
@@ -94,6 +95,20 @@ older configuration converted in memory and report an older store with the
   declares it, and the boundary backs up and migrates what those declarations
   name. If the backup cannot be written or verified, nothing migrates and the
   boundary reports why.
+<!-- change:encrypt-stored-credentials -->
+- **Backup first.** When anything is pending, the boundary first writes an
+  owner-only backup of the home as found: the state database and every store
+  about to migrate, each a verified SQLite copy, and the machine-owned
+  configuration documents. When upgrading `state/instrukt.db` from before schema
+  56, the pre-migration backup copy scrubs plaintext MCP credentials
+  (`mcp_logins`, `mcp_registrations.client_secret`, and
+  `mcp_sign_ins.code_verifier`) and runs `VACUUM` + `quick_check` on that copy
+  alone so no plaintext credential lands on disk in the backup while all
+  non-credential records remain intact (`project/instrukt/spec/feature/work/state-database`).
+  Each context that owns a store or a document declares it, and the boundary
+  backs up and migrates what those declarations name. If the backup cannot be
+  written or verified, nothing migrates and the boundary reports why.
+<!-- /planned-change:encrypt-stored-credentials -->
 - **Migration.** Each store then migrates under its own lock and
   configuration converts the machine-owned documents
   (`project/instrukt/spec/domain/configuration`). The notices name the backup

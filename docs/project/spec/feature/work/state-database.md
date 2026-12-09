@@ -977,6 +977,7 @@ is a retired row so its earliest surviving member (`event`, `approval`,
 `github_mention`, or `recovery`) inherits the group's `selected_content`,
 `waiting` slot, `retry_blocked` flag, acceptance/entry evidence, and `group_id`
 without violating `runtime_input_waiting` or stranding surviving active inputs.
+<!-- planned-change:encrypt-stored-credentials -->
 **MCP sign-in tables** — what signing in to a company's MCP servers keeps,
 under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
 email address in lower case. These tables hold credentials; they are written
@@ -1035,6 +1036,83 @@ the state. At most one row per company, person and server is `open` or
 | `link_sent_at`, `told_at` | When the connector accepted the link, and the closing direct message; `NULL` while outstanding. |
 | `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
 | `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+<!-- change:encrypt-stored-credentials -->
+**MCP sign-in tables** — what signing in to a company's MCP servers keeps,
+under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
+email address in lower case. These tables hold credentials; they are written
+to no file other than this database, and their values appear in no log,
+status or recorded cause. Every stored credential column in this database —
+`mcp_logins.access_token`, `mcp_logins.refresh_token`,
+`mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier` — is
+encrypted at rest before SQLite writes it using authenticated encryption
+(`AES-256-GCM`, fresh 96-bit random nonce per write, encoded as
+`enc:v1:<base64url-no-pad(nonce || ciphertext || tag)>`) with length-prefixed
+Associated Authenticated Data binding the table name, column name, and
+canonical row primary key. The 256-bit key (`INSTRUKT_STATE_KEY`, 64 hex
+characters) lives outside this database in machine-local
+`<selected INSTRUKT_HOME>/secrets.env`
+(`project/instrukt/spec/feature/configuration/owned-files`), never in SQLite
+or any company home. Key loading/provisioning and encryption run outside
+`state/writer.lock` (or in memory using a pre-loaded key during migration and
+compare-and-swap renewal) so credential encryption adds zero SQLite lock
+waits or busy timeouts. On schema 56 or newer, any non-`NULL` value in an
+encrypted column lacking the `enc:v1:` envelope, failing AEAD or AAD
+verification, or read without a valid 256-bit `INSTRUKT_STATE_KEY` fails
+closed without disclosing ciphertext or key material.
+
+**`mcp_registrations`** — one registration of a client. Key: `return_id`.
+
+| Column | Meaning |
+| --- | --- |
+| `company`, `server`, `issuer` | The company home, the server and the authorization server it was made for; `company` and `server` are `NULL` for a host-level shared OAuth client (`mcp_clients.<name>`), which shares one `return_id` across every company referencing it. |
+| `host_client` | The global `mcp_clients.<name>` key for a shared host client registration; `NULL` for a company-scoped registration. |
+| `declared` | `1` for a client declared under `sign_in.client` or global `mcp_clients.<name>`, whose secret is read from its owning secrets file; `0` for a client instrukt registered dynamically. |
+| `client_id` | The client's identifier, for a declared client as it was declared when the registration was made. |
+| `client_secret`, `secret_digest` | A dynamically registered confidential client's secret encrypted at rest (`enc:v1:...`, AAD bound to `return_id`), `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
+| `return_address` | The return address the client was registered with. |
+| `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
+| `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
+
+**`company_issuers`** — dropped by version 46.
+
+**`mcp_generations`** — Key: `(company, person, server)`. Column:
+`generation`, raised by every removal of that person's login or open sign-ins
+for that server.
+
+**`mcp_logins`** — one signed-in login. Key: `(company, person, server)`.
+
+| Column | Meaning |
+| --- | --- |
+| `resource` | The server's `url` the login was issued for. |
+| `subject` | The OpenID Connect `sub` recorded at sign-in; `NULL` with a declared identity request. |
+| `return_id` | The registration it was issued to (`mcp_registrations.return_id`, naming its authorization server and client). |
+| `access_token`, `expires_at` | The access token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`) and when it runs out; `expires_at` is `NULL` when the server gave no lifetime, which means unknown. |
+| `checked` | `1` once who the access token identifies as has been confirmed; `0` while a renewed access token waits for that check, during which it is not used. |
+| `refresh_token` | The refresh token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`); `NULL` when the server issued none. |
+| `scopes` | The scopes granted, as the server gave them. |
+| `signed_in_at`, `renewed_at` | When the person signed in, and when instrukt last renewed it. |
+| `renewing_until` | While a renewal runs, when its claim lapses; `NULL` otherwise. |
+
+**`mcp_sign_ins`** — one sign-in. Key: `state_digest`, the SHA-256 digest of
+the state. At most one row per company, person and server is `open` or
+`exchanging`.
+
+| Column | Meaning |
+| --- | --- |
+| `company`, `person`, `server` | Whose sign-in it is, and to which server. |
+| `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
+| `generation` | The generation of that company, person and server when it was made. |
+| `connector`, `conversation`, `message`, `recipient` | The addressed message whose call started it, and the person's identity on that connector, to whom its direct messages go. |
+| `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
+| `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
+| `code_verifier`, `nonce` | The PKCE verifier encrypted at rest (`enc:v1:...`, AAD bound to `state_digest`) and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
+| `link` | The link while the connector has not accepted it; `NULL` afterwards. |
+| `created_at`, `expires_at` | When it was made, and ten minutes after. |
+| `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
+| `link_sent_at`, `told_at` | When the connector accepted the link, and the closing direct message; `NULL` while outstanding. |
+| `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
+| `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+<!-- /planned-change:encrypt-stored-credentials -->
 
 **`mcp_sign_in_waiters`** — the calls waiting on a sign-in. Key:
 `(state_digest, waiter)`. Column: `waiting_until`, the end of that call's own
@@ -1400,6 +1478,39 @@ hold zero raw conversation message text (only `connected_conversations.request`
 retains the captured opening `RuntimeStart` brief for keyed start replay and
 opening-turn `ColdMembership`).
 
+<!-- planned:encrypt-stored-credentials -->
+**Schema migration 56 (at-rest encryption of stored credentials):** At the
+backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`),
+upgrading a pre-v56 `state/instrukt.db`:
+
+1. When writing `<home>/backups/pre-migrate-<time>/state/instrukt.db`, scrubs
+   any plaintext credential values from the backup copy alone (`DELETE FROM
+   mcp_logins`, `UPDATE mcp_registrations SET client_secret = NULL`, `UPDATE
+   mcp_sign_ins SET code_verifier = NULL`) and runs `VACUUM` + `quick_check`
+   with mode `0600` on that copy so zero plaintext credentials remain on disk
+   in the pre-migration backup while all non-credential work, runner, and
+   conversation records stay intact for rollback.
+2. Inspects the live database read-only before acquiring `state/writer.lock`;
+   only when at least one plaintext credential row exists in `mcp_logins`,
+   `mcp_registrations` (`client_secret IS NOT NULL`), or `mcp_sign_ins`
+   (`code_verifier IS NOT NULL`) does the upgrade boundary load or atomically
+   generate `INSTRUKT_STATE_KEY` in `<selected INSTRUKT_HOME>/secrets.env`
+   under `secrets.lock` (reusing any valid pre-provisioned key) and pass it
+   into migration 56. Homes with zero credential rows advance to version 56
+   without creating or modifying `secrets.env`.
+3. In one transaction under `state/writer.lock`, encrypts every existing row
+   in `mcp_logins.{access_token,refresh_token}`, non-`NULL`
+   `mcp_registrations.client_secret`, and non-`NULL` `mcp_sign_ins.code_verifier`
+   in place with `AES-256-GCM` (`enc:v1:...`) and its row/column AAD, refusing
+   if credential rows exist without a supplied key.
+4. Immediately after migration 56 commits, runs `VACUUM` and
+   `PRAGMA wal_checkpoint(TRUNCATE)` under `state/writer.lock` so zero pre-v56
+   plaintext bytes remain in SQLite freelist pages, unallocated cell space, or
+   `state/instrukt.db-wal`. Subsequent `instrukt backup run` archives carry
+   encrypted `state/instrukt.db` alongside `secrets.env` inside the
+   `age`-encrypted archive with zero plaintext tokens.
+<!-- /planned:encrypt-stored-credentials -->
+
 ### Retention
 
 A removed todo's rows are purged with it when its recovery window expires.
@@ -1519,15 +1630,42 @@ And the holding process goes on reading and writing the database, seeing that co
 And the database passes its integrity check
 ```
 
+<!-- planned:encrypt-stored-credentials -->
+### UC-SD7: Upgrading a state database encrypts existing stored credentials in place without leaving plaintext on disk
+
+```gherkin
+Given a computer has a pre-v56 state database holding plaintext MCP login tokens, a confidential dynamic client secret, and an active sign-in verifier alongside retained work records
+When the operator runs `instrukt install`
+Then the state database advances to schema version 56 with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
+And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, or the pre-migration backup copy
+And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database
+```
+<!-- /planned:encrypt-stored-credentials -->
+
 
 ## Known caveats
 
 - UC-SD1 is retired: reading the database directly is not a feature; agents use instrukt's commands. Its id is not reused.
 
 - The local event log grows with activity; retaining it does not extend stream replay or repeat dropping.
+<!-- planned-change:encrypt-stored-credentials -->
 - A signed-in login and its refresh token lie in this database for as long
   as the login is kept; any process of the same operating-system user can
   read them.
+<!-- change:encrypt-stored-credentials -->
+- Stored MCP credentials (`mcp_logins.access_token`,
+  `mcp_logins.refresh_token`, `mcp_registrations.client_secret`, and
+  `mcp_sign_ins.code_verifier`) are encrypted at rest in this database under
+  `INSTRUKT_STATE_KEY` in machine-local `secrets.env`; losing or replacing that
+  key without a backup makes existing encrypted rows unreadable until cleared
+  with `instrukt mcp sign-out` and re-signed in. Any process of the same
+  operating-system user that can read both `secrets.env` and `state/instrukt.db`
+  shares that OS-user trust boundary; company isolation uses separate Linux
+  guests (`project/instrukt/design/architecture/company-hosting`). Any
+  `backups/pre-migrate-*` directories written by upgrades prior to schema 56
+  remain operator-owned to remove once verified
+  (`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned-change:encrypt-stored-credentials -->
 - Conversation text is kept without a limit: addressed messages, what
   accompanied them, their framed input and the answers stay in the database,
   with the names and email addresses of the people who addressed an agent.
@@ -1591,3 +1729,7 @@ And the database passes its integrity check
 - [project/instrukt/spec/feature/runner/procedure-event-delivery](../runner/procedure-event-delivery.md)
 - [project/instrukt/spec/feature/runner/event-activation](../runner/event-activation.md) — the event log's events and consumers
 - [sdlc/policy/state-storage](../../../../domain/sdlc/policy/state-storage.md)
+
+<!-- planned:encrypt-stored-credentials -->
+- [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md)
+<!-- /planned:encrypt-stored-credentials -->
