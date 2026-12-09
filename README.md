@@ -43,7 +43,7 @@ instrukt status
 That installs the binary and shows what instrukt sees on this computer. [Install](#install) has the rest.
 
 [![Rust 2024 · MSRV 1.94.1](https://img.shields.io/badge/rust-2024%20%7C%20MSRV%201.94.1-orange.svg)](Cargo.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](Cargo.toml)
+[![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue.svg)](LICENSE.md)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe__code-forbid-brightgreen.svg)](Cargo.toml)
 
 ---
@@ -561,3 +561,9 @@ make check          # lint, the whole test suite, coverage and the audit by hand
 - Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks its changed files reach, while a push to `main` runs all of them.
 - `make hooks` installs the pinned `ruff` and `mypy` hooks into `~/.cache/pre-commit` and needs network access. A commit made before that, or after a pinned tool changes, installs what it needs itself.
 - Command-line integration tests run the compiled binary against temporary application roots and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). A write fence over your live home fails any test in which instrukt would write there.
+
+---
+
+## Licence
+
+Instrukt is source-available under the [Functional Source License](LICENSE.md) (FSL-1.1-ALv2). You may use, change and run it for anything except offering a competing product or service. Each release becomes available under Apache 2.0 two years after it is released.
