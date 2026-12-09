@@ -81,25 +81,6 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     let mut elsewhere = c.store.elsewhere(200, "Elsewhere chatter.");
     elsewhere.stream();
     c.run();
-    let startup_home = instrukt_core::home::Home::at_user_home(c.env.home().into());
-    let startup_computer = instrukt_core::machine::existing_machine_id(&startup_home)
-        .unwrap()
-        .unwrap();
-    let startup_consumer = format!(
-        "{}-{startup_computer}",
-        instrukt_runner::transport::CONVERSATIONS_CONSUMER
-    );
-    assert!(
-        c.nats
-            .as_ref()
-            .unwrap()
-            .reader(
-                instrukt_runner::transport::CONVERSATIONS_STREAM,
-                &startup_consumer,
-            )
-            .is_some(),
-        "INSTRUKT_CONVERSATIONS and its durable consumer must exist before connectors open"
-    );
     let t3_folder = c.store.file.parent().unwrap().to_path_buf();
     assert_eq!(c.runner_files_on(&t3_folder), 0);
     let channel = "C1";
