@@ -86,25 +86,20 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
     plus optional `test_filter` (nextest `-E` expression; empty runs workspace
     clippy, the full nextest suite, and doctests) and optional `stt_timings`.
     The default-branch workflow stages its own trusted `scripts/ci-macos.sh`,
-    verifies `origin`'s `candidate_ref` tip matches `candidate_sha`, checks out
-    detached `candidate_sha` confirming `git rev-parse HEAD` equals
+    checks out `candidate_sha` through `actions/checkout`, verifies
+    `git rev-parse HEAD` and `origin`'s `candidate_ref` tip match
     `candidate_sha` before reading candidate files, emits a structured
     `CANDIDATE VERIFICATION IDENTITY` readout, and runs the pinned workspace
     nextest profile with all-test status and duration reporting
     (`scripts/ci-macos.sh`).
-  - **Identity and evidence verification:** `verifier` confirms repository,
-    workflow path (`.github/workflows/macos.yml`), `<default-branch>`, and
+  - **Identity and evidence verification:** On a trusted default-branch run,
+    `verifier` confirms repository, workflow path
+    (`.github/workflows/macos.yml`), `<default-branch>`, and
     `<default-branch-sha>` through the GitHub Actions run API (`gh api`), and
     reads `checked_out_head` equality and per-test results and durations from
-    the run log (`gh run view <run_id> --log`).
-  - **Publication boundary (public repository):** `.github/workflows/macos.yml`
-    executes strictly synthetic `TestEnv` Rust workspace checks on an ephemeral
-    `macos-latest` runner with read-only repository contents permission, zero
-    secrets, zero real user data, and no in-job Checker. Its GitHub Actions run
-    metadata and job logs carry no sensitive raw evidence (no credentials,
-    unredacted user transcripts, credentialed screenshots, real DB dumps, or
-    machine-local host paths) and serve directly as the host Checker's
-    auditable evidence without separate private raw-evidence storage.
+    the run log (`gh run view <run_id> --log`). Candidates that modify the
+    workflow follow `sdlc/policy/live-verification` and
+    `sdlc/procedure/lifecycle/work/verify` without exception.
 <!-- /planned:macos-ci-candidate-verification-dispatch -->
 
 ### External sandbox credential-pool references
