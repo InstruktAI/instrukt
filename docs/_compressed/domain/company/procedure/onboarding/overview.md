@@ -1,5 +1,5 @@
 ---
-source_sha256: bca45a5f4698d522a11641a02166d98deca83d940fda48d2c596f9ea3c3174b1
+source_sha256: 77d171353cb9b3c63f45ae7114aa0f4b04eb0a44305676eba14f57da1ea447ac
 model: claude-fable-5-2
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
@@ -58,7 +58,7 @@ model: claude-fable-5-2
 10. MUST report to operator in their words: company home/repository and created vs existing, messaging/state, each service outcome from `company/procedure/onboarding/service-connection`, each step 9 outcome, every open step and what it waits on.
 11. MUST enable software building only when operator asks for software/apps for onboarded company; skip each part already standing, rerun changes nothing more.
 - MUST ask operator which company-owned GitHub organisation software starts in; none -> lead creation of free GitHub organisation, done when page opens. Record in company knowledge per step 3 building enabled, software repository starting organisation and people reach coding assistant via own app in messaging workspace; run step 8; skip if knowledge already says so.
-- MUST declare second connector `tech`, same kind as messaging connector, with required channel `handle` (e.g. `@tech`), optional `purpose`, `role: technical-coordinator`, `admit: admins_only`, `session_scope: company`; prepare/install per step 5, own app in company workspace, one action at a time with workspace admin, own tokens via private secret entry under own names; after `instrukt config validate --company <key>` passes commit `company.yaml` (with `pre-commit`-rendered `AGENTS.md`) and push `main` via normal `git`; skip if `instrukt config get --company <key> connectors.tech` shows declared and `instrukt config validate --company <key>` reports nothing for it.
+- MUST declare second connector `tech`, same kind as messaging connector, with required channel `handle` (e.g. `@tech`), optional `purpose`, `role: technical-coordinator`, `admit: admins_only`, `session_scope: conversation` (each direct message and channel thread -> own session with coding assistant); prepare/install per step 5, own app in company workspace, one action at a time with workspace admin, own tokens via private secret entry under own names; after `instrukt config validate --company <key>` passes commit `company.yaml` (with `pre-commit`-rendered `AGENTS.md`) and push `main` via normal `git`; skip if `instrukt config get --company <key> connectors.tech` shows declared and `instrukt config validate --company <key>` reports nothing for it.
 
 ## Outputs
 
