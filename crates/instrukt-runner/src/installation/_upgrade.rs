@@ -495,6 +495,7 @@ fn migrate_each(
             let ctx = state_db::StateMigrationContext {
                 legacy_read_back_watermarks,
                 packet_ref: Some(&packet_ref_cb),
+                ..Default::default()
             };
             StoreDb::open_migrating_with(store, &ctx)
                 .map(drop)

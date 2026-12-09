@@ -24,6 +24,7 @@
 //! [`StateRead`] are the state database's users of it.
 
 mod _backup;
+mod _crypto;
 mod _schema;
 mod _snapshot;
 
@@ -33,6 +34,11 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use _backup::{integrity_check, online_backup, quick_check};
+pub use _crypto::{
+    CredentialAad, CredentialInventory, ENVELOPE_PREFIX, STATE_KEY_SECRET, StateCredentialKey,
+    StoredCredentialKind, classify_stored_credential, encrypt_stored_credentials_in_backup,
+    inspect_stored_credentials,
+};
 pub use _schema::{Migration, Schema};
 pub use rusqlite;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -362,6 +368,9 @@ pub struct StateMigrationContext<'a> {
     /// Optional function computing compact `packet_ref` from `(content, boundary)`
     /// when backfilling pre-v51 `conversation_messages` into `conversation_turns`.
     pub packet_ref: Option<&'a PacketRefFn<'a>>,
+    /// Machine-local `INSTRUKT_STATE_KEY` supplied at the upgrade boundary for
+    /// schema v56 credential encryption when stored credentials exist.
+    pub state_key: Option<&'a StateCredentialKey>,
 }
 
 /// One SQLite store reached through this module: its file, how its writers
@@ -811,6 +820,34 @@ impl StoreDb {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(&sql)?;
+        Ok(())
+    }
+
+    /// Rewrites the store without free pages (`VACUUM`) and truncates its
+    /// write-ahead log (`PRAGMA wal_checkpoint(TRUNCATE)`), failing closed if
+    /// any concurrent reader prevents complete WAL truncation within the
+    /// connection's busy timeout.
+    pub fn reclaim_truncate(&mut self) -> Result<(), StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        self.conn.execute_batch("VACUUM").map_err(&sql)?;
+        let (busy, log, checkpointed): (i64, i64, i64) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(&sql)?;
+        if busy != 0 || log != 0 || checkpointed != 0 {
+            let wal = _snapshot::sidecar(&self.path, "-wal");
+            return Err(StoreError::invalid(
+                self.store,
+                &self.path,
+                format!(
+                    "could not truncate {} (busy={busy}, log={log}, checkpointed={checkpointed}); close open database readers and run `sqlite3 {} \"PRAGMA wal_checkpoint(TRUNCATE);\"`",
+                    wal.display(),
+                    self.path.display(),
+                ),
+            ));
+        }
         Ok(())
     }
 }
@@ -1711,6 +1748,7 @@ mod tests {
         let ctx = StateMigrationContext {
             legacy_read_back_watermarks: legacy_watermarks,
             packet_ref: Some(&compute_packet_ref),
+            ..Default::default()
         };
 
         migrate_with(&mut conn, Path::new(":memory:"), &ctx).unwrap();
