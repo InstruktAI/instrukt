@@ -187,6 +187,55 @@ pub fn resolve_secret_from(
         .ok_or_else(|| error(source, reference_text, "missing or blank required value"))
 }
 
+fn read_existing_values(
+    home: &Home,
+    source: &SecretSource,
+    name: &str,
+) -> Result<BTreeMap<String, String>, ConfigError> {
+    let path = source.path(home);
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => read(home, source, name),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(_) => Err(error(source, name, "cannot inspect file")),
+    }
+}
+
+fn write_secret_values(
+    home: &Home,
+    source: &SecretSource,
+    name: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<(), ConfigError> {
+    let text = Zeroizing::new(
+        values
+            .iter()
+            .map(|(k, v)| {
+                // dotenv double quotes support multiline material and escaped quotes.
+                let escaped = v
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('$', "\\$");
+                format!("{k}=\"{escaped}\"\n")
+            })
+            .collect::<String>(),
+    );
+    atomic_write_with_permissions(
+        &source.path(home),
+        text.as_bytes(),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
+    tracing::info!(event = "secret_written", reference = name, home = %source.label());
+    Ok(())
+}
+
+fn random_hex_secret(source: &SecretSource, name: &str) -> Result<Zeroizing<String>, ConfigError> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(bytes.as_mut()))
+        .map_err(|_| error(source, name, "secure random source unavailable"))?;
+    Ok(Zeroizing::new(hex::encode(bytes.as_ref())))
+}
+
 /// Store one value in the machine's file without returning or logging
 /// material.
 pub fn set_secret(home: &Home, name: &str, value: &str) -> Result<(), ConfigError> {
@@ -213,38 +262,10 @@ pub fn set_secret_in(
         // Only an existing company home has a secrets file of its own.
         super::Configuration::load_company(home, company)?;
     }
-    let _lock = LockGuard::acquire(
-        &home.locks_dir().join(source.lock()),
-        Duration::from_secs(10),
-    )?;
-    let path = source.path(home);
-    let mut values = if path
-        .try_exists()
-        .map_err(|_| error(source, name, "cannot inspect file"))?
-    {
-        read(home, source, name)?
-    } else {
-        BTreeMap::new()
-    };
+    let _lock = LockGuard::acquire(&source.lock_path(home), Duration::from_secs(10))?;
+    let mut values = read_existing_values(home, source, name)?;
     values.insert(name.into(), value.into());
-    let text: String = values
-        .into_iter()
-        .map(|(name, value)| {
-            // dotenv double quotes support multiline material and escaped quotes.
-            let escaped = value
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('$', "\\$");
-            format!("{name}=\"{escaped}\"\n")
-        })
-        .collect();
-    atomic_write_with_permissions(
-        &path,
-        text.as_bytes(),
-        std::fs::Permissions::from_mode(0o600),
-    )?;
-    tracing::info!(event = "secret_written", reference = name, home = %source.label());
-    Ok(())
+    write_secret_values(home, source, name, &values)
 }
 
 /// Generate and store a random value in the machine's file.
@@ -258,11 +279,49 @@ pub fn generate_secret_in(
     source: &SecretSource,
     name: &str,
 ) -> Result<(), ConfigError> {
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|_| error(source, name, "secure random source unavailable"))?;
-    set_secret_in(home, source, name, &hex::encode(bytes))
+    let generated = random_hex_secret(source, name)?;
+    set_secret_in(home, source, name, generated.as_str())
+}
+
+/// Return the existing non-blank value for `name` in the machine's file, or
+/// atomically generate and store a fresh 32-byte random hex value under
+/// `secrets.lock`.
+pub fn ensure_generated_secret(home: &Home, name: &str) -> Result<SecretValue, ConfigError> {
+    ensure_generated_secret_in(home, &SecretSource::Machine, name)
+}
+
+/// Return the existing non-blank value for `name` in `source`'s file, or
+/// atomically generate and store a fresh 32-byte random hex value under the
+/// source's lock. Existing files with wrong permissions, symlinks, or
+/// malformed syntax fail closed without modification.
+pub fn ensure_generated_secret_in(
+    home: &Home,
+    source: &SecretSource,
+    name: &str,
+) -> Result<SecretValue, ConfigError> {
+    if !valid_name(name) {
+        return Err(error(source, "secret", "requires a valid name"));
+    }
+    if let SecretSource::Company(company) = source {
+        super::Configuration::load_company(home, company)?;
+    }
+    // Lock-free fast path when the file already holds a non-blank value;
+    // bad permissions, symlinks, or syntax errors fail closed immediately.
+    if let Some(existing) = read_existing_values(home, source, name)?
+        .remove(name)
+        .filter(|v| !v.trim().is_empty())
+    {
+        return Ok(SecretValue::new(existing));
+    }
+    let _lock = LockGuard::acquire(&source.lock_path(home), Duration::from_secs(10))?;
+    let mut values = read_existing_values(home, source, name)?;
+    if let Some(existing) = values.remove(name).filter(|v| !v.trim().is_empty()) {
+        return Ok(SecretValue::new(existing));
+    }
+    let generated = random_hex_secret(source, name)?;
+    values.insert(name.into(), generated.as_str().to_owned());
+    write_secret_values(home, source, name, &values)?;
+    Ok(SecretValue(generated))
 }
 
 fn literal_values(text: &str) -> String {
@@ -305,7 +364,13 @@ fn literal_values(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::literal_values;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::{
+        ConfigError, SecretSource, ensure_generated_secret, ensure_generated_secret_in,
+        literal_values, resolve_secret, set_secret,
+    };
+    use crate::home::Home;
 
     #[test]
     fn dotenv_values_preserve_literal_dollar_signs() -> Result<(), Box<dyn std::error::Error>> {
@@ -314,6 +379,72 @@ mod tests {
         let entries =
             dotenvy::from_read_iter(document.as_bytes()).collect::<Result<Vec<_>, _>>()?;
         assert_eq!(entries, [("VALUE".to_owned(), value.to_owned())]);
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_generated_secret_creates_owner_only_hex_key_when_absent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let first = ensure_generated_secret(&home, "INSTRUKT_STATE_KEY")?;
+        assert_eq!(first.expose().len(), 64);
+        assert_eq!(hex::decode(first.expose())?.len(), 32);
+
+        let metadata = std::fs::symlink_metadata(home.secrets_file())?;
+        assert!(metadata.file_type().is_file());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
+        let resolved = resolve_secret(&home, "${INSTRUKT_STATE_KEY}")?;
+        assert_eq!(resolved, first.expose());
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_generated_secret_reuses_preprovisioned_value_without_overwriting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let preprovisioned = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        set_secret(&home, "INSTRUKT_STATE_KEY", preprovisioned)?;
+
+        let loaded = ensure_generated_secret(&home, "INSTRUKT_STATE_KEY")?;
+        assert_eq!(loaded.expose(), preprovisioned);
+        assert_eq!(
+            resolve_secret(&home, "${INSTRUKT_STATE_KEY}")?,
+            preprovisioned
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_generated_secret_refuses_symlink_and_world_readable_file_without_modification()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root())?;
+
+        // Mode 0644 file must fail closed untouched.
+        let initial = "OTHER=\"keep\"\n";
+        std::fs::write(home.secrets_file(), initial)?;
+        std::fs::set_permissions(home.secrets_file(), std::fs::Permissions::from_mode(0o644))?;
+        let err = ensure_generated_secret_in(&home, &SecretSource::Machine, "INSTRUKT_STATE_KEY")
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidValue { .. }));
+        assert_eq!(std::fs::read_to_string(home.secrets_file())?, initial);
+
+        // Symlink (including dangling) must fail closed untouched.
+        std::fs::remove_file(home.secrets_file())?;
+        let target = dir.path().join("outside-target.env");
+        symlink(&target, home.secrets_file())?;
+        let err = ensure_generated_secret(&home, "INSTRUKT_STATE_KEY").unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidValue { .. }));
+        assert!(
+            std::fs::symlink_metadata(home.secrets_file())?
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!target.exists());
         Ok(())
     }
 }

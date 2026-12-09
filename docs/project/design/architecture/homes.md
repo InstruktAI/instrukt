@@ -42,6 +42,7 @@ changes this map in the same delivery.
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
 | Keeping durable state | Three-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions), optional `state/history.db` for searchable history indexing, and `state/activity.db` for evaluation evidence; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Protecting machine-local secrets and encrypting credentials kept in `state/instrukt.db` at rest | Configuration's owner-only `<selected INSTRUKT_HOME>/secrets.env` holds every machine secret (including `INSTRUKT_STATE_KEY`, never in SQLite or a company home); work's state-database credential cipher encrypts credential columns in `state/instrukt.db` before writes and decrypts after reads. | `project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/work/state-database` |
 | Keeping evaluation evidence: what agents and people did, read later and reacted to by no one | Work's activity store `state/activity.db`, appended by the acting process at the CLI boundary, by session attribution at the runner's start, and by runtime-activity capture in runner maintenance. Not the event log, which is for facts others react to. | `project/instrukt/design/architecture/evaluation-evidence`, `project/instrukt/spec/domain/work` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
@@ -153,3 +154,5 @@ listed here is reported to the dispatcher.
 
 - `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence`
 - `project/instrukt/design/architecture/evaluation-evidence`
+
+- `project/instrukt/adr/0009-application-level-aead-for-state-db-credentials`

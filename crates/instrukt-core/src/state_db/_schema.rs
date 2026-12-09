@@ -171,6 +171,7 @@ pub(super) const SCHEMA: Schema = Schema {
              );
              ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
         ),
+        Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
     ],
 };
 
@@ -795,5 +796,44 @@ fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
          WHERE state IN ('open', 'exchanging')",
         params![now],
     )?;
+    Ok(())
+}
+
+/// Version 56: encrypt stored MCP credentials (`mcp_logins.{access_token,refresh_token}`,
+/// `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`) in place
+/// under machine-local `INSTRUKT_STATE_KEY`. Databases with zero credential rows
+/// advance without requiring a key; existing valid `enc:v1:` envelopes (such as
+/// from a restored encrypted pre-v56 backup) are authenticated and preserved
+/// without double-encryption; foreign-key or tampered envelopes fail closed.
+fn migrate_v56_encrypt_stored_credentials(
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &StateMigrationContext<'_>,
+) -> rusqlite::Result<()> {
+    let path_owned = tx.path().map(std::path::PathBuf::from);
+    let path = path_owned
+        .as_deref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("state/instrukt.db"));
+    let to_sqlite = |err: super::StateDbError| match err {
+        super::StateDbError::Sqlite { source, .. } => source,
+        other => rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some(other.to_string()),
+        ),
+    };
+    let inventory = super::_crypto::inspect_stored_credentials(tx, path).map_err(to_sqlite)?;
+    if !inventory.has_any() {
+        return Ok(());
+    }
+    let Some(key) = ctx.state_key else {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some(format!(
+                "migrating stored credentials to schema version 56 requires {} in machine-local secrets.env",
+                super::_crypto::STATE_KEY_SECRET
+            )),
+        ));
+    };
+    super::_crypto::encrypt_stored_credentials_in_tx(tx, path, key).map_err(to_sqlite)?;
     Ok(())
 }

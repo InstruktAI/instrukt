@@ -2218,10 +2218,32 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         .unwrap();
         let future = "2099-01-01T00:00:00Z";
         let now_str = "2026-12-03T00:00:00Z";
+        let state_home = instrukt_core::home::Home::at_user_home(c.env.home().to_path_buf());
+        let state_key = instrukt_core::state_db::StateCredentialKey::ensure(&state_home).unwrap();
         for (person, acc, refr) in [
             ("anna@example.com", &anna_access, &anna_refresh),
             ("steven@example.com", &steven_access, &steven_refresh),
         ] {
+            let enc_acc = state_key
+                .encrypt(
+                    instrukt_core::state_db::CredentialAad::McpLoginAccessToken {
+                        company: COMPANY,
+                        person,
+                        server: "drive",
+                    },
+                    acc,
+                )
+                .unwrap();
+            let enc_refr = state_key
+                .encrypt(
+                    instrukt_core::state_db::CredentialAad::McpLoginRefreshToken {
+                        company: COMPANY,
+                        person,
+                        server: "drive",
+                    },
+                    refr,
+                )
+                .unwrap();
             db.execute(
                 "INSERT INTO mcp_logins (company, person, server, return_id, resource, subject, access_token, refresh_token, expires_at, scopes, checked, signed_in_at, renewed_at, renewing_until)
                  VALUES (?1, ?2, 'drive', ?3, ?4, ?5, ?6, ?7, ?8, 'openid email', 1, ?9, NULL, NULL)",
@@ -2231,8 +2253,8 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
                     return_id,
                     oauth.mcp_url,
                     format!("sub:{person}"),
-                    acc,
-                    refr,
+                    enc_acc,
+                    enc_refr,
                     future,
                     now_str,
                 ],
@@ -3607,6 +3629,518 @@ fn declared_client_signed_return_completes_when_opted_in() {
         })
     };
     insta::assert_snapshot!("declared-client-signed-return-call", ok_out.trim());
+    c.kill_runner();
+    drop(receiver);
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn dir_contains_bytes(root: &Path, needle: &[u8]) -> bool {
+    if !root.exists() {
+        return false;
+    }
+    for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+        if entry.file_type().is_file()
+            && let Ok(bytes) = std::fs::read(entry.path())
+            && contains_bytes(&bytes, needle)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA18
+#[test]
+fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use base64::Engine as _;
+    use instrukt_core::digest::sha256_hex;
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::rusqlite::Connection;
+    use instrukt_core::state_db::{
+        CredentialAad, ENVELOPE_PREFIX, STATE_KEY_SECRET, StateCredentialKey, StoredCredentialKind,
+        classify_stored_credential,
+    };
+    use sha2::{Digest, Sha256};
+
+    const DCR_SECRET: &str = "dyn-confidential-client-secret-ma18-9981";
+
+    let env = TestEnv::new();
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
+    let mut c = Company::on(env, "", &declared, "");
+    let machine = machine_id(&c.env);
+    let receiver = Receiver::start_for_env(&c.env, &machine, true);
+
+    let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "drive-enc".into(),
+        registration_supported: true,
+        pkce_s256_supported: true,
+        iss_parameter_supported: true,
+        openid_provider: true,
+        signed_return_supported: false,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: None,
+    });
+    oauth.set_dcr_client_secret(Some(DCR_SECRET.into()));
+
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "mcp:\n  drive_enc:\n    url: '{}'\n    description: Encrypted OAuth MCP\n    speaker_login: sign-in\n",
+            oauth.mcp_url
+        ),
+    );
+    let company_dir = c.env.instrukt_home().join("companies").join(COMPANY);
+    let home = Home::at_user_home(c.env.home().to_path_buf());
+    c.runtime.flag("lifecycle", true);
+    c.run();
+    c.slack.direct("D1", "USTEVEN", "Check encrypted drive");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+
+    // 1. Initial interactive sign-in with confidential dynamic client registration.
+    //    While the sign-in is still `open`, inspect `mcp_sign_ins.code_verifier` directly.
+    let dm_skip = c.slack.posts().len();
+    let (first_call_out, captured_verifier) = {
+        let env_ref = &c.env;
+        let slack_ref = &c.slack;
+        let oauth_ref = &oauth;
+        let home_ref = &home;
+        let company_dir_ref = &company_dir;
+        std::thread::scope(|s| {
+            let approver = s.spawn(|| {
+                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip);
+                let parsed = url::Url::parse(&link).unwrap();
+                let params: std::collections::BTreeMap<String, String> = parsed
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let state_digest = sha256_hex(params["state"].as_bytes());
+                let expected_challenge = params["code_challenge"].clone();
+
+                let db = Connection::open(home_ref.state_db_file()).unwrap();
+                let raw_verifier: String = db
+                    .query_row(
+                        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest = ?1 AND state = 'open'",
+                        [&state_digest],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                drop(db);
+                assert_eq!(
+                    classify_stored_credential(&raw_verifier),
+                    StoredCredentialKind::Envelope,
+                    "open mcp_sign_ins.code_verifier must be encrypted at rest"
+                );
+                let key = StateCredentialKey::load(home_ref).unwrap();
+                let plain_verifier = key
+                    .decrypt(
+                        CredentialAad::McpSignInCodeVerifier {
+                            state_digest: &state_digest,
+                        },
+                        &raw_verifier,
+                    )
+                    .unwrap();
+                let computed_challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(Sha256::digest(plain_verifier.as_bytes()));
+                assert_eq!(computed_challenge, expected_challenge);
+                for file in [
+                    home_ref.state_db_file(),
+                    home_ref.state_dir().join("instrukt.db-wal"),
+                ] {
+                    if let Ok(bytes) = std::fs::read(&file) {
+                        assert!(
+                            !contains_bytes(&bytes, plain_verifier.as_bytes()),
+                            "plaintext PKCE code_verifier leaked in {}",
+                            file.display()
+                        );
+                    }
+                }
+                let status = oauth_ref.approve_browser_link(&link, "steven@example.com");
+                assert_eq!(status, 200);
+                plain_verifier
+            });
+            let out = mcp_in(
+                env_ref,
+                company_dir_ref,
+                &session,
+                &["call", "drive_enc", "whoami", "--json", "{}"],
+            )
+            .success();
+            let verifier = approver.join().unwrap();
+            (stdout(&out), verifier)
+        })
+    };
+    assert!(!first_call_out.is_empty());
+    assert_eq!(oauth.auth_code_exchanges(), 1);
+    assert_eq!(oauth.dcr_calls(), 1);
+
+    // 2. Subsequent call reuses encrypted cached login; after expiring access token,
+    //    token renewal decrypts refresh token + dynamic client_secret and succeeds.
+    mcp_in(
+        &c.env,
+        &company_dir,
+        &session,
+        &["call", "drive_enc", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert_eq!(oauth.refresh_exchanges(), 0);
+
+    oauth.expire_all_tokens();
+    let renewed_out = mcp_in(
+        &c.env,
+        &company_dir,
+        &session,
+        &["call", "drive_enc", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert!(!stdout(&renewed_out).is_empty());
+    assert_eq!(oauth.refresh_exchanges(), 1);
+
+    // 3. Verify all persisted credential columns are encrypted envelopes, code_verifier
+    //    is cleared to NULL, secrets.env is mode 0600, and zero plaintext leaks on disk
+    //    or in the company home.
+    assert_eq!(
+        std::fs::symlink_metadata(home.secrets_file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let key = StateCredentialKey::load(&home).unwrap();
+    let key_hex =
+        instrukt_core::config::resolve_secret(&home, &format!("${{{STATE_KEY_SECRET}}}")).unwrap();
+
+    let (return_id, raw_secret, raw_access, raw_refresh, open_verifiers) = {
+        let db = Connection::open(home.state_db_file()).unwrap();
+        let (ret_id, sec): (String, String) = db
+            .query_row(
+                "SELECT return_id, client_secret FROM mcp_registrations WHERE company = ?1 AND server = 'drive_enc' AND retired_at IS NULL",
+                [COMPANY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let (acc, refr): (String, String) = db
+            .query_row(
+                "SELECT access_token, refresh_token FROM mcp_logins WHERE company = ?1 AND person = 'steven@example.com' AND server = 'drive_enc'",
+                [COMPANY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let verifiers: i64 = db
+            .query_row(
+                "SELECT count(*) FROM mcp_sign_ins WHERE company = ?1 AND server = 'drive_enc' AND code_verifier IS NOT NULL",
+                [COMPANY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (ret_id, sec, acc, refr, verifiers)
+    };
+    assert_eq!(open_verifiers, 0);
+    for raw_col in [&raw_secret, &raw_access, &raw_refresh] {
+        assert_eq!(
+            classify_stored_credential(raw_col),
+            StoredCredentialKind::Envelope
+        );
+    }
+    let plain_secret = key
+        .decrypt(
+            CredentialAad::McpRegistrationClientSecret {
+                return_id: &return_id,
+            },
+            &raw_secret,
+        )
+        .unwrap();
+    assert_eq!(plain_secret, DCR_SECRET);
+    let plain_access = key
+        .decrypt(
+            CredentialAad::McpLoginAccessToken {
+                company: COMPANY,
+                person: "steven@example.com",
+                server: "drive_enc",
+            },
+            &raw_access,
+        )
+        .unwrap();
+    let plain_refresh = key
+        .decrypt(
+            CredentialAad::McpLoginRefreshToken {
+                company: COMPANY,
+                person: "steven@example.com",
+                server: "drive_enc",
+            },
+            &raw_refresh,
+        )
+        .unwrap();
+
+    for file in [
+        home.state_db_file(),
+        home.state_dir().join("instrukt.db-wal"),
+    ] {
+        if let Ok(bytes) = std::fs::read(&file) {
+            for plain in [
+                DCR_SECRET,
+                &plain_access,
+                &plain_refresh,
+                &captured_verifier,
+                "oauth-token-1-steven@example.com",
+                "refresh-token-1-steven@example.com",
+            ] {
+                assert!(
+                    !contains_bytes(&bytes, plain.as_bytes()),
+                    "plaintext credential leaked in {}",
+                    file.display()
+                );
+            }
+        }
+    }
+    for forbidden in [
+        DCR_SECRET,
+        &plain_access,
+        &plain_refresh,
+        STATE_KEY_SECRET,
+        &key_hex,
+    ] {
+        assert!(
+            !dir_contains_bytes(&company_dir, forbidden.as_bytes()),
+            "credential or key leaked into company home"
+        );
+    }
+
+    // 4. Tampered ciphertext fails closed naming INSTRUKT_STATE_KEY without disclosing
+    //    ciphertext or key bytes.
+    let tampered = format!("{ENVELOPE_PREFIX}AAAAAAAAAAAAAAAAAAAA");
+    {
+        let db = Connection::open(home.state_db_file()).unwrap();
+        db.execute(
+            "UPDATE mcp_logins SET access_token = ?1 WHERE company = ?2 AND person = 'steven@example.com' AND server = 'drive_enc'",
+            instrukt_core::state_db::rusqlite::params![&tampered, COMPANY],
+        )
+        .unwrap();
+    }
+    let tampered_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    assert!(!tampered_err.contains(&tampered));
+    assert!(!tampered_err.contains(&key_hex));
+    assert!(!tampered_err.contains(&plain_access));
+    insta::assert_snapshot!(
+        tampered_err.trim(),
+        @"instrukt: cannot decrypt stored credential mcp_logins.access_token under INSTRUKT_STATE_KEY in machine-local secrets.env (wrong key, tampered ciphertext, or mismatched context); restore the matching INSTRUKT_STATE_KEY or run `instrukt mcp sign-out` to clear unusable logins"
+    );
+
+    // 5. Replacing INSTRUKT_STATE_KEY with a different key also fails closed on call,
+    //    while `instrukt mcp sign-out` still succeeds and clears the unusable login
+    //    so the member can sign in again.
+    {
+        let db = Connection::open(home.state_db_file()).unwrap();
+        db.execute(
+            "UPDATE mcp_logins SET access_token = ?1 WHERE company = ?2 AND person = 'steven@example.com' AND server = 'drive_enc'",
+            instrukt_core::state_db::rusqlite::params![&raw_access, COMPANY],
+        )
+        .unwrap();
+    }
+    let wrong_key = "ff".repeat(32);
+    c.env
+        .instrukt(&c.env.path(""))
+        .args(["secrets", "set", STATE_KEY_SECRET])
+        .write_stdin(wrong_key.as_str())
+        .assert()
+        .success();
+    let wrong_key_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    assert!(!wrong_key_err.contains(&raw_access));
+    assert!(!wrong_key_err.contains(&wrong_key));
+    insta::assert_snapshot!(
+        wrong_key_err.trim(),
+        @"instrukt: cannot decrypt stored credential mcp_logins.access_token under INSTRUKT_STATE_KEY in machine-local secrets.env (wrong key, tampered ciphertext, or mismatched context); restore the matching INSTRUKT_STATE_KEY or run `instrukt mcp sign-out` to clear unusable logins"
+    );
+
+    // Sign-out still succeeds even with the mismatched key and clears the unusable login.
+    c.env
+        .run(
+            &c.env.path(""),
+            [
+                "mcp",
+                "sign-out",
+                "--company",
+                COMPANY,
+                "--email",
+                "steven@example.com",
+                "drive_enc",
+            ],
+        )
+        .success();
+    let remaining_logins: i64 = Connection::open(home.state_db_file())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM mcp_logins WHERE company = ?1 AND person = 'steven@example.com' AND server = 'drive_enc'",
+            [COMPANY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining_logins, 0);
+
+    // Without restoring the original key, re-signing in under the replacement key retires
+    // the unreadable confidential dynamic registration, registers a fresh encrypted client,
+    // and completes sign-in end-to-end.
+    let dm_skip2 = c.slack.posts().len();
+    std::thread::scope(|s| {
+        let approver = s.spawn(|| {
+            let link = wait_for_slack_sign_in_link(&c.slack, "D1", dm_skip2);
+            let status = oauth.approve_browser_link(&link, "steven@example.com");
+            assert_eq!(status, 200);
+        });
+        mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .success();
+        approver.join().unwrap();
+    });
+    assert_eq!(oauth.auth_code_exchanges(), 2);
+    assert_eq!(oauth.dcr_calls(), 2);
+    {
+        let db = Connection::open(home.state_db_file()).unwrap();
+        let (new_return_id, new_raw_secret): (String, String) = db
+            .query_row(
+                "SELECT return_id, client_secret FROM mcp_registrations
+                 WHERE company = ?1 AND server = 'drive_enc' AND declared = 0 AND retired_at IS NULL",
+                [COMPANY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_ne!(new_return_id, return_id);
+        let replaced_key = StateCredentialKey::try_from_hex(&wrong_key).unwrap();
+        assert_eq!(
+            replaced_key
+                .decrypt(
+                    CredentialAad::McpRegistrationClientSecret {
+                        return_id: &new_return_id,
+                    },
+                    &new_raw_secret,
+                )
+                .unwrap(),
+            DCR_SECRET
+        );
+        let retired_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM mcp_registrations
+                 WHERE return_id = ?1 AND retired_at IS NOT NULL",
+                [&return_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_count, 1);
+    }
+
+    // Missing key: remove INSTRUKT_STATE_KEY from machine-local secrets.env, verify a call
+    // using the login fails closed naming INSTRUKT_STATE_KEY, sign-out clears the login, and
+    // a new sign-in provisions a fresh key and confidential dynamic registration.
+    {
+        let secrets_path = home.secrets_file();
+        let kept: String = std::fs::read_to_string(&secrets_path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{STATE_KEY_SECRET}=")))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&secrets_path, kept).unwrap();
+        std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let missing_key_err = stderr(
+        &mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    assert!(!missing_key_err.contains(DCR_SECRET));
+    insta::assert_snapshot!(
+        missing_key_err.trim(),
+        @"instrukt: cannot load INSTRUKT_STATE_KEY from machine-local secrets.env: `${INSTRUKT_STATE_KEY}` machine-local secrets.env: missing or blank required value"
+    );
+    c.env
+        .run(
+            &c.env.path(""),
+            [
+                "mcp",
+                "sign-out",
+                "--company",
+                COMPANY,
+                "--email",
+                "steven@example.com",
+                "drive_enc",
+            ],
+        )
+        .success();
+    let dm_skip3 = c.slack.posts().len();
+    std::thread::scope(|s| {
+        let approver = s.spawn(|| {
+            let link = wait_for_slack_sign_in_link(&c.slack, "D1", dm_skip3);
+            let status = oauth.approve_browser_link(&link, "steven@example.com");
+            assert_eq!(status, 200);
+        });
+        mcp_in(
+            &c.env,
+            &company_dir,
+            &session,
+            &["call", "drive_enc", "whoami", "--json", "{}"],
+        )
+        .success();
+        approver.join().unwrap();
+    });
+    assert_eq!(oauth.auth_code_exchanges(), 3);
+    assert_eq!(oauth.dcr_calls(), 3);
+    {
+        let fresh_key = StateCredentialKey::load(&home).expect("fresh key provisioned");
+        let db = Connection::open(home.state_db_file()).unwrap();
+        let (fresh_return_id, fresh_raw_secret): (String, String) = db
+            .query_row(
+                "SELECT return_id, client_secret FROM mcp_registrations
+                 WHERE company = ?1 AND server = 'drive_enc' AND declared = 0 AND retired_at IS NULL",
+                [COMPANY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            fresh_key
+                .decrypt(
+                    CredentialAad::McpRegistrationClientSecret {
+                        return_id: &fresh_return_id,
+                    },
+                    &fresh_raw_secret,
+                )
+                .unwrap(),
+            DCR_SECRET
+        );
+    }
+
     c.kill_runner();
     drop(receiver);
 }

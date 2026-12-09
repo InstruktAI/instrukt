@@ -83,6 +83,8 @@ pub enum MigrationError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
+    State(#[from] state_db::StateDbError),
+    #[error(transparent)]
     History(#[from] crate::history::HistoryError),
     #[error(transparent)]
     Company(#[from] crate::interfaces::CompanyError),
@@ -127,18 +129,28 @@ struct Pending {
     legacy_review: LegacyReviewFiles,
     retired_runner_stores: Vec<RetiredRunnerStore>,
     legacy_proposal_stores: Vec<crate::interfaces::LegacyProposalStore>,
+    /// Earlier `<home>/backups/pre-migrate-*/state/instrukt.db` copies that
+    /// still hold plaintext stored credentials from pre-schema-56 releases.
+    plaintext_backup_dbs: Vec<PathBuf>,
+    /// Whether any earlier plaintext backup copy also holds `enc:v1:` envelopes
+    /// (requiring the existing `INSTRUKT_STATE_KEY` rather than generating one).
+    plaintext_backup_has_envelopes: bool,
     /// Stores this build cannot migrate: newer than it knows, or below their
     /// baseline.
     refused: Vec<StoreError>,
 }
 
 impl Pending {
+    fn has_live_upgrades(&self) -> bool {
+        !self.configuration.is_empty()
+            || !self.stores.is_empty()
+            || !self.legacy_review.is_empty()
+            || !self.retired_runner_stores.is_empty()
+            || !self.legacy_proposal_stores.is_empty()
+    }
+
     fn is_empty(&self) -> bool {
-        self.configuration.is_empty()
-            && self.stores.is_empty()
-            && self.legacy_review.is_empty()
-            && self.retired_runner_stores.is_empty()
-            && self.legacy_proposal_stores.is_empty()
+        !self.has_live_upgrades() && self.plaintext_backup_dbs.is_empty()
     }
 }
 
@@ -207,6 +219,88 @@ fn inspect_retired_runner_stores(home: &Home) -> Result<Vec<RetiredRunnerStore>,
     Ok(found)
 }
 
+fn inspect_meta(path: &Path) -> Result<Option<std::fs::Metadata>, MigrationError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(MigrationError::BackupIo {
+            step: BackupStep::Inspect,
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn inspect_dir(path: &Path, require_dir: bool) -> Result<bool, MigrationError> {
+    let Some(meta) = inspect_meta(path)? else {
+        return Ok(false);
+    };
+    if meta.file_type().is_symlink() {
+        return Err(MigrationError::UnsafeBackupPath {
+            path: path.to_path_buf(),
+            reason: UnsafePath::SymbolicLink,
+        });
+    }
+    if !meta.is_dir() {
+        if require_dir {
+            return Err(MigrationError::UnsafeBackupPath {
+                path: path.to_path_buf(),
+                reason: UnsafePath::NotADirectory,
+            });
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn inspect_plaintext_backup_dbs(home: &Home) -> Result<(Vec<PathBuf>, bool), MigrationError> {
+    let backups_root = home.root().join("backups");
+    if !inspect_dir(&backups_root, true)? {
+        return Ok((Vec::new(), false));
+    }
+    let inspect_err = |source| MigrationError::BackupIo {
+        step: BackupStep::Inspect,
+        path: backups_root.clone(),
+        source,
+    };
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(&backups_root)
+        .map_err(inspect_err)?
+        .map(|entry| entry.map_err(inspect_err).map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("pre-migrate-"))
+        })
+        .collect();
+    entries.sort();
+
+    let mut found = Vec::new();
+    let mut has_envelopes = false;
+    for dir in entries {
+        let state_dir = dir.join("state");
+        if !inspect_dir(&dir, false)? || !inspect_dir(&state_dir, false)? {
+            continue;
+        }
+        let db_path = state_dir.join("instrukt.db");
+        match inspect_meta(&db_path)? {
+            Some(meta) if meta.file_type().is_symlink() => {
+                return Err(StoreError::Symlink { path: db_path }.into());
+            }
+            Some(_) => {}
+            None => continue,
+        }
+        if let Some(conn) = state_db::inspect_file(&db_path)? {
+            let inventory = state_db::inspect_stored_credentials(&conn, &db_path)?;
+            if inventory.has_plaintext() {
+                has_envelopes |= inventory.has_envelopes();
+                found.push(db_path);
+            }
+        }
+    }
+    Ok((found, has_envelopes))
+}
+
 /// Inspects every pending migration under `home` without a lock or a copy
 /// of a store. With `recover`, as the upgrade boundary inspects, a store
 /// holding an interrupted write's rollback journal is first opened through
@@ -248,12 +342,16 @@ fn inspect(
         Some(company) => company.pending_legacy_proposal_stores(home)?,
         None => Vec::new(),
     };
+    let (plaintext_backup_dbs, plaintext_backup_has_envelopes) =
+        inspect_plaintext_backup_dbs(home)?;
     Ok(Pending {
         configuration,
         stores: pending,
         legacy_review,
         retired_runner_stores,
         legacy_proposal_stores,
+        plaintext_backup_dbs,
+        plaintext_backup_has_envelopes,
         refused,
     })
 }
@@ -326,6 +424,12 @@ pub(super) fn findings(
             "legacy SQLite store must be migrated to per-commit JSON files; run `instrukt install` to back it up and migrate it",
         );
     }
+    for path in &pending.plaintext_backup_dbs {
+        report.finding(
+            format!("pre-migration backup ({})", path.display()),
+            "holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place",
+        );
+    }
     for error in &pending.refused {
         report.finding("store", error);
     }
@@ -385,25 +489,72 @@ fn migrate(
             notices,
         });
     }
-    let backup = back_up(home, now, &pending)?;
-    let mut notices = vec![format!(
-        "pre-migration backup written to {}",
-        backup.display()
-    )];
+    let state_migrating_from_pre_56 = pending
+        .stores
+        .iter()
+        .any(|(store, found, _)| store.file == home.state_db_file() && *found < 56);
+    let live_cred = if state_migrating_from_pre_56 {
+        if let Some(conn) =
+            Store::state(home).read_as_found(instrukt_core::home::StoreAccess::Live)?
+        {
+            state_db::inspect_stored_credentials(&conn, &home.state_db_file())?
+        } else {
+            state_db::CredentialInventory::default()
+        }
+    } else {
+        state_db::CredentialInventory::default()
+    };
+
+    // Resolve INSTRUKT_STATE_KEY before taking the pre-migration backup and
+    // before acquiring state/writer.lock. Existing enc:v1: envelopes require
+    // the existing key read-only so we never generate a mismatched key.
+    let state_key = if live_cred.has_envelopes() || pending.plaintext_backup_has_envelopes {
+        Some(state_db::StateCredentialKey::load(home)?)
+    } else if live_cred.has_plaintext() || !pending.plaintext_backup_dbs.is_empty() {
+        Some(state_db::StateCredentialKey::ensure(home)?)
+    } else {
+        None
+    };
+
+    let mut notices = Vec::new();
+    let backup = if pending.has_live_upgrades() {
+        let encrypt_state_backup = live_cred
+            .has_plaintext()
+            .then_some(state_key.as_ref())
+            .flatten();
+        let backup = back_up(home, now, &pending, encrypt_state_backup)?;
+        notices.push(format!(
+            "pre-migration backup written to {}",
+            backup.display()
+        ));
+        Some(backup)
+    } else {
+        None
+    };
     let mut completed = Vec::new();
-    if let Err(source) = migrate_each(home, &pending, company, &mut completed) {
-        tracing::error!(
-            event = "live_home_migration_failed",
-            backup = %backup.display(),
-            completed = completed.len(),
-            error = %source,
-            "a live-home migration failed after its pre-migration backup"
-        );
-        return Err(MigrationError::AfterBackup {
-            backup,
-            completed,
-            source: Box::new(source),
-        });
+    if let Err(source) = migrate_each(
+        home,
+        &pending,
+        company,
+        state_key.as_ref(),
+        live_cred.has_plaintext(),
+        &mut completed,
+    ) {
+        if let Some(backup) = backup {
+            tracing::error!(
+                event = "live_home_migration_failed",
+                backup = %backup.display(),
+                completed = completed.len(),
+                error = %source,
+                "a live-home migration failed after its pre-migration backup"
+            );
+            return Err(MigrationError::AfterBackup {
+                backup,
+                completed,
+                source: Box::new(source),
+            });
+        }
+        return Err(source);
     }
     notices.extend(completed);
     notices.extend(cleanup_retired_company_satellites(home));
@@ -478,26 +629,38 @@ fn migrate_each(
     home: &Home,
     pending: &Pending,
     company: Option<&dyn crate::interfaces::CompanyPorts>,
+    state_key: Option<&state_db::StateCredentialKey>,
+    live_has_plaintext_credentials: bool,
     completed: &mut Vec<String>,
 ) -> Result<(), MigrationError> {
     for (store, found, known) in &pending.stores {
         let migrated = if store.file == home.history_db_file() {
             crate::history::migrate(home).map_err(MigrationError::from)
-        } else if store.file == home.state_db_file() && *found < 51 {
-            // Strictly after pre-migration backup and before opening state/instrukt.db
-            // for v51 migration, pre-read legacy read-back watermarks read-only.
-            let legacy_read_back_watermarks = match company {
-                Some(company) => company.legacy_read_back_watermarks(home)?,
-                None => std::collections::BTreeMap::new(),
+        } else if store.file == home.state_db_file() && *found < 56 {
+            let legacy_read_back_watermarks = if *found < 51 {
+                // Strictly after pre-migration backup and before opening state/instrukt.db
+                // for v51 migration, pre-read legacy read-back watermarks read-only.
+                match company {
+                    Some(company) => company.legacy_read_back_watermarks(home)?,
+                    None => std::collections::BTreeMap::new(),
+                }
+            } else {
+                std::collections::BTreeMap::new()
             };
             let packet_ref_cb =
                 |source: &str, boundary: &str| company.and_then(|c| c.packet_ref(source, boundary));
             let ctx = state_db::StateMigrationContext {
                 legacy_read_back_watermarks,
-                packet_ref: Some(&packet_ref_cb),
+                packet_ref: (*found < 51).then_some(&packet_ref_cb as &state_db::PacketRefFn<'_>),
+                state_key,
             };
             StoreDb::open_migrating_with(store, &ctx)
-                .map(drop)
+                .and_then(|mut db| {
+                    if live_has_plaintext_credentials {
+                        db.reclaim_truncate()?;
+                    }
+                    Ok(())
+                })
                 .map_err(MigrationError::from)
         } else {
             StoreDb::open_migrating(store)
@@ -570,6 +733,28 @@ fn migrate_each(
     pending
         .configuration
         .apply(home, |document| completed.push(converted(document)))?;
+    for backup_db in &pending.plaintext_backup_dbs {
+        let key = state_key.ok_or_else(|| {
+            state_db::StateDbError::invalid(
+                backup_db,
+                format!(
+                    "encrypting pre-migration backup requires {} in machine-local secrets.env",
+                    state_db::STATE_KEY_SECRET
+                ),
+            )
+        })?;
+        if state_db::encrypt_stored_credentials_in_backup(backup_db, key)? {
+            tracing::info!(
+                event = "pre_migration_backup_credentials_encrypted",
+                path = %backup_db.display(),
+                "replaced plaintext stored credentials in earlier pre-migration backup copy"
+            );
+            completed.push(format!(
+                "encrypted stored credentials in pre-migration backup {}",
+                backup_db.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -618,7 +803,12 @@ fn converted(document: &PendingDocument) -> String {
 /// `<home>/backups/pre-migrate-<time>/`: the machine-owned configuration
 /// documents as found, and verified SQLite copies of the state database and
 /// every store about to migrate.
-fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, MigrationError> {
+fn back_up(
+    home: &Home,
+    now: Timestamp,
+    pending: &Pending,
+    encrypt_state_backup: Option<&state_db::StateCredentialKey>,
+) -> Result<PathBuf, MigrationError> {
     let backups_root = home.root().join("backups");
     ensure_owner_dir(&backups_root)?;
     let stamp = now.strftime("%Y%m%dT%H%M%SZ").to_string();
@@ -692,6 +882,11 @@ fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, Mi
         };
         state_db::online_backup(&source, &destination).map_err(failed)?;
         state_db::quick_check(&destination).map_err(failed)?;
+        if source == home.state_db_file()
+            && let Some(key) = encrypt_state_backup
+        {
+            state_db::encrypt_stored_credentials_in_backup(&destination, key)?;
+        }
         fsx::set_permissions(&destination, Permissions::from_mode(0o600)).map_err(|error| {
             MigrationError::BackupIo {
                 step: BackupStep::Protect,
@@ -879,5 +1074,123 @@ mod tests {
         );
         assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
         assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
+    }
+
+    fn seed_pre_v56_state_db(path: &Path, access_token: &str) {
+        use instrukt_core::state_db::rusqlite::{Connection, params};
+
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v45.sql"
+        ))
+        .unwrap();
+        conn.execute_batch(
+            "DROP TABLE company_issuers;
+             DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+             CREATE TABLE worktree_submissions (project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL, PRIMARY KEY (project, worktree));
+             ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
+             DROP INDEX IF EXISTS stamps_decision_source;
+             ALTER TABLE stamps DROP COLUMN source_comment;
+             CREATE UNIQUE INDEX stamps_decision_source_key ON stamps (todo_id, source_comment_key) WHERE source_comment_key IS NOT NULL;
+             DROP TABLE inbound_commands;
+             ALTER TABLE reflections DROP COLUMN comments_since;
+             ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
+             CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+             DROP TABLE review_asks;
+             CREATE TABLE review_settlements (project TEXT NOT NULL, commit_id TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+             CREATE TABLE review_versions (project TEXT NOT NULL, commit_id TEXT NOT NULL, version INTEGER NOT NULL, verdict TEXT NOT NULL, reviewer TEXT, model TEXT, recorded_at TEXT NOT NULL, findings TEXT, PRIMARY KEY (project, commit_id, version));
+             CREATE TABLE review_exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+             CREATE TABLE review_derived_approvals (project TEXT NOT NULL, commit_id TEXT NOT NULL, derived_from TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+             ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE conversation_turns (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, source_message TEXT, packet_ref TEXT, started_at TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (company, connector, conversation, turn));
+             CREATE TABLE connector_watermarks (company TEXT NOT NULL, connector TEXT NOT NULL, watermark_us INTEGER NOT NULL, PRIMARY KEY (company, connector));
+             DROP TABLE conversation_messages; DROP TABLE conversation_context_receipts; DROP TABLE conversation_answers; DROP TABLE conversation_refusals; DROP TABLE conversation_missed_identities; DROP TABLE connector_read_back_seed; DROP TABLE conversation_relay;
+             ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE review_gates (project TEXT NOT NULL, pull_request INTEGER NOT NULL, cause TEXT NOT NULL, asked_by TEXT, owner_actor TEXT, source_ref TEXT NOT NULL, head_commit TEXT NOT NULL, involved_at TEXT NOT NULL, todo_id TEXT, PRIMARY KEY (project, pull_request));
+             CREATE TABLE review_owner_approvals (id INTEGER PRIMARY KEY, project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, owner_actor TEXT NOT NULL, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL, source_url TEXT, writers TEXT NOT NULL, decision_words TEXT, carried_from_head TEXT, carried_by_session TEXT, recorded_at TEXT NOT NULL, UNIQUE (project, pull_request, head_commit));
+             CREATE TABLE review_pull_heads (project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, todo_id TEXT, observed_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, head_commit));
+             CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
+             ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
+             ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
+             ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;
+             CREATE TABLE outside_call_counts (hour_utc TEXT NOT NULL, service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, caller TEXT NOT NULL, charged INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (hour_utc, service, scope, resource, caller, charged));
+             CREATE TABLE outside_allowance_marks (service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, reset_at TEXT NOT NULL, limit_total INTEGER NOT NULL, remaining INTEGER NOT NULL, trigger_caller TEXT NOT NULL, marked_at TEXT NOT NULL, notified_at TEXT, PRIMARY KEY (service, scope, resource, reset_at));
+             CREATE TABLE read_heads (project TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, head TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY (project, subject_kind, subject_key));
+             CREATE TABLE review_publications (project TEXT NOT NULL, commit_id TEXT NOT NULL, destination_kind TEXT NOT NULL, pull_request INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, status_state TEXT, status_description TEXT, review_url TEXT, written_at TEXT NOT NULL, PRIMARY KEY (project, commit_id, destination_kind, pull_request));
+             ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
+             VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-u', ?1, NULL, 1, NULL, 'openid', '2026-12-01T00:00:00Z', NULL, NULL)",
+            params![access_token],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 55).unwrap();
+    }
+
+    #[test]
+    fn plaintext_backup_inspection_reports_read_only_refuses_symlinks_and_encrypted_restore_requires_existing_key()
+     {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let earlier_db = home
+            .root()
+            .join("backups/pre-migrate-20261201T000000Z/state/instrukt.db");
+        seed_pre_v56_state_db(&earlier_db, "plain-earlier-token");
+        let before_bytes = std::fs::read(&earlier_db).unwrap();
+
+        // Read-only inspect detects earlier plaintext backup without mutating disk or creating secrets.env.
+        let pending = inspect(&home, &[], None, false).unwrap();
+        assert_eq!(pending.plaintext_backup_dbs, vec![earlier_db.clone()]);
+        assert!(!home.secrets_file().exists());
+        assert_eq!(std::fs::read(&earlier_db).unwrap(), before_bytes);
+
+        // Symlinked backup DB is refused.
+        let outside = dir.path().join("outside.db");
+        std::fs::rename(&earlier_db, &outside).unwrap();
+        symlink(&outside, &earlier_db).unwrap();
+        let sym_err = inspect(&home, &[], None, false).err().unwrap();
+        assert!(matches!(
+            sym_err,
+            MigrationError::Store(StoreError::Symlink { .. })
+        ));
+        std::fs::remove_file(&earlier_db).unwrap();
+        std::fs::remove_dir_all(home.root().join("backups")).unwrap();
+
+        // Restoring an all-enc:v1: pre-v56 live DB refuses cleanly without creating secrets.env
+        // when INSTRUKT_STATE_KEY is absent.
+        let key = state_db::StateCredentialKey::try_from_hex(&hex::encode([0x77; 32])).unwrap();
+        let enc_access = key
+            .encrypt(
+                state_db::CredentialAad::McpLoginAccessToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                "restored-token",
+            )
+            .unwrap();
+        seed_pre_v56_state_db(&home.state_db_file(), &enc_access);
+        let now: Timestamp = "2026-12-09T12:00:00Z".parse().unwrap();
+        let err = migrate(&home, &[], None, now).unwrap_err();
+        assert!(matches!(
+            err,
+            MigrationError::State(state_db::StateDbError::Invalid { .. })
+        ));
+        assert!(
+            !home.secrets_file().exists(),
+            "failed encrypted restore must not generate a mismatched INSTRUKT_STATE_KEY"
+        );
+        assert!(
+            !home.root().join("backups").exists(),
+            "failed key load before backup must not create a pre-migration backup"
+        );
     }
 }

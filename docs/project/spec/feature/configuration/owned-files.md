@@ -19,8 +19,10 @@ read converted in memory, and the machine's older documents are converted by
 
 `<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
 instrukt uses, including webhook signing material, the NATS key's seed, GitHub
-App private keys and the API keys of configured capability-free model endpoints
-(`project/instrukt/spec/feature/screening/capability-free-calls`). App
+App private keys, the API keys of configured capability-free model endpoints
+(`project/instrukt/spec/feature/screening/capability-free-calls`), and the
+256-bit `INSTRUKT_STATE_KEY` that encrypts stored credentials in
+`state/instrukt.db` at rest (`project/instrukt/spec/feature/work/state-database`). App
 profiles carry protected references; installation tokens are issued in memory
 under `project/instrukt/spec/feature/work/github-apps`, not saved as
 long-lived secrets.
@@ -39,10 +41,14 @@ home's settings resolve only from it
 The file is owner-only and permissions are checked on read. Missing, blank,
 unreadable or insufficiently protected required material refuses the dependent
 operation with the reference and cause, never its value. An operation needing
-no secret does not require unrelated values to be present. Only
-`instrukt secrets set`, `instrukt secrets generate`, and guarded home restore
+no secret does not require unrelated values to be present. Only `instrukt secrets set`, `instrukt secrets generate`, guarded home restore
 (`instrukt backup restore`, restoring backed-up `secrets.env` files owner-only,
-`project/instrukt/spec/feature/runner/home-backup`) write the file. At a
+`project/instrukt/spec/feature/runner/home-backup`), `instrukt install` writing
+an absent `INSTRUKT_NATS_SEED`
+(`project/instrukt/spec/feature/runner/module-installation`), and instrukt's
+atomic check-and-generate path under `secrets.lock` for an absent
+`INSTRUKT_STATE_KEY` (never overwriting an existing value or an
+unprotected/malformed file) write the file. At a
 terminal, `secrets set` asks for the value with echo off; from redirected input
 or `--from-file` it reads that. Writes
 are atomic, and values are never echoed or included in diagnostics. Reading,
@@ -236,3 +242,5 @@ And each resolves required secrets only from its selected Instrukt root
 - [project/instrukt/spec/feature/configuration/agent-selection](agent-selection.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)
 - [project/instrukt/design/architecture/overview](../../../design/architecture/overview.md)
+
+- [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md)
