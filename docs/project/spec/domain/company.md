@@ -325,13 +325,14 @@ whole-head path invariants apply.
 
 This context separately admits the company's source records
 (`general/spec/source-records`): a regular file directly under the
-repository's top-level `sources/` directory named `<identity>.yaml`, where
-the identity is 64 lowercase hexadecimal digits. Any other path under
-`sources/`, a nested directory, a symbolic link or another name leaves the
-whole head waiting for a person. Admission reads paths only; a record's
-content is reviewed with the knowledge it travels with. Publication's
-classification is unchanged: source records are never knowledge and never
-published.
+repository's top-level `sources/` directory, named by the 64 lowercase
+hexadecimal digits of its source's content identity without the `sha256:`
+prefix (`sources/<64-hex>.yaml`). Any other path under `sources/`, a nested
+directory, a symbolic link or another name leaves the whole head waiting for
+a person. Admission reads each changed path and its git entry mode, never a
+file's content; a record's content is reviewed with the knowledge it travels
+with. Publication's classification is unchanged: source records are never
+knowledge and never published.
 <!-- /planned-change:restore-company-analysis -->
 
 ## Ubiquitous language
@@ -448,10 +449,13 @@ published.
   host-constructed `instrukt-outside::Gate`), handing each fetched non-audio
   file to its turn as a runtime turn file, in message order, within code-owned
   per-file and per-message byte caps that never exceed the selected runtime's
-  declared turn-file limits, member-envelope transcript and attachment framing
-  that marks each file delivered or not delivered with its cause, and bounded
+  declared turn-file limits, classifying before the turn starts every file
+  outside those limits (including an empty file and a name or media type
+  longer than the runtime takes) as not delivered so a permanent limit never
+  becomes a retry, member-envelope transcript and attachment framing that
+  marks each file delivered or not delivered with its cause, and bounded
   JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
-  transient attachment fetch or transcription unavailability.
+  transient attachment fetch, runtime upload or transcription unavailability.
 <!-- /planned-change:restore-company-analysis -->
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter

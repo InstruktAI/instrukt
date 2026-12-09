@@ -14,13 +14,14 @@ record; no host keeps a second account of its own.
 
 ## Canonical fields
 
-- **One entry per identity.** Each entry carries the material's identity, the
-  names it arrived under, when it was handled and what it produced. An entry
-  that produced nothing records an empty result, so a skipped or rejected
-  piece is still known.
-- **Identity, not name, decides sameness.** The same identity under another
-  name adds that name to the existing entry and is not handled again. A name
-  whose identity changed is new material with an entry of its own.
+- **One entry per identity.** Each entry carries the material's identity, its
+  name, when it was handled and what it produced. An entry that produced
+  nothing records an empty result, so a skipped or rejected piece is still
+  known.
+- **Identity, not name, decides sameness.** An identity already recorded gets
+  no second entry and is not taken in again, whatever name it arrives under;
+  what a repeat adds to the existing entry is its host's to say. A name whose
+  identity changed is new material with an entry of its own.
 - **Removal keeps history.** An entry stays when its material is gone; the
   knowledge it produced stays until a person or a later entry changes it.
 - **Unknown stays unknown.** An entry carried forward from an earlier record
@@ -31,20 +32,24 @@ record; no host keeps a second account of its own.
 - **Recording is explicit and travels with its result.** The agent that
   produced the result records the entry in the same change that carries it,
   so the record and the knowledge are reviewed together.
-- **Hosts.** A company's knowledge repository keeps one file per identity,
-  `sources/<identity>.yaml`, committed beside the knowledge it produced, and
-  adds what its walk-through decides: the disposition with the reason, notes
-  of parts left out, where the original lives or that it was not retained,
-  and the entry a changed file supersedes, whose produced knowledge alone is
-  revisited. A living workspace keeps its entries in its envelope, written
-  only through `instrukt workspace` (`general/spec/living-workspaces`), and
-  adds nothing to the shared fields. No host redefines a shared field.
+- **Hosts.** A company's knowledge repository keeps one file per identity
+  under `sources/`, named by the identity's 64 hexadecimal digits without its
+  `sha256:` prefix (`sources/<64-hex>.yaml`), committed beside the knowledge
+  it produced. Its entry also holds every further name the same identity
+  arrived under, the size, and what its walk-through decides: the
+  disposition with the reason, notes of parts left out, where the original
+  lives or that it was not retained, and the entry a changed file supersedes,
+  whose produced knowledge alone is revisited. A living workspace keeps its
+  entries in its envelope, written only through `instrukt workspace`
+  (`general/spec/living-workspaces`); recording an identity again adds only
+  the snippets it newly produced, and the workspace adds no field. No host
+  redefines a shared field.
 
 ## Allowed values
 
 | Field | Value |
 | --- | --- |
-| Identity of a file or archive member | `sha256:` followed by 64 lowercase hex digits of the exact bytes |
+| Identity of a file or archive member | `sha256:` followed by the 64 lowercase hexadecimal digits of the SHA-256 of its exact bytes |
 | Identity of a repository read | The repository reference and the full commit revision read (`general/procedure/git-repo-ingestion`) |
 | When handled | RFC 3339 UTC timestamp, or unknown |
 | Produced | Canonical snippet identities, possibly none |
