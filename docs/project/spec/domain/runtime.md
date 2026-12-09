@@ -225,15 +225,26 @@ vendor storage and command interpretation remain inside its dedicated crate.
   closed if none is registered.
 - **Turn files:** a start or send may carry turn files, each a name, a media
   type and its bytes, held in memory by the caller. Every declaration states
-  whether the runtime accepts turn files and, when it does, the largest file
-  and the most files one turn takes. The adapter hands turn files to the
-  runtime's own attachment surface, which makes each available to the agent as
-  a file of that turn, and writes them nowhere else; a delivered file then
-  lives in the runtime's own conversation store under the runtime's retention,
-  like the turn's text. The T3 declaration accepts turn files through T3's
-  native file attachments, up to 50 MiB per file and 100 files per turn.
+  whether the runtime accepts turn files and, when it does, the smallest and
+  largest file, the most files one turn takes, and the longest name and media
+  type. The adapter hands turn files to the runtime's own attachment surface,
+  which makes each available to the agent as a file of that turn, and writes
+  them nowhere else; a delivered file then lives in the runtime's own
+  conversation store under the runtime's retention, like the turn's text.
   Callers fit their files within the declared limits before sending; the
-  adapter refuses rather than drops a file that does not fit.
+  adapter refuses a file outside them as a permanent refusal, never a
+  transient failure, and never drops one.
+- **T3 turn files:** the T3 declaration accepts files of 1 byte to 50 MiB, at
+  most 100 per turn, with a name of at most 255 and a media type of at most
+  100 characters, as the pinned release (`crates/instrukt-runtime-t3/t3.version`)
+  defines them. For each file the adapter asks the server for an upload
+  address (`attachments.createUploadUrl`), which issues the attachment
+  identity, sends the bytes to that address, and names the issued identities
+  in the launch or dispatch command, whose server claims them for the thread.
+  A repeated launch or dispatch of the same command identity is answered from
+  the server's command receipt; uploads a command does not claim are released
+  by the server and expire on their own. The agent receives each delivered
+  file as the path the server saved it at.
 <!-- /planned-change:restore-company-analysis -->
 - **Adapter factory wiring:** `instrukt-cli` is the sole crate that imports
   concrete runtime adapter crates and injects the selected `RuntimeAdapter`
