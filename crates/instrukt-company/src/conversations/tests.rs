@@ -83,7 +83,11 @@ impl RuntimeAdapter for StubAdapter {
     fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
         Ok(true)
     }
-    fn create_thread(&self, _request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+    fn create_thread(
+        &self,
+        _request: &RuntimeStart,
+        _files: &[instrukt_runner::runtime::TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
         Err(RuntimeError::Refused("stub".into()))
     }
     fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
@@ -133,6 +137,7 @@ impl RuntimeAdapter for StubAdapter {
         _session: &SessionRef,
         _command_id: &str,
         _message: &str,
+        _files: &[instrukt_runner::runtime::TurnFile],
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         before_frame().map_err(DispatchError::BeforeFrame)?;
