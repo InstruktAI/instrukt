@@ -254,3 +254,65 @@ impl ConversationConsumerHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use instrukt_core::config::{Admitted, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::home::Home;
+
+    use super::*;
+
+    struct CountingSupervision(Arc<AtomicUsize>);
+
+    impl CompanySupervision for CountingSupervision {
+        fn check(&mut self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn admitted_with_global_yaml(extra: &str) -> (tempfile::TempDir, Admitted) {
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n{extra}"),
+        )
+        .unwrap();
+        let candidate = Admitted::load(&home).unwrap();
+        (dir, candidate.generation)
+    }
+
+    #[test]
+    fn check_connectors_withholds_supervision_while_declared_local_nats_is_unprepared() {
+        let (_dir, admitted) =
+            admitted_with_global_yaml("nats:\n  local: {url: 'nats://127.0.0.1:4222'}\n");
+        let (supervise, _rx) = tokio::sync::mpsc::channel(4);
+        let host = ConversationConsumerHost::new(supervise);
+        let checks = Arc::new(AtomicUsize::new(0));
+        let mut supervision: Box<dyn CompanySupervision> =
+            Box::new(CountingSupervision(Arc::clone(&checks)));
+
+        assert!(!host.ready_for_connectors(&admitted));
+        host.check_connectors(&admitted, Some(&mut supervision));
+        assert_eq!(checks.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn check_connectors_runs_supervision_when_local_nats_is_not_declared() {
+        let (_dir, admitted) = admitted_with_global_yaml("");
+        let (supervise, _rx) = tokio::sync::mpsc::channel(4);
+        let host = ConversationConsumerHost::new(supervise);
+        let checks = Arc::new(AtomicUsize::new(0));
+        let mut supervision: Box<dyn CompanySupervision> =
+            Box::new(CountingSupervision(Arc::clone(&checks)));
+
+        assert!(host.ready_for_connectors(&admitted));
+        host.check_connectors(&admitted, Some(&mut supervision));
+        assert_eq!(checks.load(Ordering::Acquire), 1);
+    }
+}
