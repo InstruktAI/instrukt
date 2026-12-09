@@ -62,7 +62,7 @@ Repository filter and JSON:
       "slug": "design",
       "path": "[TMP]/home/.instrukt/workspaces/project/alpha/design",
       "metadata": {
-        "schema_version": 1,
+        "schema_version": 2,
         "title": "Alpha design",
         "summary": "Alpha research",
         "status": "active",
@@ -85,7 +85,7 @@ instrukt: clock overridden to 2030-01-01T00:00:00Z
 Inspect:
 path: [TMP]/home/.instrukt/workspaces/project/alpha/design
 .meta.yaml:
-schema_version: 1
+schema_version: 2
 title: Alpha design
 summary: Alpha research
 status: active

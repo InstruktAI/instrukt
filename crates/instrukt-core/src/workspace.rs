@@ -2,12 +2,17 @@
 
 mod _model;
 mod _recovery;
+mod _sources;
 mod _store;
 
 use std::path::PathBuf;
 
 pub use _model::{Init, Metadata, Repository, Scope, Status, StatusFilter, Tag, Update};
 pub use _recovery::Removal;
+pub use _sources::{
+    ContentIdentity, ExtractionStatus, NotePath, Record, SourceRecord, SourceStatusEntry,
+    migrate_v1_envelopes, pending_v1_envelopes,
+};
 pub use _store::{
     Change, Diagnostic, FileEntry, FileKind, Inspection, Listing, METADATA_FILE, Mutation,
     Transition, Workspace, Workspaces, resolve_scope,
@@ -17,6 +22,17 @@ pub use _store::{
 pub enum Error {
     #[error("invalid workspace metadata: {0}")]
     Input(String),
+    #[error(
+        "workspace envelope at {} uses schema_version {found}, older than this build's {current}; run `instrukt install` to back it up and migrate it",
+        path.display()
+    )]
+    OlderSchema {
+        path: PathBuf,
+        found: u32,
+        current: u32,
+        #[source]
+        marker: crate::VersionRefusal,
+    },
     #[error("workspace is unavailable: {0}")]
     Missing(PathBuf),
     #[error("invalid workspace state at {path}: {reason}; existing files were preserved")]

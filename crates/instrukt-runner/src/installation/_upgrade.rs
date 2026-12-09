@@ -94,6 +94,8 @@ pub enum MigrationError {
     },
     #[error(transparent)]
     Configuration(#[from] config::ConfigError),
+    #[error(transparent)]
+    Workspace(#[from] instrukt_core::workspace::Error),
     #[error(
         "{source}; the pre-migration backup is at {}; completed before the failure: {}",
         backup.display(),
@@ -127,6 +129,7 @@ struct Pending {
     legacy_review: LegacyReviewFiles,
     retired_runner_stores: Vec<RetiredRunnerStore>,
     legacy_proposal_stores: Vec<crate::interfaces::LegacyProposalStore>,
+    pending_workspaces: Vec<PathBuf>,
     /// Stores this build cannot migrate: newer than it knows, or below their
     /// baseline.
     refused: Vec<StoreError>,
@@ -139,6 +142,7 @@ impl Pending {
             && self.legacy_review.is_empty()
             && self.retired_runner_stores.is_empty()
             && self.legacy_proposal_stores.is_empty()
+            && self.pending_workspaces.is_empty()
     }
 }
 
@@ -248,12 +252,14 @@ fn inspect(
         Some(company) => company.pending_legacy_proposal_stores(home)?,
         None => Vec::new(),
     };
+    let pending_workspaces = instrukt_core::workspace::pending_v1_envelopes(home)?;
     Ok(Pending {
         configuration,
         stores: pending,
         legacy_review,
         retired_runner_stores,
         legacy_proposal_stores,
+        pending_workspaces,
         refused,
     })
 }
@@ -324,6 +330,12 @@ pub(super) fn findings(
                 display_path.display()
             ),
             "legacy SQLite store must be migrated to per-commit JSON files; run `instrukt install` to back it up and migrate it",
+        );
+    }
+    for path in &pending.pending_workspaces {
+        report.finding(
+            format!("workspace envelope ({})", path.display()),
+            "schema_version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it",
         );
     }
     for error in &pending.refused {
@@ -570,6 +582,22 @@ fn migrate_each(
     pending
         .configuration
         .apply(home, |document| completed.push(converted(document)))?;
+    if !pending.pending_workspaces.is_empty() {
+        for path in instrukt_core::workspace::migrate_v1_envelopes(home)? {
+            tracing::info!(
+                event = "live_home_migrated",
+                target = "workspace",
+                path = %path.display(),
+                from = 1,
+                to = 2,
+                "a workspace envelope moved to schema version 2"
+            );
+            completed.push(format!(
+                "migrated workspace envelope {} from schema_version 1 to 2",
+                path.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -632,6 +660,7 @@ fn back_up(home: &Home, now: Timestamp, pending: &Pending) -> Result<PathBuf, Mi
             .iter()
             .map(|document| document.path.clone()),
     );
+    documents.extend(pending.pending_workspaces.iter().cloned());
     let mut seen = BTreeSet::new();
     for document in documents
         .into_iter()

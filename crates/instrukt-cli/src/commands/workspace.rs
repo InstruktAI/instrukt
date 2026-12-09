@@ -9,8 +9,8 @@ use clap::{
 use instrukt_core::{
     ids::{ProjectSlug, SnippetId, WorkspaceSlug},
     workspace::{
-        self, Change, Diagnostic, FileKind, Inspection, Scope, Status, StatusFilter, Transition,
-        Workspaces,
+        self, Change, Diagnostic, FileKind, Inspection, Record, Scope, SourceRecord, Status,
+        StatusFilter, Transition, Workspaces,
     },
 };
 
@@ -28,7 +28,9 @@ enum WorkspaceCommand {
     Init(InitArgs),
     /// Update only structured metadata; archive without moving the workspace.
     Update(UpdateArgs),
-    /// Inspect metadata, absolute location and files without changing state.
+    /// Record an extraction or external repository read without changing prose.
+    Record(RecordArgs),
+    /// Inspect metadata, absolute location, files and source record without changing state.
     Show(Target),
     /// List one scope with its live tag cloud; never list external clones.
     List(ListArgs),
@@ -89,9 +91,29 @@ struct UpdateArgs {
     repos: Vec<String>,
     #[arg(long = "unrepo", value_name = "HOST/OWNER/REPO")]
     unrepos: Vec<String>,
-    /// Record a canonical snippet already selectively extracted with native tools.
-    #[arg(long, value_name = "ID")]
-    promoted: Vec<SnippetId>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("source")
+        .required(true)
+        .args(["note", "repo"]),
+))]
+struct RecordArgs {
+    #[command(flatten)]
+    target: Target,
+    /// Workspace-relative path to the note extracted from.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["repo", "revision"])]
+    note: Option<String>,
+    /// External repository reference (<host>/<owner>/<repo>) read for this workspace.
+    #[arg(long, value_name = "HOST/OWNER/REPO", requires = "revision")]
+    repo: Option<String>,
+    /// Full commit revision read in --repo (40 or 64 lowercase hex characters).
+    #[arg(long, value_name = "REV", requires = "repo")]
+    revision: Option<String>,
+    /// Canonical snippet identity produced by this source (repeatable; omit if none).
+    #[arg(long = "produced", value_name = "ID")]
+    produced: Vec<SnippetId>,
 }
 
 #[derive(Debug, Args)]
@@ -128,6 +150,7 @@ impl WorkspaceArgs {
         let selection = match &self.command {
             WorkspaceCommand::Init(args) => &args.target.selection,
             WorkspaceCommand::Update(args) => &args.target.selection,
+            WorkspaceCommand::Record(args) => &args.target.selection,
             WorkspaceCommand::Show(target)
             | WorkspaceCommand::Rm(target)
             | WorkspaceCommand::Restore(target) => &target.selection,
@@ -218,9 +241,25 @@ pub fn run(args: WorkspaceArgs, scope: &Scope, ctx: &mut Ctx) -> anyhow::Result<
                 untags: args.untags,
                 repos: args.repos,
                 unrepos: args.unrepos,
-                promoted: args.promoted,
             }),
         ),
+        WorkspaceCommand::Record(args) => {
+            let record = match (args.note, args.repo, args.revision) {
+                (Some(path), None, None) => Record::Note {
+                    path,
+                    produced: args.produced,
+                },
+                (None, Some(repo), Some(revision)) => Record::RepositoryRead {
+                    repo,
+                    revision,
+                    produced: args.produced,
+                },
+                _ => anyhow::bail!(
+                    "workspace record requires either --note <path> or --repo <host/owner/repo> --revision <rev>"
+                ),
+            };
+            (args.target.slug, Change::Record(record))
+        }
         WorkspaceCommand::Rm(target) => (target.slug, Change::Remove),
         WorkspaceCommand::Restore(target) => (target.slug, Change::Restore),
     };
@@ -231,6 +270,7 @@ pub fn run(args: WorkspaceArgs, scope: &Scope, ctx: &mut Ctx) -> anyhow::Result<
         Transition::Created(_)
             | Transition::Joined(_)
             | Transition::Updated(_)
+            | Transition::Recorded(_)
             | Transition::Restored(_)
     ) {
         ctx.activity_ref = Some(format!("{scope}/{slug}"));
@@ -246,6 +286,10 @@ pub fn run(args: WorkspaceArgs, scope: &Scope, ctx: &mut Ctx) -> anyhow::Result<
         }
         Transition::Updated(inspection) => {
             ctx.out.line("updated")?;
+            render_inspection(&mut ctx.out, inspection)?
+        }
+        Transition::Recorded(inspection) => {
+            ctx.out.line("recorded")?;
             render_inspection(&mut ctx.out, inspection)?
         }
         Transition::Restored(inspection) => {
@@ -299,6 +343,52 @@ fn render_inspection(out: &mut Output, inspection: &Inspection) -> anyhow::Resul
             FileKind::Other => " [other]",
         };
         out.line(&format!("  {}{suffix}", entry.path.display()))?;
+    }
+    if !inspection.sources.is_empty() {
+        out.line("sources:")?;
+        for entry in &inspection.sources {
+            let produced = if entry.record.produced().is_empty() {
+                "(none)".to_owned()
+            } else {
+                entry
+                    .record
+                    .produced()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            match &entry.record {
+                SourceRecord::Extraction {
+                    note,
+                    identity,
+                    handled_at,
+                    ..
+                } => {
+                    let status = entry.status.map(|s| s.label()).unwrap_or("unknown");
+                    let source = match (note, identity) {
+                        (Some(note), Some(identity)) => format!("{note} ({identity})"),
+                        _ => "(unknown source)".to_owned(),
+                    };
+                    let when = handled_at
+                        .map(|ts| ts.to_string())
+                        .unwrap_or_else(|| "unknown".to_owned());
+                    out.line(&format!(
+                        "  extraction | {source} | {status} | handled_at: {when} | produced: {produced}"
+                    ))?;
+                }
+                SourceRecord::RepositoryRead {
+                    repo,
+                    revision,
+                    handled_at,
+                    ..
+                } => {
+                    out.line(&format!(
+                        "  repository_read | {repo} @ {revision} | handled_at: {handled_at} | produced: {produced}"
+                    ))?;
+                }
+            }
+        }
     }
     render_diagnostics(out, &inspection.diagnostics)
 }

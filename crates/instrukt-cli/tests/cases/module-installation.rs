@@ -5057,3 +5057,149 @@ fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
     "
     );
 }
+
+#[test]
+fn upgrade_boundary_backs_up_and_migrates_v1_workspace_envelopes_live_and_removed() {
+    let mut env = TestEnv::new();
+    env.set_env("INSTRUKT_NOW", "2030-01-05T12:00:00Z");
+    manager(&mut env);
+    let _repo = project(&env, "demo", "{todos: false}");
+    let home = env.home().to_path_buf();
+
+    // First install so everything except v1 workspaces is current (making v1
+    // workspaces the ONLY pending state on the home).
+    env.run(&home, ["install"]).success();
+    env.run(&home, ["install", "--check"]).success();
+
+    let v1_live = "\
+schema_version: 1
+title: Live Legacy
+summary: Pre-v2 live workspace
+status: active
+tags:
+- research
+repos:
+- code.example/team/repo
+revisions: 2
+promoted:
+- sdlc/policy/testing
+created_at: 2030-01-01T00:00:00Z
+updated_at: 2030-01-02T00:00:00Z
+";
+    let v1_removed = "\
+schema_version: 1
+title: Removed Legacy
+summary: Pre-v2 removed workspace
+status: active
+tags: []
+revisions: 1
+promoted:
+- sdlc/policy/code-quality
+created_at: 2030-01-01T00:00:00Z
+updated_at: 2030-01-01T00:00:00Z
+";
+    let removal_yaml = "\
+schema_version: 1
+scope:
+  kind: global
+slug: old-work
+removed_at: 2030-01-04T00:00:00Z
+expires_at: 2030-01-11T00:00:00Z
+";
+    let live_dir = env.instrukt_home().join("workspaces/global/legacy");
+    std::fs::create_dir_all(&live_dir).unwrap();
+    std::fs::write(live_dir.join(".meta.yaml"), v1_live).unwrap();
+    std::fs::write(live_dir.join("index.md"), "# Live Legacy\n").unwrap();
+
+    let removed_wrapper = env
+        .instrukt_home()
+        .join("workspaces/.removed/global/old-work");
+    let removed_content = removed_wrapper.join("content");
+    std::fs::create_dir_all(&removed_content).unwrap();
+    std::fs::write(removed_wrapper.join("removal.yaml"), removal_yaml).unwrap();
+    std::fs::write(removed_content.join(".meta.yaml"), v1_removed).unwrap();
+    std::fs::write(removed_content.join("index.md"), "# Removed Legacy\n").unwrap();
+
+    // Non-install workspace command refuses v1 and names `instrukt install`.
+    let refused = env
+        .run(&home, ["workspace", "show", "legacy", "--global"])
+        .failure();
+    let refused_err = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(
+        refused_err.contains("instrukt install"),
+        "expected refusal naming instrukt install, got: {refused_err}"
+    );
+    assert!(
+        !refused_err.contains("unknown field"),
+        "must probe schema_version before deny_unknown_fields: {refused_err}"
+    );
+
+    // `install --check` reports both pending workspace envelopes without mutating them.
+    let check = env.run(&home, ["install", "--check"]).failure();
+    let check_out = String::from_utf8_lossy(&check.get_output().stdout);
+    assert!(
+        check_out.contains("workspaces/global/legacy/.meta.yaml")
+            && check_out.contains("workspaces/.removed/global/old-work/content/.meta.yaml"),
+        "expected install --check to report both v1 envelopes:\n{check_out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(live_dir.join(".meta.yaml")).unwrap(),
+        v1_live
+    );
+
+    // `install` backs up both envelopes into `backups/pre-migrate-*/` and migrates them to v2.
+    env.run(&home, ["install"]).success();
+    env.run(&home, ["install", "--check"]).success();
+
+    let backups_root = env.instrukt_home().join("backups");
+    let backup_dirs: Vec<_> = std::fs::read_dir(&backups_root)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("pre-migrate-"))
+        })
+        .collect();
+    assert!(
+        !backup_dirs.is_empty(),
+        "expected pre-migration backup directory under {}",
+        backups_root.display()
+    );
+    let backup_dir = backup_dirs[0].path();
+    assert_eq!(
+        std::fs::read_to_string(backup_dir.join("workspaces/global/legacy/.meta.yaml")).unwrap(),
+        v1_live
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            backup_dir.join("workspaces/.removed/global/old-work/content/.meta.yaml")
+        )
+        .unwrap(),
+        v1_removed
+    );
+
+    // Live workspace now reads at v2 with carried-forward unknown-source extraction.
+    let shown = env
+        .run(&home, ["workspace", "show", "legacy", "--global"])
+        .success();
+    let shown_out = String::from_utf8_lossy(&shown.get_output().stdout);
+    assert!(
+        shown_out.contains("schema_version: 2")
+            && shown_out.contains("sdlc/policy/testing")
+            && shown_out.contains("unknown"),
+        "expected migrated live workspace output:\n{shown_out}"
+    );
+
+    // Retained removal also migrated to v2 and restores cleanly with its carried-forward entry.
+    let restored = env
+        .run(&home, ["workspace", "restore", "old-work", "--global"])
+        .success();
+    let restored_out = String::from_utf8_lossy(&restored.get_output().stdout);
+    assert!(
+        restored_out.contains("schema_version: 2")
+            && restored_out.contains("sdlc/policy/code-quality")
+            && restored_out.contains("unknown"),
+        "expected migrated restored workspace output:\n{restored_out}"
+    );
+}

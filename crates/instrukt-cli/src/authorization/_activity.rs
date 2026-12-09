@@ -70,6 +70,7 @@ pub(super) fn governed_action_for_path(
         ["workspace", "show"] => WorkspaceShow,
         ["workspace", "init"] => WorkspaceInit,
         ["workspace", "update"] => WorkspaceUpdate,
+        ["workspace", "record"] => WorkspaceRecord,
         ["workspace", "rm"] => WorkspaceRm,
         ["workspace", "restore"] => WorkspaceRestore,
         ["todo", "list"] => TodoList,
@@ -217,9 +218,8 @@ fn extract_subject(
             }
         }
         DocsFold => raw_first(leaf, "slug"),
-        WorkspaceShow | WorkspaceInit | WorkspaceUpdate | WorkspaceRm | WorkspaceRestore => {
-            raw_first(leaf, "slug")
-        }
+        WorkspaceShow | WorkspaceInit | WorkspaceUpdate | WorkspaceRecord | WorkspaceRm
+        | WorkspaceRestore => raw_first(leaf, "slug"),
         WorkspaceList => {
             if leaf.try_get_one::<bool>("global").ok().flatten() == Some(&true) {
                 Some("global".into())
