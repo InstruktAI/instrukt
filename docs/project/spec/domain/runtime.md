@@ -224,7 +224,9 @@ vendor storage and command interpretation remain inside its dedicated crate.
   declarations once at startup (mirroring connector declarations) and fails
   closed if none is registered.
 - **Turn files:** a start or send may carry turn files, each a name, a media
-  type and its bytes, held in memory by the caller. Every declaration states
+  type and its bytes, held in memory by the caller. A start takes them beside
+  its request, never inside it, so a start request a caller captures and
+  replays holds none. Every declaration states
   whether the runtime accepts turn files and, when it does, the smallest and
   largest file, the most files one turn takes, the longest name and media
   type, and each byte total one turn takes over a named set of media types.

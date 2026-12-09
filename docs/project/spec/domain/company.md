@@ -116,11 +116,16 @@ snapshot, rather than opening conversation tables. This boundary follows
 
 <!-- planned:restore-company-analysis -->
   - No state this context writes holds a file's bytes. The captured opening
-    request persists the start without its turn files. A start and its replay
-    for the same delivery fetch the files again into memory and hand them to
-    the runtime; a rollover's successor opening names each file as delivered
-    earlier and not retained. Turn correlation keys on the addressed
-    message's identity, never on file bytes.
+    request persists the start without its turn files, as runner's keyed
+    start persists it. A turn's files travel in memory with the turn's text on
+    every path that delivers it: an opening hands them to runner's keyed
+    start beside the request, which passes them to the runtime start on its
+    first try and its replay, and a follow-up send and its replay carry them
+    to the runtime send. One delivery holds the fetched files across its
+    tries; a redelivery fetches them again. A successor or rollover opening
+    carries no turn files, and a rollover's successor opening names each file
+    as delivered earlier and not retained. Turn correlation keys on the
+    addressed message's identity, never on file bytes.
 
 <!-- /planned:restore-company-analysis -->
   - Active-turn speaker resolution is fail-closed with three outcomes over
@@ -681,14 +686,6 @@ The company context emits no events.
   structured active/recent turn correlation and neutral closed opening-input
   data for fail-closed active-speaker resolution and live turn tracking, plus
   idempotent start and send primitives (`project/instrukt/spec/domain/runtime`).
-<!-- change:restore-company-analysis -->
-- **Runtime** — customer / supplier: runtime supplies live `read_state` with
-  structured active/recent turn correlation and neutral closed opening-input
-  data for fail-closed active-speaker resolution and live turn tracking,
-  idempotent start and send primitives that carry turn files, and the
-  selected runtime's declared turn-file limits
-  (`project/instrukt/spec/domain/runtime`).
-<!-- /planned-change:restore-company-analysis -->
 - **Runner** — customer / supplier, both ways: runner supplies the local NATS
   JetStream conversation publication transport (`INSTRUKT_CONVERSATIONS`), the
   shared keyed-concurrency consumer runtime (`company-conversations`), keyed
@@ -698,6 +695,26 @@ The company context emits no events.
   conversation assignment lookup that runner declares, the fail-closed speaker
   lookup that MCP access uses, and the direct messages to one person that MCP
   sign-in sends through a connector.
+<!-- change:restore-company-analysis -->
+- **Runtime** — customer / supplier: runtime supplies live `read_state` with
+  structured active/recent turn correlation and neutral closed opening-input
+  data for fail-closed active-speaker resolution and live turn tracking,
+  idempotent start and send primitives, a follow-up send carrying its turn's
+  files (an opening's files reach the start through runner's keyed start),
+  and the selected runtime's declared turn-file limits
+  (`project/instrukt/spec/domain/runtime`).
+- **Runner** — customer / supplier, both ways: runner supplies the local NATS
+  JetStream conversation publication transport (`INSTRUKT_CONVERSATIONS`), the
+  shared keyed-concurrency consumer runtime (`company-conversations`), keyed
+  start (which hands an opening turn's in-memory files to the runtime start on
+  its first try and its replay, never persisting them) and present-idle
+  rollover orchestration, identity envelopes and the state database handle;
+  this context supplies thin connector hosting, the keyed conversation message
+  handler, upgrade-boundary watermark seeding, the conversation assignment
+  lookup that runner declares, the fail-closed speaker lookup that MCP access
+  uses, and the direct messages to one person that MCP sign-in sends through a
+  connector.
+<!-- /planned-change:restore-company-analysis -->
 - **Configuration** — customer / supplier: configuration supplies company
   homes, their members, resolved secrets and declared connectors. Published
   language: this context's connector declarations, which configuration
