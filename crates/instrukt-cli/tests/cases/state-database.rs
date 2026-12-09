@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 55);
+    assert_eq!(current, 56);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -420,7 +420,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        55
+        56
     );
     assert_eq!(
         db.query_row(
@@ -595,7 +595,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        55
+        56
     );
     for retired in [
         "conversation_messages",
@@ -1113,4 +1113,596 @@ fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_
         )
         .unwrap();
     assert_eq!(sign_off_reflected, 0);
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn seed_v55_with_plaintext_credentials(
+    db_path: &std::path::Path,
+    todo_slug: &str,
+    access: &str,
+    refresh: &str,
+    client_secret: &str,
+    verifier: &str,
+) {
+    use instrukt_core::state_db::rusqlite::params;
+
+    let conn = Connection::open(db_path).unwrap();
+    conn.execute_batch(include_str!(
+        "../../../instrukt-core/src/state_db/schema-v45.sql"
+    ))
+    .unwrap();
+    conn.execute_batch(
+        "DROP TABLE company_issuers;
+         DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
+         DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
+         CREATE TABLE worktree_submissions (
+             project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
+             branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
+             PRIMARY KEY (project, worktree)
+         );
+         ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
+         DROP INDEX IF EXISTS stamps_decision_source;
+         ALTER TABLE stamps DROP COLUMN source_comment;
+         CREATE UNIQUE INDEX stamps_decision_source_key
+            ON stamps (todo_id, source_comment_key)
+          WHERE source_comment_key IS NOT NULL;
+         DROP TABLE inbound_commands;
+         ALTER TABLE reflections DROP COLUMN comments_since;
+         ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
+         CREATE TABLE github_mention_cursors (
+             todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
+             scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
+             last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+             PRIMARY KEY (todo_id, scope_key)
+         );
+         DROP TABLE review_asks;
+         CREATE TABLE review_settlements (project TEXT NOT NULL, commit_id TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+         CREATE TABLE review_versions (project TEXT NOT NULL, commit_id TEXT NOT NULL, version INTEGER NOT NULL, verdict TEXT NOT NULL, reviewer TEXT, model TEXT, recorded_at TEXT NOT NULL, findings TEXT, PRIMARY KEY (project, commit_id, version));
+         CREATE TABLE review_exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+         CREATE TABLE review_derived_approvals (project TEXT NOT NULL, commit_id TEXT NOT NULL, derived_from TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
+         ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
+         CREATE TABLE conversation_turns (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, source_message TEXT, packet_ref TEXT, started_at TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (company, connector, conversation, turn));
+         CREATE TABLE connector_watermarks (company TEXT NOT NULL, connector TEXT NOT NULL, watermark_us INTEGER NOT NULL, PRIMARY KEY (company, connector));
+         DROP TABLE conversation_messages;
+         DROP TABLE conversation_context_receipts;
+         DROP TABLE conversation_answers;
+         DROP TABLE conversation_refusals;
+         DROP TABLE conversation_missed_identities;
+         DROP TABLE connector_read_back_seed;
+         DROP TABLE conversation_relay;
+         ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;
+         CREATE TABLE review_gates (project TEXT NOT NULL, pull_request INTEGER NOT NULL, cause TEXT NOT NULL, asked_by TEXT, owner_actor TEXT, source_ref TEXT NOT NULL, head_commit TEXT NOT NULL, involved_at TEXT NOT NULL, todo_id TEXT, PRIMARY KEY (project, pull_request));
+         CREATE TABLE review_owner_approvals (id INTEGER PRIMARY KEY, project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, owner_actor TEXT NOT NULL, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL, source_url TEXT, writers TEXT NOT NULL, decision_words TEXT, carried_from_head TEXT, carried_by_session TEXT, recorded_at TEXT NOT NULL, UNIQUE (project, pull_request, head_commit));
+         CREATE TABLE review_pull_heads (project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, todo_id TEXT, observed_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, head_commit));
+         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
+         ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;
+         CREATE TABLE outside_call_counts (hour_utc TEXT NOT NULL, service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, caller TEXT NOT NULL, charged INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (hour_utc, service, scope, resource, caller, charged));
+         CREATE TABLE outside_allowance_marks (service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, reset_at TEXT NOT NULL, limit_total INTEGER NOT NULL, remaining INTEGER NOT NULL, trigger_caller TEXT NOT NULL, marked_at TEXT NOT NULL, notified_at TEXT, PRIMARY KEY (service, scope, resource, reset_at));
+         CREATE TABLE read_heads (project TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, head TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY (project, subject_kind, subject_key));
+         CREATE TABLE review_publications (project TEXT NOT NULL, commit_id TEXT NOT NULL, destination_kind TEXT NOT NULL, pull_request INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, status_state TEXT, status_description TEXT, review_url TEXT, written_at TEXT NOT NULL, PRIMARY KEY (project, commit_id, destination_kind, pull_request));
+         ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+         VALUES ('55555555555555555555555555555555', 'demo', ?1, 'change', 'active',
+                 '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1)",
+        [todo_slug],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO mcp_registrations (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
+         VALUES ('ret-sd7', 'acme', 'drive', NULL, 'https://issuer.example', 0, 'dyn-cid-1', ?1, NULL, 'https://ingress.example/hooks/inbound/sign-in/ret-sd7', '2026-12-01T00:00:00Z', NULL, 0)",
+        [client_secret],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
+         VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-sd7', ?1, '2099-01-01T00:00:00Z', 1, ?2, 'openid email', '2026-12-01T00:00:00Z', NULL, NULL)",
+        params![access, refresh],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
+         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', 'https://auth.example/authorize', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
+        [verifier],
+    )
+    .unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "user_version", 55).unwrap();
+}
+
+// spec: project/instrukt/spec/feature/work/state-database UC-SD7
+#[test]
+fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups() {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::state_db::{
+        CredentialAad, StateCredentialKey, StoredCredentialKind, classify_stored_credential,
+        quick_check,
+    };
+
+    const LIVE_ACCESS: &str = "sd7-live-access-token-plaintext-9911";
+    const LIVE_REFRESH: &str = "sd7-live-refresh-token-plaintext-8822";
+    const LIVE_SECRET: &str = "sd7-live-dcr-secret-plaintext-7733";
+    const LIVE_VERIFIER: &str = "sd7-live-pkce-verifier-plaintext-6644";
+    const EARLIER_ACCESS: &str = "sd7-earlier-backup-access-plaintext-5511";
+    const EARLIER_REFRESH: &str = "sd7-earlier-backup-refresh-plaintext-4422";
+    const EARLIER_SECRET: &str = "sd7-earlier-backup-secret-plaintext-3333";
+    const EARLIER_VERIFIER: &str = "sd7-earlier-backup-verifier-plaintext-2244";
+
+    let project = support::Project::new();
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let db_path = home.state_db_file();
+    if db_path.exists() {
+        std::fs::remove_file(&db_path).unwrap();
+    }
+    seed_v55_with_plaintext_credentials(
+        &db_path,
+        "retained-live-todo",
+        LIVE_ACCESS,
+        LIVE_REFRESH,
+        LIVE_SECRET,
+        LIVE_VERIFIER,
+    );
+
+    // Seed an earlier pre-migration backup copy holding plaintext credentials.
+    let earlier_backup_dir = home.root().join("backups/pre-migrate-20261201T000000Z");
+    let earlier_backup_db = earlier_backup_dir.join("state/instrukt.db");
+    std::fs::create_dir_all(earlier_backup_db.parent().unwrap()).unwrap();
+    seed_v55_with_plaintext_credentials(
+        &earlier_backup_db,
+        "retained-earlier-todo",
+        EARLIER_ACCESS,
+        EARLIER_REFRESH,
+        EARLIER_SECRET,
+        EARLIER_VERIFIER,
+    );
+    // Switch earlier backup to DELETE mode as pre-migrate backups are stored.
+    {
+        let conn = Connection::open(&earlier_backup_db).unwrap();
+        conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+    }
+
+    let secrets_before = std::fs::read(home.secrets_file()).ok();
+    assert!(
+        StateCredentialKey::load(&home).is_err(),
+        "INSTRUKT_STATE_KEY must not exist before upgrade"
+    );
+    let live_bytes_before = std::fs::read(&db_path).unwrap();
+    let earlier_bytes_before = std::fs::read(&earlier_backup_db).unwrap();
+
+    // 1. `instrukt install --check` reports both the older live DB and the earlier
+    //    plaintext pre-migration backup without modifying disk or creating/modifying secrets.env.
+    let check = project
+        .env
+        .run(&project.env.path(""), ["install", "--check", "--json"])
+        .failure();
+    let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
+    let upgrade_findings: Vec<String> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .unwrap()
+                .replace(db_path.to_str().unwrap(), "[DB]")
+                .replace(earlier_backup_db.to_str().unwrap(), "[EARLIER_BACKUP]")
+        })
+        .filter(|f| f.contains("[DB]") || f.contains("[EARLIER_BACKUP]"))
+        .collect();
+    insta::assert_json_snapshot!(upgrade_findings, @r#"
+    [
+      "the state database ([DB]): schema version 55 is older than this build's 56; run `instrukt install` to back it up and migrate it",
+      "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
+    ]
+    "#);
+    assert_eq!(
+        std::fs::read(home.secrets_file()).ok(),
+        secrets_before,
+        "install --check must not create or modify secrets.env"
+    );
+    assert!(
+        StateCredentialKey::load(&home).is_err(),
+        "install --check must not provision INSTRUKT_STATE_KEY"
+    );
+    assert_eq!(std::fs::read(&db_path).unwrap(), live_bytes_before);
+    assert_eq!(
+        std::fs::read(&earlier_backup_db).unwrap(),
+        earlier_bytes_before
+    );
+
+    // 2. `instrukt install` advances live DB to schema 56, encrypts all 4 columns,
+    //    preserves retained work records, and eliminates plaintext on disk.
+    project.env.upgrade().success();
+    assert!(home.secrets_file().is_file());
+    assert_eq!(
+        std::fs::symlink_metadata(home.secrets_file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let key = StateCredentialKey::load(&home).unwrap();
+
+    let live_conn = Connection::open(&db_path).unwrap();
+    assert_eq!(
+        live_conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        56
+    );
+    let retained_count: i64 = live_conn
+        .query_row(
+            "SELECT count(*) FROM todos WHERE slug = 'retained-live-todo'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained_count, 1);
+    let (enc_access, enc_refresh): (String, String) = live_conn
+        .query_row(
+            "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme' AND person='alice@example.com' AND server='drive'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let enc_secret: String = live_conn
+        .query_row(
+            "SELECT client_secret FROM mcp_registrations WHERE return_id='ret-sd7'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let enc_verifier: String = live_conn
+        .query_row(
+            "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest='sd7-digest'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(live_conn);
+
+    for raw_col in [&enc_access, &enc_refresh, &enc_secret, &enc_verifier] {
+        assert_eq!(
+            classify_stored_credential(raw_col),
+            StoredCredentialKind::Envelope
+        );
+    }
+    assert_eq!(
+        key.decrypt(
+            CredentialAad::McpLoginAccessToken {
+                company: "acme",
+                person: "alice@example.com",
+                server: "drive",
+            },
+            &enc_access
+        )
+        .unwrap(),
+        LIVE_ACCESS
+    );
+    assert_eq!(
+        key.decrypt(
+            CredentialAad::McpLoginRefreshToken {
+                company: "acme",
+                person: "alice@example.com",
+                server: "drive",
+            },
+            &enc_refresh
+        )
+        .unwrap(),
+        LIVE_REFRESH
+    );
+    assert_eq!(
+        key.decrypt(
+            CredentialAad::McpRegistrationClientSecret {
+                return_id: "ret-sd7",
+            },
+            &enc_secret
+        )
+        .unwrap(),
+        LIVE_SECRET
+    );
+    assert_eq!(
+        key.decrypt(
+            CredentialAad::McpSignInCodeVerifier {
+                state_digest: "sd7-digest",
+            },
+            &enc_verifier
+        )
+        .unwrap(),
+        LIVE_VERIFIER
+    );
+
+    // 3. Zero plaintext bytes remain in live state/instrukt.db, its WAL, the new
+    //    pre-migration backup copy, or the earlier pre-migration backup copy.
+    let live_raw = std::fs::read(&db_path).unwrap();
+    let wal_path = home.state_dir().join("instrukt.db-wal");
+    let wal_raw = std::fs::read(&wal_path).unwrap_or_default();
+    assert!(
+        wal_raw.is_empty(),
+        "post-v56 WAL must be truncated to 0 bytes, found {} bytes",
+        wal_raw.len()
+    );
+    for plain in [LIVE_ACCESS, LIVE_REFRESH, LIVE_SECRET, LIVE_VERIFIER] {
+        assert!(!contains_subslice(&live_raw, plain.as_bytes()));
+    }
+
+    let backups_root = home.root().join("backups");
+    let new_backup_dir = std::fs::read_dir(&backups_root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p != &earlier_backup_dir)
+        .expect("upgrade must create a new pre-migration backup directory");
+    let new_backup_db = new_backup_dir.join("state/instrukt.db");
+
+    for (
+        copy_path,
+        expected_slug,
+        expected_access,
+        expected_refresh,
+        expected_secret,
+        expected_verifier,
+    ) in [
+        (
+            &new_backup_db,
+            "retained-live-todo",
+            LIVE_ACCESS,
+            LIVE_REFRESH,
+            LIVE_SECRET,
+            LIVE_VERIFIER,
+        ),
+        (
+            &earlier_backup_db,
+            "retained-earlier-todo",
+            EARLIER_ACCESS,
+            EARLIER_REFRESH,
+            EARLIER_SECRET,
+            EARLIER_VERIFIER,
+        ),
+    ] {
+        quick_check(copy_path).unwrap();
+        assert_eq!(
+            std::fs::symlink_metadata(copy_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let raw = std::fs::read(copy_path).unwrap();
+        for plain in [
+            expected_access,
+            expected_refresh,
+            expected_secret,
+            expected_verifier,
+        ] {
+            assert!(
+                !contains_subslice(&raw, plain.as_bytes()),
+                "plaintext leaked in backup copy {}",
+                copy_path.display()
+            );
+        }
+        let conn = Connection::open(copy_path).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            55
+        );
+        let work_rows: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM todos WHERE slug = ?1",
+                [expected_slug],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(work_rows, 1);
+        let (acc, refr): (String, String) = conn
+            .query_row(
+                "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpLoginAccessToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &acc
+            )
+            .unwrap(),
+            expected_access
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpLoginRefreshToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &refr
+            )
+            .unwrap(),
+            expected_refresh
+        );
+    }
+
+    // 4. Restoring the encrypted earlier v55 backup onto the schema-56 build migrates
+    //    cleanly to v56 with ZERO double-encryption.
+    for side in ["-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(home.state_dir().join(format!("instrukt.db{side}")));
+    }
+    std::fs::copy(&earlier_backup_db, &db_path).unwrap();
+    project.env.upgrade().success();
+    let restored_conn = Connection::open(&db_path).unwrap();
+    assert_eq!(
+        restored_conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        56
+    );
+    let (restored_access, restored_refresh): (String, String) = restored_conn
+        .query_row(
+            "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    drop(restored_conn);
+    assert_eq!(
+        key.decrypt(
+            CredentialAad::McpLoginAccessToken {
+                company: "acme",
+                person: "alice@example.com",
+                server: "drive",
+            },
+            &restored_access
+        )
+        .unwrap(),
+        EARLIER_ACCESS
+    );
+    assert_eq!(
+        key.decrypt(
+            CredentialAad::McpLoginRefreshToken {
+                company: "acme",
+                person: "alice@example.com",
+                server: "drive",
+            },
+            &restored_refresh
+        )
+        .unwrap(),
+        EARLIER_REFRESH
+    );
+
+    // 5. Subsequent `instrukt backup run` archives carry zero plaintext inside the
+    //    snapshotted state/instrukt.db alongside secrets.env.
+    let s3 = crate::fixtures::s3::FakeS3::start().unwrap();
+    let identity = age::x25519::Identity::generate();
+    let recipient = identity.to_public().to_string();
+    let notify_script = project.env.path("notify-sd7.sh");
+    std::fs::write(&notify_script, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let global_yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: {}\nbackup:\n  endpoint: {}\n  region: auto\n  bucket: home-backups\n  access_key_id: ${{BACKUP_ACCESS_KEY_ID}}\n  secret_access_key: ${{BACKUP_SECRET_ACCESS_KEY}}\n  age_recipient: {recipient}\n  keep: 3\n",
+        notify_script.display(),
+        s3.endpoint()
+    );
+    std::fs::write(home.global_config(), global_yaml).unwrap();
+    project
+        .env
+        .instrukt(&project.env.path(""))
+        .args(["secrets", "set", "BACKUP_ACCESS_KEY_ID"])
+        .write_stdin("AKIA_SD7_TEST")
+        .assert()
+        .success();
+    project
+        .env
+        .instrukt(&project.env.path(""))
+        .args(["secrets", "set", "BACKUP_SECRET_ACCESS_KEY"])
+        .write_stdin("SECRET_SD7_TEST")
+        .assert()
+        .success();
+    project
+        .env
+        .run(&project.env.path(""), ["backup", "run"])
+        .success();
+
+    let archive_key = s3
+        .keys()
+        .into_iter()
+        .find(|k| k.ends_with(".tar.zst.age"))
+        .expect("backup run must upload encrypted .tar.zst.age archive");
+    let ciphertext = s3.get_bytes(&archive_key).unwrap();
+    let decryptor = age::Decryptor::new(ciphertext.as_slice()).unwrap();
+    let age_reader = decryptor
+        .decrypt(std::iter::once(&identity as &dyn age::Identity))
+        .unwrap();
+    let zstd_reader = zstd::stream::read::Decoder::new(age_reader).unwrap();
+    let mut tar_archive = tar::Archive::new(zstd_reader);
+    let mut archived_db = None;
+    let mut archived_secrets = None;
+    for entry in tar_archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().display().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name.ends_with("state/instrukt.db") {
+            archived_db = Some(bytes);
+        } else if name.ends_with("secrets.env") {
+            archived_secrets = Some(bytes);
+        }
+    }
+    let archived_db = archived_db.expect("backup archive must include state/instrukt.db");
+    let archived_secrets = archived_secrets.expect("backup archive must include secrets.env");
+    for plain in [
+        EARLIER_ACCESS,
+        EARLIER_REFRESH,
+        EARLIER_SECRET,
+        EARLIER_VERIFIER,
+    ] {
+        assert!(
+            !contains_subslice(&archived_db, plain.as_bytes()),
+            "offsite backup archive leaked plaintext credential in state/instrukt.db"
+        );
+    }
+    // Verify archived secrets.env + archived state/instrukt.db restore cleanly together.
+    let restored_root = project.env.path("archived-restore");
+    let restored_home = Home::at_user_home(restored_root);
+    std::fs::create_dir_all(restored_home.state_dir()).unwrap();
+    std::fs::write(restored_home.secrets_file(), &archived_secrets).unwrap();
+    std::fs::set_permissions(
+        restored_home.secrets_file(),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::write(restored_home.state_db_file(), &archived_db).unwrap();
+    let archived_key = StateCredentialKey::load(&restored_home).unwrap();
+    let (arch_acc, arch_refr): (String, String) = Connection::open(restored_home.state_db_file())
+        .unwrap()
+        .query_row(
+            "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        archived_key
+            .decrypt(
+                CredentialAad::McpLoginAccessToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &arch_acc
+            )
+            .unwrap(),
+        EARLIER_ACCESS
+    );
+    assert_eq!(
+        archived_key
+            .decrypt(
+                CredentialAad::McpLoginRefreshToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &arch_refr
+            )
+            .unwrap(),
+        EARLIER_REFRESH
+    );
 }
