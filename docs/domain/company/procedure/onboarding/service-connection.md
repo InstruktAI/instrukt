@@ -82,7 +82,10 @@ gitignored, owner-only `secrets.env` on this computer.
      - **Bucket A (`registration_supported: true`):** supports Dynamic Client
        Registration — declare `speaker_login: sign-in` with no client entry.
      - **Bucket B (`registration_supported: false`):** requires a
-       pre-registered OAuth client. Run `instrukt mcp clients --json` to check
+       pre-registered OAuth client. Where the service's guide under
+       `company/procedure/onboarding/services/overview` directs a
+       company-specific client, follow it and skip the host-client check below.
+       Otherwise run `instrukt mcp clients --json` to check
        whether this host already declares a shared global client
        (`mcp_clients.<name>`) whose pinned `issuer` equals the `issuer` that
        `discover` reports (match on that exact value, never on an
@@ -135,7 +138,8 @@ gitignored, owner-only `secrets.env` on this computer.
    1. `speaker_login: sign-in` (`authorization-code`) — with no client for
       Bucket A (DCR), `sign_in.client_ref` (preferred, matching pinned
       `issuer`) for Bucket B, or `sign_in.client` **(platform operator only)**
-      when a company-specific pre-registered client is needed (the operator
+      when a company-specific pre-registered client is needed or the service's
+      guide directs one (the operator
       materializes its return address before first sign-in with
       `instrukt mcp clients --company <name>`).
    2. `speaker_login: stored` only for a service without OAuth sign-in
