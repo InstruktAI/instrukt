@@ -32,6 +32,7 @@ canonical documentation carries the agreed contract
   supporting files. Detailed material lives in topical files revised in
   place. Metadata status belongs to the CLI envelope, not a repeated prose
   header (`general/procedure/living-workspace`).
+<!-- planned-change:restore-company-analysis -->
 - **Knowledge stays with its subject.** Preserve findings, alternatives,
   material decisions, unresolved questions, contributors and source evidence.
   Session coordination and execution bookkeeping stay in their session or
@@ -41,6 +42,19 @@ canonical documentation carries the agreed contract
   validation and independent review. The workspace records destinations;
   intelligence selects what is extracted
   (`general/procedure/doc-snippet-authoring`).
+<!-- change:restore-company-analysis -->
+- **Knowledge stays with its subject.** Preserve findings, alternatives,
+  material decisions, unresolved questions, contributors, source evidence, and
+  what came of the workspace's material. Session coordination and execution
+  bookkeeping stay in their session or workflow records
+  (`general/principle/intent-first-documentation`).
+- **Extraction is selective.** The procedure owning the durable authority
+  authors agreed material into canonical documentation and takes it through
+  validation and independent review. The workspace records each extraction and
+  repository read in its source record (`general/spec/source-records`);
+  intelligence selects what is extracted
+  (`general/procedure/doc-snippet-authoring`).
+<!-- /planned-change:restore-company-analysis -->
 - **Clones have their own home.** Repository checkouts follow
   `general/procedure/git-repo-ingestion`; a workspace may link the relevant
   source and revision without owning the checkout's lifecycle.

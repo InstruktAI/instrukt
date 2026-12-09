@@ -9,6 +9,9 @@ visibility: internal
 ## Required reads
 
 - [general/spec/living-workspaces](../spec/living-workspaces.md)
+<!-- planned:restore-company-analysis -->
+- [general/spec/source-records](../spec/source-records.md)
+<!-- /planned:restore-company-analysis -->
 
 ## Goal
 
@@ -81,12 +84,23 @@ Apply these configured action values to the identified assignment and session.
    inspect its entry and add their contributor provenance before authoring.
    Visual material follows `general/procedure/visualizing-for-humans`; an HTML
    view is optional supporting material, with the native documents as source.
+<!-- planned-change:restore-company-analysis -->
 6. **Extract agreed knowledge selectively.** Follow the procedure owning the
    canonical destination and `general/procedure/doc-snippet-authoring` for
    documentation. Record the resulting snippet identities and commits in the
    map, and use `instrukt workspace update` for extraction breadcrumbs. Archive
    through the same CLI when active work ends; recovery and explicit removal
    use `instrukt workspace` (`general/spec/living-workspaces`).
+<!-- change:restore-company-analysis -->
+6. **Extract agreed knowledge selectively.** Follow the procedure owning the
+   canonical destination and `general/procedure/doc-snippet-authoring` for
+   documentation. Record the resulting snippet identities and commits in the
+   map, and record the extraction in the workspace's source record through
+   `instrukt workspace record` (`general/spec/source-records`). Archive
+   through `instrukt workspace update` when active work ends; recovery and
+   explicit removal use `instrukt workspace`
+   (`general/spec/living-workspaces`).
+<!-- /planned-change:restore-company-analysis -->
 
 ## Outputs
 
