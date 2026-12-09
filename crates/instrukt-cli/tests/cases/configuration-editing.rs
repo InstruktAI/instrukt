@@ -295,7 +295,7 @@ fn stdout(assert: &Assert) -> String {
 /// The Slack app manifest `project/instrukt/spec/feature/company/slack-connector`
 /// gives in full (`### The Slack app`).
 const SPECIFIED_SLACK_MANIFEST: &str = r#"display_information:
-  name: agent
+  name: office
   description: The company's agent. Tag it in a channel or message it directly.
 features:
   app_home:
@@ -303,7 +303,7 @@ features:
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
-    display_name: agent
+    display_name: office
     always_online: true
 oauth_config:
   scopes:

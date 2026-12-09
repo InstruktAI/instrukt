@@ -174,7 +174,7 @@ onboarded company runs step 11, then step 7, then step 10.
    - Declare the connector with `instrukt config patch --company <key>
      --revision <rev>` from the revision `instrukt config get --company <key>
      --revision` gives, supplying its required channel `handle` (such as
-     `@agent`) and optional plain-language `purpose`. For a Slack connector,
+     `@office`) and optional plain-language `purpose`. For a Slack connector,
      the app's bot scopes include `channels:read`, `groups:read` and
      `im:read`; when you add a scope to an app already installed, the
      administrator reinstalls it to the workspace and enters the bot token it
@@ -282,8 +282,8 @@ onboarded company runs step 11, then step 7, then step 10.
       messaging workspace; then run step 8 for it. Skip this part when the
       company's knowledge already says so.
     - **The coding assistant's app.** Declare a second connector named
-      `coder`, of the same kind as the company's messaging connector, with a
-      required channel `handle` (such as `@coder`), an optional `purpose`,
+      `tech`, of the same kind as the company's messaging connector, with a
+      required channel `handle` (such as `@tech`), an optional `purpose`,
       `role: technical-coordinator`, `admit: admins_only` and `session_scope:
       company`, prepared and installed as step 5 does: its own app in the
       company's workspace, set up one action at a time with the workspace's
@@ -291,7 +291,7 @@ onboarded company runs step 11, then step 7, then step 10.
       under names of their own. After `instrukt config validate --company
       <key>` passes, commit `company.yaml` (with `pre-commit`-rendered
       `AGENTS.md`) and push `main` via normal `git`. Skip this part when
-      `instrukt config get --company <key> connectors.coder` shows it declared
+      `instrukt config get --company <key> connectors.tech` shows it declared
       and `instrukt config validate --company <key>` reports nothing for it.
 
 ## Outputs

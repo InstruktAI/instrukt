@@ -229,8 +229,8 @@ entry rather than discovered by the running runner):
   (`project/instrukt/spec/feature/company/slack-connector`).
 
 Every declared connector also carries a required non-blank `handle` naming the
-channel handle people address for that connector (for example `@agent` or
-`@coder`), and an optional non-blank `purpose` giving a short plain-language
+channel handle people address for that connector (for example `@office` or
+`@tech`), and an optional non-blank `purpose` giving a short plain-language
 description of what that agent handles. A missing or blank `handle`, or a
 blank `purpose`, is a validation finding and is refused on configuration
 writes.

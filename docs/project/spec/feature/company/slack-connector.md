@@ -48,8 +48,10 @@ declaration and the setup below, the manifest in full
 (`project/instrukt/spec/feature/configuration/configuration-editing`).
 
 Each company's workspace has its own Slack app, created from this manifest and
-installed to the workspace. Its name is `agent`: Slack shows that name as the
-sender of every answer and in front of the status line.
+installed to the workspace. Its name is `office`: Slack shows that name as the
+sender of every answer and in front of the status line. A further connector of
+this kind has an app of its own, created from the same manifest with both names
+in it replaced by that connector's handle without the `@`.
 
 `crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading member voice attachments.
 

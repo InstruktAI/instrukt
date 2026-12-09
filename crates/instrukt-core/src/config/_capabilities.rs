@@ -200,9 +200,9 @@ webhooks:
   erp:
     secret: '${{ERP_WEBHOOK_SECRET}}'
 connectors:
-  z-coder:
+  z-tech:
     kind: slack
-    handle: '@coder'
+    handle: '@tech'
     purpose: Engineering and PRs
     role: company-agent
     admit: admins_only
@@ -212,7 +212,7 @@ connectors:
     bot_token: '${{CODER_BOT}}'
   a-frontdesk:
     kind: slack
-    handle: '@agent'
+    handle: '@office'
     app_token: '${{AGENT_APP}}'
     bot_token: '${{AGENT_BOT}}'
 mcp:
@@ -247,7 +247,7 @@ members:
             connectors: [
                 ProjectedConnector {
                     key: "a-frontdesk",
-                    handle: "@agent",
+                    handle: "@office",
                     kind: "slack",
                     purpose: None,
                     role: RoleName(
@@ -256,8 +256,8 @@ members:
                     admit: Members,
                 },
                 ProjectedConnector {
-                    key: "z-coder",
-                    handle: "@coder",
+                    key: "z-tech",
+                    handle: "@tech",
                     kind: "slack",
                     purpose: Some(
                         "Engineering and PRs",
@@ -418,6 +418,6 @@ members:
         else {
             panic!("expected Invalid finding for v7 connector lacking handle");
         };
-        insta::assert_snapshot!(msg, @"connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)");
+        insta::assert_snapshot!(msg, @"connectors.slack.handle: missing; the channel handle people address for this connector (for example `@office`)");
     }
 }

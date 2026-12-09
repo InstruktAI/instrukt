@@ -120,15 +120,15 @@ mod tests {
             connectors: vec![
                 ProjectedConnector {
                     key: "agent".to_owned(),
-                    handle: "@agent".to_owned(),
+                    handle: "@office".to_owned(),
                     kind: "slack".to_owned(),
                     purpose: Some("General\nteam support".to_owned()),
                     role: RoleName::parse("company-agent").unwrap(),
                     admit: ConnectorAdmit::Members,
                 },
                 ProjectedConnector {
-                    key: "coder".to_owned(),
-                    handle: "`@coder`".to_owned(),
+                    key: "tech".to_owned(),
+                    handle: "`@tech`".to_owned(),
                     kind: "slack".to_owned(),
                     purpose: None,
                     role: RoleName::parse("company-agent").unwrap(),
@@ -149,8 +149,8 @@ mod tests {
 
         ### Live Agents and Channels
 
-        - `@agent` (`slack`, role `company-agent`, admit `members`) — General team support
-        - `` `@coder` `` (`slack`, role `company-agent`, admit `admins_only`)
+        - `@office` (`slack`, role `company-agent`, admit `members`) — General team support
+        - `` `@tech` `` (`slack`, role `company-agent`, admit `admins_only`)
 
         ### Company People
 

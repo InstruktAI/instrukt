@@ -712,7 +712,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     .failure();
     insta::assert_snapshot!(
         stderr(&missing_handle).replace(&home, "[INSTRUKT_HOME]"),
-        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.ops.handle: missing; the channel handle people address for this connector (for example `@agent`)"
+        @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.ops.handle: missing; the channel handle people address for this connector (for example `@office`)"
     );
     let blank_handle = patch("connectors: {slack: {handle: '   '}}").failure();
     insta::assert_snapshot!(
@@ -754,7 +754,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
         .failure();
     insta::assert_snapshot!(
         stdout(&validated).replace(&home, "[INSTRUKT_HOME]"),
-        @"[INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)"
+        @"[INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@office`)"
     );
 }
 
