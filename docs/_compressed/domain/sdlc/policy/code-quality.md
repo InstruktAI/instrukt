@@ -1,8 +1,9 @@
 ---
-source_sha256: e30df765c670774edcfa362c1a1153925420ada1705c7220497b091cf865a4e7
-model: gpt-6.2-sol
+source_sha256: 612b2861c9a3478b78d28b4a144625ab87a6b9fe05d2feab607b59d13f1383e2
+model: claude-fable-5-2
 ---
 - MUST honor repo config and conventions.
+- MUST read core and testing policies of each language whose code the task touches before writing it (`sdlc/policy/<language>/core`, `sdlc/policy/<language>/testing`, where language has them); read `sdlc/principle/design-fundamentals` before architectural or structural decision, `sdlc/policy/ci-pipeline-conventions` before adding or changing a pipeline -- rules a change is judged by, not a remembered version.
 - MUST shape delivery through preparation design focuses in `sdlc/policy/preparation-artifact-quality` before selecting mechanisms.
 - MUST encode invariants explicitly, validate at boundaries, preserve contract fidelity across all call chains.
 - MUST keep responsibilities narrow, interfaces explicit.

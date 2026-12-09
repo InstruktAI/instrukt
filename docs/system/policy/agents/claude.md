@@ -81,8 +81,7 @@ visibility: internal
 - Use the existing owner, state transition and peer relationship for the work:
   peers are peers, and another lane's state is changed by its owner.
 - After sustained lifecycle work, small or documentation-only work stays in
-  the session; it becomes a todo only on its own merits
-  (`sdlc/policy/todo-creation-discipline`).
+  the session; it becomes a todo only on its own merits.
 
 ### Report the work, not yourself
 
