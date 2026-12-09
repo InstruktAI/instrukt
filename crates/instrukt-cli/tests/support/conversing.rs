@@ -10,6 +10,7 @@ use instrukt_company::conversations::{ConnectorStatus, ConversationStatus};
 use instrukt_core::ids::ProjectSlug;
 
 use crate::common::{self, TestEnv};
+use crate::fixtures::conversing_evidence;
 use crate::fixtures::documented;
 use crate::fixtures::history::T3Store;
 use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, FakeSlack};
@@ -99,7 +100,10 @@ impl Drop for Running {
 }
 
 pub struct Company {
-    /// First, so the runner stops before NATS and before the directory it
+    /// Withdrawn first: what the fixture shows of a stalled wait is read only
+    /// while the runner it describes is this fixture's.
+    evidence: Option<conversing_evidence::Registration>,
+    /// Next, so the runner stops before NATS and before the directory it
     /// writes into is removed with `env`: fields drop in declaration order.
     runner: Option<Running>,
     pub nats: Option<common::nats::NatsServer>,
@@ -112,10 +116,34 @@ pub struct Company {
 
 /// Waits for `condition`, longer than the connector's own bound on a Web API
 /// call (30 seconds), so a post slow under load is never taken for one that
-/// did not come.
+/// did not come. A wait that runs out fails with what the fixtures on this
+/// thread show of how far their runner got.
 pub fn wait(what: &str, condition: impl FnMut() -> bool) {
+    wait_until(what, Duration::from_secs(45), condition);
+}
+
+/// Waits up to `bound` at the default polling interval, failing with what the
+/// fixtures on this thread show of how far their runner got.
+pub fn wait_until(what: &str, bound: Duration, condition: impl FnMut() -> bool) {
+    wait_until_with_interval(what, bound, common::DEFAULT_WAIT_INTERVAL, condition);
+}
+
+/// Waits up to `bound` at `interval`, failing with what the fixtures on this
+/// thread show of how far their runner got.
+pub fn wait_until_with_interval(
+    what: &str,
+    bound: Duration,
+    interval: Duration,
+    condition: impl FnMut() -> bool,
+) {
     let _guard = crate::common::stt_timings::time_wait(what);
-    common::wait_until(what, Duration::from_secs(45), condition);
+    common::wait_until_with_context(
+        what,
+        bound,
+        interval,
+        condition,
+        conversing_evidence::collect,
+    );
 }
 
 /// Waits until the runner has recorded `session` as its conversation's:
@@ -364,6 +392,7 @@ impl Company {
         let store = T3Store::new(&env);
         let runtime = FakeT3::create(&env);
         Self {
+            evidence: None,
             runner: None,
             nats: None,
             env,
@@ -460,6 +489,11 @@ impl Company {
     }
 
     pub fn start_runner(&mut self) {
+        self.evidence = Some(conversing_evidence::register(
+            self.env.instrukt_home(),
+            self.env.log_dir(),
+            self.nats.as_ref().map(|nats| nats.url.clone()),
+        ));
         self.runner = Some(Running::spawn(
             self.env
                 .instrukt_process(self.env.home())
