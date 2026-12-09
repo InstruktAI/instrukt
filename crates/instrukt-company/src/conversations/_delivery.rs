@@ -448,6 +448,7 @@ pub(super) fn start_conversation_session(
             project: None,
             request: &request,
             existing_worktree: None,
+            turn_files: &[],
             now,
         },
     )?;
@@ -514,26 +515,32 @@ pub(super) fn send_to_bound_session(
         message: &incoming.message,
     };
     let mut marked = false;
-    let result = adapter.dispatch_send(session, &framed.command_id, &framed.content, &mut || {
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: turn_key.clone(),
-                sender: &incoming.sender,
-                sender_name: &sender.name,
-                sender_email: sender.email.as_deref(),
-                sender_is_admin: sender.is_admin,
-                is_direct: incoming.is_direct,
-                dispatch_command_id: Some(&framed.command_id),
-                boundary: &framed.boundary,
-                packet_ref: framed.packet_ref.as_deref(),
-                now,
-            },
-        )
-        .map_err(|err| RuntimeError::Refused(err.to_string()))?;
-        marked = true;
-        Ok(())
-    });
+    let result = adapter.dispatch_send(
+        session,
+        &framed.command_id,
+        &framed.content,
+        &[],
+        &mut || {
+            record_dispatched(
+                &state,
+                &DispatchedTurn {
+                    key: turn_key.clone(),
+                    sender: &incoming.sender,
+                    sender_name: &sender.name,
+                    sender_email: sender.email.as_deref(),
+                    sender_is_admin: sender.is_admin,
+                    is_direct: incoming.is_direct,
+                    dispatch_command_id: Some(&framed.command_id),
+                    boundary: &framed.boundary,
+                    packet_ref: framed.packet_ref.as_deref(),
+                    now,
+                },
+            )
+            .map_err(|err| RuntimeError::Refused(err.to_string()))?;
+            marked = true;
+            Ok(())
+        },
+    );
     match result {
         Ok(()) => Ok(()),
         Err(DispatchError::BeforeWrite(error) | DispatchError::BeforeFrame(error)) => {
@@ -574,7 +581,7 @@ pub(super) fn replay_dispatched_send(
         &thread,
         Some(&c.semantic_key),
     )?;
-    match adapter.dispatch_send(session, command_id, content, &mut || Ok(())) {
+    match adapter.dispatch_send(session, command_id, content, &[], &mut || Ok(())) {
         Ok(()) => Ok(()),
         Err(
             DispatchError::BeforeWrite(error)

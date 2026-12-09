@@ -818,7 +818,7 @@ pub fn websocket_dispatch(id: &str) -> Result<Value> {
     let command = "contract-websocket";
     let text = "contract WebSocket queued input";
     for _ in 0..2 {
-        adapter.dispatch_send(&session, command, text, &mut || Ok(()))?;
+        adapter.dispatch_send(&session, command, text, &[], &mut || Ok(()))?;
     }
     let observation = adapter.observe_input(&session, text, "2026-11-10T12:00:00Z".parse()?)?;
     ensure!(

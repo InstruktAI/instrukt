@@ -85,6 +85,139 @@ pub struct NativeCapabilities {
     pub agent_selection: bool,
 }
 
+/// A vendor-neutral per-turn byte total covering one named set of media types
+/// (matched ASCII case-insensitively). Runtimes supply their own data in their
+/// declaration; `instrukt-core` holds no vendor media types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaTypeByteLimit {
+    pub media_types: &'static [&'static str],
+    pub max_bytes: usize,
+}
+
+/// Declared limits for files handed over in memory with a runtime turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnFileLimits {
+    pub min_bytes: usize,
+    pub max_bytes: usize,
+    pub max_files: usize,
+    pub max_name_units: usize,
+    pub max_media_type_units: usize,
+    pub media_type_totals: &'static [MediaTypeByteLimit],
+}
+
+/// Closed reason a candidate file or batch exceeds a runtime's declared
+/// [`TurnFileLimits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnFileLimitViolation {
+    TooLarge,
+    KindUnsupported,
+    TurnLimitExceeded,
+}
+
+/// Stateful per-turn limit tracker shared by pre-fetch/post-fetch conversation
+/// classification, runtime adapter pre-send validation, and contract fakes.
+#[derive(Debug, Clone)]
+pub struct TurnFileLimitTracker<'a> {
+    limits: &'a TurnFileLimits,
+    accepted_files: usize,
+    group_bytes: Vec<usize>,
+}
+
+fn valid_trimmed_utf16(value: &str, max_units: usize) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && trimmed.encode_utf16().count() <= max_units
+}
+
+fn media_type_matches(group: &MediaTypeByteLimit, media_type: &str) -> bool {
+    let trimmed = media_type.trim();
+    group
+        .media_types
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(trimmed))
+}
+
+impl TurnFileLimits {
+    pub fn tracker(&self) -> TurnFileLimitTracker<'_> {
+        TurnFileLimitTracker {
+            limits: self,
+            accepted_files: 0,
+            group_bytes: vec![0; self.media_type_totals.len()],
+        }
+    }
+
+    pub fn validate_batch<'a>(
+        &self,
+        files: impl IntoIterator<Item = (&'a str, &'a str, usize)>,
+    ) -> Result<(), TurnFileLimitViolation> {
+        let mut tracker = self.tracker();
+        for (name, media_type, bytes) in files {
+            tracker.check_and_accept(name, media_type, bytes)?;
+        }
+        Ok(())
+    }
+}
+
+impl TurnFileLimitTracker<'_> {
+    /// Checks whether a candidate file could still be delivered given the files
+    /// already accepted in this turn, without advancing totals. Length checks
+    /// count UTF-16 code units on trimmed values to match JS/Effect schema
+    /// semantics for astral-plane characters.
+    pub fn check_pre_fetch(
+        &self,
+        name: &str,
+        media_type: &str,
+        declared_size: Option<u64>,
+    ) -> Result<(), TurnFileLimitViolation> {
+        if self.accepted_files >= self.limits.max_files {
+            return Err(TurnFileLimitViolation::TurnLimitExceeded);
+        }
+        if !valid_trimmed_utf16(name, self.limits.max_name_units)
+            || !valid_trimmed_utf16(media_type, self.limits.max_media_type_units)
+        {
+            return Err(TurnFileLimitViolation::KindUnsupported);
+        }
+        if let Some(size) = declared_size {
+            if size < self.limits.min_bytes as u64 {
+                return Err(TurnFileLimitViolation::KindUnsupported);
+            }
+            if size > self.limits.max_bytes as u64 {
+                return Err(TurnFileLimitViolation::TooLarge);
+            }
+            for (group, &used) in self.limits.media_type_totals.iter().zip(&self.group_bytes) {
+                if media_type_matches(group, media_type)
+                    && (used as u64).saturating_add(size) > group.max_bytes as u64
+                {
+                    return Err(TurnFileLimitViolation::TurnLimitExceeded);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates a fetched/in-memory file against declared limits and advances
+    /// accepted file count and matching media-type group totals ONLY on `Ok(())`.
+    pub fn check_and_accept(
+        &mut self,
+        name: &str,
+        media_type: &str,
+        bytes: usize,
+    ) -> Result<(), TurnFileLimitViolation> {
+        self.check_pre_fetch(name, media_type, Some(bytes as u64))?;
+        self.accepted_files += 1;
+        for (group, used) in self
+            .limits
+            .media_type_totals
+            .iter()
+            .zip(&mut self.group_bytes)
+        {
+            if media_type_matches(group, media_type) {
+                *used = used.saturating_add(bytes);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Static capability and defaults metadata for one compiled runtime adapter,
 /// installed once by the CLI composition root before configuration is read.
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +231,7 @@ pub struct RuntimeDeclaration {
     pub notify: bool,
     pub unattended_agent_selection: bool,
     pub native_capabilities: NativeCapabilities,
+    pub turn_files: Option<TurnFileLimits>,
     pub shipped_yaml: &'static str,
     pub legacy_history_normalizer: Option<LegacyHistoryNormalizer>,
 }
@@ -256,6 +390,7 @@ pub(crate) fn install_fixture() {
             worktree_attach: true,
             agent_selection: true,
         },
+        turn_files: None,
         shipped_yaml: "\
 runtimes:
   t3:
@@ -377,6 +512,7 @@ mod tests {
             worktree_attach: true,
             agent_selection: true,
         },
+        turn_files: None,
         shipped_yaml: "",
         legacy_history_normalizer: None,
     };
@@ -395,6 +531,7 @@ mod tests {
             worktree_attach: false,
             agent_selection: false,
         },
+        turn_files: None,
         shipped_yaml: "",
         legacy_history_normalizer: None,
     };
@@ -463,6 +600,92 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&without_tier).unwrap(),
             r#"{"agent":"claude"}"#
+        );
+    }
+
+    #[test]
+    fn turn_file_limit_tracker_enforces_sizes_counts_utf16_lengths_and_media_type_totals() {
+        const LIMITS: TurnFileLimits = TurnFileLimits {
+            min_bytes: 1,
+            max_bytes: 50,
+            max_files: 3,
+            max_name_units: 10,
+            max_media_type_units: 20,
+            media_type_totals: &[MediaTypeByteLimit {
+                media_types: &["application/x-alpha", "application/x-beta"],
+                max_bytes: 60,
+            }],
+        };
+
+        // Valid batch passes.
+        assert_eq!(
+            LIMITS.validate_batch([
+                ("a.txt", "text/plain", 10),
+                ("b.bin", "APPLICATION/X-ALPHA", 40),
+            ]),
+            Ok(())
+        );
+
+        // Zero bytes -> KindUnsupported; >max_bytes -> TooLarge.
+        assert_eq!(
+            LIMITS.validate_batch([("empty.txt", "text/plain", 0)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+        assert_eq!(
+            LIMITS.validate_batch([("big.txt", "text/plain", 51)]),
+            Err(TurnFileLimitViolation::TooLarge)
+        );
+
+        // Blank or overlong trimmed name/media_type -> KindUnsupported.
+        assert_eq!(
+            LIMITS.validate_batch([("   ", "text/plain", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+        assert_eq!(
+            LIMITS.validate_batch([("a.txt", "   ", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+        assert_eq!(
+            LIMITS.validate_batch([("12345678901", "text/plain", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+        assert_eq!(
+            LIMITS.validate_batch([("a.txt", "123456789012345678901", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+
+        // Astral-plane characters count as 2 UTF-16 code units each: 6 emoji = 6 Rust chars
+        // (<= 10 chars) but 12 UTF-16 units (> 10 units) -> KindUnsupported.
+        let six_emoji = "\u{1F600}".repeat(6);
+        assert_eq!(six_emoji.chars().count(), 6);
+        assert_eq!(six_emoji.encode_utf16().count(), 12);
+        assert_eq!(
+            LIMITS.validate_batch([(six_emoji.as_str(), "text/plain", 5)]),
+            Err(TurnFileLimitViolation::KindUnsupported)
+        );
+
+        // Media-type group total exceeded does NOT advance group bytes or file count,
+        // so a smaller later file in the same group and an unrelated file still pass.
+        let mut tracker = LIMITS.tracker();
+        assert_eq!(
+            tracker.check_and_accept("f1", "application/x-alpha", 40),
+            Ok(())
+        );
+        assert_eq!(
+            tracker.check_and_accept("f2", "APPLICATION/X-BETA", 25),
+            Err(TurnFileLimitViolation::TurnLimitExceeded)
+        );
+        // 40 + 20 == 60 fits!
+        assert_eq!(
+            tracker.check_and_accept("f3", "application/x-beta", 20),
+            Ok(())
+        );
+        // Unrelated media type is unaffected by the group total.
+        assert_eq!(tracker.check_and_accept("f4", "text/plain", 50), Ok(()));
+        // 4th file exceeds max_files (3).
+        assert_eq!(
+            tracker.check_pre_fetch("f5", "text/plain", Some(1)),
+            Err(TurnFileLimitViolation::TurnLimitExceeded)
         );
     }
 }

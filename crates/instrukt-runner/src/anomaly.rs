@@ -370,7 +370,11 @@ mod tests {
         fn accepted_start(&self, _: &RuntimeStart) -> Result<bool, RuntimeError> {
             unreachable!()
         }
-        fn create_thread(&self, _: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+        fn create_thread(
+            &self,
+            _: &RuntimeStart,
+            _: &[instrukt_runtime::TurnFile],
+        ) -> Result<SessionRef, RuntimeError> {
             unreachable!()
         }
         fn verify_start(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
@@ -416,6 +420,7 @@ mod tests {
             _: &SessionRef,
             _: &str,
             _: &str,
+            _: &[instrukt_runtime::TurnFile],
             _: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
         ) -> Result<(), DispatchError> {
             unreachable!()

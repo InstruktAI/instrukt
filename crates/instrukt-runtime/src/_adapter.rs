@@ -15,7 +15,7 @@ use crate::{
     AssignmentEvidence, Capability, CapacityOutcome, Conversation, DeliveryRealization,
     DispatchError, ExecutionRootMode, ExecutionRootStatus, InputObservation, NativeDiagnostic,
     ObservedSnapshot, ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation,
-    SendEvidence, Thread, WorktreeActivity, diagnose,
+    SendEvidence, Thread, TurnFile, WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -112,7 +112,11 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
 
     fn accepted_start(&self, request: &RuntimeStart) -> Result<bool, RuntimeError>;
 
-    fn create_thread(&self, request: &RuntimeStart) -> Result<SessionRef, RuntimeError>;
+    fn create_thread(
+        &self,
+        request: &RuntimeStart,
+        files: &[TurnFile],
+    ) -> Result<SessionRef, RuntimeError>;
 
     fn verify_start(&self, request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError>;
 
@@ -173,6 +177,7 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         session: &SessionRef,
         command_id: &str,
         text: &str,
+        files: &[TurnFile],
         before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError>;
 

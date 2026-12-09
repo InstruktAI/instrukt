@@ -390,6 +390,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             project: project.as_deref(),
             request: &original,
             existing_worktree: None,
+            turn_files: &[],
             now,
         };
         if keyed::recorded_session(state, adapter.runtime_name(), &original.key)?.is_none() {
@@ -528,6 +529,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
                 project: project.as_deref(),
                 request: &request,
                 existing_worktree: None,
+                turn_files: &[],
                 now,
             },
         )?;
@@ -1423,6 +1425,7 @@ pub(crate) fn replace_deleted(
             project: project.as_deref(),
             request: &request,
             existing_worktree: None,
+            turn_files: &[],
             now,
         },
     );

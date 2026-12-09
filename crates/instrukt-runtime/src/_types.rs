@@ -199,6 +199,16 @@ pub struct NativeLaunch {
     pub existing_worktree: Option<PathBuf>,
 }
 
+/// One file handed over in memory with a turn's text. Deliberately omits
+/// `Serialize` and `Deserialize` so file bytes cannot enter persisted launch
+/// records (`RuntimeStart`) or SQLite state by type construction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<[u8]>,
+}
+
 /// Persisted launch inputs. Deliberately omits `deny_unknown_fields` so legacy
 /// records carrying `$.observed_session` or `$.replaced_session` remain readable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
