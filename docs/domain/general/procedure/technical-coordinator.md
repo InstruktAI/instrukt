@@ -41,18 +41,26 @@ start as a `company-agent` session — in either home scope:
   direct operator session working in `~/.instrukt/companies/<name>/` on
   requests from company founders, admins, or members): the session runs in the
   company home repository (inheriting the company's knowledge from its rendered
-  `AGENTS.md` and `docs/`) and manages that company's software repositories
-  under `projects/<name>/`, where each `projects/<name>/` directory is its own
-  independent git repository with its own `AGENTS.md` (gitignored by the
-  company home). Stay within that company's home, git-backed `docs/`, connected
-  MCP servers, and `projects/<name>/` repositories, keep operator-only host
-  internals with the operator, and on a company connector deliver replies
+  `AGENTS.md` and `docs/`) and owns the company's technical stack: software
+  repositories under `projects/<name>/` (each its own independent git
+  repository with its own `AGENTS.md` and project-layer configuration via
+  `instrukt config`, gitignored by the company home, never hand-editing
+  configuration files) and connecting adopted or self-hosted company services
+  via `instrukt config --company <name>` under
+  `company/procedure/onboarding/service-connection`. Leave day-to-day business
+  operations and company knowledge curation to the company's business assistant
+  (`company-agent`), keep machine-global (`--global`), agent-selection
+  (`--agents`), host secrets, and operator-only host machinery on the platform
+  side (`general/principle/agent-boundaries`), keep host internals out of
+  company-facing replies, and on a company connector deliver replies
   exclusively through `instrukt company reply` (with optional
   `instrukt company status` updates).
 - **Platform level** (a direct operator session coordinating platform
   infrastructure, shared domains, and platform repositories): operate across
   the host's configured repositories, published documentation, declared host
-  MCP servers, and any adopted deployment domain.
+  MCP servers, any adopted deployment domain, and machine-global or
+  agent-selection configuration exclusively via `instrukt config` (project
+  layer, `--global`, and `--agents` — never hand-editing configuration files).
 
 Any connected company conversation started as a `company-agent` session keeps
 its role procedure's contract regardless of its connector's configured role;

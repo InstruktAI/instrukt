@@ -1,6 +1,6 @@
 ---
-source_sha256: 1103a11d5060a44c73e5b75688cc282a6f88828cf1057329adacf1399bd07921
-model: claude-fable-5-2
+source_sha256: ee34df88495e72fa1e5fbc02fb3b9d22c3660c89f2ec6b3a3fd508c907664e5d
+model: gemini-4-neon
 ---
 - adopted project with `modules.todos` = `true` (default): integrator only writer of main; all other authoring/commits in exclusive placements below.
 - MUST todo orchestrator + dispatched workers use single `<slug>/work` worktree placed when orchestrator starts by configured `runtime.start_thread`; pending docs there reviewed with implementation, folded by integrator at delivery.
@@ -24,7 +24,7 @@ model: claude-fable-5-2
 - MUST when human intends full commit inspect entire change set then commit full working tree as-is, no selective scope, clear meaningful intent-based message.
 - MUST commit functional code/tests in worktree first; author routes every commit by cost of wrong change: independent review | recorded exemption with basis (mutually exclusive); `instrukt repo commit` asks choice, or if deciding to exempt after committing record via `instrukt review exempt`.
 - MUST request independent review for consequence author cannot establish alone: new/changed logic, state/data shape, inter-component contract, concurrency, security, governed snippet's agent directions (goes to review whoever shaped it -- shaping intent does not establish effect on rest of system); live check/branch removal changes logic and owes review; ad-hoc worktree commits owing review route independent review before handoff under `general/procedure/repository-authoring`.
-- MUST otherwise record exemption and ask no reviewer: dead code/files/obsolete snippet removal, merge already-reviewed work, validation/mechanical repair, rename/move incl. snippet relocation, doc curation unchanged semantics and no expanded ambient set (demote `index.yaml` `expanded` to `listed`, remove `index.yaml` entry or `activation_trigger`, reorder index entries, wire `Required reads` outside every `expanded` or `agents` closure, structural validity via `instrukt docs validate`), formatting, wording/prompt prose with presentation effect; presentation wording judged by owner while writing incl. human-shaped already reviewed there.
+- MUST otherwise record exemption and ask no reviewer: dead code/files/obsolete snippet removal, merge already-reviewed work, validation/mechanical repair, rename/move incl. snippet relocation, schema- or hook-validated configuration updates (`instrukt.yaml`, `company.yaml`, or third-party tool configs enforced by commit hooks or `instrukt config validate` without logic change), doc curation unchanged semantics and no expanded ambient set (demote `index.yaml` `expanded` to `listed`, remove `index.yaml` entry or `activation_trigger`, reorder index entries, wire `Required reads` outside every `expanded` or `agents` closure, structural validity via `instrukt docs validate`), formatting, wording/prompt prose with presentation effect; presentation wording judged by owner while writing incl. human-shaped already reviewed there.
 - NEVER route review by touched paths or human ratification; review = technical stewardship; mechanical changes need green CI only.
 - author-decided routing = listed in general baseline, on demand | procedure required reads; no extra checkpoint gate beyond commit choice.
 - MUST with `modules.todos` = `true` retain review report + approving verdict bound to exact head before integration when owed; changed head requires current review; no individual direct-main stamp substitute.
