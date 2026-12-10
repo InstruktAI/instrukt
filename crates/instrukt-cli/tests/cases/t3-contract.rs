@@ -8,10 +8,14 @@
 #[path = "../support/t3_contract.rs"]
 mod release;
 use crate::{
-    common::{self, TestEnv},
+    common::{
+        self, TestEnv,
+        t3_readiness::{IssuedSession, SessionLabel, SessionScope},
+    },
     fixtures::t3::FakeT3,
 };
 use instrukt_core::home::Home;
+use instrukt_runtime::RuntimeAdapter as _;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -44,31 +48,43 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "fake" => (|| -> anyhow::Result<()> {
                 let advertised = release::authenticated_environment()?;
                 let readiness = release::readiness()?;
+                let adapter =
+                    instrukt_runtime_t3::T3::long_lived(instrukt_core::config::Env::from_process());
                 release::cli(
                     &["thread", "send", "--", "contract-thread", "-"],
                     Some("contract queued input"),
                 )?;
-                let result = release::observe("contract-thread")?;
-                let websocket = release::websocket_dispatch("contract-thread")?;
+                let result = release::observe(&adapter, "contract-thread")?;
+                let websocket = release::websocket_dispatch(&adapter, "contract-thread")?;
                 let shown: Value = serde_json::from_str(&release::cli(
                     &["thread", "show", "--json", "contract-thread"],
                     None,
                 )?)?;
                 let project_id = shown["thread"]["projectId"].as_str().unwrap();
-                let turn_files = release::turn_files_contract(root, project_id, "contract-thread")?;
+                let turn_files =
+                    release::turn_files_contract(&adapter, root, project_id, "contract-thread")?;
                 let native_launch = release::native_launch_contract(root, project_id)?;
                 let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
-                let projects = release::project_boundary(root, &root.join("project"))?;
+                let projects = release::project_boundary(&adapter, root, &root.join("project"))?;
                 let worktree_activity =
-                    release::worktree_activity_contract(root, &root.join("project"))?;
-                let worktree_activity_controls =
-                    release::fake_worktree_activity_controls(root, &root.join("project"))?;
-                let behavioral_activity =
-                    release::behavioral_activity(&root.join("project"), "contract-thread")?;
+                    release::worktree_activity_contract(&adapter, root, &root.join("project"))?;
+                let worktree_activity_controls = release::fake_worktree_activity_controls(
+                    &adapter,
+                    root,
+                    &root.join("project"),
+                )?;
+                let behavioral_activity = release::behavioral_activity(
+                    &adapter,
+                    &root.join("project"),
+                    "contract-thread",
+                )?;
+                let steering = release::fake_steering(&adapter, root)?;
+                // Revoke the leased read token explicitly before finishing the worker stage.
+                adapter.shutdown();
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -300,6 +316,35 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["worker_failures"]["fake"] =
             json!(fake_result.as_ref().err().map(|error| format!("{error:#}")));
         fake_result.unwrap();
+        let mut live_reads = 0usize;
+        let mut project_snapshots = 0usize;
+        for entry in fs::read_dir(fake_env.path("t3-readiness/tokens")).unwrap() {
+            let token = IssuedSession::read(&entry.unwrap().path());
+            match token.label {
+                SessionLabel::LiveRead => {
+                    assert_eq!(token.scope, SessionScope::Read);
+                    assert!(token.revoked, "leased live-read session must be revoked");
+                    live_reads += 1;
+                }
+                SessionLabel::ProjectSnapshot => {
+                    assert_eq!(token.scope, SessionScope::Read);
+                    assert!(
+                        token.revoked,
+                        "one-shot project-snapshot session must be revoked"
+                    );
+                    project_snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            live_reads, 1,
+            "multi-read contract phases must reuse one leased instrukt-live-read session"
+        );
+        assert_eq!(
+            project_snapshots, 1,
+            "only the intentional one-shot project check may issue instrukt-project-snapshot"
+        );
         let emulated: Value =
             serde_json::from_slice(&fs::read(fake_env.path("fake.json")).unwrap()).unwrap();
         manifest["controlled_admission_refusals"] = emulated["admission_refusals"].clone();
