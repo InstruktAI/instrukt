@@ -28,15 +28,6 @@ enum SecretCommand {
     Generate { name: String },
 }
 pub fn run(args: SecretsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    // Company-agent sessions never read or write any secrets file. What
-    // confines a session is its recorded assignment, never where it stands.
-    if let Some((assignment, _)) = crate::authorization::caller(ctx)?
-        && assignment.company.is_some()
-    {
-        anyhow::bail!(
-            "secrets access refused: company-agent sessions cannot read or write secrets; have the local operator run `instrukt secrets` outside any session"
-        );
-    }
     let source = match args.company {
         Some(name) => SecretSource::Company(name),
         None => SecretSource::Machine,
