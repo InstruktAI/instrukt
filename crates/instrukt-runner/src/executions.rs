@@ -830,6 +830,14 @@ mod tests {
         ) -> Result<bool, WorkInterfaceError> {
             Ok(true)
         }
+
+        fn has_manual_hold(
+            &self,
+            _: &Transaction<'_>,
+            _: &ProjectSlug,
+        ) -> Result<bool, WorkInterfaceError> {
+            Ok(false)
+        }
     }
 
     /// A home whose state database holds `demo`'s todo `weekly`.

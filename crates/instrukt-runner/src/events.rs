@@ -123,6 +123,9 @@ acquisition_events! {
     AttentionFleetQuiet, "runner.attention.fleet_quiet", "The project's attention episode ended: its last active todo that is unheld and not a structural holder left active work or was held.", Occurrence, Todo {
         project: ProjectSlug, todo: TodoSlug, opened_by: String
     };
+    AttentionMainAdvanced, "runner.attention.main_advanced", "Canonical main advanced to a newer remote commit while the project holds at least one active manual dispatch hold.", Occurrence, RepositoryRef {
+        project: ProjectSlug, previous: CommitSha, head: CommitSha
+    };
     AttentionRaised, "runner.attention.raised", "An agent raised a condition about active todos of the project it works in.", Occurrence, Todo [Todo, Session] {
         project: ProjectSlug, todo: TodoSlug, related: Vec<TodoSlug>, obligation: String, raise: String
     };
@@ -155,6 +158,7 @@ impl Event {
             | Self::AttentionHoldReleased { project, .. }
             | Self::AttentionAttemptsFailing { project, .. }
             | Self::AttentionFleetQuiet { project, .. }
+            | Self::AttentionMainAdvanced { project, .. }
             | Self::AttentionRaised { project, .. } => project,
         }
     }
@@ -329,6 +333,7 @@ impl Event {
                 ]);
             }
             Self::AttentionFleetQuiet { opened_by, .. } => key.push(opened_by.as_str()),
+            Self::AttentionMainAdvanced { head, .. } => key.push(head.as_str()),
             Self::AttentionRaised { raise, .. } => key.push(raise.as_str()),
         }
         occurrence_id(&key)

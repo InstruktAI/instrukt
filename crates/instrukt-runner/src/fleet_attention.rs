@@ -13,7 +13,7 @@
 //! project it works in.
 
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use jiff::Timestamp;
 
@@ -280,6 +280,51 @@ pub fn raise(
         Ok(())
     })?;
     Ok(identity)
+}
+
+/// Could not record a canonical-main advance attention condition.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MainAdvancedError {
+    #[error(transparent)]
+    Record(#[from] WorkInterfaceError),
+    #[error(transparent)]
+    EventLog(#[from] EventLogError),
+}
+
+impl From<StateError> for MainAdvancedError {
+    fn from(error: StateError) -> Self {
+        Self::EventLog(error.into())
+    }
+}
+
+/// Appends `runner.attention.main_advanced` for `project` when canonical main
+/// fast-forwarded from `previous` to `head` and `project` has at least one
+/// active todo carrying an unreleased manual dispatch hold
+/// (`fleet-attention`, "Attention conditions"). Returns whether a new
+/// occurrence was appended.
+pub(crate) fn main_advanced(
+    home: &Home,
+    state: &RunnerState,
+    fleet: &dyn FleetRecord,
+    project: &ProjectSlug,
+    previous: &CommitSha,
+    head: &CommitSha,
+    now: Timestamp,
+) -> Result<bool, MainAdvancedError> {
+    let context = context(home, now, None)?;
+    let event = Event::AttentionMainAdvanced {
+        project: project.clone(),
+        previous: previous.clone(),
+        head: head.clone(),
+    };
+    state.write(|tx| {
+        if !fleet.has_manual_hold(tx, project)? {
+            return Ok(false);
+        }
+        let runnable = fleet.runnable_remains(tx, project)?;
+        let outcome = condition(tx, &context, &event, runnable)?;
+        Ok(outcome == AppendOutcome::Appended)
+    })
 }
 
 /// The emission context of an attention event appended on this computer at
@@ -595,6 +640,14 @@ mod tests {
             todo: &TodoSlug,
         ) -> Result<bool, WorkInterfaceError> {
             Ok(project.as_str() == "demo" && self.0.contains(&todo.as_str()))
+        }
+
+        fn has_manual_hold(
+            &self,
+            _: &Transaction<'_>,
+            _: &ProjectSlug,
+        ) -> Result<bool, WorkInterfaceError> {
+            Ok(false)
         }
     }
 

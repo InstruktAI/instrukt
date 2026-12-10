@@ -791,6 +791,14 @@ pub trait FleetRecord: Send + Sync {
         project: &ProjectSlug,
         todo: &TodoSlug,
     ) -> Result<bool, WorkInterfaceError>;
+
+    /// Whether `project` has at least one active todo carrying an unreleased
+    /// manual dispatch hold on this computer.
+    fn has_manual_hold(
+        &self,
+        tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+        project: &ProjectSlug,
+    ) -> Result<bool, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------

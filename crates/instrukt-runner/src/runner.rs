@@ -1232,20 +1232,42 @@ fn wake(
         crate::maintenance::AnnouncePolicy::DeferToWake,
     );
     // Observe once before dispatch so all local readers see an integrated revision.
-    // Synchronization is independent of event-module enablement and emits no main-ahead event.
+    // Synchronization is independent of event-module enablement; when canonical main
+    // advances while active manual holds exist, emit `runner.attention.main_advanced`.
     let mut mains = std::collections::BTreeMap::new();
     for considered in considered {
         let project = &considered.project;
         match sources::observe_main_gated(&project.root, git_gate) {
             sources::MainObserveOutcome::Observed(observed) => {
                 match sources::synchronize_main(&project.root, &observed) {
-                    Ok(()) => {
+                    Ok(sync) => {
                         crate::maintenance::evaluate(
                             &maintenance_cx,
                             crate::maintenance::UpkeepArea::Checkout,
                             Some(&project.slug),
                             crate::maintenance::UpkeepObservation::Clear,
                         );
+                        if let sources::MainSyncOutcome::Advanced { previous, head } = sync
+                            && considered.events
+                            && considered.todos
+                            && let Some(work) = &cx.wiring.work
+                            && let Err(error) = crate::fleet_attention::main_advanced(
+                                cx.home,
+                                state,
+                                work.fleet.as_ref(),
+                                &project.slug,
+                                &previous,
+                                &head,
+                                now,
+                            )
+                        {
+                            tracing::warn!(
+                                event = "fleet_attention_main_advanced_failed",
+                                project = %project.slug,
+                                head = %head,
+                                error = %error,
+                            );
+                        }
                     }
                     Err(error) => {
                         tracing::warn!(event = "canonical_checkout_sync_failed", project = %project.slug, error = %error);

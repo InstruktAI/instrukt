@@ -415,11 +415,27 @@ pub(crate) fn dependency_heads(
     Ok(heads)
 }
 
+/// Outcome of synchronizing a project's canonical checkout against observed
+/// remote main.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainSyncOutcome {
+    /// Canonical main was already at remote main (or no remote main exists).
+    UpToDate,
+    /// Canonical main fast-forwarded from `previous` to `head`.
+    Advanced {
+        previous: CommitSha,
+        head: CommitSha,
+    },
+}
+
 /// Advance the canonical checkout mechanically; Git's post-merge hook publishes
 /// the new docs and hands its revision to blueprint. Never switch or force a checkout.
-pub fn synchronize_main(root: &Path, observed: &MainObservation) -> Result<(), SourceError> {
+pub fn synchronize_main(
+    root: &Path,
+    observed: &MainObservation,
+) -> Result<MainSyncOutcome, SourceError> {
     let Some(remote) = &observed.remote_main else {
-        return Ok(());
+        return Ok(MainSyncOutcome::UpToDate);
     };
     let branch = git::default_branch(root, CANONICAL_REMOTE)?;
     let local = git::run(
@@ -427,8 +443,16 @@ pub fn synchronize_main(root: &Path, observed: &MainObservation) -> Result<(), S
         ["rev-parse", "--verify", &format!("refs/heads/{branch}")],
     )?;
     if local == remote.as_str() {
-        return Ok(());
+        return Ok(MainSyncOutcome::UpToDate);
     }
+    let previous = CommitSha::parse(&local).map_err(|error| {
+        SourceError::Git(GitError::Failed {
+            dir: root.to_path_buf(),
+            args: format!("rev-parse --verify refs/heads/{branch}"),
+            status: "invalid commit sha".into(),
+            stderr: error.to_string(),
+        })
+    })?;
     let refused = |refusal: SyncRefusal| SourceError::Sync {
         dir: root.display().to_string(),
         refusal,
@@ -471,7 +495,10 @@ pub fn synchronize_main(root: &Path, observed: &MainObservation) -> Result<(), S
     )
     .map_err(|error| refused(SyncRefusal::FastForwardFailed(error.to_string())))?;
     tracing::info!(event = "canonical_checkout_advanced", dir = %root.display(), commit = %remote);
-    Ok(())
+    Ok(MainSyncOutcome::Advanced {
+        previous,
+        head: remote.clone(),
+    })
 }
 
 /// How many times a sample of the remote's heads is taken before the

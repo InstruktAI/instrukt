@@ -270,6 +270,53 @@ fn synchronize_main_maps_fast_forward_failure_into_structured_refusal()
 }
 
 #[test]
+fn synchronize_main_reports_advanced_on_fast_forward_and_up_to_date_when_current()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    git(
+        root,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    git(root, &["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    git(&local, &["config", "init.defaultBranch", "main"])?;
+    instrukt_core::fsx::write(local.join("README.md"), "v1\n")?;
+    git(&local, &["add", "README.md"])?;
+    git(&local, &["commit", "-m", "v1"])?;
+    git(&local, &["push", "origin", "main"])?;
+    let first = CommitSha::parse(&git(&local, &["rev-parse", "HEAD"])?)?;
+
+    let observed = observe_main(&local)?;
+    assert_eq!(
+        synchronize_main(&local, &observed)?,
+        instrukt_runner::sources::MainSyncOutcome::UpToDate
+    );
+
+    git(root, &["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    instrukt_core::fsx::write(upstream.join("README.md"), "v2\n")?;
+    git(&upstream, &["add", "README.md"])?;
+    git(&upstream, &["commit", "-m", "v2"])?;
+    git(&upstream, &["push", "origin", "main"])?;
+    let second = CommitSha::parse(&git(&upstream, &["rev-parse", "HEAD"])?)?;
+
+    let observed = observe_main(&local)?;
+    assert_eq!(
+        synchronize_main(&local, &observed)?,
+        instrukt_runner::sources::MainSyncOutcome::Advanced {
+            previous: first,
+            head: second,
+        }
+    );
+    assert_eq!(
+        synchronize_main(&local, &observed)?,
+        instrukt_runner::sources::MainSyncOutcome::UpToDate
+    );
+    Ok(())
+}
+
+#[test]
 fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_remote()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;

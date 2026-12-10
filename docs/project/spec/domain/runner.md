@@ -1925,8 +1925,9 @@ path, optional submitting session, and submission identity stay in data.
 | --- | --- | --- | --- | --- |
 | `runner.worktree_submitted` | `instrukt repo submit` admits a clean non-todo, non-company-home linked worktree on a non-canonical branch of an ordinary registered project and persists its submission record | Project, branch, exact `head` commit, canonicalized `worktree` path, nullable `session`, and `submission_id` (with `session` as related reference when present) | Project, `submission_id`: a deliberate re-submission of the same `head` wakes the integrator afresh, while undelivered duplicates on the same branch coalesce via state supersession and transport retries retain the same ID | Workflow's subscribed integrator, which assesses review coverage and composes the head into a candidate; the event authorizes nothing by itself |
 
-Fleet attention's conditions are occurrences with a todo subject in their
-project origin; which facts count, and from what point, is
+Fleet attention's conditions are occurrences in their project origin (with a
+todo subject, or the project's canonical main ref for
+`runner.attention.main_advanced`); which facts count, and from what point, is
 `project/instrukt/spec/feature/runner/fleet-attention`'s.
 
 <!-- planned-change:hold-records-who-it-waits-on -->
@@ -1938,6 +1939,7 @@ project origin; which facts count, and from what point, is
 | `runner.attention.hold_released` | A change made on this computer removes a todo's dispatch hold, by release, replacement, group joining or label | Project, todo, the released hold's source and placement time | Project, todo, the released hold's placement time and source | The procedure subscribed to fleet attention in the project |
 | `runner.attention.attempts_failing` | A role's attempt on a todo fails where an earlier attempt of that role on that todo already failed | Project, todo, the todo's identity, role, attempt, failure reason | Project, todo, the todo's identity, role, attempt | The procedure subscribed to fleet attention in the project |
 | `runner.attention.fleet_quiet` | While the project's attention episode is open, its last active todo that is unheld and not a structural holder leaves active work or is held | Project, the todo whose change closed the episode | Project, the event that opened the episode | The procedure subscribed to fleet attention in the project |
+| `runner.attention.main_advanced` | The runner fast-forwards the project's canonical main branch to a newer remote commit while the project has at least one active manual dispatch hold | Project, previous local main commit, and new canonical main commit | Project, new canonical main commit | The procedure subscribed to fleet attention in the project |
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- change:hold-records-who-it-waits-on -->
 | Event | Emitted when | Payload | Idempotency key | Consumer |
@@ -1948,6 +1950,7 @@ project origin; which facts count, and from what point, is
 | `runner.attention.hold_released` | A change made on this computer removes a todo's dispatch hold, by release, replacement, group joining or label | Project, todo, the released hold's source and placement time | Project, todo, the released hold's placement time and source | The procedure subscribed to fleet attention in the project |
 | `runner.attention.attempts_failing` | A role's attempt on a todo fails where an earlier attempt of that role on that todo already failed | Project, todo, the todo's identity, role, attempt, failure reason | Project, todo, the todo's identity, role, attempt | The procedure subscribed to fleet attention in the project |
 | `runner.attention.fleet_quiet` | While the project's attention episode is open, its last active todo that is unheld and not a structural holder leaves active work or is held | Project, the todo whose change closed the episode | Project, the event that opened the episode | The procedure subscribed to fleet attention in the project |
+| `runner.attention.main_advanced` | The runner fast-forwards the project's canonical main branch to a newer remote commit while the project has at least one active manual dispatch hold | Project, previous local main commit, and new canonical main commit | Project, new canonical main commit | The procedure subscribed to fleet attention in the project |
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
@@ -1962,7 +1965,9 @@ The hold, repeated-failure and episode-end types are appended through the
 fleet-attention contract in the transaction of work's record change. A stopped
 execution's type is appended in the transaction that records the unrecovered
 stop, a wait's in the transaction that records the wait, and an exhausted
-start's in a transaction of its own; `runner.attention.raised` when the raise
+start's in a transaction of its own; `runner.attention.main_advanced` once
+canonical main fast-forwards while an active manual hold exists;
+`runner.attention.raised` when the raise
 is admitted.
 
 The project upkeep families of Maintenance attention are platform lifecycle

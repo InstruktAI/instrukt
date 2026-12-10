@@ -970,3 +970,37 @@ fn worktree_submitted_uses_submission_id_for_occurrence_and_populates_subject_an
     let second_env = second.envelope(&context()).unwrap();
     assert!(second_env.related.is_empty());
 }
+
+#[test]
+fn attention_main_advanced_uses_head_for_occurrence_and_targets_canonical_main_ref() {
+    let prev_a = CommitSha::parse(&"a".repeat(40)).unwrap();
+    let prev_b = CommitSha::parse(&"b".repeat(40)).unwrap();
+    let head_1 = CommitSha::parse(&"1".repeat(40)).unwrap();
+    let head_2 = CommitSha::parse(&"2".repeat(40)).unwrap();
+    let first = Event::AttentionMainAdvanced {
+        project: demo(),
+        previous: prev_a,
+        head: head_1.clone(),
+    };
+    let same_head = Event::AttentionMainAdvanced {
+        project: demo(),
+        previous: prev_b.clone(),
+        head: head_1,
+    };
+    let next_head = Event::AttentionMainAdvanced {
+        project: demo(),
+        previous: prev_b,
+        head: head_2,
+    };
+
+    assert_eq!(first.occurrence_id(), same_head.occurrence_id());
+    assert_ne!(first.occurrence_id(), next_head.occurrence_id());
+
+    let env = first.envelope(&context()).unwrap();
+    assert_eq!(env.event_type, first.name());
+    assert_eq!(
+        env.subject,
+        EventRef::new(ReferenceKind::RepositoryRef, "demo/main").unwrap()
+    );
+    assert!(env.related.is_empty());
+}

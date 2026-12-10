@@ -47,6 +47,7 @@ applies, and a condition that has cleared opens none.
 | `runner.attention.input_waiting` | `NC-39`, `NC-29`, `NC-34` |
 | `runner.attention.hold_placed`, `runner.attention.hold_released` | `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51` |
 | `runner.attention.fleet_quiet` | `NC-50` |
+| `runner.attention.main_advanced` | `NC-51` |
 | `runner.attention.attempts_failing` | `NC-40`, `NC-08` |
 | `runner.attention.raised` | `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47` |
 | An origin's message about a return | `NC-48` |
@@ -60,6 +61,7 @@ applies, and a condition that has cleared opens none.
 | `runner.attention.input_waiting` | `NC-39`, `NC-29`, `NC-34` |
 | `runner.attention.hold_placed`, `runner.attention.hold_released` | `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51`, `NC-52` |
 | `runner.attention.fleet_quiet` | `NC-50` |
+| `runner.attention.main_advanced` | `NC-51` |
 | `runner.attention.attempts_failing` | `NC-40`, `NC-08` |
 | `runner.attention.raised` | `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47` |
 | An origin's message about a return | `NC-48` |
@@ -744,8 +746,9 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   address the reason names`. The Coordinator releases the hold, expressly
   authorised by `sdlc/policy/todo-creation-discipline`; the todo mechanism is
   the state authority.
-- **Coordinator:** read that record on the event that placed the hold, on a
-  message that the condition is met, and on every later wake before resting.
+- **Coordinator:** read that record on the event that placed the hold, on
+  `runner.attention.main_advanced`, on a message that the condition is met, and
+  on every later wake before resting.
   When it shows the condition met, release the hold with
   `instrukt todo update <slug> --release` and inspect the outcome; the todo
   returns to the workflow's other gates. While it shows the condition unmet,

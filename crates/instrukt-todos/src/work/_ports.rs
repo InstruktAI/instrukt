@@ -1007,6 +1007,15 @@ impl FleetRecord for Work {
         let path = std::path::PathBuf::from(tx.path().unwrap_or_default());
         Ok(_store::active_todo(tx, &path, project, todo)?)
     }
+
+    fn has_manual_hold(
+        &self,
+        tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+        project: &ProjectSlug,
+    ) -> Result<bool, WorkInterfaceError> {
+        let path = std::path::PathBuf::from(tx.path().unwrap_or_default());
+        Ok(_store::has_manual_hold(tx, &path, project)?)
+    }
 }
 
 impl AutomaticHolds for Work {
