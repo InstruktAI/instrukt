@@ -160,11 +160,15 @@ onboarded company runs step 11, then step 7, then step 10.
    owner prepares and independently reviews the ordinary sources and compatible
    binary/workflow pins. Follow the shipping release's upgrade guide; no
    automatic semantic converter or permission change is part of onboarding.
-4. **Choose the agent's profiles, where the company needs its own.** When the
-   company's agent is to run on other agent profiles than the computer's,
-   declare `profiles` as `instrukt config schema --company <key> profiles`
-   shows, with the names `instrukt agents list` gives; otherwise leave it out.
-5. **Connect the messaging.** Run `instrukt config schema --company <key>
+4. **Choose the agent's profiles, where the company needs its own.** Working in
+   the separate onboarding worktree from step 3, when the company's agent is to
+   run on other agent profiles than the computer's, declare `profiles` via
+   `instrukt config patch --company <key>` as `instrukt config schema --company
+   <key> profiles` shows, with the names `instrukt agents list` gives;
+   otherwise leave it out.
+5. **Connect the messaging.** Stay in the onboarding worktree (so `instrukt
+   config --company <key>` edits the worktree while keeping the serving home on
+   its reviewed default branch) and run `instrukt config schema --company <key>
    connectors`. It shows each connector kind instrukt has, with the fields its
    declaration takes; `instrukt config schema --company <key>
    connectors.<kind>` shows that kind's setup at the provider and the app it
@@ -186,9 +190,11 @@ onboarded company runs step 11, then step 7, then step 10.
      then issues.
    - Run `instrukt config validate --company <key>`; it names each token that
      is missing or blank, which you have entered and stored, and validate
-     again. Once valid, commit `company.yaml` (with `pre-commit`-rendered
-     `AGENTS.md`) and push `main` via normal `git` so the serving checkout
-     returns to clean and CI updates `SKILL.md` on push.
+     again. Once valid, commit the change in the onboarding worktree (allowing
+     `pre-commit` to render and stage `AGENTS.md`, using `--exempt` for
+     validated configuration-only commits per `general/policy/commits`); step 8
+     pushes and integrates the worktree onto `main` so the runner admits it
+     from committed `main` and CI updates `SKILL.md` on merge.
    - On Linux and in company guests (not on macOS, where `instrukt install`
      places a local speech-to-text server without asking), ask the operator
      whether they want to bring a public OpenAI-compatible speech-to-text
@@ -286,7 +292,9 @@ onboarded company runs step 11, then step 7, then step 10.
       its people reach the coding assistant through its own app in their
       messaging workspace; then run step 8 for it. Skip this part when the
       company's knowledge already says so.
-    - **The coding assistant's app.** Declare a second connector named
+    - **The coding assistant's app.** Working in a separate worktree of the
+      company repository (keeping the serving home on its reviewed default
+      branch), declare a second connector named
       `tech`, of the same kind as the company's messaging connector, with a
       required channel `handle` (such as `@tech`), an optional `purpose`,
       `role: technical-coordinator`, `admit: admins_only` and `session_scope:
@@ -295,8 +303,11 @@ onboarded company runs step 11, then step 7, then step 10.
       does: its own app in the company's workspace, set up one action at a
       time with the workspace's administrator, and its own tokens entered in
       the private secret entry under names of their own. After `instrukt
-      config validate --company <key>` passes, commit `company.yaml` (with
-      `pre-commit`-rendered `AGENTS.md`) and push `main` via normal `git`.
+      config validate --company <key>` passes, commit the change in the
+      worktree (allowing `pre-commit` to render and stage `AGENTS.md`, using
+      `--exempt` for validated configuration-only commits per
+      `general/policy/commits`), push the branch, and open its pull request for
+      integration as step 8 does.
       Skip this part when
       `instrukt config get --company <key> connectors.tech` shows it declared
       and `instrukt config validate --company <key>` reports nothing for it.
