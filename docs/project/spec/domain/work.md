@@ -681,10 +681,16 @@ owning design snippet or decision record is declared.
 - **Publication → work (evaluation)** — customer-supplier. The `docs` lens
   reads the snippets currently published through publication's index; the
   eval fingerprint is read as stamps read it.
+<!-- planned-change:remove-standing-agent-company-gates -->
 - **Configuration → work (evaluation)** — customer-supplier. Admission of
   `instrukt eval query` and `instrukt eval report`, including the boundary
   that keeps a company-assigned caller to its own company's evidence
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- change:remove-standing-agent-company-gates -->
+- **Configuration → work (evaluation)** — customer-supplier. Focused-role
+  capability admission of `instrukt eval query` and `instrukt eval report`
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- /planned-change:remove-standing-agent-company-gates -->
 - **Company → work (evaluation)** — customer-supplier. The home's scope,
   operator or a company's, as company answers it for history's fleet search,
   supplied by the CLI to the evaluation report and lenses; in a company

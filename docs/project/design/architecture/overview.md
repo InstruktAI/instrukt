@@ -304,6 +304,7 @@ non-blocking lock registered in live-home restore's fixed lock set beside
 | --- | --- | --- |
 | `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command, ordered strictly `ad-hoc-release` → `writer` when retiring a settled submission | taken again by the next ad-hoc release |
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 Company outbound replies (`instrukt company reply`, `instrukt company message`,
 and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
@@ -318,6 +319,21 @@ remains on disk as a fenced divergence tracked in
 `project/instrukt/design/architecture/homes` (not a pattern for new features
 under `project/instrukt/adr/0003-two-store-sqlite-ceiling` and
 `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+<!-- change:remove-standing-agent-company-gates -->
+Company outbound replies (`instrukt company reply`, `instrukt company message`,
+and terminal error replies) execute directly through the connector without a
+pre-effect local outbox database (`sdlc/policy/state-storage`), with
+`instrukt company reply` committing only a short post-effect settlement write
+in `state/instrukt.db` after connector acceptance (never holding
+`state/writer.lock` across external network I/O). Synchronous read-only or
+single-file company commands (`instrukt company targets`,
+`instrukt company message`, `instrukt company status`, `instrukt mcp`, and
+`post-commit` knowledge proposals) never acquire `state/writer.lock`. Legacy
+`state/company-turn-status/*.json` currently remains on disk as a fenced
+divergence tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |

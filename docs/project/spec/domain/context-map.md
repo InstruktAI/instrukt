@@ -218,7 +218,11 @@ their answers pool.
 | runtime → work | Customer / Supplier | Optional non-live behavioral activity: compact acts per session with the checkout it belongs to and the execution revision examined (`project/instrukt/spec/feature/runtime/adapter`) |
 | workspace → work | Customer / Supplier | Each living workspace's extraction entries and storage location through workspace's typed listing, read by the `workspaces` lens |
 | publication → work | Customer / Supplier | The snippets currently published, read by the `docs` lens |
+<!-- planned-change:remove-standing-agent-company-gates -->
 | configuration → work | Customer / Supplier | Admission of `eval query` and `eval report`, keeping a company-assigned caller to its own company's evidence |
+<!-- change:remove-standing-agent-company-gates -->
+| configuration → work | Customer / Supplier | Focused-role capability admission of `eval query` and `eval report` |
+<!-- /planned-change:remove-standing-agent-company-gates -->
 | company → runner | Customer / Supplier | The home's scope, operator or a company's, through the interface history's fleet search already reads; in a company environment the runner neither answers evaluation requests nor keeps the computer on the fleet membership record |
 | company → work | Customer / Supplier | The same home scope, supplied by the CLI to the evaluation report and lenses; in a company environment they ask no other computer |
 
@@ -308,7 +312,11 @@ Living workspaces add these crossings; their contract is
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
+<!-- planned-change:remove-standing-agent-company-gates -->
 | configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+<!-- change:remove-standing-agent-company-gates -->
+| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` focused-role capability admission (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+<!-- /planned-change:remove-standing-agent-company-gates -->
 | workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion, and the pending-conversion inspection and conversion of older envelopes for the upgrade boundary (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`, `project/instrukt/spec/feature/runner/module-installation`) |
 
 Per-position compression scope, domain-baseline unit rendering, and the offline
