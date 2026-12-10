@@ -4314,10 +4314,17 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
  {
     use crate::fixtures::conversing::{Company, company_home, slack_settings, wait};
     use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
+    use instrukt_company::conversations::ConnectionState;
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::WriterLock;
     let mut c = Company::new("");
     c.run();
-    wait("the hosted connector's connection", || {
-        c.slack.connections() == 1
+    wait("the hosted connector's connected state", || {
+        c.conversations().connectors.iter().any(|connector| {
+            connector.company == COMPANY
+                && connector.connector == "slack"
+                && connector.state == ConnectionState::Connected
+        })
     });
     // A connector declared while the runner runs is one no running runner
     // hosts.
@@ -4329,15 +4336,19 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
         &slack_settings("{}", ""),
     );
     // The state database is one an earlier release left behind.
-    let db = c.env.instrukt_home().join("state/instrukt.db");
-    instrukt_core::state_db::rusqlite::Connection::open(&db)
-        .unwrap()
-        .pragma_update(
-            None,
-            "user_version",
-            instrukt_core::state_db::schema_version() - 1,
-        )
-        .unwrap();
+    let home = Home::at_user_home(c.env.home().to_path_buf());
+    let db = home.state_db_file();
+    {
+        let _lock = WriterLock::acquire(&home).unwrap();
+        instrukt_core::state_db::rusqlite::Connection::open(&db)
+            .unwrap()
+            .pragma_update(
+                None,
+                "user_version",
+                instrukt_core::state_db::schema_version() - 1,
+            )
+            .unwrap();
+    }
     let conversations = serde_json::to_string_pretty(&c.status()["conversations"])
         .unwrap()
         .replace(db.to_str().unwrap(), "[DB]");
