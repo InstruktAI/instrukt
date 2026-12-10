@@ -381,13 +381,6 @@ impl ResolvedTarget {
     pub fn is_direct(&self) -> bool {
         matches!(self.kind, TargetKind::Direct { .. })
     }
-
-    pub fn recipient(&self) -> Option<&str> {
-        match &self.kind {
-            TargetKind::Direct { recipient } => Some(recipient.as_str()),
-            TargetKind::Channel => None,
-        }
-    }
 }
 
 /// Why a direct-outreach target could not be resolved.

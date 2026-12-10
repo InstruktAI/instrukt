@@ -1,6 +1,7 @@
 //! Integration tests verifying provider-neutral connector registration,
 //! `connector.<key>` outside-call metering, lazy kind construction, and
-//! `ResolvedTarget.recipient` vs `conversation` routing in operator alerts.
+//! `TargetKind::Direct { recipient }` vs `TargetKind::Channel` routing in
+//! operator alerts.
 
 use std::error::Error;
 use std::sync::atomic::{AtomicUsize, Ordering};
