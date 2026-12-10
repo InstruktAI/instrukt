@@ -71,10 +71,10 @@ refusal, never a transient failure, and never drops one
 
 All live operational paths — work dispatch, standing-agent activation and input
 observation, company conversation delivery and active-speaker verification, MCP
-access, admin-DM configuration patching, knowledge-proposal admission, review
-admission, and operational session listing — operate exclusively over the live
-adapter spine and instrukt-owned durable state. No live operational path opens
-or reads a runtime's internal database.
+access, knowledge-proposal admission, review admission, and operational session
+listing — operate exclusively over the live adapter spine and instrukt-owned
+durable state. No live operational path opens or reads a runtime's internal
+database.
 
 Any read-only access to a runtime's internal storage is strictly confined to
 declared optional non-live capabilities (cold text source, periodic thread

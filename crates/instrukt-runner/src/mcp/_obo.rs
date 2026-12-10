@@ -42,11 +42,6 @@ pub fn authorize_obo(
     view: &View,
     raw_email: &str,
 ) -> Result<(OboContext, Speaker), McpError> {
-    if let Some(company) = &view.unbound {
-        return Err(McpError::Unbound {
-            company: company.to_string(),
-        });
-    }
     if caller.session.is_none() {
         return Err(McpError::OboUnauthorized {
             cause: "`--obo` requires an active company conversation session".into(),
@@ -162,7 +157,6 @@ mod tests {
         View {
             company: Some(company()),
             servers: BTreeMap::new(),
-            unbound: None,
             speaker,
             meter: None,
             caller: "mcp.oauth".to_owned(),
@@ -174,7 +168,6 @@ mod tests {
         let caller = Caller {
             session: Some(session()),
             company: Some(company()),
-            working_in: None,
         };
         for is_direct in [false, true] {
             let view = base_view(Some(admin_speaker(is_direct)));
@@ -199,7 +192,6 @@ mod tests {
         let caller = Caller {
             session: Some(session()),
             company: Some(company()),
-            working_in: None,
         };
         // Non-admin speaker
         let mut non_admin = admin_speaker(true);
@@ -213,18 +205,17 @@ mod tests {
             authorize_obo(&caller, &base_view(None), "anna@example.com"),
             Err(McpError::OboUnauthorized { .. })
         ));
-        // Unbound session
+        // Unbound session (no company assignment)
         let unbound_view = View {
             company: None,
             servers: BTreeMap::new(),
-            unbound: Some(company()),
             speaker: None,
             meter: None,
             caller: "mcp.oauth".to_owned(),
         };
         assert!(matches!(
             authorize_obo(&caller, &unbound_view, "anna@example.com"),
-            Err(McpError::Unbound { .. })
+            Err(McpError::OboUnauthorized { .. })
         ));
         // Outside-session operator
         let operator = Caller::default();

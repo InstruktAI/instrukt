@@ -108,13 +108,11 @@ runs in its own isolated Linux guest on a host box under
   `project/instrukt/spec/feature/publication/project-publication`. The release
   base remains separate read-only source data; configuration grants no extra
   publication claim or cross-company access.
-- **From anywhere.** The operator, and an agent session acting for the
-  operator whose role grants adding a company, add one with the same result
-  from any working directory on the computer, a company's home included; the
-  working directory alone refuses no one. A session's role and a session's
-  binding to a company conversation still decide what it may do
-  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`,
-  `project/instrukt/spec/feature/configuration/configuration-editing`).
+- **From anywhere.** Adding a company works with the same result from any
+  working directory on the computer, a company's home included; neither the
+  working directory nor a company binding refuses standing or agent sessions
+  (`project/instrukt/policy/standing-agent-freedom`). Focused-role admission
+  follows `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 - **The organisation is a prerequisite where it is used.** `github.org` is
   optional: a computer that adds no companies is valid without it. Setting it
   to a value that names no GitHub organisation — a personal account, or an
@@ -182,11 +180,11 @@ newer or unsupported schema version is refused naming the upgrade door
 (`project/instrukt/spec/feature/configuration/owned-files`). A computer with no
 companies lists none and succeeds.
 
-The listing is the platform admin's: the operator, and an agent session acting
-for the operator, list the companies from any working directory on the
-computer. A session bound to a company, as its recorded assignment shows, is
-refused whatever its role class, naming that the listing is the operator's
-(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+The listing runs from any working directory on the computer. Focused-role
+admission follows
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`; standing
+and agent sessions are not refused by company binding
+(`project/instrukt/policy/standing-agent-freedom`).
 
 ### Secrets
 

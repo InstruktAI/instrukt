@@ -114,15 +114,8 @@ pub fn submit(
             worktree: canonical.clone(),
         })?;
 
-    let companies_dir = git::canonical_path(&home.companies_dir());
     let config_path = primary_checkout.join(CONFIG_FILE_NAME);
-    check_company_home(
-        &canonical,
-        &primary_checkout,
-        &companies_dir,
-        &config_path,
-        read_optional_config,
-    )?;
+    check_company_home(&config_path, read_optional_config)?;
 
     let project_record = find_registered_project(
         &canonical,
@@ -303,15 +296,9 @@ fn read_optional_config(path: &Path) -> Result<Option<Vec<u8>>, SubmissionError>
 }
 
 fn check_company_home(
-    canonical: &Path,
-    primary_checkout: &Path,
-    companies_dir: &Path,
     config_path: &Path,
     read_config: impl FnOnce(&Path) -> Result<Option<Vec<u8>>, SubmissionError>,
 ) -> Result<(), SubmissionError> {
-    if canonical.starts_with(companies_dir) || primary_checkout.starts_with(companies_dir) {
-        return Err(SubmissionError::CompanyHome);
-    }
     let bytes = read_config(config_path)?;
     match config::classify_root(bytes.as_deref()) {
         RootDocument::Absent
@@ -429,15 +416,13 @@ mod tests {
     }
 
     #[test]
-    fn check_company_home_rejects_worktree_under_companies_directory() {
+    fn check_company_home_accepts_ordinary_project_under_companies_directory() {
+        let project_yaml = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\n");
         let result = check_company_home(
-            Path::new("/home/instrukt/companies/acme-wt"),
-            Path::new("/repo"),
-            Path::new("/home/instrukt/companies"),
-            Path::new("/repo/instrukt.yaml"),
-            |_| Ok(None),
+            Path::new("/home/instrukt/companies/acme/projects/app/instrukt.yaml"),
+            |_| Ok(Some(project_yaml.into_bytes())),
         );
-        assert!(matches!(result, Err(SubmissionError::CompanyHome)));
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -445,26 +430,18 @@ mod tests {
         let company_yaml = format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\n"
         );
-        let result = check_company_home(
-            Path::new("/wt"),
-            Path::new("/repo"),
-            Path::new("/home/instrukt/companies"),
-            Path::new("/repo/instrukt.yaml"),
-            |_| Ok(Some(company_yaml.into_bytes())),
-        );
+        let result = check_company_home(Path::new("/repo/instrukt.yaml"), |_| {
+            Ok(Some(company_yaml.into_bytes()))
+        });
         assert!(matches!(result, Err(SubmissionError::CompanyHome)));
     }
 
     #[test]
     fn check_company_home_accepts_ordinary_project_config() {
         let project_yaml = format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n");
-        let result = check_company_home(
-            Path::new("/wt"),
-            Path::new("/repo"),
-            Path::new("/home/instrukt/companies"),
-            Path::new("/repo/instrukt.yaml"),
-            |_| Ok(Some(project_yaml.into_bytes())),
-        );
+        let result = check_company_home(Path::new("/repo/instrukt.yaml"), |_| {
+            Ok(Some(project_yaml.into_bytes()))
+        });
         assert!(result.is_ok());
     }
 

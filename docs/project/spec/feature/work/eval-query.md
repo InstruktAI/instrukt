@@ -48,11 +48,11 @@ Another computer contributes counts only; lists of sessions, governed actions,
 runtime acts and workspaces come from this computer alone. Answers group by project or company, and a
 company's evidence is never pooled with another company's or a project's.
 
-Which evidence a company-assigned caller may read is decided at its admission
-(`project/instrukt/spec/feature/configuration/roles-and-capabilities`). A
-company's evidence never leaves the computer holding it: no
-computer's answer to another computer carries it, and a company environment
-asks no other computer.
+A company's evidence never leaves the computer holding it: no computer's answer
+to another computer carries it, and a company environment (a per-company home
+host) asks no other computer and confines reads to its own company. Standing
+and agent sessions are not confined or refused by session binding
+(`project/instrukt/policy/standing-agent-freedom`).
 
 ### Limitations
 
