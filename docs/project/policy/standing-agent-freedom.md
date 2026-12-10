@@ -19,8 +19,7 @@ description: Standing and human-facing agents operate freely under their briefs;
      reviewer independence, and integrator-only `main`.
   3. **External and tenant identity boundaries** — per-speaker logins on
      external services/MCP, explicit documentation visibility levels, and
-     per-company Linux guest isolation
-     (`project/instrukt/adr/0005-per-company-linux-guest-isolation`).
+     per-company Linux guest isolation.
 - Scope boundaries for standing roles (such as company connectors or company
   project folders) live in procedures and briefs, never in CLI or runner
   refusals.
