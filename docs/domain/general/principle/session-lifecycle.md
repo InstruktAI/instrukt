@@ -1,6 +1,6 @@
 ---
 description: 'Artifacts carry continuity; dispatchers record outcomes and handoffs, retain needed conversation context, finish completed todo orchestrator threads, and leave other session lifecycle to the runtime.'
-visibility: internal
+visibility: local
 ---
 
 # Session Lifecycle — Principle
