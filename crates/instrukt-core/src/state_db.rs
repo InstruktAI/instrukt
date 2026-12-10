@@ -764,7 +764,7 @@ impl StoreDb {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
-        migrate_store(&mut conn, store, ctx)?;
+        migrate_store(&mut conn, store, behind, ctx)?;
         Ok(Self {
             conn,
             path,
@@ -986,51 +986,51 @@ fn stored_version(conn: &Connection, store: &'static str, path: &Path) -> Result
 
 /// Creates a store not created yet at its baseline and brings it to the
 /// current version in one transaction, so a reader finds it either empty or
-/// current; or applies each of `store`'s migrations past the stored version,
-/// each in its own transaction that sets `user_version` too. Each change is
-/// recorded.
+/// current; or, when `behind` admits an older store, applies each pending
+/// migration in its own `BEGIN IMMEDIATE` transaction that re-admits
+/// `user_version` and updates it atomically. Each change is recorded.
 fn migrate_store(
     conn: &mut Connection,
     store: &Store,
+    behind: Behind,
     ctx: &StateMigrationContext<'_>,
 ) -> Result<(), StoreError> {
     let path = &store.file;
     let sql = StoreError::sqlite(store.name, path);
-    let found = stored_version(conn, store.name, path)?;
-    store.admit(path, found, Behind::Admit)?;
+    let known = store.version();
     let baseline = store.schema.baseline.get();
-    let create = (found == 0).then_some((baseline, Migration::Sql(store.schema.create)));
-    let later: Vec<(u32, &Migration)> = store
-        .schema
-        .migrations
-        .iter()
-        .enumerate()
-        .skip(found.saturating_sub(baseline) as usize)
-        .map(|(index, migration)| (baseline + index as u32 + 1, migration))
-        .collect();
-    let steps: Vec<(u32, &Migration)> = create
-        .iter()
-        .map(|(version, migration)| (*version, migration))
-        .chain(later)
-        .collect();
-    let batches: Vec<&[(u32, &Migration)]> = if found == 0 {
-        vec![steps.as_slice()]
-    } else {
-        steps.chunks(1).collect()
+    let apply = |tx: &Transaction<'_>, migration: &Migration| match migration {
+        Migration::Sql(script) => tx.execute_batch(script),
+        Migration::Step(step) => step(tx),
+        Migration::StepWithContext(step) => step(tx, ctx),
     };
-    for batch in batches.into_iter().filter(|batch| !batch.is_empty()) {
+
+    let found = stored_version(conn, store.name, path)?;
+    store.admit(path, found, behind)?;
+    if found == known {
+        return Ok(());
+    }
+
+    loop {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(&sql)?;
-        for (_, migration) in batch {
-            match migration {
-                Migration::Sql(script) => tx.execute_batch(script),
-                Migration::Step(step) => step(&tx),
-                Migration::StepWithContext(step) => step(&tx, ctx),
-            }
-            .map_err(&sql)?;
+        let current = stored_version(&tx, store.name, path)?;
+        store.admit(path, current, behind)?;
+        if current == known {
+            return Ok(());
         }
-        let version = batch[batch.len() - 1].0;
+        let version = if current == 0 {
+            tx.execute_batch(store.schema.create).map_err(&sql)?;
+            for migration in store.schema.migrations {
+                apply(&tx, migration).map_err(&sql)?;
+            }
+            known
+        } else {
+            let index = (current - baseline) as usize;
+            apply(&tx, &store.schema.migrations[index]).map_err(&sql)?;
+            current + 1
+        };
         tx.pragma_update(None, "user_version", version)
             .map_err(&sql)?;
         tx.commit().map_err(&sql)?;
@@ -1041,8 +1041,10 @@ fn migrate_store(
             version,
             "a store moved to a new schema version"
         );
+        if version == known {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 /// The state database's stored schema version, for its migration tests.
@@ -1067,7 +1069,7 @@ fn migrate_with(
         file: path.to_path_buf(),
         ..Store::state(&Home::at_user_home(PathBuf::from("/")))
     };
-    Ok(migrate_store(conn, &store, ctx)?)
+    Ok(migrate_store(conn, &store, Behind::Admit, ctx)?)
 }
 
 /// Inspect an existing SQLite store; the connection permits queries only.
@@ -2541,5 +2543,30 @@ mod tests {
             .unwrap();
         let refused = migrate(&mut conn, Path::new(":memory:"));
         assert!(matches!(refused, Err(StateDbError::Newer { .. })));
+    }
+
+    #[test]
+    fn ordinary_writer_migrate_store_refuses_behind_database_without_migrating() {
+        let mut conn = at_version_55();
+        let path = Path::new(":memory:");
+        let store = Store {
+            file: path.to_path_buf(),
+            ..Store::state(&Home::at_user_home(PathBuf::from("/")))
+        };
+        let refused = migrate_store(
+            &mut conn,
+            &store,
+            Behind::Refuse,
+            &StateMigrationContext::default(),
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::Behind { found, known, .. })
+                    if found == 55 && known == schema_version()
+            ),
+            "ordinary writer must refuse a behind store instead of migrating it: {refused:?}"
+        );
+        assert_eq!(user_version(&conn, path).unwrap(), 55);
     }
 }
