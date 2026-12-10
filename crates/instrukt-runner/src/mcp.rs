@@ -124,10 +124,6 @@ pub struct Caller {
     pub session: Option<SessionRef>,
     /// The company home the session's recorded assignment names.
     pub company: Option<ProjectSlug>,
-    /// The company home the caller works in, by its working directory. It
-    /// only withholds access: it never gives a session a company, a role or
-    /// a login.
-    pub working_in: Option<ProjectSlug>,
 }
 
 /// The person whose addressed message started the calling session's
@@ -212,9 +208,6 @@ pub struct View {
     /// The company whose servers the caller sees; `None` for the machine.
     pub company: Option<ProjectSlug>,
     pub servers: BTreeMap<ProjectSlug, Visible>,
-    /// The company home a recognized session works in while no assignment
-    /// records it: its servers' tools are refused.
-    pub unbound: Option<ProjectSlug>,
     /// The speaker of the calling session's current turn, once established.
     pub speaker: Option<Speaker>,
     /// Host-made outside-call meter for OAuth / DCR / identity probes.
@@ -237,15 +230,10 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
         (Some(_), None, None) | (None, _, None) => None,
         (None, _, Some(asked)) => Some(asked.clone()),
     };
-    let unbound = match (&caller.session, &caller.company) {
-        (Some(_), None) => caller.working_in.clone(),
-        _ => None,
-    };
     let machine = Configuration::load_global(home)?.mcp_servers(LayerKind::Global)?;
     let Some(company) = company else {
         return Ok(View {
             company: None,
-            unbound,
             servers: machine
                 .into_iter()
                 .map(|(name, server)| {
@@ -292,7 +280,6 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
     Ok(View {
         company: Some(company),
         servers,
-        unbound: None,
         speaker: None,
         meter: None,
         caller: "mcp.oauth".to_owned(),
@@ -312,11 +299,6 @@ impl View {
     /// The server named `name`, or the refusal naming those this caller
     /// sees.
     pub fn server(&self, name: &str) -> Result<&Visible, McpError> {
-        if let Some(company) = &self.unbound {
-            return Err(McpError::Unbound {
-                company: company.to_string(),
-            });
-        }
         ProjectSlug::parse(name)
             .ok()
             .and_then(|slug| self.servers.get(&slug))

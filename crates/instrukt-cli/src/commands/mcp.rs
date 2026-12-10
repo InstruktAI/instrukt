@@ -90,16 +90,10 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 
     match args.command {
         Command::Clients { json } => {
-            let is_session = require_operator_or_admin_dm(ctx, &caller, asked.as_ref())?;
-            // The local operator's listing materializes registrations: it
-            // writes. An admin's direct message stays a read.
-            if !is_session {
-                ctx.turn_writing()?;
-            }
             let clients = if let Some(ref company) = asked {
-                mcp::list_company_clients(&ctx.home, company, is_session, Timestamp::now())?
+                mcp::list_company_clients(&ctx.home, company, Timestamp::now())?
             } else {
-                mcp::list_host_clients(&ctx.home, is_session, Timestamp::now())?
+                mcp::list_host_clients(&ctx.home, Timestamp::now())?
             };
             if json {
                 ctx.out.json(&clients)?;
@@ -119,35 +113,25 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                         .as_deref()
                         .map(|d| format!(" — {d}"))
                         .unwrap_or_default();
-                    let status = if client.initialized {
-                        let id = client.client_id.as_deref().unwrap_or("(unset)");
-                        let ret = client
-                            .return_address
-                            .as_deref()
-                            .unwrap_or("(set ingress.url to form return address)");
-                        let iss = if client.issuer.is_empty() {
-                            "(pins on first sign-in)"
-                        } else {
-                            client.issuer.as_str()
-                        };
-                        format!("issuer={iss} client_id={id} return_address={ret}")
-                    } else if let Some(ref company) = asked {
-                        format!(
-                            "(not initialized yet; local operator must run `instrukt mcp clients --company {company}`)"
-                        )
+                    let id = client.client_id.as_deref().unwrap_or("(unset)");
+                    let ret = client
+                        .return_address
+                        .as_deref()
+                        .unwrap_or("(set ingress.url to form return address)");
+                    let iss = if client.issuer.is_empty() {
+                        "(pins on first sign-in)"
                     } else {
-                        format!(
-                            "issuer={} (not initialized yet; local operator must run `instrukt mcp clients`)",
-                            client.issuer
-                        )
+                        client.issuer.as_str()
                     };
-                    ctx.out.line(&format!("{}: {status}{desc}", client.name))?;
+                    ctx.out.line(&format!(
+                        "{}: issuer={iss} client_id={id} return_address={ret}{desc}",
+                        client.name
+                    ))?;
                 }
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Discover { url, json } => {
-            let _ = require_operator_or_admin_dm(ctx, &caller, asked.as_ref())?;
             let report = mcp::discover_metered(&url, Some(&ctx.meter))?;
             if json {
                 ctx.out.json(&report)?;
@@ -202,7 +186,6 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::CheckIngress { json } => {
-            let _ = require_operator_or_admin_dm(ctx, &caller, asked.as_ref())?;
             let report = mcp::check_ingress(&ctx.home)?;
             if json {
                 ctx.out.json(&report)?;
@@ -436,12 +419,7 @@ fn resolve_obo(
                 .or_else(|| view.speaker.as_ref().map(|s| s.name.clone()))
                 .or_else(|| caller.session.as_ref().map(ToString::to_string))
                 .unwrap_or_else(|| "local-operator".into());
-            let company = view
-                .company
-                .as_ref()
-                .or(view.unbound.as_ref())
-                .map(ProjectSlug::as_str)
-                .unwrap_or("");
+            let company = view.company.as_ref().map(ProjectSlug::as_str).unwrap_or("");
             audit_obo_refusal(
                 company,
                 server,
@@ -515,54 +493,6 @@ fn with_sign_in_retry<T>(
     Ok((scrub, outcome))
 }
 
-/// For management read/probe verbs (`clients`, `discover`, `check-ingress`),
-/// allow the local operator outside any session, or a verified
-/// workspace administrator in a company-agent direct message. Returns `true`
-/// when invoked from a company-agent session.
-fn require_operator_or_admin_dm(
-    ctx: &Ctx,
-    caller: &Caller,
-    asked: Option<&ProjectSlug>,
-) -> anyhow::Result<bool> {
-    let Some(session) = &caller.session else {
-        return Ok(false);
-    };
-    let Some(own) = &caller.company else {
-        if let Some(company) = &caller.working_in {
-            return Err(McpError::Unbound {
-                company: company.to_string(),
-            }
-            .into());
-        }
-        return Ok(false);
-    };
-    if let Some(asked) = asked
-        && asked != own
-    {
-        return Err(McpError::OtherCompany {
-            asked: asked.to_string(),
-            own: own.to_string(),
-        }
-        .into());
-    }
-    let env = wiring::environment(ctx)?;
-    let runtime = Configuration::load_global(&ctx.home)?.runner_runtime()?;
-    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
-    let speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
-        .map_err(map_speaker_error)?
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "refused: this command requires a verified workspace administrator speaking in a direct message, or the local operator outside any session"
-            )
-        })?;
-    if !speaker.is_admin || !speaker.is_direct {
-        anyhow::bail!(
-            "refused: this command requires a verified workspace administrator speaking in a direct message, or the local operator outside any session"
-        );
-    }
-    Ok(true)
-}
-
 /// The caller the selected runtime's caller identity names, with the
 /// company its recorded assignment works for.
 fn caller(ctx: &Ctx) -> anyhow::Result<Caller> {
@@ -570,19 +500,7 @@ fn caller(ctx: &Ctx) -> anyhow::Result<Caller> {
     let config = Configuration::load_global(&inspection)?;
     let session = config.caller(&wiring::environment(ctx)?)?;
     let company = authorization::caller(ctx)?.and_then(|(assignment, _)| assignment.company);
-    Ok(Caller {
-        session,
-        company,
-        working_in: working_in(ctx),
-    })
-}
-
-/// The company home the working directory lies in, if any.
-fn working_in(ctx: &Ctx) -> Option<ProjectSlug> {
-    let companies = ctx.home.companies_dir().canonicalize().ok()?;
-    let here = ctx.cwd.canonicalize().ok()?;
-    let name = here.strip_prefix(&companies).ok()?.components().next()?;
-    ProjectSlug::parse(name.as_os_str().to_str()?).ok()
+    Ok(Caller { session, company })
 }
 
 /// Establishes the speaker of the calling session's current turn, for a
