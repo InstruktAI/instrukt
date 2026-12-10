@@ -1,8 +1,14 @@
 //! Runner shutdown through the real process and its readiness worker.
 
-use crate::common::{TestEnv, clock::OperatorClock, t3_readiness};
+use crate::common::{
+    TestEnv,
+    clock::OperatorClock,
+    t3_readiness::{self, IssuedSession, SessionLabel, SessionScope},
+};
 use crate::fixtures::conversing::{Running, wait};
 use crate::fixtures::runtime::FakeT3;
+use anyhow::Context as _;
+use instrukt_runtime::{ExecutionRootMode, RuntimeAdapter as _, SessionState, WorktreeActivity};
 
 struct ReadinessRunner {
     process: Running,
@@ -105,5 +111,145 @@ fn a_slow_stop_revocation_is_bounded_and_leaves_no_child() -> anyhow::Result<()>
     assert_eq!(fixture.runtime.revoke_attempts(&first), 1);
     assert!(!t3_readiness::failing(&fixture.env));
     fixture.runtime.flag("release-revoke", true);
+    Ok(())
+}
+
+#[test]
+fn long_lived_t3_reuses_read_lease_refreshes_on_401_and_revokes_on_shutdown() -> anyhow::Result<()>
+{
+    const WORKER_ROOT: &str = "INSTRUKT_LONG_LIVED_LEASE_TEST_ROOT";
+    if let Ok(root) = std::env::var(WORKER_ROOT) {
+        let root = std::path::PathBuf::from(root);
+        let project = root.join("project");
+        let worktree = root.join("wt-lease");
+        let tokens_dir = root.join("t3-readiness/tokens");
+        let session = instrukt_core::ids::SessionRef::parse("t3:lease-thread")?;
+        let adapter =
+            instrukt_runtime_t3::T3::long_lived(instrukt_core::config::Env::from_process());
+
+        let first = adapter.execution_root(&project, ExecutionRootMode::Check)?;
+        let second = adapter.execution_root(&project, ExecutionRootMode::Check)?;
+        assert_eq!(first.project_id.as_deref(), Some("proj-lease"));
+        assert_eq!(second.project_id.as_deref(), Some("proj-lease"));
+        assert_eq!(
+            adapter.worktree_activity(&project, &worktree, Some(&session))?,
+            WorktreeActivity::Idle
+        );
+        assert_eq!(
+            adapter.read_state(&session)?.state(),
+            SessionState::InputReady
+        );
+
+        let read_tokens = || -> anyhow::Result<Vec<(std::path::PathBuf, IssuedSession)>> {
+            let mut records = Vec::new();
+            for entry in std::fs::read_dir(&tokens_dir)? {
+                let path = entry?.path();
+                let record = IssuedSession::read(&path);
+                records.push((path, record));
+            }
+            records.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(records)
+        };
+
+        let records = read_tokens()?;
+        let live_reads: Vec<_> = records
+            .iter()
+            .filter(|(_, token)| token.label == SessionLabel::LiveRead)
+            .collect();
+        assert_eq!(
+            live_reads.len(),
+            1,
+            "all multi-read calls must share one leased session"
+        );
+        assert_eq!(live_reads[0].1.scope, SessionScope::Read);
+        assert!(!live_reads[0].1.revoked);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|(_, token)| token.label == SessionLabel::ProjectSnapshot)
+                .count(),
+            0,
+            "leased execution_root must not issue instrukt-project-snapshot"
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|(_, token)| token.label == SessionLabel::ThreadRead)
+                .count(),
+            0,
+            "leased read_state and worktree_activity must not issue instrukt-thread-read"
+        );
+
+        // Mark the first leased token revoked on the fake server so the next
+        // GET /api/projects answers HTTP 401 and triggers a single refresh.
+        let first_token_path = live_reads[0].0.clone();
+        let mut first_record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&first_token_path)?)?;
+        first_record["revoked"] = serde_json::json!(true);
+        std::fs::write(&first_token_path, first_record.to_string())?;
+
+        let refreshed = adapter.execution_root(&project, ExecutionRootMode::Check)?;
+        assert_eq!(refreshed.project_id.as_deref(), Some("proj-lease"));
+
+        let after_refresh = read_tokens()?;
+        let live_after_refresh: Vec<_> = after_refresh
+            .iter()
+            .filter(|(_, token)| token.label == SessionLabel::LiveRead)
+            .collect();
+        assert_eq!(
+            live_after_refresh.len(),
+            2,
+            "HTTP 401 on GET /api/projects must refresh the leased token once"
+        );
+        let second_token_path = live_after_refresh
+            .iter()
+            .find(|(path, _)| path != &first_token_path)
+            .context("second leased token")?
+            .0
+            .clone();
+        let second_before_shutdown = IssuedSession::read(&second_token_path);
+        assert_eq!(second_before_shutdown.scope, SessionScope::Read);
+        assert!(!second_before_shutdown.revoked);
+
+        adapter.shutdown();
+
+        let second_after_shutdown = IssuedSession::read(&second_token_path);
+        assert_eq!(second_after_shutdown.label, SessionLabel::LiveRead);
+        assert_eq!(second_after_shutdown.scope, SessionScope::Read);
+        assert!(
+            second_after_shutdown.revoked,
+            "adapter.shutdown() must revoke the active leased token"
+        );
+        return Ok(());
+    }
+
+    let env = TestEnv::new();
+    let fake = FakeT3::create(&env);
+    let project = env.git_repo("project");
+    project.commit("feat: lease test project");
+    let worktree = env.path("wt-lease");
+    std::fs::create_dir_all(&worktree)?;
+    fake.register_project(project.path(), "proj-lease");
+    fake.seed("lease-thread", project.path(), "lease test", "");
+    fake.set_status("lease-thread", "idle");
+    fake.change("lease-thread", "messages", serde_json::json!([]));
+    fake.change("lease-thread", "worktreePath", serde_json::json!(&worktree));
+    fake.project(&env, "lease-thread");
+
+    let output = env
+        .command(&std::env::current_exe()?, env.home())
+        .args([
+            "--exact",
+            "runner_readiness::long_lived_t3_reuses_read_lease_refreshes_on_401_and_revokes_on_shutdown",
+            "--nocapture",
+        ])
+        .env(WORKER_ROOT, env.path(""))
+        .output()?;
+    assert!(
+        output.status.success(),
+        "lease worker failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
     Ok(())
 }
