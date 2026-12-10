@@ -125,7 +125,9 @@ Apply these configured action values to the identified assignment and session.
 
 For each delivered event, read the todos it names with `instrukt todo show
 <slug>` and the session it names through the configured status inspection and
-conversation read. An event reports a condition as it was established; when
+conversation read; for `runner.attention.main_advanced`, which names the
+project's canonical main ref rather than a todo or session, read the project's
+held todos under `NC-51`. An event reports a condition as it was established; when
 the record shows it has cleared, nothing is owed for it. Read `sdlc/concept/coordination-cases` and place the
 condition in its case; its trigger, owners, your act and its settlement govern
 what follows. Where two contracts seem to conflict, resolve it by
@@ -241,17 +243,17 @@ is the settlement.
 Before resting, read each held todo of the project whose manual hold waits on
 a stated condition outside the project's todos, and release every one whose
 condition the evidence its reason names shows met, under
-`sdlc/concept/coordination-cases`. While you are
-parked, whoever satisfies such a condition releases the hold or messages this
-thread, and either wakes you.
+`sdlc/concept/coordination-cases`. While you are parked, canonical main
+advancing while a manual hold exists (`runner.attention.main_advanced`), a hold
+release, or a message to this thread wakes you.
 <!-- change:hold-records-who-it-waits-on -->
 Before resting, read each held todo of the project. Release every manual hold
 that waits on a stated condition outside the project's todos once the evidence
 its reason names shows the condition met, and correct each hold that states
 wrongly whether it waits on a person, both under
-`sdlc/concept/coordination-cases`. While you are
-parked, whoever satisfies such a condition releases the hold or messages this
-thread, and either wakes you.
+`sdlc/concept/coordination-cases`. While you are parked, canonical main
+advancing while a manual hold exists (`runner.attention.main_advanced`), a hold
+release, or a message to this thread wakes you.
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
 At the end of every turn, read `instrukt todo list`. While a todo of the project

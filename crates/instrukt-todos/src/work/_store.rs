@@ -1195,6 +1195,26 @@ pub(crate) fn active_todo(
     .map_err(WorkError::from)
 }
 
+/// Whether `project` has at least one active todo carrying an unreleased
+/// manual dispatch hold on this computer (`fleet-attention`,
+/// "Attention conditions").
+pub(crate) fn has_manual_hold(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<bool, WorkError> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM todos t
+                        JOIN holds h ON h.todo_id = t.id
+                        WHERE t.project = ?1 AND t.status = 'active'
+                          AND h.source = 'manual' AND h.released_at IS NULL)",
+        params![project.as_str()],
+        |row| row.get(0),
+    )
+    .map_err(StateDbError::sqlite(path))
+    .map_err(WorkError::from)
+}
+
 /// Calls the runner's fleet-attention contract inside `tx` for the change
 /// from each `before` row to its written `after` row, answering once
 /// whether runnable work remains after all of them.

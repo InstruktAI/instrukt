@@ -1,5 +1,5 @@
 ---
-source_sha256: 4de88b750369078b0af7dd65560d1d339995f0e7ff0d14c00f26038f6203a577
+source_sha256: 57fec8ca404b111a2cf2fd9255284adc59775659a3aaa1d400ab260ececcc413
 model: gemini-4-neon
 ---
 - coordinator = one standing agent for gaps between active todo owners in assigned project home on this computer; other projects out of scope, other computers' conditions go to their coordinators. Project fleet attention (`runner.attention.*`, `instrukt events list`) and people/agent messages wake it; idle consumes nothing.
@@ -19,7 +19,7 @@ model: gemini-4-neon
 <!-- @config: runtime.finish_thread -->
 
 ### 1. Read the condition against the current record
-- MUST read each named todo via `instrukt todo show <slug>`, named session via configured inspection/conversation read; cleared condition -> nothing owed. Classify via `sdlc/concept/coordination-cases`; case trigger, owners, act and settlement govern. Resolve apparent contract conflicts via `general/policy/conflict-resolution` before concluding defect.
+- MUST read each named todo via `instrukt todo show <slug>`, named session via configured inspection/conversation read; for `runner.attention.main_advanced` (project canonical main ref, no todo/session), read project held todos under `NC-51`; cleared condition -> nothing owed. Classify via `sdlc/concept/coordination-cases`; case trigger, owners, act and settlement govern. Resolve apparent contract conflicts via `general/policy/conflict-resolution` before concluding defect.
 
 ### 2. Resolve an operational condition
 - MUST reread bearing record immediately before smallest case-prescribed act; stop at case boundary. Pointer settled only on evidence owner took it, waits deliberately or rejects under contract; never resend or request acknowledgement.
@@ -43,7 +43,7 @@ model: gemini-4-neon
 - MUST answer person's portfolio/steering message here from current sources at requested scope; if resting at arrival, rest again at turn end.
 
 ### 6. Rest
-- MUST before rest read every project manual hold awaiting stated condition outside project's todos; release each evidenced met by sources named in reason (`sdlc/concept/coordination-cases`). While parked, satisfier releases hold or messages thread; either wakes it.
+- MUST before rest read every project manual hold awaiting stated condition outside project's todos; release each evidenced met by sources named in reason (`sdlc/concept/coordination-cases`). While parked, canonical main advancing with a manual hold (`runner.attention.main_advanced`), a hold release, or a message wakes thread.
 - MUST read `instrukt todo list` every turn end; any active unheld nonstructural todo -> end turn with thread unfinished for next event/message. None -> park via configured `runtime.finish_thread` under `general/procedure/event-handling/overview`; operator question waits on todo hold. `runner.attention.fleet_quiet` signals episode ended after last active turn; next attention event (including release) or message wakes same thread/context.
 - MUST when pausing waiting on human-only operator decision/host action alert operator via `instrukt events alert` under `general/procedure/event-handling/overview` with blocker-scoped episode key (e.g. `host-upgrade:<version>`, `operator-decision:<slug>`).
 - NEVER issue routine report or journal; durable dispositions in work record, todo `log` or filed defect. Leave nothing superseded behind.

@@ -8,7 +8,7 @@
 use crate::fixtures::documented;
 use crate::fixtures::flavor::Tracked;
 use crate::fixtures::runtime::{self, FakeT3};
-use instrukt_core::ids::{SessionRef, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef, TodoSlug};
 use instrukt_runner::events::{Event, EventEnvelope, EventRef, ReferenceKind};
 
 const PROCEDURE: &str = "docs/domain/acme/procedure/attend.md";
@@ -264,4 +264,108 @@ fn a_developers_stuck_work_is_attended_to_without_their_watching() {
     assert_eq!(fake.threads().len(), started + 1);
     assert_eq!(again, (1, 1));
     assert_eq!(recovered, 0, "{}", fake.messages(helped));
+}
+
+fn push_remote_commit(
+    upstream: &crate::common::Repo,
+    file: &str,
+    content: &str,
+    message: &str,
+) -> CommitSha {
+    upstream.write(file, content);
+    upstream.commit(message);
+    upstream.git(["push", "--quiet", "origin", "main"]);
+    CommitSha::parse(&upstream.git(["rev-parse", "HEAD"])).unwrap()
+}
+
+fn main_advanced_events(project: &Tracked) -> Vec<EventEnvelope> {
+    attention(project)
+        .into_iter()
+        .filter(|e| matches!(typed(e), Event::AttentionMainAdvanced { .. }))
+        .collect()
+}
+
+#[test]
+fn canonical_main_advance_wakes_fleet_attention_only_with_active_manual_hold() {
+    let project = attended();
+    let fake = FakeT3::create(&project.env);
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    let origin = project.repo.git(["remote", "get-url", "origin"]);
+    let upstream = project
+        .env
+        .clone_repo(std::path::Path::new(&origin), "upstream");
+
+    // 1. Advance origin/main with no manual hold -> checkout advances, zero main_advanced events.
+    let head_no_hold = push_remote_commit(&upstream, "f1.txt", "v1\n", "feat: one");
+    project.tick();
+    assert_eq!(
+        project.repo.git(["rev-parse", "HEAD"]),
+        head_no_hold.as_str()
+    );
+    assert!(main_advanced_events(&project).is_empty());
+
+    // 2. Place an active manual hold, advance origin/main -> emits once and delivers to standing attender.
+    change(&project, "waits-on-main");
+    project.todo([
+        "update",
+        "waits-on-main",
+        "--hold",
+        "--reason",
+        "Waits for branch merge on origin/main.",
+    ]);
+    // Drain the hold_placed event so we isolate the main_advanced delivery cleanly.
+    project.tick();
+    let head_with_hold = push_remote_commit(&upstream, "f2.txt", "v2\n", "feat: two");
+    project.tick();
+    let events = main_advanced_events(&project);
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(
+        event.subject,
+        EventRef::new(ReferenceKind::RepositoryRef, "demo/main").unwrap()
+    );
+    let Event::AttentionMainAdvanced {
+        project: slug,
+        previous,
+        head,
+    } = typed(event)
+    else {
+        panic!("expected AttentionMainAdvanced: {event:?}");
+    };
+    assert_eq!(
+        (slug, previous, head),
+        (
+            ProjectSlug::parse("demo").unwrap(),
+            head_no_hold,
+            head_with_hold.clone()
+        )
+    );
+    let delivered_for_event: Vec<_> = deliveries(&project)
+        .into_iter()
+        .filter(|(id, _)| id == &event.id)
+        .collect();
+    assert_eq!(delivered_for_event.len(), 1);
+    let threads_after = fake.threads().len();
+
+    // 3. Re-tick on unchanged head -> no duplicate event or delivery.
+    project.tick();
+    assert_eq!(main_advanced_events(&project).len(), 1);
+    assert_eq!(
+        deliveries(&project)
+            .into_iter()
+            .filter(|(id, _)| id == &event.id)
+            .count(),
+        1
+    );
+    assert_eq!(fake.threads().len(), threads_after);
+
+    // 4. Release the manual hold and advance origin/main again -> stays quiet for main_advanced.
+    project.todo(["update", "waits-on-main", "--release"]);
+    let head_after_release = push_remote_commit(&upstream, "f3.txt", "v3\n", "feat: three");
+    project.tick();
+    assert_eq!(
+        project.repo.git(["rev-parse", "HEAD"]),
+        head_after_release.as_str()
+    );
+    assert_eq!(main_advanced_events(&project).len(), 1);
 }

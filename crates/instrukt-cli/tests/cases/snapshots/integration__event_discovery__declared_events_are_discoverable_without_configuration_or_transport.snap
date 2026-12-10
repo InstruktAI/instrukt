@@ -52,6 +52,8 @@ runner.attention.hold_released v1 — A change made on this computer removed a t
   instrukt events schema runner.attention.hold_released
 runner.attention.input_waiting v1 — The session holding a todo's execution claim began a wait for input while the todo does not wait on a person. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.input_waiting
+runner.attention.main_advanced v1 — Canonical main advanced to a newer remote commit while the project holds at least one active manual dispatch hold. (subject: repository_ref, delivery: occurrence)
+  instrukt events schema runner.attention.main_advanced
 runner.attention.raised v1 — An agent raised a condition about active todos of the project it works in. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.raised
 runner.candidate_held v1 — The active integration candidate is held: either for uncovered commits whose named sessions are answered, or for commits held by a revised change request or unsatisfied pull-request owner gate. (subject: repository_ref, delivery: occurrence)

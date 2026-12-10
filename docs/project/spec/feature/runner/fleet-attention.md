@@ -32,6 +32,7 @@ that owner's contract and decides none of it again
 | A dispatch hold is placed on a todo, or released from it, by a change made on this computer. | Work, for every source of a hold (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.hold_placed` or `runner.attention.hold_released`, through the fleet-attention contract, in the record change's own transaction. |
 | A role's attempts on one todo fail repeatedly: an attempt fails where an earlier attempt of that role on that todo already failed. | Work's record of each failed attempt (`project/instrukt/spec/feature/work/todos`). | `runner.attention.attempts_failing`, through the fleet-attention contract, in the transaction that records the failure. |
 | An attention episode ends: while one is open, the project's last active todo that is unheld and not a structural holder leaves active work or is held. | Work's record of the todo's status and hold (`project/instrukt/spec/feature/work/todos`). | `runner.attention.fleet_quiet`, through the fleet-attention contract, in the record change's own transaction. |
+| The project's canonical main branch advances to a newer remote commit while the project holds at least one active manual dispatch hold. | The runner's canonical checkout synchronization (`project/instrukt/spec/domain/runner`) and work's record of active manual holds (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.main_advanced`, by the runner, once canonical main fast-forwards to that commit. |
 | A worker waits for input its orchestrator cannot supply. | That orchestrator, by raising it. | `runner.attention.raised`, when the raise is admitted. |
 | The work of two or more live todos of the project converges, overlaps or conflicts. | The agent that meets it, by raising it. | `runner.attention.raised`. |
 | An agent working a live todo finds that a solution existing outside the project already provides what the todo is building. | That agent, by raising it. | `runner.attention.raised`. |
@@ -44,6 +45,7 @@ that owner's contract and decides none of it again
 | A dispatch hold is placed on a todo, or released from it, by a change made on this computer. | Work, for every source of a hold (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.hold_placed` or `runner.attention.hold_released`, through the fleet-attention contract, in the record change's own transaction. |
 | A role's attempts on one todo fail repeatedly: an attempt fails where an earlier attempt of that role on that todo already failed. | Work's record of each failed attempt (`project/instrukt/spec/feature/work/todos`). | `runner.attention.attempts_failing`, through the fleet-attention contract, in the transaction that records the failure. |
 | An attention episode ends: while one is open, the project's last active todo that is unheld and not a structural holder leaves active work or is held. | Work's record of the todo's status and hold (`project/instrukt/spec/feature/work/todos`). | `runner.attention.fleet_quiet`, through the fleet-attention contract, in the record change's own transaction. |
+| The project's canonical main branch advances to a newer remote commit while the project holds at least one active manual dispatch hold. | The runner's canonical checkout synchronization (`project/instrukt/spec/domain/runner`) and work's record of active manual holds (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.main_advanced`, by the runner, once canonical main fast-forwards to that commit. |
 | A worker waits for input its orchestrator cannot supply. | That orchestrator, by raising it. | `runner.attention.raised`, when the raise is admitted. |
 | The work of two or more live todos of the project converges, overlaps or conflicts. | The agent that meets it, by raising it. | `runner.attention.raised`. |
 | An agent working a live todo finds that a solution existing outside the project already provides what the todo is building. | That agent, by raising it. | `runner.attention.raised`. |
@@ -118,7 +120,9 @@ follow `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 ### What an attention event carries
 
 - Its origin is the project the condition arose in, and its subject is the
-  todo it concerns. A condition between todos names every todo involved.
+  todo it concerns (or the project's canonical main ref for
+  `runner.attention.main_advanced`). A condition between todos names every todo
+  involved.
 - It carries addresses: the todo, the session, the role and attempt, the hold
   or the raise. Conversation content stays in its session
   (`general/principle/session-lifecycle`).
@@ -148,7 +152,10 @@ follow `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 <!-- /planned-change:hold-records-who-it-waits-on -->
 - A todo delivered, iceboxed or withdrawn while its project has no attention
   episode open.
-- A project with no active todo. Every condition concerns an active todo, so a
+- A canonical main advance while the project has no active manual dispatch
+  hold.
+- A project with no active todo. Every condition concerns active work (or
+  canonical main advancing while an active todo carries a manual hold), so a
   quiet project starts no standing agent for fleet attention
   (`project/instrukt/spec/feature/runner/procedure-standing-agent`).
 

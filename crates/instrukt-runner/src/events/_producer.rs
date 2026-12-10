@@ -100,7 +100,7 @@ impl Event {
             Self::DependencyFailing { project, head, .. } => {
                 EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
             }
-            Self::MainFailing { project, .. } => {
+            Self::MainFailing { project, .. } | Self::AttentionMainAdvanced { project, .. } => {
                 EventRef::new(ReferenceKind::RepositoryRef, &format!("{project}/main"))?
             }
             Self::CandidateHeld { project, .. } => EventRef::new(
