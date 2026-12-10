@@ -1,6 +1,6 @@
 ---
 description: Connect or manage the MCP services a company works with — usable both by the platform operator during onboarding and by a verified company administrator in a direct message; discover remote endpoints via the Official MCP Registry and vendor docs, probe OAuth capabilities live, inherit host-level shared OAuth clients where supported, verify local ingress reachability, prove each declaration, and record the services in company knowledge.
-visibility: internal
+visibility: local
 ---
 
 # Company Service Connection — Procedure
