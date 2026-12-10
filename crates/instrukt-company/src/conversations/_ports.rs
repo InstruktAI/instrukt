@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use instrukt_connector::TargetSpec;
+use instrukt_connector::{TargetKind, TargetSpec};
 use instrukt_core::config::{Admitted, ConnectorNotify, Env};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
@@ -33,13 +33,13 @@ struct HostedState {
 /// tracker between the connector host and the keyed conversation consumer
 /// handler.
 pub struct Ports {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
     meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
 }
 
 impl Ports {
-    pub fn new(builders: Vec<crate::BuildKind>, meter: instrukt_outside::CallMeter) -> Self {
+    pub fn new(builders: Vec<crate::RegisteredKind>, meter: instrukt_outside::CallMeter) -> Self {
         Self {
             builders,
             meter,
@@ -112,18 +112,22 @@ fn send_operator_alert_with(
             .resolve_target(&spec)
             .await
             .map_err(company_error)?;
-        if resolved.is_direct {
-            connector
-                .direct_message(&resolved.conversation, text)
+        match &resolved.kind {
+            TargetKind::Direct { recipient } => connector
+                .direct_message(recipient, text)
                 .await
                 .map(|_| ())
-                .map_err(company_error)
-        } else {
-            connector
-                .answer(&resolved.conversation, text)
-                .await
-                .map(|_| ())
-                .map_err(company_error)
+                .map_err(company_error),
+            TargetKind::Channel => {
+                let parts = super::_outbound::split(text, connector.limits().message_chars);
+                for part in &parts {
+                    connector
+                        .answer(&resolved.conversation, part)
+                        .await
+                        .map_err(company_error)?;
+                }
+                Ok(())
+            }
         }
     })
     .map_err(company_error)?
@@ -133,7 +137,7 @@ fn send_operator_alert_with(
 /// (`ConversationHandler` and `read_back`) so company-originated anomalies can
 /// deliver via connector `runner.notify` sharing the live outside gate.
 struct AlertPorts {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
     gate: instrukt_outside::Gate,
     meter: instrukt_outside::CallMeter,
 }
@@ -308,9 +312,10 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let kinds = self
             .builders
             .iter()
-            .map(|build| {
+            .map(|entry| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
-                build(&lookup, gate.clone(), self.meter.clone(), "connector.slack")
+                let caller = format!("connector.{}", entry.declaration.key);
+                (entry.build)(&lookup, gate.clone(), self.meter.clone(), &caller)
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;

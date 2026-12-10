@@ -1,0 +1,176 @@
+//! Loopback HTTP tests for Slack target resolution (`TargetKind::Direct { recipient }`
+//! vs `TargetKind::Channel` for `Connector::direct_message` vs `Connector::answer`).
+
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Instant;
+
+use instrukt_connector::{
+    Connector, ConnectorError, Declared, Kind, SecretResolver, TargetKind, TargetSpec,
+};
+use instrukt_connector_slack::{API_URL_SETTING, SlackEndpoint, SlackKind};
+use instrukt_outside::{CallMeter, Gate, Report};
+use jiff::Timestamp;
+use serde_json::json;
+use tiny_http::{Header, Response, Server};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+struct StaticSecrets;
+
+impl SecretResolver for StaticSecrets {
+    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
+        match reference {
+            "${APP}" => Ok("xapp-test".into()),
+            "${BOT}" => Ok("xoxb-test".into()),
+            _ => Err(ConnectorError::new("unknown secret")),
+        }
+    }
+}
+
+fn spawn_slack_stub() -> Result<(String, std::thread::JoinHandle<()>), Box<dyn Error>> {
+    let server = Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?;
+    let url = format!("http://{}/api", server.server_addr());
+    let handle = std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let path = req.url().to_owned();
+            let body = if path.starts_with("/api/auth.test") {
+                json!({"ok": true, "user_id": "UBOT", "team_id": "T1"})
+            } else if path.starts_with("/api/users.lookupByEmail")
+                || path.starts_with("/api/users.info")
+            {
+                json!({
+                    "ok": true,
+                    "user": {
+                        "id": "UALICE",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_stranger": false,
+                        "is_admin": true,
+                        "real_name": "Alice Admin",
+                        "profile": {
+                            "display_name": "Alice",
+                            "email": "alice@acme.test"
+                        }
+                    }
+                })
+            } else if path.starts_with("/api/users.conversations") {
+                json!({
+                    "ok": true,
+                    "channels": [
+                        {"id": "CKNOW", "name": "knowledge", "is_private": false, "is_archived": false}
+                    ],
+                    "response_metadata": {"next_cursor": ""}
+                })
+            } else if path.starts_with("/api/conversations.info") && path.contains("channel=D123") {
+                json!({
+                    "ok": true,
+                    "channel": {
+                        "id": "D123",
+                        "is_im": true,
+                        "is_archived": false,
+                        "user": "UALICE"
+                    }
+                })
+            } else if path.starts_with("/api/conversations.info") && path.contains("channel=CKNOW")
+            {
+                json!({
+                    "ok": true,
+                    "channel": {
+                        "id": "CKNOW",
+                        "name": "knowledge",
+                        "is_im": false,
+                        "is_member": true,
+                        "is_archived": false
+                    }
+                })
+            } else {
+                json!({"ok": false, "error": format!("unexpected path: {path}")})
+            };
+            let mut response = Response::from_string(body.to_string());
+            if let Ok(header) = Header::from_bytes("Content-Type", "application/json") {
+                response = response.with_header(header);
+            }
+            let _ = req.respond(response);
+        }
+    });
+    Ok((url, handle))
+}
+
+fn open_slack(url: String) -> Result<Box<dyn Connector>, Box<dyn Error>> {
+    let gate = Gate::new(
+        Arc::new(Timestamp::now),
+        Arc::new(Instant::now),
+        Report::to(|_| {}),
+    );
+    let meter = CallMeter::new();
+    let endpoint = SlackEndpoint::from_lookup_metered(
+        &|key| (key == API_URL_SETTING).then(|| url.clone()),
+        gate,
+        meter,
+        "company.message",
+    )?;
+    let kind = SlackKind::new(endpoint);
+    let mut declared = Declared::default();
+    declared.insert_text("app_token", "${APP}");
+    declared.insert_text("bot_token", "${BOT}");
+    Ok(kind.open("acme", "slack", &declared, &StaticSecrets)?)
+}
+
+#[tokio::test]
+async fn resolve_target_populates_recipient_for_direct_targets_and_none_for_channels() -> TestResult
+{
+    let (url, _server) = spawn_slack_stub()?;
+    let connector = open_slack(url)?;
+
+    let by_email = connector
+        .resolve_target(&TargetSpec::parse("alice@acme.test")?)
+        .await?;
+    assert_eq!(by_email.conversation, "UALICE");
+    assert_eq!(
+        by_email.kind,
+        TargetKind::Direct {
+            recipient: "UALICE".into()
+        }
+    );
+    assert_eq!(by_email.display, "alice@acme.test");
+
+    let by_dm = connector
+        .resolve_target(&TargetSpec::parse("D123")?)
+        .await?;
+    assert_eq!(by_dm.conversation, "D123");
+    assert_eq!(
+        by_dm.kind,
+        TargetKind::Direct {
+            recipient: "UALICE".into()
+        }
+    );
+
+    let by_threaded_dm = connector
+        .resolve_target(&TargetSpec::parse("D123/1700000000.000100")?)
+        .await?;
+    assert_eq!(by_threaded_dm.conversation, "D123/1700000000.000100");
+    assert_eq!(
+        by_threaded_dm.kind,
+        TargetKind::Direct {
+            recipient: "UALICE".into()
+        }
+    );
+
+    let by_channel_name = connector
+        .resolve_target(&TargetSpec::parse("#knowledge")?)
+        .await?;
+    assert_eq!(by_channel_name.conversation, "CKNOW");
+    assert_eq!(by_channel_name.kind, TargetKind::Channel);
+
+    let by_channel_id = connector
+        .resolve_target(&TargetSpec::parse("CKNOW")?)
+        .await?;
+    assert_eq!(by_channel_id.conversation, "CKNOW");
+    assert_eq!(by_channel_id.kind, TargetKind::Channel);
+
+    Ok(())
+}
