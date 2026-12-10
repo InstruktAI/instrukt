@@ -3,7 +3,7 @@
 //! is built for a process from its environment and clock.
 use std::sync::LazyLock;
 
-use instrukt_company::BuildKind;
+use instrukt_company::{BuildKind, RegisteredKind};
 use instrukt_connector::Declaration;
 use instrukt_connector_slack::{SLACK_DECLARATION, SlackKind};
 
@@ -18,7 +18,14 @@ pub static DECLARATIONS: LazyLock<Vec<&'static Declaration>> = LazyLock::new(|| 
         .collect()
 });
 
-/// How each kind of [`REGISTRY`] is built, as the runner takes them.
-pub fn builders() -> Vec<BuildKind> {
-    REGISTRY.iter().map(|(_, build)| *build).collect()
+/// Every registered connector kind of [`REGISTRY`], as the runner and outbound
+/// commands take them.
+pub fn builders() -> Vec<RegisteredKind> {
+    REGISTRY
+        .iter()
+        .map(|(declaration, build)| RegisteredKind {
+            declaration,
+            build: *build,
+        })
+        .collect()
 }

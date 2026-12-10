@@ -33,13 +33,13 @@ struct HostedState {
 /// tracker between the connector host and the keyed conversation consumer
 /// handler.
 pub struct Ports {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
     meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
 }
 
 impl Ports {
-    pub fn new(builders: Vec<crate::BuildKind>, meter: instrukt_outside::CallMeter) -> Self {
+    pub fn new(builders: Vec<crate::RegisteredKind>, meter: instrukt_outside::CallMeter) -> Self {
         Self {
             builders,
             meter,
@@ -113,17 +113,26 @@ fn send_operator_alert_with(
             .await
             .map_err(company_error)?;
         if resolved.is_direct {
+            let recipient = resolved.recipient.as_deref().ok_or_else(|| {
+                CompanyError(format!(
+                    "direct target `{}` resolved without a provider recipient identity",
+                    target.target
+                ))
+            })?;
             connector
-                .direct_message(&resolved.conversation, text)
+                .direct_message(recipient, text)
                 .await
                 .map(|_| ())
                 .map_err(company_error)
         } else {
-            connector
-                .answer(&resolved.conversation, text)
-                .await
-                .map(|_| ())
-                .map_err(company_error)
+            let parts = super::_outbound::split(text, connector.limits().message_chars);
+            for part in &parts {
+                connector
+                    .answer(&resolved.conversation, part)
+                    .await
+                    .map_err(company_error)?;
+            }
+            Ok(())
         }
     })
     .map_err(company_error)?
@@ -133,7 +142,7 @@ fn send_operator_alert_with(
 /// (`ConversationHandler` and `read_back`) so company-originated anomalies can
 /// deliver via connector `runner.notify` sharing the live outside gate.
 struct AlertPorts {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
     gate: instrukt_outside::Gate,
     meter: instrukt_outside::CallMeter,
 }
@@ -308,9 +317,10 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let kinds = self
             .builders
             .iter()
-            .map(|build| {
+            .map(|entry| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
-                build(&lookup, gate.clone(), self.meter.clone(), "connector.slack")
+                let caller = format!("connector.{}", entry.declaration.key);
+                (entry.build)(&lookup, gate.clone(), self.meter.clone(), &caller)
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;

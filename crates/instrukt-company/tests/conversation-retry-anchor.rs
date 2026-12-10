@@ -435,7 +435,13 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         }
     });
 
-    let ports = Ports::new(vec![build_stub_kind], instrukt_outside::CallMeter::new());
+    let ports = Ports::new(
+        vec![instrukt_company::RegisteredKind {
+            declaration: &SLACK_DECLARATION,
+            build: build_stub_kind,
+        }],
+        instrukt_outside::CallMeter::new(),
+    );
     let (supervise_tx, _supervise_rx) = mpsc::channel(4);
     let mut supervision = ports
         .start(CompanyStart {
