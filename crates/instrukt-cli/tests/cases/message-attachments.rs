@@ -424,39 +424,46 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
         );
     }
 
-    let mut stmt = db.prepare(
-        "SELECT COALESCE(display_title, ''), COALESCE(failure, '') FROM connected_conversations",
-    )?;
-    let conv_rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for row in conv_rows {
-        let (title, failure) = row?;
-        for (idx, marker) in forbidden_values.iter().enumerate() {
-            let label = forbidden_labels[idx];
-            assert!(
-                !title.contains(marker),
-                "display_title leaked forbidden {label}"
-            );
-            assert!(
-                !failure.contains(marker),
-                "binding failure leaked forbidden {label}"
-            );
-        }
-    }
+    // Stop the runner before auditing on-disk state and logs so buffered writes
+    // flush and no live runner creates or unlinks transient files during scans.
+    c.stop_runner();
 
-    let mut turn_stmt = db.prepare("SELECT COALESCE(failure, '') FROM conversation_turns")?;
-    let turn_rows = turn_stmt.query_map([], |row| row.get::<_, String>(0))?;
-    for row in turn_rows {
-        let failure = row?;
-        for (idx, marker) in forbidden_values.iter().enumerate() {
-            let label = forbidden_labels[idx];
-            assert!(
-                !failure.contains(marker),
-                "turn failure leaked forbidden {label}"
-            );
+    {
+        let mut stmt = db.prepare(
+            "SELECT COALESCE(display_title, ''), COALESCE(failure, '') FROM connected_conversations",
+        )?;
+        let conv_rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in conv_rows {
+            let (title, failure) = row?;
+            for (idx, marker) in forbidden_values.iter().enumerate() {
+                let label = forbidden_labels[idx];
+                assert!(
+                    !title.contains(marker),
+                    "display_title leaked forbidden {label}"
+                );
+                assert!(
+                    !failure.contains(marker),
+                    "binding failure leaked forbidden {label}"
+                );
+            }
+        }
+
+        let mut turn_stmt = db.prepare("SELECT COALESCE(failure, '') FROM conversation_turns")?;
+        let turn_rows = turn_stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in turn_rows {
+            let failure = row?;
+            for (idx, marker) in forbidden_values.iter().enumerate() {
+                let label = forbidden_labels[idx];
+                assert!(
+                    !failure.contains(marker),
+                    "turn failure leaked forbidden {label}"
+                );
+            }
         }
     }
+    drop(db);
 
     let mut log_files = Vec::new();
     collect_files(&c.env.log_dir(), &mut log_files);
@@ -590,6 +597,10 @@ fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_mark
             c.input(&session, 2)
         )
     );
+
+    // Stop the runner before scanning INSTRUKT_HOME so transient runner files
+    // cannot disappear between directory enumeration and reading.
+    c.stop_runner();
 
     // Zero copy of file bytes anywhere inside INSTRUKT_HOME.
     let mut home_files = Vec::new();
