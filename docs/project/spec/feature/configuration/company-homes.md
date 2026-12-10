@@ -61,7 +61,7 @@ runs in its own isolated Linux guest on a host box under
   below.
 - **Committed default-branch admission.** Runner configuration admission reads
   a company home's `company.yaml` and repository `instrukt.yaml` exclusively from
-  the committed canonical default branch (`main`) of the company's repository,
+  the committed canonical default branch of the company's repository,
   never from uncommitted working-tree edits or symbolic links on disk;
   `secrets.env` remains machine-local on disk.
 - instrukt never deletes a company home.
