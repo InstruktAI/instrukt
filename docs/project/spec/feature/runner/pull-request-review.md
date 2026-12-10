@@ -500,16 +500,12 @@ And when a configured App bot opens a pull request whose commits are not recorde
 Then approving its head does not wake the integrator and the pull request waits for a person
 ```
 
-### UC-RV5: A developer's exempted pull request receives derived approval and a trusted company author's exempted config pull request reaches the standing integrator
+### UC-RV5: An exempted pull request receives derived review status without starting a review
 
 ```gherkin
-Given a project has opted in to automatic pull-request review
-When a trusted author opens an eligible ready pull request whose added commits are all covered by recorded exemptions or approvals with no gate holds blocking it
-Then its exact head receives a derived approval and review status without starting an independent reviewer
-When a trusted human GitHub author opens an eligible ready pull request in a company repository changing only company configuration files beside company knowledge with an exemption covering its commits
-Then its head receives a derived approval on the same pass and wakes the company's standing integrator to integrate that exact head
-But when a configured App bot opens a pull request changing company configuration files
-Then it is not admitted as a company proposal and waits for a person
+Given a developer's project has opted in to automatic pull-request review
+When a trusted author opens a ready pull request whose added commits are all covered by recorded exemptions and no gate holds block it
+Then its exact head receives a derived approving review status and pull-request review on GitHub without requesting an independent review
 ```
 
 ## Known caveats
