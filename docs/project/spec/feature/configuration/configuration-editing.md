@@ -176,6 +176,7 @@ computers and local agents; these CLI commands act only on their own computer.
 A revision is an opaque digest of the layer document's content. Two reads of
 an unchanged document give the same revision; any change gives another.
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 ### Company-agent caller scope
 
 When `instrukt config` is invoked from a session whose recorded assignment
@@ -218,6 +219,17 @@ requires an authenticated administrator speaking in a direct message:
   and a company conversation's session is recognised from its first command
   (`project/instrukt/spec/domain/company`, the conversation assignment
   lookup).
+<!-- change:remove-standing-agent-company-gates -->
+### Caller admission
+
+`instrukt config` and `instrukt secrets` enforce no standing, company-bound, or
+unbound session gate (`project/instrukt/policy/standing-agent-freedom`).
+Focused-role capability admission follows
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`. Standing
+company-agent configuration discipline (restricting `@office` to administrator
+direct-message `mcp` declarations) lives in `company/procedure/assistance` and
+`company/procedure/onboarding/service-connection`, not in CLI refusals.
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ## Use cases
 
@@ -280,10 +292,13 @@ And a repeated setup repairs only differing owned resources
 
 - `instrukt config get --revision` prints the addressed layer's current revision.
 - `get --json` renders JSON, including when no path is supplied.
+<!-- planned-change:remove-standing-agent-company-gates -->
 - Company-agent caller-scope enforcement on `instrukt config` and `instrukt
   secrets` keys off the runtime's session identity variable; as with MCP
   session binding (`project/instrukt/spec/feature/runner/mcp-access`), it
   governs sessions that keep their identity and is not OS-level confinement.
+<!-- change:remove-standing-agent-company-gates -->
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ## See Also
 

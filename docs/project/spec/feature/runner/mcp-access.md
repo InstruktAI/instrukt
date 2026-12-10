@@ -111,6 +111,7 @@ recorded assignment for that session.
 | The local operator, outside any session, with `--company <name>` | The same as that company's sessions see. |
 | Any other caller | Every machine-wide declaration. |
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 A recognized session working in a company home is not served as any other
 caller while its assignment is not recorded: `list-tools` and `call` are
 refused there, before any secret is read or any server contacted, naming the
@@ -119,6 +120,15 @@ that company. A session without an assignment outside company homes, and
 the local operator outside any session, are served as the table says. The
 working directory only withholds access; it never gives a session a company,
 a role or a login.
+<!-- change:remove-standing-agent-company-gates -->
+A session without a recorded company assignment is served as any other caller
+regardless of its working directory; the working directory neither withholds
+access nor gives a session a company, a role or a login
+(`project/instrukt/policy/standing-agent-freedom`). An in-flight company
+conversation whose runtime binding is already recorded before its conversation
+record settles still fails closed through the company speaker lookup before
+any secret is read or any server contacted (`project/instrukt/spec/domain/company`).
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ### The login a call carries
 
@@ -698,9 +708,15 @@ the local operator's.
 | Command | Does |
 | --- | --- |
 | `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
+<!-- planned-change:remove-standing-agent-company-gates -->
 | `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
 | `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing. |
 | `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
+<!-- change:remove-standing-agent-company-gates -->
+| `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in, never disclosing secrets, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+<!-- /planned-change:remove-standing-agent-company-gates -->
 | `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
@@ -873,6 +889,7 @@ When they run `instrukt mcp check-ingress`
 Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
 ```
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 ### UC-MA14: Company administrator connects or updates an MCP service in a direct message
 
 ```gherkin
@@ -882,6 +899,15 @@ Then the patch is accepted and validated
 But when a non-administrator asks, or when an administrator asks in a shared channel rather than a direct message, or when a patch touches keys outside `mcp`
 Then instrukt refuses the command naming the direct-message administrator requirement
 ```
+<!-- change:remove-standing-agent-company-gates -->
+### UC-MA14: Company administrator connects or updates an MCP service in a direct message
+
+```gherkin
+Given a company member whose connector record marks them as a workspace administrator sends a direct message to the company's agent asking to connect a service
+When the company agent inspects `mcp` config and patches `mcp.<name>` for its own company
+Then the patch is accepted and validated
+```
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ### UC-MA15
 

@@ -41,9 +41,20 @@ facts and worktree ownership from the caller's worktree:
 | Cleanliness | No staged, unstaged, or untracked changes in the working tree. | Refused; names the dirty working tree and the door of committing or clearing uncommitted changes. |
 | Head | The exact commit SHA at `HEAD`. | Refused if `HEAD` cannot be resolved as a commit. |
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 A refused invocation records no submission fact and emits no event. Company
 homes submit knowledge proposals through pull-request review
 (`project/instrukt/spec/domain/company`), not ad-hoc worktree submission.
+<!-- change:remove-standing-agent-company-gates -->
+A refused invocation records no submission fact and emits no event. Company
+home repositories (repositories whose project layer declares
+`company_repository: true`) submit knowledge proposals through pull-request
+review (`project/instrukt/spec/domain/company`), not ad-hoc worktree
+submission; this exclusion reads the repository's `company_repository: true`
+setting rather than the `~/.instrukt/companies/` path prefix or the caller's
+session binding, so ordinary registered projects under `<company>/projects/<name>/`
+submit ad-hoc worktrees normally (`project/instrukt/policy/standing-agent-freedom`).
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ### Submission aggregate and lifecycle
 

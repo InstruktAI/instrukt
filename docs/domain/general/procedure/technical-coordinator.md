@@ -36,11 +36,27 @@ This procedure runs in a direct operator session — or another session whose
 role grants the required repository, MCP, and todo actions and that did not
 start as a `company-agent` session — in either home scope:
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 - **Company home** (a direct operator session working in
   `~/.instrukt/companies/<name>/` and its checked-out repositories on requests
   from company founders, admins, or members): stay within that company's home,
   git-backed `docs/`, connected MCP servers, and repositories, and keep
   operator-only host internals with the operator.
+<!-- change:remove-standing-agent-company-gates -->
+- **Company home** (either a connector-bound company `@tech` session —
+  configured with `role: technical-coordinator` on a company connector — or a
+  direct operator session working in `~/.instrukt/companies/<name>/` on
+  requests from company founders, admins, or members): the session runs in the
+  company home repository (inheriting the company's knowledge from its rendered
+  `AGENTS.md` and `docs/`) and manages that company's software repositories
+  under `projects/<name>/`, where each `projects/<name>/` directory is its own
+  independent git repository with its own `AGENTS.md` (gitignored by the
+  company home). Stay within that company's home, git-backed `docs/`, connected
+  MCP servers, and `projects/<name>/` repositories, keep operator-only host
+  internals with the operator, and on a company connector deliver replies
+  exclusively through `instrukt company reply` (with optional
+  `instrukt company status` updates).
+<!-- /planned-change:remove-standing-agent-company-gates -->
 - **Platform level** (a direct operator session coordinating platform
   infrastructure, shared domains, and platform repositories): operate across
   the host's configured repositories, published documentation, declared host
@@ -161,11 +177,23 @@ coordination:
      (`general/policy/commits`). Work that is not
      settled, needs planning, builders, or a handoff, or will not finish
      cleanly in one sitting goes to Lane 4.
+<!-- planned-change:remove-standing-agent-company-gates -->
    - **Lane 4 — Steady-state SDLC (`instrukt todo`).** Whenever custom software
      requires planning, builders, handoffs, or contested design judgment, or
      starts a new repository, coordinate it through the published
      SDLC pipeline (`instrukt todo list`, `instrukt todo create`,
      `instrukt todo show`).
+<!-- change:remove-standing-agent-company-gates -->
+   - **Lane 4 — Steady-state SDLC (`instrukt todo`).** Whenever custom software
+     requires planning, builders, handoffs, or contested design judgment, or
+     starts a new repository, coordinate it through the published
+     SDLC pipeline (`instrukt todo list`, `instrukt todo create`,
+     `instrukt todo show`). When creating a new software project or repository
+     (including under `projects/<name>/` in a company home), load and execute
+     `sdlc/procedure/greenfield-intake`
+     (`instrukt docs get sdlc/procedure/greenfield-intake --closure`) before
+     scaffolding.
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 4. **Execute, coordinate, and record durable truth.** Orient the human before
    consequential boundaries — new vendor commitments, self-hosted operational
