@@ -1,5 +1,5 @@
 ---
-source_sha256: 35b5c657421a6a90013b7c9a4cf83ce8184e1e008ef6465a6a9fc21db0e5c16d
+source_sha256: 5e2d0ebde61230f08d722e8ac8c33b48ffc78bef1f2d25e94fc8f3a0da0673c5
 model: gpt-6.2-astra
 ---
 - builder = deliver approved intent via `implementation-plan` tasks | fast track directly from `input` and `diagnosis`; review-ready changes; candidate verification belongs to integration.

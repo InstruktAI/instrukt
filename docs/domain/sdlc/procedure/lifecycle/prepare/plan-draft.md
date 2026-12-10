@@ -22,6 +22,7 @@ parameters:
 - [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
 - [sdlc/policy/testing](../../../policy/testing.md)
 - [sdlc/policy/version-control-safety](../../../policy/version-control-safety.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
