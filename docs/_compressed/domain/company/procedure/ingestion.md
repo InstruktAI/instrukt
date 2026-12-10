@@ -1,5 +1,5 @@
 ---
-source_sha256: 99aeedbb94b73693a4d7f68ce06247cdd2fd15419a8f63174f028c69400830c3
+source_sha256: e22b6240886307a28566db18aa83cc52665733cf13d3bc70b2c57323ea876cad
 model: gemini-4-neon
 ---
 - goal = turn handed company material (file, zip archive, or folder; operator session, onboarding, or company chat) into reviewed company knowledge snippets and `sources/<64-hex>.yaml` entries after validity-and-currency walk-through with session human, committing no raw material, with informational closing report of what became `public`.
@@ -20,7 +20,7 @@ model: gemini-4-neon
 - outdated extracted content -> dropped.
 - updated/corrected content -> written to human's account.
 - NEVER write any snippet or `sources/` entry until walk-through finishes.
-3. MUST author snippets, citations, visibility, and source records in separate git worktree on new branch from default branch so serving home stays clean (`general/policy/commits`):
+3. MUST in company chat session with non-admin speaker (`admin=false`) stop before creating worktree, branch, or commit: remove temporary scratch directory and route post-walk-through proposed snippets and source-record metadata (`identity`, `names`, `size`, `disposition`, `location`, `left_out`) to company's knowledge-review channel (or workspace admins) under `company/procedure/assistance` Step 3 so verified admin approves before anything is committed; in operator session or verified admin chat turn (`admin=true`), author snippets, citations, visibility, and source records in separate git worktree on new branch from default branch so serving home stays clean (`general/policy/commits`):
 - MUST author accepted/revised snippets under `docs/project/` and update `docs/project/index.yaml` as warranted (`general/spec/snippet-authoring-schema`, `general/policy/snippet-value-contract`); cite in each produced snippet where source lives in company's own storage or state original not retained.
 - MUST set and curate each snippet's `visibility` (`local`, `internal` default, `public`) per `general/policy/artifact-scope` without involving human; while company's public line not yet established in company knowledge, keep every snippet from ingestion non-public.
 - MUST write each `sources/<64-hex>.yaml` entry (`general/spec/source-records`: `identity`, `names`, `size`, `handled_at`, `disposition`, `reason`, optional `left_out`, `produced`, `location`, optional `supersedes`) reflecting post-walk-through outcome incl. rejected and part-ignored; NEVER copy/stage handed raw material or unpacked archive files in repo; remove temporary scratch directory once done.
