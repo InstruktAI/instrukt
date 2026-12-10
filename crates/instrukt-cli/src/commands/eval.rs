@@ -105,16 +105,10 @@ pub fn run(args: EvalArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 
 fn resolve_home_eval_scope(ctx: &Ctx) -> anyhow::Result<HomeEvalScope> {
     match crate::wiring::company(&ctx.meter).history_scope(&ctx.home) {
-        Ok(HistoryScope::Company(company)) => return Ok(HomeEvalScope::Company(company)),
-        Ok(HistoryScope::Operator) => {}
+        Ok(HistoryScope::Company(company)) => Ok(HomeEvalScope::Company(company)),
+        Ok(HistoryScope::Operator) => Ok(HomeEvalScope::Operator),
         Err(error) => bail!("cannot determine home scope: {}", error.0),
     }
-    if let Some((assignment, _)) = crate::authorization::caller(ctx)?
-        && let Some(company) = assignment.company
-    {
-        return Ok(HomeEvalScope::Company(company));
-    }
-    Ok(HomeEvalScope::Operator)
 }
 
 fn query(args: QueryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {

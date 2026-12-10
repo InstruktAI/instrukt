@@ -681,8 +681,9 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     // defect into any project, and no other work-record write.
     insta::assert_snapshot!("company-agent-help", help(&["--help"]));
 
-    // A company-assigned conversation session is unconditionally refused every
-    // `instrukt backup` subcommand regardless of its role grants (even `list`).
+    // A standing company-assigned conversation session is admitted to living
+    // workspaces (and other commands outside focused-role/object/external gates)
+    // without a company-session refusal (`project/instrukt/policy/standing-agent-freedom`).
     {
         let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
         let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
@@ -696,61 +697,21 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         })
         .unwrap();
     }
-    let mut backup_refusals = Vec::new();
-    for args in [
-        &["backup", "list"][..],
-        &["backup", "run"][..],
-        &["backup", "restore", "--yes"][..],
-    ] {
-        let refused = env
-            .instrukt(env.home())
-            .env("T3CODE_THREAD_ID", "company-conv")
-            .args(args)
-            .assert()
-            .failure();
-        let err = String::from_utf8_lossy(&refused.get_output().stderr);
-        backup_refusals.push(err.trim().to_owned());
-    }
-    insta::assert_snapshot!(
-        backup_refusals.join("\n"),
-        @"
-    instrukt: home backup is the operator's: this session's recorded assignment is company `acme`'s, so `instrukt backup list` is refused whatever its role, and nothing was changed; ask the operator to run home backup
-    instrukt: home backup is the operator's: this session's recorded assignment is company `acme`'s, so `instrukt backup run` is refused whatever its role, and nothing was changed; ask the operator to run home backup
-    instrukt: home backup is the operator's: this session's recorded assignment is company `acme`'s, so `instrukt backup restore` is refused whatever its role, and nothing was changed; ask the operator to run home backup
-    "
-    );
-
-    let before_workspace =
-        common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
-    let refused = env
+    let workspace_list = env
         .instrukt(env.home())
         .env("T3CODE_THREAD_ID", "company-conv")
         .args(["workspace", "list", "--global"])
         .assert()
-        .failure();
+        .success();
     insta::assert_snapshot!(
-        "company-workspace-refusal",
-        String::from_utf8_lossy(&refused.get_output().stderr)
-    );
-    assert!(
-        before_workspace
-            .changed_excluding_activity(&env.instrukt_home())
-            .is_empty(),
-        "company refusal changed {:?}",
-        before_workspace.changed_excluding_activity(&env.instrukt_home())
-    );
-
-    // A company-assigned session is unconditionally refused `instrukt repo submit`
-    // regardless of role grants (`project/instrukt/spec/domain/company`).
-    let submit_refused = env
-        .instrukt(env.home())
-        .env("T3CODE_THREAD_ID", "company-conv")
-        .args(["repo", "submit"])
-        .assert()
-        .failure();
-    insta::assert_snapshot!(
-        String::from_utf8_lossy(&submit_refused.get_output().stderr),
-        @"instrukt: company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit`: this session's recorded assignment is company `acme`'s, so `instrukt repo submit` is refused whatever its role, and nothing was recorded or emitted (`project/instrukt/spec/domain/company`)"
+        String::from_utf8_lossy(&workspace_list.get_output().stdout),
+        @"
+    scope: global
+    tags:
+      (none)
+    workspaces:
+      (none)
+    "
     );
 
     // `instrukt company status` is admitted under `company-reply:own` for
@@ -876,7 +837,6 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
         for (key, home, role, session) in [
             ("author", "platform", "knowledge-author", "t3:author"),
             ("assessor", "platform", "config-assessor", "t3:assessor"),
-            ("assistance", "company:acme", "company-agent", "t3:company"),
         ] {
             db.execute(
                 "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES (?1,'sdlc/procedure/handler',?2,1,?1,?3,?4,'{}',?5)",
@@ -917,13 +877,6 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
     insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it");
-
-    // A company's session is refused restore with the operator's door.
-    let restore = run("company", &["backup", "restore", "--yes"]);
-    assert!(!restore.status.success());
-    insta::assert_snapshot!(shown(&restore.stderr), @"instrukt: home backup is the operator's: this session's recorded assignment is company `acme`'s, so `instrukt backup restore` is refused whatever its role, and nothing was changed; ask the operator to run home backup");
-    assert_eq!(as_found(), (older.to_owned(), 45));
-    assert!(!backups.exists());
 
     // A focused agent holding installation-write is admitted.
     let admitted = run("assessor", &["install", "--module", "conversations"]);
@@ -1067,7 +1020,7 @@ fn a_focused_authors_hook_runs_are_admitted_in_its_own_workspace() {
 }
 
 #[test]
-fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focused_roles() {
+fn company_list_admits_company_sessions_and_requires_config_read_any_for_focused_roles() {
     let env = focused_reviewer();
     let home_str = env.instrukt_home().display().to_string();
 
@@ -1100,24 +1053,28 @@ fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focuse
         .unwrap();
     }
 
-    // A company-bound conversation session is unconditionally refused `instrukt company list`
-    // regardless of its `standing` role class, writing nothing to home or logs.
+    // A standing company-bound conversation session is admitted to `instrukt company list`
+    // without modifying home or logs (`project/instrukt/policy/standing-agent-freedom`).
     let before_company =
         common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
-    let company_refused = env
+    let company_ok = env
         .instrukt(env.home())
         .env("T3CODE_THREAD_ID", "company-conv")
         .args(["company", "list"])
         .assert()
-        .failure();
+        .success();
     assert!(
         before_company.changed().is_empty(),
-        "company-session refusal changed {:?}",
+        "company-session list changed {:?}",
         before_company.changed()
     );
     insta::assert_snapshot!(
-        "company-list-company-session-refusal",
-        String::from_utf8_lossy(&company_refused.get_output().stderr)
+        String::from_utf8_lossy(&company_ok.get_output().stdout)
+            .replace(&home_str, "[INSTRUKT_HOME]"),
+        @"
+    acme	[INSTRUKT_HOME]/companies/acme
+    sunfield	[INSTRUKT_HOME]/companies/sunfield
+    "
     );
 
     // A focused role holding `config-read: any` without a company assignment succeeds.
@@ -1170,7 +1127,7 @@ fn company_list_refuses_company_sessions_and_requires_config_read_any_for_focuse
 }
 
 #[test]
-fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions() {
+fn workspace_record_admits_company_sessions_and_requires_workspace_write_for_focused_roles() {
     let env = TestEnv::new();
     let repo = documented::project(&env, "demo", &[]);
     repo.write(
@@ -1227,17 +1184,13 @@ fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions(
         .unwrap();
     }
 
-    // Company session is refused `workspace record` unconditionally.
-    let company_refused = env
-        .instrukt(repo.path())
+    // Standing company session is admitted to `workspace record` without a
+    // company-session refusal (`project/instrukt/policy/standing-agent-freedom`).
+    env.instrukt(repo.path())
         .env("T3CODE_THREAD_ID", "company-ws-rec")
         .args(["workspace", "record", "notes", "--note", "index.md"])
         .assert()
-        .failure();
-    insta::assert_snapshot!(
-        "workspace-record-company-session-refusal",
-        String::from_utf8_lossy(&company_refused.get_output().stderr)
-    );
+        .success();
 
     // A focused role with `workspace-read` only (`build-reviewer`) is refused `workspace record`,
     // while `builder` (`workspace-write: own`) is admitted in its own project.
@@ -1260,15 +1213,16 @@ fn workspace_record_requires_workspace_write_and_is_refused_in_company_sessions(
 
     // Verify typed governed-action outcome codes persisted to activity.db.
     let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
-    let company_code = snap
+    let company_row = snap
         .governed_actions
         .iter()
         .find(|row| row.session_id.as_deref() == Some("t3:company-ws-rec"))
-        .and_then(|row| row.code);
+        .expect("governed action recorded for standing company session");
     assert_eq!(
-        company_code,
-        Some(instrukt_todos::activity::OutcomeCode::CompanyBoundaryRefused)
+        company_row.outcome,
+        instrukt_todos::activity::ActionOutcome::Completed
     );
+    assert_eq!(company_row.code, None);
     let reviewer_code = snap
         .governed_actions
         .iter()
