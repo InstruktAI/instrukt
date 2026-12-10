@@ -71,7 +71,10 @@ struct LayerArgs {
     /// Address the global layer (~/.instrukt/instrukt.yaml).
     #[arg(long, conflicts_with = "company")]
     global: bool,
-    /// Address this company home's document (~/.instrukt/companies/<name>/company.yaml).
+    /// Address this company home's document (<worktree>/company.yaml inside a
+    /// matching linked worktree, otherwise ~/.instrukt/companies/<name>/company.yaml;
+    /// `validate` also checks rendered entrypoints against that worktree, and
+    /// `${NAME}` secrets always resolve from ~/.instrukt/companies/<name>/secrets.env).
     #[arg(long)]
     company: Option<ProjectSlug>,
 }
@@ -98,7 +101,9 @@ struct GetArgs {
     /// Read the global layer alone.
     #[arg(long, conflicts_with = "company")]
     global: bool,
-    /// Read this company home's document alone.
+    /// Read this company home's document alone (<worktree>/company.yaml inside
+    /// a matching linked worktree, otherwise ~/.instrukt/companies/<name>/company.yaml;
+    /// `${NAME}` secrets always resolve from ~/.instrukt/companies/<name>/secrets.env).
     #[arg(long)]
     company: Option<ProjectSlug>,
     /// Read the effective agent selection — the shipped defaults with the
@@ -121,7 +126,9 @@ struct PatchArgs {
     /// Patch the global layer.
     #[arg(long, conflicts_with = "company")]
     global: bool,
-    /// Patch this company home's document.
+    /// Patch this company home's document (<worktree>/company.yaml inside a
+    /// matching linked worktree, otherwise ~/.instrukt/companies/<name>/company.yaml;
+    /// `${NAME}` secrets always resolve from ~/.instrukt/companies/<name>/secrets.env).
     #[arg(long)]
     company: Option<ProjectSlug>,
     /// Patch this instrukt home's agents file; it keeps only your overrides of

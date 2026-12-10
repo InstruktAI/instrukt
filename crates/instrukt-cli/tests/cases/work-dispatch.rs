@@ -1787,14 +1787,33 @@ fn runner_admits_only_committed_default_branch_project_configuration() {
                 .stdout,
         )
         .unwrap();
-        let findings = refused_status["admission"]["findings"].as_array().unwrap();
+        assert_eq!(
+            refused_status["admission"]["error"],
+            serde_json::Value::Null
+        );
+        let projects = refused_status["admission"]["projects"].as_array().unwrap();
         assert!(
-            findings.iter().any(|f| {
-                f["message"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("symbolic link"))
-            }),
-            "expected symlink refusal in runner admission findings, got: {findings:?}"
+            projects.iter().all(|p| p["project"] != "demo"),
+            "symlinked project must be withheld from admitted projects: {projects:?}"
+        );
+        let findings = refused_status["admission"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0]["document"], serde_json::json!(config_path));
+        assert_eq!(findings[0]["key"], serde_json::json!(""));
+        let config_raw = config_path.display().to_string();
+        let config_canonical = config_path
+            .canonicalize()
+            .unwrap_or_else(|_| config_path.clone())
+            .display()
+            .to_string();
+        let redacted_message = findings[0]["message"]
+            .as_str()
+            .unwrap()
+            .replace(&config_canonical, "[PROJECT_YAML]")
+            .replace(&config_raw, "[PROJECT_YAML]");
+        insta::assert_snapshot!(
+            redacted_message,
+            @"[PROJECT_YAML] is a symbolic link, and committed configuration documents are never read through one; replace it with the regular file itself"
         );
     }
 }
