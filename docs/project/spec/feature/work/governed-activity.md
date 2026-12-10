@@ -84,11 +84,19 @@ would without recording; the lost entry is a diagnostic, not a command failure.
 
 ### Every deployment, its own record
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 Personal computers, Linux nodes and company guests each keep their own
 governed activity, whichever runtime runs the agent and also for plain
 terminal use. A company's governed activity belongs to that company; who may
 read it is `project/instrukt/spec/feature/work/eval-query`, Computers and
 companies.
+<!-- change:remove-standing-agent-company-gates -->
+Personal computers, Linux nodes and company guests each keep their own
+governed activity, whichever runtime runs the agent and also for plain
+terminal use. A company's governed activity belongs to that company; how a
+company environment isolates it is `project/instrukt/spec/feature/work/eval-query`,
+Computers and companies.
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ### Lifetime
 

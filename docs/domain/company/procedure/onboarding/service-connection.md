@@ -26,7 +26,11 @@ This procedure serves two callers without duplicating playbooks:
   direct message** (`admin=true` and `direct=true` in the platform-framed
   member envelope), scoped strictly to that company's `mcp` declarations,
   `instrukt mcp discover`, `instrukt mcp check-ingress`, and
+<!-- planned-change:remove-standing-agent-company-gates -->
   `instrukt mcp clients` (read-only names/client IDs). It never reads
+<!-- change:remove-standing-agent-company-gates -->
+  `instrukt mcp clients` (names/client IDs). It never reads
+<!-- /planned-change:remove-standing-agent-company-gates -->
   or writes secrets, global configuration, connectors, members, or other
   companies.
 
@@ -147,6 +151,7 @@ gitignored, owner-only `secrets.env` on this computer.
    3. Open server for a server that needs no login.
 
    **Caller patch boundaries:**
+<!-- planned-change:remove-standing-agent-company-gates -->
    - **Company-admin DM:** patches are allow-listed to plain YAML (no YAML
      tags, no `${NAME}` secret references) under `mcp.<server>` setting only
      `url`, `description`, `speaker_login: sign-in`, and
@@ -155,6 +160,16 @@ gitignored, owner-only `secrets.env` on this computer.
      `speaker_login: stored`, `sign_in.client`, or `sign_in.identity` (even as
      `null`), or changing `url` on an existing server that carries any of
      those fields, is refused — route those changes to the platform operator.
+<!-- change:remove-standing-agent-company-gates -->
+   - **Company-admin DM:** keep patches to plain YAML (no YAML tags, no
+     `${NAME}` secret references) under `mcp.<server>` setting only `url`,
+     `description`, `speaker_login: sign-in`, and
+     `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}`, or
+     `null` to remove a server. Never set `login`, `credential`,
+     `speaker_login: stored`, `sign_in.client`, or `sign_in.identity` (even as
+     `null`), and never change `url` on an existing server that carries any of
+     those fields — route those operator-only changes to the platform operator.
+<!-- /planned-change:remove-standing-agent-company-gates -->
    - **Platform operator:** where a server is already declared under another
      choice, the patch also removes the keys the new choice does not take with
      a `null`.

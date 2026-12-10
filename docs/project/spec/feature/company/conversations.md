@@ -158,6 +158,7 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   (`project/instrukt/spec/feature/runner/mcp-access`) and on the company's
   own documents in its home, which it may change and commit
   (`project/instrukt/spec/feature/publication/agent-entrypoints`), and
+<!-- planned-change:remove-standing-agent-company-gates -->
   when an authenticated workspace administrator addresses it in a direct
   message (`is_admin = true` and `is_direct = true`), may inspect, discover
   and manage that company's `mcp` service declarations under the company-agent
@@ -168,6 +169,19 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   which includes filing and coordinating project todos) while keeping the
   connector's admission, company, speaker-envelope and administrator-DM
   boundaries intact.
+<!-- change:remove-standing-agent-company-gates -->
+  when an authenticated workspace administrator addresses it in a direct
+  message (`is_admin = true` and `is_direct = true`), may inspect, discover
+  and manage that company's `mcp` service declarations under
+  `company/procedure/assistance` and
+  `company/procedure/onboarding/service-connection`;
+  it declines anything else, as its procedure instructs. A connector declaring a
+  role with its own published procedure follows that procedure's duties (for
+  example, `technical-coordinator` opens `general/procedure/technical-coordinator`,
+  which includes filing and coordinating project todos) while keeping the
+  connector's admission, company, and speaker-envelope boundaries intact
+  (`project/instrukt/policy/standing-agent-freedom`).
+<!-- /planned-change:remove-standing-agent-company-gates -->
 - A commit the agent makes in the company's repository, in a turn whose
   speaker the connector recorded as an administrator of the company, in a
   direct message or a channel alike, is recorded as a knowledge proposal. A

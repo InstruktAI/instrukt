@@ -40,10 +40,16 @@ Global configuration and entry validation are owned by
 `project/instrukt/spec/feature/configuration/layered-configuration`; when home
 backup is not configured or is withheld due to a configuration finding, backup
 commands refuse with that finding and its configuration door
+<!-- planned-change:remove-standing-agent-company-gates -->
 (`sdlc/principle/design-fundamentals`, Fail Fast;
 `general/principle/trust-and-guardrails`). Command capability admission and
 refusal of company-assigned sessions are owned by
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+<!-- change:remove-standing-agent-company-gates -->
+(`sdlc/principle/design-fundamentals`, Fail Fast;
+`general/principle/trust-and-guardrails`). Command capability admission is
+owned by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ### Snapshot scope
 

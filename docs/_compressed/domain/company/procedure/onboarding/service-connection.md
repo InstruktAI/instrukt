@@ -1,6 +1,6 @@
 ---
-source_sha256: 8dd0b2fa7c2de4b6f5e0507ff63d861bd7b6a61c09368e055124fa471c2124c0
-model: claude-opus-5-5
+source_sha256: 7d385bd0019e927e0797ceb20bf3baed1f9dc4a631bec230af86761fe1975193
+model: gemini-4-neon
 ---
 ## Required reads
 - [general/policy/commits](../../../general/policy/commits.md)
@@ -9,7 +9,7 @@ model: claude-opus-5-5
 ## Scope and preconditions
 - goal = company agent reaches each service with remote MCP server; company documents name services and uses.
 - eligible callers = platform operator agent on host outside company-agent session (initial onboarding | maintenance, full `--company <name>`, global `mcp_clients`, `instrukt secrets` access, operator at hand for host/secret commands outside any session) | company agent answering verified workspace admin in DM with platform-framed envelope `admin=true` and `direct=true`.
-- MUST company agent scope strictly own company's `mcp` declarations, `instrukt mcp discover`, `instrukt mcp check-ingress`, `instrukt mcp clients` (read-only names/client IDs); NEVER read/write secrets, global configuration, connectors, members, other companies.
+- MUST company agent scope strictly own company's `mcp` declarations, `instrukt mcp discover`, `instrukt mcp check-ingress`, `instrukt mcp clients` (names/client IDs); NEVER read/write secrets, global configuration, connectors, members, other companies.
 - MUST have company home on this computer and service knowledge from informed person | existing company docs.
 - NEVER collect person's login when interactive OAuth available.
 - company knowledge = services and uses in company home documents; server declaration (address, description, login mode, `${NAME}` refs only) = committed `company.yaml` (projects Connected Services into `AGENTS.md` and `SKILL.md`); raw secret values = exclusively gitignored owner-only `secrets.env` on this computer.
@@ -42,7 +42,7 @@ model: claude-opus-5-5
   2. `speaker_login: stored` only without OAuth sign-in, operator only.
   3. Open server if no login needed.
 - MUST admin DM patch only plain YAML (no YAML tags, no `${NAME}` secret references) under `mcp.<server>` with `url`, `description`, `speaker_login: sign-in`, `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}` | `null` to remove server.
-- NEVER admin DM set `login`, `credential`, `speaker_login: stored`, `sign_in.client`, `sign_in.identity` even as `null`, nor change `url` of existing server carrying any of these fields; refused -> platform operator.
+- NEVER admin DM set `login`, `credential`, `speaker_login: stored`, `sign_in.client`, `sign_in.identity` even as `null`, nor change `url` of existing server carrying any of these fields; operator-only -> route to platform operator.
 - MUST operator changing existing choice remove keys new choice does not take via `null`.
 - MUST apply `instrukt config patch --company <name> --revision <rev>`; declare exposure `accept_return_without_issuer: true` only after operator/admin informed of exposure accepts it (`general/policy/leadership`).
 7. Complete one-time vendor admin approval and secrets

@@ -1,12 +1,12 @@
 ---
-source_sha256: 30ac300e467d899b3e7d4ef2d40f5c3aab509764c3cdacd826f70f1f26635109
-model: claude-fable-5-2
+source_sha256: 94aa5cf1ac993a66000bccd1a620d5963a2436e40751169d5514c968055dfac5
+model: gemini-4-neon
 ---
 - Required reads = `general`, [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md), [general/principle/origin-routing](../principle/origin-routing.md), [general/procedure/mcp-server-tools](mcp-server-tools.md).
 - technical coordinator = coherent cross-requester/repo/session technical picture, adopts before builds, coordinates overlapping todos; partner for commissioning software/services/integrations, only role filing product work; origin carries execution's human-owned decisions back to person (`general/principle/origin-routing`).
 - company agent = business operations/reporting/knowledge, no software (`company-agent` role); project coordinator = between running todos.
 - preconditions = direct operator | role grants repo/MCP/todo actions, NEVER started as `company-agent` session regardless connector role; technical request/integration/architecture/workstream direct or relayed; home git-backed docs/repos and `instrukt mcp`, `instrukt todo`, `instrukt docs` reachable.
-- company home = direct operator in `~/.instrukt/companies/<name>/` and checked-out repos, founder/admin/member requests; stay within home/git-backed `docs/`/connected MCP/repos, operator-only internals stay operator.
+- company home = connector-bound company `@tech` session (`role: technical-coordinator` on company connector) | direct operator session in `~/.instrukt/companies/<name>/`, founder/admin/member requests; runs in company home repo (inheriting company knowledge from rendered `AGENTS.md` and `docs/`), manages company software repos under `projects/<name>/` (each own independent git repo with own `AGENTS.md`, gitignored by company home); stay within home/git-backed `docs/`/connected MCP/`projects/<name>/` repos, operator-only internals stay operator, company connector replies exclusively `instrukt company reply` (optional `instrukt company status`).
 - platform level = host configured repos/published docs/declared host MCP/adopted deployment domain.
 - MUST use configured runtime actions for read-only discovery/confirmed-overlap coordination when runtime supports:
 <!-- @config: runtime.look_around -->
@@ -24,7 +24,7 @@ model: claude-fable-5-2
 - Lane 1 = existing paid/economical SaaS/tool + MCP; verify endpoint/auth vendor docs and `instrukt mcp discover`, connect via company service-connection procedure (company home) | host MCP config (platform).
 - Lane 2 = no suitable SaaS cost/privacy/control -> proven self-host OSS on company/operator target container host using adopted deployment domain if present else configured host infra, connect MCP.
 - Lane 3 = explicitly authorized settled bounded glue/thin MCP adapter/change fits one sitting, no plan/builder/handoff -> short-lived one-off worktree, no speculative abstractions, exact committed head independent review before integration (`general/policy/commits`); unsettled/planning/builder/handoff/not clean one sitting -> Lane 4.
-- Lane 4 = custom software needing plan/builders/handoffs/contested design | new repo -> SDLC pipeline `instrukt todo list`, `instrukt todo create`, `instrukt todo show`.
+- Lane 4 = custom software needing plan/builders/handoffs/contested design | new repo -> SDLC pipeline `instrukt todo list`, `instrukt todo create`, `instrukt todo show`; new software project/repo (incl. `projects/<name>/` in company home) -> MUST load/execute `sdlc/procedure/greenfield-intake` (`instrukt docs get sdlc/procedure/greenfield-intake --closure`) before scaffolding.
 4. MUST orient human before consequential vendor commitments/operational footprint/priority shifts/irreversible architecture (`general/policy/leadership`, `general/policy/human-contract`); Lanes 1-2 verify service and tool access then home git-backed `docs/` service/purpose (company separate worktree independent review before integration, `general/policy/commits`, `general/policy/documentation-discipline`); Lanes 3-4 owning repo commit/review/todo discipline (`general/policy/commits`), progress from live repo/ledger not assumption.
 5. MUST carry coordinator return (own originated human decision/converging work/existing solution; todos/shared surface/recommendation) to person in their conversation/register as own reading, recommendation/consequences (`general/principle/stewardship`); company connector exclusively explicit frontstage commands, `instrukt company reply` into originating conversation.
 - people MAY settle among themselves; MUST when person returns agreed outcome keep/change/merge/retire (incl existing solution), record in originated todo `log`, `input` of every intent-changed todo as agreed outcome; `runtime.message_peer` coordinator where recorded, no other confirmation needed.

@@ -778,10 +778,18 @@ responsibility is distinct from its configured role class.
   submitting `session`, and `submitted_at` (RFC 3339 UTC).
 - **Invariants:** Admits only linked worktrees of an ordinary registered
   project — never the primary checkout, never an unregistered repository, never
+<!-- planned-change:remove-standing-agent-company-gates -->
   a company home repository (`project/instrukt/spec/domain/company`, where only
   admitted knowledge proposals enter automated integration via
   `runner.proposal_approved`), never a company-bound session
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`), and
+<!-- change:remove-standing-agent-company-gates -->
+  a company home repository (`company_repository: true` in `instrukt.yaml`,
+  not directory path prefix or caller session;
+  `project/instrukt/spec/domain/company`, where only admitted knowledge
+  proposals enter automated integration via `runner.proposal_approved`;
+  `project/instrukt/policy/standing-agent-freedom`), and
+<!-- /planned-change:remove-standing-agent-company-gates -->
   never a todo-owned worktree (`project/instrukt/spec/domain/work`, queried
   unconditionally regardless of invocation working directory or transient
   `todos` configuration findings) — on a non-canonical local branch (never
