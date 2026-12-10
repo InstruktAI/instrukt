@@ -444,8 +444,12 @@ impl RuntimeAdapter for T3 {
                 session: thread.session.clone(),
             });
         };
-        let exact =
-            crate::_t3_readiness::exact_project_id(&self.operation_home()?, &self.env, checkout)?;
+        let exact = crate::_t3_readiness::exact_project_id(
+            &self.operation_home()?,
+            &self.env,
+            self.read_lease(),
+            checkout,
+        )?;
         if exact.as_deref() == Some(observed) {
             return Ok(());
         }
@@ -466,7 +470,9 @@ impl RuntimeAdapter for T3 {
         mode: ExecutionRootMode,
     ) -> Result<ExecutionRootStatus, RuntimeError> {
         let home = self.operation_home()?;
-        if let Some(id) = crate::_t3_readiness::exact_project_id(&home, &self.env, root)? {
+        if let Some(id) =
+            crate::_t3_readiness::exact_project_id(&home, &self.env, self.read_lease(), root)?
+        {
             return Ok(ExecutionRootStatus {
                 project_id: Some(id),
                 created: false,
@@ -488,7 +494,7 @@ impl RuntimeAdapter for T3 {
         }
         args.extend(["--", root_text.as_ref()]);
         let added = self.call(&args, None).is_ok();
-        match crate::_t3_readiness::exact_project_id(&home, &self.env, root)? {
+        match crate::_t3_readiness::exact_project_id(&home, &self.env, self.read_lease(), root)? {
             Some(id) => Ok(ExecutionRootStatus {
                 project_id: Some(id),
                 created: added,

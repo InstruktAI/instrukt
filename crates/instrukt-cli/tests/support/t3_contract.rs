@@ -351,8 +351,7 @@ fn rpc_exit(token: &str, tag: &str, payload: Value) -> Result<Value> {
     bail!("RPC frame bound: {tag}")
 }
 
-pub fn observe(id: &str) -> Result<Value> {
-    let adapter = T3::default();
+pub fn observe(adapter: &T3, id: &str) -> Result<Value> {
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let state = adapter.read_state(&session)?;
     ensure!(
@@ -771,7 +770,7 @@ pub fn overlay_links(root: &Path) -> Result<Value> {
 }
 
 /// Source-grounded steering data is a fixture control, not live provider execution.
-pub fn fake_steering(root: &Path) -> Result<Value> {
+pub fn fake_steering(adapter: &T3, root: &Path) -> Result<Value> {
     let path = root.join("t3-state/contract-thread.json");
     let mut thread: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let run = thread["messages"][0]["runId"].clone();
@@ -781,7 +780,6 @@ pub fn fake_steering(root: &Path) -> Result<Value> {
         .context("fixture messages")?
         .push(json!({"role":"user","text":"contract steering input","runId":run}));
     fs::write(path, thread.to_string())?;
-    let adapter = T3::default();
     let session = SessionRef::parse("t3:contract-thread")?;
     let now = "2026-11-10T12:00:00Z".parse()?;
     ensure!(
@@ -812,8 +810,7 @@ pub fn fake_steering(root: &Path) -> Result<Value> {
 
 /// Exercise the production WebSocket adapter against a deferred opening
 /// input. The runtime can accept and queue work without entering a provider.
-pub fn websocket_dispatch(id: &str) -> Result<Value> {
-    let adapter = T3::default();
+pub fn websocket_dispatch(adapter: &T3, id: &str) -> Result<Value> {
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let command = "contract-websocket";
     let text = "contract WebSocket queued input";
@@ -953,7 +950,7 @@ fn read_claimed_attachment_bytes(root: &Path, thread_id: &str, att_id: &str) -> 
 /// Exercise turn-file upload, claim, pending-upload deletion limited to issued
 /// uploads, idempotent replay, and pre-send declared-limit refusal through the
 /// real `T3` adapter on both launch and dispatch against pinned T3 and fake T3.
-pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value> {
+pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -> Result<Value> {
     use std::sync::Arc;
 
     // Stage one unrelated pending upload before running any adapter operation
@@ -969,7 +966,6 @@ pub fn turn_files_contract(root: &Path, project: &str, id: &str) -> Result<Value
         "foreign pending upload `{foreign_id}` not isolated in pending store: {foreign_pending:?}"
     );
 
-    let adapter = T3::default();
     let db = instrukt_core::state_db::rusqlite::Connection::open_with_flags(
         Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/statev2.sqlite"),
         instrukt_core::state_db::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -1844,11 +1840,12 @@ fn project_title(id: &str) -> Result<Option<String>> {
 /// is rooted at an ancestor registers the checkout and resolves to it. An
 /// ensured company home is titled with its repository name; another root
 /// keeps the title T3 gives it. `project` is a registered project's root.
-pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
-    let adapter = T3::default();
+pub fn project_boundary(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
     let added = root.join("added-root");
     fs::create_dir_all(&added)?;
-    let before = adapter.execution_root(&added, ExecutionRootMode::Check)?;
+    // Keep one initial check on a one-shot adapter so `instrukt-project-snapshot`
+    // issue/revoke stays verified on both real T3 and its fake.
+    let before = T3::default().execution_root(&added, ExecutionRootMode::Check)?;
     let ensured = adapter.execution_root(&added, ExecutionRootMode::Ensure)?;
     let company_name = ProjectSlug::parse("contract")?;
     let company = Home::from_env()?.company_dir(&company_name);
@@ -1909,8 +1906,7 @@ pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
 /// Provider-free `worktree_activity` agreement across real T3 and its fake:
 /// unregistered checkout -> Idle, idle/other/missing-hint/deleted -> Idle,
 /// active (deferred start -> preparing) -> Active with or without hint_session.
-pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> {
-    let adapter = T3::default();
+pub fn worktree_activity_contract(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
     ensure!(
         adapter.supports(Capability::WorktreeActivity),
         "T3 adapter must advertise Capability::WorktreeActivity"
@@ -2013,8 +2009,7 @@ pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> 
 }
 
 /// Fake-only controls for provider-dependent live shell states and fault modes.
-pub fn fake_worktree_activity_controls(root: &Path, project: &Path) -> Result<Value> {
-    let adapter = T3::default();
+pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
     let state = root.join("t3-state");
     let wt_ctrl = root.join("wt-control");
     let wt_sub = root.join("wt-subagent");
@@ -2168,9 +2163,11 @@ pub fn fake_worktree_activity_controls(root: &Path, project: &Path) -> Result<Va
 pub fn real(root: &Path) -> Result<()> {
     grammar()?;
     let _server = Server::start(root)?;
-    let adapter = T3::default();
     let home = Home::from_env()?;
     let env = instrukt_core::config::Env::from_process();
+    // Declared after `_server` so `ReadTokenLease::drop` revokes the leased
+    // session before the server stops even on early return or panic.
+    let adapter = T3::long_lived(env.clone());
     let advertised = authenticated_environment()?;
     fs::write(
         root.join("authenticated-environment.json"),
@@ -2211,7 +2208,7 @@ pub fn real(root: &Path) -> Result<()> {
     }
     let project = find_project()?.context("registered temporary project")?;
     let native_launch = native_launch_contract(root, &project)?;
-    let projects = project_boundary(root, &root.join("project"))?;
+    let projects = project_boundary(&adapter, root, &root.join("project"))?;
     let id = "contract-thread";
     rpc(
         &token.secret,
@@ -2289,9 +2286,9 @@ pub fn real(root: &Path) -> Result<()> {
             == Some("ProjectionStoreThreadNotFoundError"),
         "missing thread must retain its typed ProjectionStoreThreadNotFoundError cause: {missing_exit}"
     );
-    let result = observe(id)?;
-    let websocket = websocket_dispatch(id)?;
-    let turn_files = turn_files_contract(root, &project, id)?;
+    let result = observe(&adapter, id)?;
+    let websocket = websocket_dispatch(&adapter, id)?;
+    let turn_files = turn_files_contract(&adapter, root, &project, id)?;
     let idle_wt = root.join("wt-idle");
     let active_wt = root.join("wt-active");
     fs::create_dir_all(&idle_wt)?;
@@ -2311,18 +2308,22 @@ pub fn real(root: &Path) -> Result<()> {
         "orchestration.dispatchCommand",
         json!({"type":"message.dispatch","commandId":"contract-wt-active-defer","threadId":WORKTREE_ACTIVE_THREAD,"messageId":"contract-wt-active-input","text":"contract wt active input","attachments":[],"createdBy":"user","creationSource":"web","dispatchMode":{"type":"defer_start"}}),
     )?;
-    let worktree_activity = worktree_activity_contract(root, &root.join("project"))?;
+    let worktree_activity = worktree_activity_contract(&adapter, root, &root.join("project"))?;
     retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
-    let behavioral_activity = behavioral_activity(&root.join("project"), id)?;
+    let behavioral_activity = behavioral_activity(&adapter, &root.join("project"), id)?;
+    // Keep one missing-thread projection on a one-shot adapter so
+    // `instrukt-thread-read` issue/revoke remains verified against real T3.
     ensure!(
-        adapter
+        T3::default()
             .read_state(&SessionRef::parse("t3:contract-missing")?)?
             .state()
             == SessionState::Gone,
         "unknown thread meaning"
     );
     token.revoke()?;
+    // Revoke the shared read lease explicitly before stopping the disposable server.
+    adapter.shutdown();
     // History reads T3's database at rest: the text read retains the
     // fixture thread with every human UI message T3 persisted of it, each with
     // its role and text as T3 holds them, and nothing else T3 wrote of it;
@@ -2417,10 +2418,9 @@ pub fn real(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Value> {
+pub fn behavioral_activity(adapter: &T3, project: &Path, expected_thread: &str) -> Result<Value> {
     use instrukt_runtime::purge::{ExecutionRevision, PurgeObservation};
 
-    let adapter = T3::default();
     let home = Home::from_env()?;
     let env = instrukt_core::config::Env::from_process();
     ensure!(
