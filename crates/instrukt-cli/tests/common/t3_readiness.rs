@@ -36,6 +36,12 @@ pub enum SessionLabel {
     KeyedLaunch,
     #[serde(rename = "instrukt-launch-metadata")]
     LaunchMetadata,
+    #[serde(rename = "instrukt-live-read")]
+    LiveRead,
+    #[serde(rename = "instrukt-project-snapshot")]
+    ProjectSnapshot,
+    #[serde(rename = "instrukt-thread-read")]
+    ThreadRead,
     #[serde(other)]
     Other,
 }
