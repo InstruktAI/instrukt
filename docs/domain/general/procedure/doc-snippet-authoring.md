@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'Creating, changing, or retiring a snippet under `docs/system/`, `docs/domain/`, or `docs/project/` (incl. companions); not README/website prose.'
 description: 'Check readiness/authority, then author or retire snippets.'
-visibility: internal
+visibility: local
 ---
 
 # Snippet Authoring — Procedure

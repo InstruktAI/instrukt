@@ -1,5 +1,6 @@
 ---
 description: 'Capture human knowledge into doc snippets conversationally; author only after every active participant agrees and human releases it.'
+visibility: local
 role: knowledge-author
 parameters:
   - name: topic

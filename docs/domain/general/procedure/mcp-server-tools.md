@@ -1,6 +1,6 @@
 ---
 description: 'List/call declared MCP servers via `instrukt mcp`, reading tools on demand as evidence.'
-visibility: internal
+visibility: local
 ---
 
 # MCP Server Tools — Procedure

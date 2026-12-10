@@ -1,6 +1,6 @@
 ---
 description: Baseline agent CLI profiles and the reasoning for ordered agent preferences.
-visibility: internal
+visibility: local
 ---
 
 # Agent Characteristics — Concept

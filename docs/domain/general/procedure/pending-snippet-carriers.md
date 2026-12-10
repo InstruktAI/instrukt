@@ -1,6 +1,6 @@
 ---
 description: Author, align, order, and retire pending documentation carriers (in-body planned markers and sibling companions) for tracked repository todos.
-visibility: internal
+visibility: local
 ---
 
 # Pending Snippet Carriers — Procedure
