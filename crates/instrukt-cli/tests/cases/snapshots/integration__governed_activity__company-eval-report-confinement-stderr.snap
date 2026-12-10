@@ -1,5 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/governed-activity.rs
-expression: stderr.trim()
----
-instrukt: evaluation reads for a company session stay on this computer: this session's recorded assignment is company `acme`'s, so `--computer` on `instrukt eval report` is refused whatever its role

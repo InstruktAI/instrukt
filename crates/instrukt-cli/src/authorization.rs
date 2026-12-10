@@ -361,18 +361,8 @@ pub fn check_with_caller(
         return Ok(());
     };
     if company_init(matches) {
-        // Adding a company is the operator's: a session bound to a company
-        // is refused it whatever its class. Its object is the company's
-        // home, machine-wide, which no assignment owns.
-        if let Some(company) = &assignment.company {
-            return Err(PermissionRefused::new(
-                OutcomeCode::CompanyBoundaryRefused,
-                format!(
-                    "adding a company is the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt init --company` is refused whatever its role, and nothing was created; ask the operator to add the company"
-                ),
-            )
-            .into());
-        }
+        // Adding a company addresses a machine-wide object that no assignment
+        // owns, so a focused role must hold `repository-write: any`.
         if grants.class == RoleClass::Focused && !grants.admits(action, false) {
             return Err(PermissionRefused::new(
                 OutcomeCode::RoleScopeRefused,
@@ -383,19 +373,8 @@ pub fn check_with_caller(
         return Ok(());
     }
     if path.first() == Some(&"backup") {
-        // Home backup is machine-wide and operator-owned: a session bound to a
-        // company is refused every `instrukt backup` subcommand regardless of
-        // its role class (`roles-and-capabilities`).
-        if let Some(company) = &assignment.company {
-            return Err(PermissionRefused::new(
-                OutcomeCode::CompanyBoundaryRefused,
-                format!(
-                    "home backup is the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt {}` is refused whatever its role, and nothing was changed; ask the operator to run home backup",
-                    path.join(" ")
-                ),
-            )
-            .into());
-        }
+        // Home backup addresses the machine-wide home, so a focused role must
+        // hold the action's `any` scope.
         if grants.class == RoleClass::Focused && !grants.admits(action, false) {
             return Err(PermissionRefused::new(
                 OutcomeCode::RoleScopeRefused,
@@ -404,42 +383,6 @@ pub fn check_with_caller(
             .into());
         }
         return Ok(());
-    }
-    if path == ["company", "list"] {
-        // Listing companies is the operator's: a session bound to a company is
-        // refused it whatever its class, and nothing is read or changed
-        // (`company-homes`, Listing; `roles-and-capabilities`).
-        if let Some(company) = &assignment.company {
-            return Err(PermissionRefused::new(
-                OutcomeCode::CompanyBoundaryRefused,
-                format!(
-                    "listing companies is the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt company list` is refused whatever its role, and nothing was read or changed; ask the operator to list companies"
-                ),
-            )
-            .into());
-        }
-        if grants.class == RoleClass::Focused && !grants.admits(action, false) {
-            return Err(PermissionRefused::new(
-                OutcomeCode::RoleScopeRefused,
-                grants.refusal(action, "company list"),
-            )
-            .into());
-        }
-        return Ok(());
-    }
-    if path == ["repo", "submit"]
-        && let Some(company) = &assignment.company
-    {
-        return Err(PermissionRefused::new(
-            OutcomeCode::CompanyBoundaryRefused,
-            format!(
-                "company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit`: this session's recorded assignment is company `{company}`'s, so `instrukt repo submit` is refused whatever its role, and nothing was recorded or emitted (`project/instrukt/spec/domain/company`)"
-            ),
-        )
-        .into());
-    }
-    if action == Action::EvalRead {
-        check_eval_company(&path, leaf, assignment)?;
     }
     if grants.class != RoleClass::Focused {
         return Ok(());
@@ -612,65 +555,6 @@ pub fn check_with_caller(
     Ok(())
 }
 
-/// Confines a company-assigned caller's `eval-read` (`eval query`, `eval report`)
-/// to its own company on this computer, regardless of role class
-/// (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
-fn check_eval_company(
-    path: &[&str],
-    leaf: &ArgMatches,
-    assignment: &Assignment,
-) -> anyhow::Result<()> {
-    let Some(own) = &assignment.company else {
-        return Ok(());
-    };
-    let raw_first = |name: &str| {
-        leaf.try_get_raw(name)
-            .ok()
-            .flatten()
-            .and_then(|mut v| v.next())
-            .and_then(|v| v.to_str())
-    };
-    let has_any = |name: &str| {
-        leaf.try_get_raw(name)
-            .ok()
-            .flatten()
-            .is_some_and(|mut v| v.next().is_some())
-    };
-    if let Some(project) = raw_first("project") {
-        return Err(PermissionRefused::new(
-            OutcomeCode::CompanyBoundaryRefused,
-            format!(
-                "evaluation reads for a company session are confined to company `{own}`: this session's recorded assignment is company `{own}`'s, so `instrukt {} --project {project}` is refused whatever its role",
-                path.join(" ")
-            ),
-        )
-        .into());
-    }
-    if let Some(asked) = raw_first("company")
-        && asked != own.as_str()
-    {
-        return Err(PermissionRefused::new(
-            OutcomeCode::CompanyBoundaryRefused,
-            format!(
-                "evaluation reads for a company session are confined to company `{own}`: this session's recorded assignment is company `{own}`'s, so `instrukt {} --company {asked}` is refused whatever its role",
-                path.join(" ")
-            ),
-        )
-        .into());
-    }
-    if has_any("computers") || has_any("computer") {
-        return Err(PermissionRefused::new(
-            OutcomeCode::CompanyBoundaryRefused,
-            format!(
-                "evaluation reads for a company session stay on this computer: this session's recorded assignment is company `{own}`'s, so `--computer` on `instrukt {}` is refused whatever its role",
-                path.join(" ")
-            ),
-        )
-        .into());
-    }
-    Ok(())
-}
-
 /// Workspace admission consumes the exact address execution will use.
 pub fn check_workspace_with_caller(
     _ctx: &Ctx,
@@ -684,16 +568,6 @@ pub fn check_workspace_with_caller(
     let Some((assignment, grants)) = recorded else {
         return Ok(());
     };
-    if let Some(company) = &assignment.company {
-        return Err(PermissionRefused::new(
-            OutcomeCode::CompanyBoundaryRefused,
-            format!(
-                "living workspaces are the operator's: this session's recorded assignment is company `{company}`'s, so `instrukt {}` is refused whatever its role, and nothing was changed; ask the operator to manage workspaces",
-                path.join(" ")
-            ),
-        )
-        .into());
-    }
     let owned = matches!(scope, instrukt_core::workspace::Scope::Project(project) if assignment.project.as_ref() == Some(project));
     if !grants.admits(action, owned) {
         let code = if grants.scope(action) == Some(Scope::Own) && !owned {
