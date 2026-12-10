@@ -630,8 +630,8 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         primary_before,
         "patching in linked worktree must leave primary company home untouched"
     );
-    let got_handle: serde_json::Value = serde_json::from_slice(
-        &env.run(
+    let got_handle = env
+        .run(
             &wt_subdir,
             [
                 "config",
@@ -639,15 +639,10 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
                 "--company",
                 "acme",
                 "connectors.slack.handle",
-                "--json",
             ],
         )
-        .success()
-        .get_output()
-        .stdout,
-    )
-    .unwrap();
-    assert_eq!(got_handle, serde_json::json!("@acme"));
+        .success();
+    insta::assert_snapshot!(stdout(&got_handle), @"@acme");
 
     // Outside the worktree, `get --company acme` still sees the primary checkout without `connectors`.
     let outside_connectors = env
