@@ -81,8 +81,16 @@ human a short informational closing report of what became `public`.
    Write no snippet and no `sources/` entry until this walk-through finishes.
 
 3. **Author snippets, citations, visibility, and source records on a branch.**
-   Work in a separate git worktree on a new branch from the company
-   repository's default branch so the serving home checkout stays clean
+   In a company chat session where the speaker is a non-administrator
+   (`admin=false`), stop before creating a worktree, branch, or commit: remove
+   any temporary scratch directory, and route the post-walk-through proposed
+   snippets and source-record metadata (`identity`, `names`, `size`,
+   `disposition`, `location`, `left_out`) to the company's knowledge-review
+   channel (or workspace administrators) under `company/procedure/assistance`
+   Step 3 so a verified workspace administrator approves before anything is
+   committed. In an operator session or a verified administrator chat turn
+   (`admin=true`), work in a separate git worktree on a new branch from the
+   company repository's default branch so the serving home checkout stays clean
    (`general/policy/commits`):
    - Author the accepted and revised snippets under `docs/project/` and update
      `docs/project/index.yaml` as warranted, following

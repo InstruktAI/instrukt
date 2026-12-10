@@ -436,8 +436,11 @@ knowledge and never published.
     translating a parsed `TargetSpec` — canonical `Email`, `#`-prefixed
     `Channel` path including hierarchical names, or opaque `Conversation`
     fallback — into a verified reachable `ResolvedTarget` whose opaque
-    `conversation` is accepted by `Connector::answer`, or a typed `TargetError`
-    distinguishing `NotFound`, `Ambiguous`, and `Provider` failures). Provider
+    `conversation` is accepted by `Connector::answer` and whose typed
+    `TargetKind` distinguishes `Direct { recipient }` — carrying the provider
+    user identity accepted by `Connector::direct_message` — from `Channel`, or
+    a typed `TargetError` distinguishing `NotFound`, `Ambiguous`, and
+    `Provider` failures). Provider
     details stay strictly inside each connector crate (`sdlc/principle/design-fundamentals`, DIP).
     For message attachments (`project/instrukt/spec/feature/company/message-attachments`),
     each `Incoming` message carries ordered provider-neutral `attachments`
