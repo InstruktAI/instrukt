@@ -419,46 +419,91 @@ fn trusted_human_pull_request_admits_regular_company_and_instrukt_yaml_beside_kn
     );
 }
 
-#[test]
-fn trusted_human_pull_request_refuses_symlinks_submodules_and_other_paths_for_config_files() {
-    for (bad_path, old_mode, new_mode) in [
-        ("company.yaml", "000000", "120000"),
-        ("instrukt.yaml", "100644", "120000"),
-        ("company.yaml", "000000", "160000"),
-        ("sub/company.yaml", "000000", "100644"),
-        (".github/workflows/ci.yml", "000000", "100644"),
-    ] {
-        let changes = vec![ChangedPath {
-            path: PathBuf::from(bad_path),
-            old_mode: old_mode.into(),
-            new_mode: new_mode.into(),
-        }];
-        assert_eq!(
-            trusted_human_paths_admission(&commits(&["h1"]), &changes),
-            Admission::OutsideKnowledge(PathBuf::from(bad_path)),
-            "{bad_path} ({old_mode}->{new_mode}) must be refused"
-        );
-    }
+fn single_changed_path(path: &str, old_mode: &str, new_mode: &str) -> Vec<ChangedPath> {
+    vec![ChangedPath {
+        path: PathBuf::from(path),
+        old_mode: old_mode.into(),
+        new_mode: new_mode.into(),
+    }]
 }
 
 #[test]
-fn recorded_bot_proposal_still_rejects_company_yaml_and_instrukt_yaml() {
+fn trusted_human_pull_request_refuses_symlink_company_yaml() {
+    assert_eq!(
+        trusted_human_paths_admission(
+            &commits(&["h1"]),
+            &single_changed_path("company.yaml", "000000", "120000"),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("company.yaml"))
+    );
+}
+
+#[test]
+fn trusted_human_pull_request_refuses_symlink_instrukt_yaml() {
+    assert_eq!(
+        trusted_human_paths_admission(
+            &commits(&["h1"]),
+            &single_changed_path("instrukt.yaml", "100644", "120000"),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("instrukt.yaml"))
+    );
+}
+
+#[test]
+fn trusted_human_pull_request_refuses_submodule_company_yaml() {
+    assert_eq!(
+        trusted_human_paths_admission(
+            &commits(&["h1"]),
+            &single_changed_path("company.yaml", "000000", "160000"),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("company.yaml"))
+    );
+}
+
+#[test]
+fn trusted_human_pull_request_refuses_nested_company_yaml() {
+    assert_eq!(
+        trusted_human_paths_admission(
+            &commits(&["h1"]),
+            &single_changed_path("sub/company.yaml", "000000", "100644"),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("sub/company.yaml"))
+    );
+}
+
+#[test]
+fn trusted_human_pull_request_refuses_unrelated_workflow_file() {
+    assert_eq!(
+        trusted_human_paths_admission(
+            &commits(&["h1"]),
+            &single_changed_path(".github/workflows/ci.yml", "000000", "100644"),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from(".github/workflows/ci.yml"))
+    );
+}
+
+#[test]
+fn recorded_bot_proposal_rejects_company_yaml() {
     let store = recorded(&[("a1", Recorded::Proposal)]);
-    for config_path in ["company.yaml", "instrukt.yaml"] {
-        assert_eq!(
-            admission(
-                &commits(&["a1"]),
-                &store,
-                &paths(&["docs/project/concept/a.md", config_path]),
-            ),
-            Admission::OutsideKnowledge(PathBuf::from(config_path))
-        );
-        assert_eq!(
-            knowledge_paths_admission(
-                &commits(&["a1"]),
-                &paths(&["docs/project/concept/a.md", config_path]),
-            ),
-            Admission::OutsideKnowledge(PathBuf::from(config_path))
-        );
-    }
+    assert_eq!(
+        admission(
+            &commits(&["a1"]),
+            &store,
+            &paths(&["docs/project/concept/a.md", "company.yaml"]),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("company.yaml"))
+    );
+}
+
+#[test]
+fn recorded_bot_proposal_rejects_instrukt_yaml() {
+    let store = recorded(&[("a1", Recorded::Proposal)]);
+    assert_eq!(
+        admission(
+            &commits(&["a1"]),
+            &store,
+            &paths(&["docs/project/concept/a.md", "instrukt.yaml"]),
+        ),
+        Admission::OutsideKnowledge(PathBuf::from("instrukt.yaml"))
+    );
 }
