@@ -400,6 +400,12 @@ mod tests {
             ),
         )
         .unwrap();
+        instrukt_core::git::run(&checkout, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+        instrukt_core::git::run(&checkout, ["config", "user.email", "test@example.com"]).unwrap();
+        instrukt_core::git::run(&checkout, ["config", "user.name", "Test"]).unwrap();
+        instrukt_core::git::run(&checkout, ["add", instrukt_core::config::CONFIG_FILE_NAME])
+            .unwrap();
+        instrukt_core::git::run(&checkout, ["commit", "--quiet", "-m", "init demo"]).unwrap();
         std::fs::write(
             home.publication_state_dir().join("demo.yaml"),
             format!(

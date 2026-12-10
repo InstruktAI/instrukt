@@ -109,6 +109,7 @@ fn opting_in_is_admitted_with_a_publishing_reviewer_and_refused_without_one() {
 
     project.grant_reviewer(true);
     opt_in(&project).success();
+    project.repo.commit("config: opt in to automatic review");
     project.tick();
     assert_eq!(
         project.rt.started_count(),

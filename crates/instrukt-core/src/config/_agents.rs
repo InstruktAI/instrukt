@@ -757,6 +757,28 @@ mod tests {
     }
 
     #[test]
+    fn shipped_technical_coordinator_resolves_standing_configure_grants() {
+        let agents = Agents::parse(SHIPPED_AGENTS).unwrap();
+        let role = &agents.roles["technical-coordinator"];
+        assert_eq!(role.class, crate::capabilities::RoleClass::Standing);
+        let caps = agents.capabilities("technical-coordinator").unwrap();
+        assert_eq!(caps.class, crate::capabilities::RoleClass::Standing);
+        for action in [
+            crate::capabilities::Action::ConfigWrite,
+            crate::capabilities::Action::SecretsWrite,
+            crate::capabilities::Action::InstallationWrite,
+            crate::capabilities::Action::AgentsWrite,
+        ] {
+            assert!(
+                caps.grants
+                    .iter()
+                    .any(|g| { g.action == action && g.scope == crate::capabilities::Scope::Any }),
+                "technical-coordinator missing {action:?} at Any"
+            );
+        }
+    }
+
+    #[test]
     fn shipped_installation_inspector_resolves_standing_configure_grants() {
         let agents = Agents::parse(SHIPPED_AGENTS).unwrap();
         let role = &agents.roles["installation-inspector"];

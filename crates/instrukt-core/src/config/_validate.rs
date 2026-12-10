@@ -66,7 +66,7 @@ fn findings_in_scope(
     };
     let this = crate::machine::existing_machine_id(home).ok().flatten();
     let mut found = judge(value, layer.kind(), global.as_ref(), this.as_ref());
-    if let Layer::Company(name) = layer {
+    if let Layer::Company { name, .. } = layer {
         found.extend(company_identity(name, value));
         if let Some(profiles) = value.get("profiles") {
             // A missing agents.yaml reads as the shipped defaults; one that
@@ -448,7 +448,7 @@ pub(super) fn missing_role_procedure(
         _ => "connectors".into(),
     };
     Finding {
-        document: Layer::Company(company.clone()).path(home),
+        document: Layer::company(company.clone()).path(home),
         key,
         kind: FindingKind::InvalidValue,
         message: format!(
@@ -546,12 +546,14 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
         });
     };
     let mut findings = findings_for(home, layer, &path, &value)?;
-    if let Layer::Company(name) = layer {
-        findings.extend(super::_company_document::local_material(home, name)?);
+    if let Layer::Company { name, checkout } = layer {
+        let dir = checkout.clone().unwrap_or_else(|| home.company_dir(name));
+        findings.extend(super::_company_document::local_material_in(name, &dir)?);
         if let Some(entries) = value.get("connectors").and_then(Value::as_mapping)
             && !entries.is_empty()
         {
-            if let Some(finding) = connector_nats_finding(home, name, global.as_ref()) {
+            if let Some(mut finding) = connector_nats_finding(home, name, global.as_ref()) {
+                finding.document = path.clone();
                 findings.push(finding);
             }
             let agents = super::Agents::load(home).ok();
@@ -564,7 +566,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
                     .get("role")
                     .and_then(Value::as_str)
                     .unwrap_or(super::COMPANY_AGENT_ROLE);
-                if let Some(finding) = connector_role_procedure_finding(
+                if let Some(mut finding) = connector_role_procedure_finding(
                     home,
                     name,
                     connector_name,
@@ -577,6 +579,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
                         }
                         reported_default = true;
                     }
+                    finding.document = path.clone();
                     findings.push(finding);
                 }
             }
@@ -1196,7 +1199,7 @@ connectors:
             ),
         )
         .unwrap();
-        let findings = validate(&home, &Layer::Company(company)).unwrap();
+        let findings = validate(&home, &Layer::company(company)).unwrap();
         let keys: Vec<&str> = findings.iter().map(|f| f.key.as_str()).collect();
         assert!(
             keys.contains(&"connectors.second.app_token"),
@@ -1333,7 +1336,7 @@ connectors:
         )
         .unwrap();
         let connector_yaml = "connectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n";
-        let layer = Layer::Company(company.clone());
+        let layer = Layer::company(company.clone());
 
         // `config patch --company` succeeds without global `nats` (deadlock-free onboarding).
         let rev = super::super::revision(&home, &layer).unwrap();

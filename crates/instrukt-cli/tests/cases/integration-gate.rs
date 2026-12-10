@@ -533,6 +533,9 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         "instrukt.yaml",
         &format!("{config}\nci: {{dependency_branch_prefixes: ['deps/']}}\n"),
     );
+    project
+        .repo
+        .commit("config: declare dependency branch prefix");
     let updater = project
         .env
         .clone_repo(&project.env.path("demo-origin.git"), "updater");

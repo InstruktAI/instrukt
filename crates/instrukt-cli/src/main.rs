@@ -270,7 +270,9 @@ fn run() -> ExitCode {
             if let Command::Config(config_args) = &cli.command
                 && let Some(company) = config_args.validated_company()
             {
-                layers.push(instrukt_core::config::Layer::Company(company.clone()));
+                layers.push(instrukt_core::config::Layer::company_at(
+                    &ctx.home, company, &ctx.cwd,
+                )?);
             }
             for layer in layers {
                 if let Some(notice) =

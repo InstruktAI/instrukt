@@ -27,8 +27,15 @@ pub(crate) const COMPANY_IGNORED: [&str; 3] = ["/secrets.env", "/projects/", "/.
 
 /// The settings document of company `name`'s home, `company.yaml`, or
 /// `None` when the home holds none. A link there is refused.
+#[cfg(test)]
 pub(crate) fn resolve(home: &Home, name: &ProjectSlug) -> Result<Option<PathBuf>, ConfigError> {
-    let company = home.company_dir(name).join(COMPANY_DOCUMENT);
+    resolve_in(&home.company_dir(name))
+}
+
+/// The settings document `company.yaml` in `dir`, or `None` when absent.
+/// A symbolic link there is refused.
+pub(crate) fn resolve_in(dir: &Path) -> Result<Option<PathBuf>, ConfigError> {
+    let company = dir.join(COMPANY_DOCUMENT);
     Ok(present(&company)?.then_some(company))
 }
 
@@ -110,15 +117,16 @@ pub(crate) fn ignore_local_material(dir: &Path) -> Result<(), ConfigError> {
 }
 
 /// [`init`](super::_layer::init) of the company home `name`, its folder
-/// made: an existing document is migrated, an absent one written as
+/// `dir` made: an existing document is migrated, an absent one written as
 /// `company.yaml`.
 pub(super) fn init_company(
     home: &Home,
     layer: &Layer,
     name: &ProjectSlug,
+    dir: &Path,
     started: Instant,
 ) -> Result<InitOutcome, ConfigError> {
-    if resolve(home, name)?.is_some() {
+    if resolve_in(dir)?.is_some() {
         return match migrate(home, layer)? {
             MigrationOutcome::Migrated { from } => Ok(InitOutcome::Migrated { from }),
             MigrationOutcome::AlreadyCurrent | MigrationOutcome::Absent => {
@@ -128,7 +136,7 @@ pub(super) fn init_company(
     }
     let path = layer.path(home);
     let _lock = LockGuard::acquire(&lock_path(home, &path), WRITE_LOCK_TIMEOUT)?;
-    if !write_company_settings(&home.company_dir(name), name)? {
+    if !write_company_settings(dir, name)? {
         return Ok(InitOutcome::AlreadyCurrent);
     }
     tracing::debug!(
@@ -140,29 +148,28 @@ pub(super) fn init_company(
     Ok(InitOutcome::Created)
 }
 
-/// What the company home `name` keeps on the computer that its repository
-/// tracks or does not ignore, and whether `company.yaml` is untracked or
-/// ignored, each a finding naming the path
+/// What the company home `name` (or its linked worktree `dir`) keeps on
+/// the computer that its repository tracks or does not ignore, and whether
+/// `company.yaml` is untracked or ignored, each a finding naming the path
 /// (`project/instrukt/spec/feature/configuration/company-homes`, "What
 /// stays out of the repository"). Nothing outside a git working tree.
-pub(super) fn local_material(
-    home: &Home,
+pub(super) fn local_material_in(
     name: &crate::ids::ProjectSlug,
+    dir: &Path,
 ) -> Result<Vec<Finding>, ConfigError> {
-    let dir = home.company_dir(name);
-    if crate::git::worktree_root(&dir)?.is_none() {
+    if crate::git::worktree_root(dir)?.is_none() {
         return Ok(Vec::new());
     }
     let mut found = Vec::new();
     for line in COMPANY_IGNORED {
         let relative = line.trim_matches('/');
         let path = dir.join(relative);
-        let tracked = !crate::git::run(&dir, ["ls-files", "--", relative])?
+        let tracked = !crate::git::run(dir, ["ls-files", "--", relative])?
             .trim()
             .is_empty();
         let message = if tracked {
             "the home's repository tracks it; it stays on this computer, so untrack it with `git rm -r --cached` and commit".to_owned()
-        } else if path.exists() && !crate::git::succeeds(&dir, ["check-ignore", "-q", relative])? {
+        } else if path.exists() && !crate::git::succeeds(dir, ["check-ignore", "-q", relative])? {
             format!(
                 "the home's repository does not ignore it; `instrukt config init --company {name}` adds its ignore line"
             )
@@ -176,11 +183,11 @@ pub(super) fn local_material(
             message,
         });
     }
-    let tracked = !crate::git::run(&dir, ["ls-files", "--", COMPANY_DOCUMENT])?
+    let tracked = !crate::git::run(dir, ["ls-files", "--", COMPANY_DOCUMENT])?
         .trim()
         .is_empty();
     let ignored =
-        crate::git::succeeds(&dir, ["check-ignore", "-q", "--no-index", COMPANY_DOCUMENT])?;
+        crate::git::succeeds(dir, ["check-ignore", "-q", "--no-index", COMPANY_DOCUMENT])?;
     if !tracked || ignored {
         let message = match (tracked, ignored) {
             (false, true) => "the home's repository ignores and does not track it; remove `/company.yaml` from `.gitignore`, stage `company.yaml`, and commit".to_owned(),
@@ -196,6 +203,14 @@ pub(super) fn local_material(
         });
     }
     Ok(found)
+}
+
+#[cfg(test)]
+pub(super) fn local_material(
+    home: &Home,
+    name: &crate::ids::ProjectSlug,
+) -> Result<Vec<Finding>, ConfigError> {
+    local_material_in(name, &home.company_dir(name))
 }
 
 #[cfg(test)]

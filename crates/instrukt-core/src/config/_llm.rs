@@ -497,16 +497,25 @@ pub fn validate_todos_screening(
     home: &Home,
     repo_root: Option<&std::path::Path>,
 ) -> Result<Option<Finding>, ConfigError> {
-    let global = match super::_admitted::served(home) {
+    let served = super::_admitted::served(home);
+    let global = match &served {
         Some(admitted) => admitted.global_layer().cloned(),
         None => read_usable(home, &Layer::Global)?,
     };
-    let project = match repo_root {
-        Some(root) => read_project_usable(home, root, global.as_ref())?,
-        None => None,
+    let todos_on = if let Some(config) = served
+        .as_ref()
+        .and_then(|admitted| admitted.layer(repo_root))
+    {
+        config.module_enabled(super::Module::Todos)?
+    } else {
+        let project = match repo_root {
+            Some(root) => read_project_usable(home, root, global.as_ref())?,
+            None => None,
+        };
+        let effective = effective_value(global.as_ref(), project.as_ref())?;
+        effective_todos_on(&effective)
     };
-    let effective = effective_value(global.as_ref(), project.as_ref())?;
-    if !effective_todos_on(&effective) {
+    if !todos_on {
         return Ok(None);
     }
     let Some(finding) = todos_screening_finding(home, global.as_ref()) else {

@@ -297,7 +297,9 @@ names only the GitHub identity reference, never model selection.
 
 A company connector may declare `role: technical-coordinator`; its sessions
 then start from `general/procedure/technical-coordinator`, the procedure
-declaring that role, rather than from company assistance. Because a company
+declaring that role, rather than from company assistance. Its shipped `can`
+list `[read, configure, worker, record, report, tools]` includes `configure`
+so `@tech` sees `instrukt config` in its role-aware help and briefings. Because a company
 conversation binding carries no bound project or todo, `own`-scoped work-record
 grants do not match a target project on their own; as a `standing` role, the
 session carries its grants as declared focus and relies on object-level checks

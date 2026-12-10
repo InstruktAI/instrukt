@@ -1176,6 +1176,19 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
         format!("schema_version: {current}\ncompany: acme\nprofiles: [{profile}]\n"),
     )
     .unwrap();
+    r.computer
+        .env
+        .git(&company, ["init", "--quiet", "--initial-branch=main"]);
+    r.computer.env.git(&company, ["add", "company.yaml"]);
+    r.computer.env.git(
+        &company,
+        [
+            "commit",
+            "--quiet",
+            "-m",
+            "config: declare company profiles",
+        ],
+    );
     // The company role's tier is not the machine default's.
     std::fs::write(
         r.computer.env.instrukt_home().join("agents.yaml"),

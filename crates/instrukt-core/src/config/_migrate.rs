@@ -815,7 +815,7 @@ connectors:
         );
 
         let migrate_err =
-            crate::config::migrate(&home, &crate::config::Layer::Company(company)).unwrap_err();
+            crate::config::migrate(&home, &crate::config::Layer::company(company)).unwrap_err();
         assert!(matches!(
             migrate_err,
             crate::config::ConfigError::Invalid(_)

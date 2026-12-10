@@ -170,6 +170,9 @@ pub enum ConfigError {
     LinkedCompanyDocument {
         path: PathBuf,
     },
+    LinkedDocument {
+        path: PathBuf,
+    },
     CreateHome {
         path: PathBuf,
         source: std::io::Error,
@@ -284,6 +287,11 @@ impl fmt::Display for ConfigError {
             Self::LinkedCompanyDocument { path } => write!(
                 f,
                 "{} is a symbolic link, and a company home's settings document is never read through one; replace it with the regular file itself, then run the command again",
+                path.display()
+            ),
+            Self::LinkedDocument { path } => write!(
+                f,
+                "{} is a symbolic link, and committed configuration documents are never read through one; replace it with the regular file itself",
                 path.display()
             ),
             Self::CreateHome { path, source } => {

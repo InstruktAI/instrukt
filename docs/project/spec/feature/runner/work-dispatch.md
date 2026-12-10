@@ -32,7 +32,11 @@ same runner, not separate services per module.
 **Admitted configuration.** The runner works from one admitted generation of its
 configuration: the machine layer, `agents.yaml`, each company home's document with
 the secrets its connector references resolved, and each considered project's layer,
-validated together. It is built when `run` or `tick` starts — an invalid machine
+validated together. Adopted projects' `instrukt.yaml` and company homes'
+`company.yaml` and `instrukt.yaml` are admitted exclusively from the committed
+canonical default branch (`main`), never from uncommitted working-tree edits or
+symbolic links on disk; machine-local `~/.instrukt/instrukt.yaml`,
+`~/.instrukt/agents.yaml`, and all `secrets.env` files remain read from disk. It is built when `run` or `tick` starts — an invalid machine
 layer or `agents.yaml` refuses the start, with the finding — and again at every
 wake. A valid result replaces the current generation for every part of the runner at
 once; an invalid one leaves the current generation in force and its findings are
@@ -358,6 +362,18 @@ When an admitted GitHub mention arrives on that todo's reflected issue or pull r
 Then the runner re-claims the todo, reuses or rolls over its bound orchestrator and hands the mention over through the input log
 But when the todo is finalized awaiting merge and receives a GitHub mention
 Then no orchestrator is woken
+```
+
+### UC-RD8: Admit only committed default-branch configuration for adopted projects
+
+```gherkin
+Given a developer has an adopted project with a committed configuration on its default branch
+When the developer makes an uncommitted or invalid edit to that file in the working tree
+Then the runner ignores the uncommitted edit and continues from the committed default-branch configuration
+When the developer commits a valid configuration change to the default branch
+Then the runner admits the committed change on its next evaluation
+But when the default branch commits a symbolic link in place of the configuration file
+Then the runner refuses admission for that file without reading through the link
 ```
 
 

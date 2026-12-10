@@ -856,6 +856,7 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
             "workflow: {domain: acme, irreversible_sign_off: true}",
         ),
     );
+    tracked.repo.commit("config: enable irreversible sign-off");
 
     // File a fast-track bug (no implementation-plan) and classify it irreversible.
     tracked
@@ -1289,6 +1290,7 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     tracked
         .repo
         .write("instrukt.yaml", &cfg.replace("board: acme/1\n", ""));
+    tracked.repo.commit("config: remove board declaration");
 
     prepare_change(&tracked, "toggle-held", "Plan: irreversible toggle test.");
     tracked.todo(["update", "toggle-held", "--hold", "--reason", "manual hold"]);
@@ -1326,6 +1328,7 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
             "workflow: {domain: acme, irreversible_sign_off: true}",
         ),
     );
+    tracked.repo.commit("config: enable irreversible sign-off");
 
     tracked.tick();
     insta::assert_snapshot!(

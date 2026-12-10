@@ -331,6 +331,11 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         ),
     )
     .unwrap();
+    instrukt_core::git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+    instrukt_core::git::run(&company_dir, ["config", "user.email", "test@example.com"]).unwrap();
+    instrukt_core::git::run(&company_dir, ["config", "user.name", "Test"]).unwrap();
+    instrukt_core::git::run(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
+    instrukt_core::git::run(&company_dir, ["commit", "--quiet", "-m", "init company"]).unwrap();
     instrukt_core::fsx::write(
         home.index_file(),
         "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",

@@ -45,6 +45,7 @@ fn with_automatic_pickup_eligible_work_is_dispatched_to_an_agent() {
             .read("instrukt.yaml")
             .replace("autostart: {enabled: true}", "autostart: {enabled: false}"),
     );
+    project.repo.commit("chore: disable autostart");
     project.todo([
         "create",
         "sort-tests",
@@ -199,9 +200,15 @@ const DECLARED_NATS: &str =
 fn a_malformed_company_with_a_connector_cannot_admit_run() {
     let env = TestEnv::new();
     configure_connector_only_company(&env, DECLARED_NATS);
-    let document = env.instrukt_home().join("companies/acme/company.yaml");
+    let company_dir = env.instrukt_home().join("companies/acme");
+    let document = company_dir.join("company.yaml");
     let valid = std::fs::read_to_string(&document).unwrap();
     std::fs::write(document, format!("{valid}bogus: 1\n")).unwrap();
+    env.git(&company_dir, ["add", "company.yaml"]);
+    env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "malformed company"],
+    );
     let refused = env.run(env.home(), ["run"]).failure();
     insta::assert_snapshot!(
         "refused-run",
@@ -1113,6 +1120,7 @@ fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
 
     // 1. Invalid published project layer -> admission outcome "kept" + skipped_wake updated.
     std::fs::write(&project_layer, "schema_version: [\n").unwrap();
+    p.repo.commit("test: invalid project layer");
     now += jiff::SignedDuration::from_mins(5);
     let kept_at = now;
     set_clock(kept_at);
@@ -1137,6 +1145,7 @@ fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
 
     // 2. Restore valid published project layer -> admission outcome "replaced" while still locked.
     std::fs::write(&project_layer, &valid_layer).unwrap();
+    p.repo.commit("test: restore valid project layer");
     now += jiff::SignedDuration::from_mins(5);
     let replaced_at = now;
     set_clock(replaced_at);
@@ -1711,4 +1720,81 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
         })
         .collect();
     insta::assert_snapshot!("rd7-finalized-fixed-reply", done_replies.join("\n---\n"));
+}
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD8
+#[test]
+fn runner_admits_only_committed_default_branch_project_configuration() {
+    let project = Tracked::new(true);
+    let committed_yaml = project.repo.read("instrukt.yaml");
+
+    // 1. Dirty/uncommitted edit (invalid YAML and changed autostart) is ignored by runner admission.
+    project.todo([
+        "create",
+        "dirty-ignored",
+        "Should still dispatch from committed main.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.repo.write("instrukt.yaml", "schema_version: [\n");
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let status: serde_json::Value = serde_json::from_slice(
+        &project
+            .env
+            .run(project.env.home(), ["events", "status", "--json"])
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(status["admission"]["findings"], serde_json::json!([]));
+
+    // 2. Valid change committed to `main` (disabling autostart) IS admitted on the next wake.
+    project.repo.write(
+        "instrukt.yaml",
+        &committed_yaml.replace("autostart: {enabled: true}", "autostart: {enabled: false}"),
+    );
+    project.repo.commit("chore: disable autostart on main");
+    project.todo([
+        "create",
+        "committed-deliberate",
+        "Should await deliberate pickup after main commit.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+
+    // 3. Committed symbolic link in place of `instrukt.yaml` on `main` is refused fail-closed.
+    #[cfg(unix)]
+    {
+        let outside = project.env.path("outside-instrukt.yaml");
+        std::fs::write(&outside, &committed_yaml).unwrap();
+        let config_path = project.repo.path().join("instrukt.yaml");
+        std::fs::remove_file(&config_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &config_path).unwrap();
+        project.repo.commit("test: symlinked instrukt.yaml");
+
+        let refused_status: serde_json::Value = serde_json::from_slice(
+            &project
+                .env
+                .run(project.env.home(), ["events", "status", "--json"])
+                .success()
+                .get_output()
+                .stdout,
+        )
+        .unwrap();
+        let findings = refused_status["admission"]["findings"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|f| {
+                f["message"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("symbolic link"))
+            }),
+            "expected symlink refusal in runner admission findings, got: {findings:?}"
+        );
+    }
 }

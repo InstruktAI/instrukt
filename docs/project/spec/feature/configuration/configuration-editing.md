@@ -13,7 +13,14 @@ overwriting it. The whole resulting document is validated before anything is
 written, and the write is atomic. Every verb addresses the project layer by
 default, the global layer with `--global` and a company home's document with
 `--company <name>`; `get` and `patch` address the computer's agents file with
-`--agents` (Agents file, below).
+`--agents` (Agents file, below). When `init`, `get`, `patch`, or `validate`
+with `--company <name>` runs inside a linked worktree belonging to that
+company's repository (`~/.instrukt/companies/<name>/`), it addresses
+`<worktree>/company.yaml` (and `validate` checks entrypoint rendering against
+that worktree) while still resolving and validating secret references strictly
+against `~/.instrukt/companies/<name>/secrets.env` and leaving the primary home
+checkout untouched; outside any linked worktree of that company, it addresses
+`~/.instrukt/companies/<name>/company.yaml`.
 
 ## Canonical fields
 
@@ -241,6 +248,17 @@ When it installs and checks the module's infrastructure
 Then the developer sees the installed or reused dependencies and any unmet prerequisite
 And configuration success is distinguishable from installation success
 And a repeated setup repairs only differing owned resources
+```
+
+### UC-CE5: Edit and validate a company's settings inside a linked worktree of its repository
+
+```gherkin
+Given an operator's agent works inside a linked worktree of a company's repository while the company home holds its protected secrets on disk
+When the agent reads, patches, initializes, or validates that company's settings from inside the linked worktree
+Then the command reads, modifies, and validates the settings file in that worktree and leaves the primary company home's settings untouched
+And secret references still validate against the company home's protected secrets file rather than any file in the worktree
+When the same command runs outside any linked worktree of that company
+Then it addresses the primary company home's settings file as usual
 ```
 
 ## Known caveats
