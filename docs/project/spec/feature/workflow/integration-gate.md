@@ -104,7 +104,11 @@ CI evidence applies to the exact commit reported in the result.
 On a project that opted in to automatic review, each tick that observes an
 active candidate with no verdict of its own and no review request selected
 or handed over derives whether the content the candidate adds to the canonical branch is
-covered. A candidate whose derived approval GitHub does not show yet as its
+covered. The same coverage derivation and gate-hold check also evaluate eligible
+pull-request heads carrying no verdict (`project/instrukt/spec/feature/runner/pull-request-review`),
+recording and publishing a derived approval when every added commit is covered
+without gate holds (and falling through to normal pull-request review without
+emitting candidate holds or author asks when uncovered). A candidate whose derived approval GitHub does not show yet as its
 review status is derived again in the same way on each tick, before anything
 of that approval is published. A verdict the candidate commit already holds, as when it was reviewed
 as a pull request's head, is its verdict here as well when work recorded it

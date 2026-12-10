@@ -436,6 +436,251 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     );
 }
 
+// spec: project/instrukt/spec/feature/runner/pull-request-review UC-RV5
+#[test]
+fn exempted_pull_requests_derive_approval_and_trusted_human_company_config_reaches_integrator() {
+    // Part 1: ordinary opted-in project receives derived approval + status with no reviewer started.
+    let project = Reviewed::opted_in();
+    let exempted_head = project.push("exempted-pr", "fmt.txt");
+    project
+        .env
+        .instrukt(project.root())
+        .args([
+            "review",
+            "exempt",
+            "--commit",
+            &exempted_head,
+            "--basis",
+            "formatting only",
+        ])
+        .assert()
+        .success();
+    let pr = project.open("exempted-pr", false);
+    project.tick();
+
+    assert_eq!(
+        project.rt.started_count(),
+        0,
+        "an exempted PR head must start no commit-reviewer"
+    );
+    let statuses = project.github.statuses(REPOSITORY, &exempted_head);
+    assert!(
+        statuses
+            .iter()
+            .any(|s| s["context"] == "instrukt/review" && s["state"] == "success"),
+        "expected success instrukt/review status for exempted PR head, got {statuses:?}"
+    );
+    let reviews = project.github.reviews(REPOSITORY, pr);
+    assert!(
+        reviews
+            .iter()
+            .any(|r| r["state"] == "APPROVED" && r["commit_id"] == exempted_head),
+        "expected APPROVED PR review for exempted PR head, got {reviews:?}"
+    );
+
+    // Part 2: company repository hands off trusted-human exempted config PR on the same tick,
+    // while refusing a bot PR touching company configuration.
+    const COMPANY_REPO: &str = "acme/company-config";
+
+    let mut env = TestEnv::new();
+    let github = FakeGitHub::start();
+    github.add_repo(COMPANY_REPO);
+    let rt = FakeRuntime::new(&env, "rt", false);
+    global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
+    github.configure(&env);
+    env.set_env("GITHUB_TOKEN", "test-token");
+    github.set_installation_permissions(
+        REVIEWER_APP,
+        serde_json::json!({
+            "contents": "read",
+            "pull_requests": "write",
+            "statuses": "write",
+            "issues": "write",
+            "checks": "read"
+        }),
+    );
+
+    let docs = docs_project(
+        &env,
+        "proposal-config-docs",
+        &[
+            (
+                "instrukt.yaml",
+                format!(
+                    "schema_version: {}\nproject: proposal-config-docs\nmodules: {{todos: false}}\n",
+                    instrukt_core::config::PROJECT_SCHEMA_VERSION
+                ),
+            ),
+            (
+                "docs/domain/sdlc/procedure/lifecycle/work/review-commits.md",
+                snippet(
+                    "procedure",
+                    "Review Commits",
+                    "Review a committed head independently and record the verdict.",
+                    "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\n",
+                    &[],
+                    "Review the head.\n",
+                ),
+            ),
+            (
+                "docs/domain/sdlc/procedure/lifecycle/integrate.md",
+                snippet(
+                    "procedure",
+                    "Integrate",
+                    "Integrate exact approved candidates.",
+                    "role: integrator\nsubscription_home: project\ninterruptible: false\nsubscriptions:\n  - runner.proposal_approved\n",
+                    &[],
+                    "Integrate.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &docs);
+
+    let company = env.git_repo("company-acme");
+    let project_yaml = format!(
+        "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n",
+        instrukt_core::config::PROJECT_SCHEMA_VERSION
+    );
+    let company_yaml = format!(
+        "schema_version: {}\ncompany: company-acme\n",
+        instrukt_core::config::COMPANY_SCHEMA_VERSION
+    );
+    company.write("instrukt.yaml", &project_yaml);
+    company.write("company.yaml", &company_yaml);
+    company.write(
+        "docs/project/index.yaml",
+        "compression: off\nexpanded: [project/company-acme/concept/company]\n",
+    );
+    company.write(
+        "docs/project/concept/company.md",
+        "---\ndescription: Who Acme is.\n---\n\n# Company — Concept\n\n## What\n\nAcme builds bicycles.\n\n## Why\n\nShared context.\n",
+    );
+    company.commit("feat: initialize company repository");
+    env.run(company.path(), ["sync"]).success();
+    if !company.git(["status", "--porcelain"]).trim().is_empty() {
+        company.commit("fixture: include generated publication files");
+    }
+    let origin = env.bare_remote("company-acme-origin");
+    company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
+    company.git(["push", "--quiet", "-u", "origin", "main"]);
+    github.set_branch(COMPANY_REPO, "main", &company.head());
+
+    let push_exempted = |branch: &str, files: &[(&str, &str)]| -> String {
+        company.git(["checkout", "--quiet", "-b", branch, "main"]);
+        for (path, contents) in files {
+            company.write(path, contents);
+        }
+        let sha = company.commit(&format!("config: {branch}"));
+        company.git(["push", "--quiet", "origin", branch]);
+        company.git(["checkout", "--quiet", "main"]);
+        github.set_branch(COMPANY_REPO, branch, &sha);
+        env.instrukt(company.path())
+            .args([
+                "review",
+                "exempt",
+                "--commit",
+                &sha,
+                "--basis",
+                "schema-validated config update",
+            ])
+            .assert()
+            .success();
+        sha
+    };
+
+    let human_config_head = push_exempted(
+        "human-config",
+        &[
+            ("company.yaml", &format!("{company_yaml}members: []\n")),
+            (
+                "instrukt.yaml",
+                &format!("{project_yaml}review: {{automatic: true, owner_approval: false}}\n"),
+            ),
+        ],
+    );
+    let human_pr = github.seed_pull(
+        COMPANY_REPO,
+        PullSeed {
+            title: "Update company config".into(),
+            head: "human-config".into(),
+            base: "main".into(),
+            draft: false,
+            login: Some("founder".into()),
+            association: Some("OWNER".into()),
+            fork: None,
+        },
+    );
+
+    let bot_config_head = push_exempted(
+        "bot-config",
+        &[("company.yaml", &format!("{company_yaml}members: []\n"))],
+    );
+    let bot_pr = github.seed_pull(
+        COMPANY_REPO,
+        PullSeed {
+            title: "Bot config update".into(),
+            head: "bot-config".into(),
+            base: "main".into(),
+            draft: false,
+            login: Some("instruktai-author[bot]".into()),
+            association: Some("NONE".into()),
+            fork: None,
+        },
+    );
+
+    env.set_env("INSTRUKT_NOW", "2026-06-02T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    env.remove_env("INSTRUKT_NOW");
+
+    let review_threads: Vec<String> = rt
+        .fake()
+        .threads()
+        .into_iter()
+        .filter(|thread| rt.fake().key(thread).contains("review-commits"))
+        .collect();
+    assert!(
+        review_threads.is_empty(),
+        "no review-commits thread must start for exempted company PRs: {review_threads:?}"
+    );
+    for (pr_num, sha) in [(human_pr, &human_config_head), (bot_pr, &bot_config_head)] {
+        assert!(
+            github
+                .statuses(COMPANY_REPO, sha)
+                .iter()
+                .any(|s| s["context"] == "instrukt/review" && s["state"] == "success"),
+            "expected derived success status for {sha}"
+        );
+        assert!(
+            github
+                .reviews(COMPANY_REPO, pr_num)
+                .iter()
+                .any(|r| r["state"] == "APPROVED" && r["commit_id"] == sha.as_str()),
+            "expected derived APPROVED review for PR #{pr_num}"
+        );
+    }
+
+    let handed_over: Vec<String> = rt
+        .fake()
+        .threads()
+        .into_iter()
+        .filter(|thread| rt.fake().key(thread).contains("integrate"))
+        .flat_map(|thread| {
+            rt.input_log(&thread)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|envelope| envelope["type"] == "runner.proposal_approved")
+                .filter_map(|envelope| envelope["data"]["head"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        handed_over,
+        vec![human_config_head],
+        "only the trusted human's exempted config PR must wake the integrator on the same tick"
+    );
+}
+
 fn outside_calls_for_caller(project: &Reviewed, at: jiff::Timestamp, caller: &str) -> (u64, u64) {
     let out = project
         .env

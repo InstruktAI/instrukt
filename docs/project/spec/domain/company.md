@@ -276,19 +276,27 @@ snapshot, rather than opening conversation tables. This boundary follows
   - Every admitted proposal adds at least one commit to the company's
     remote-tracking canonical branch and changes only the company's knowledge
     as publication classifies it (Knowledge source classification, below), the
-    root `AGENTS.md` rendered from it, and the company's source records under
-    `sources/`. One path outside that leaves the whole head waiting for a
+    root `AGENTS.md` rendered from it, the company's source records under
+    `sources/`, and — for a **Trusted human pull request** only — regular-file
+    changes to root `company.yaml` and `instrukt.yaml` (never symlinks or
+    submodules). One path outside that leaves the whole head waiting for a
     person.
   - Admission depends on the caller's declared proposal source (selected by
     runner under `project/instrukt/spec/feature/runner/pull-request-review`):
     - **Recorded local proposal:** every commit the head adds to the
-      remote-tracking canonical branch must be a recorded knowledge proposal;
+      remote-tracking canonical branch must be a recorded knowledge proposal, and
+      changed paths are restricted strictly to company knowledge, rendered
+      `AGENTS.md`, and `sources/<64-hex>.yaml` (never `company.yaml` or
+      `instrukt.yaml`);
       one unrecorded or unestablished commit leaves the head waiting for a
       person, and an unreadable or unmigrated legacy proposal store fails
       closed.
     - **Trusted human pull request:** admitted on its non-empty diff against
-      the remote-tracking canonical branch and the strict company-knowledge
-      path guard without requiring local `post-commit` proposal records.
+      the remote-tracking canonical branch and the trusted-human path guard
+      (company knowledge, rendered `AGENTS.md`, regular-file
+      `sources/<64-hex>.yaml`, and regular-file `company.yaml` and
+      `instrukt.yaml`, refusing symlinks and submodules) without requiring local
+      `post-commit` proposal records.
 - **Identifier:** Company and commit.
 - **Lifecycle:** Recorded by this context's recording operation, which the
   repository's `post-commit` hook run invokes
@@ -363,8 +371,10 @@ knowledge and never published.
 **Admitted proposal**
 : A head that adds at least one commit to the company's remote-tracking
   canonical branch, whose changed paths are only the company's knowledge as
-  publication classifies it, the root `AGENTS.md` rendered from it and the
-  company's source records under `sources/`, and that satisfies the caller's declared admission source — either every added
+  publication classifies it, the root `AGENTS.md` rendered from it, the
+  company's source records under `sources/`, and (for a trusted human pull
+  request only) regular-file `company.yaml` and `instrukt.yaml`, and that
+  satisfies the caller's declared admission source — either every added
   commit is a recorded knowledge proposal (recorded local proposal) or the
   caller supplies trusted human pull-request provenance
   (`project/instrukt/spec/feature/runner/pull-request-review`). Only an

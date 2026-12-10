@@ -230,6 +230,51 @@ pub(crate) fn observe(
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
         .collect();
     observe_pull_coreview(pass, &heads, trigger);
+    let publish_trigger = publish_trigger_from(trigger);
+    let recognised = match pass.port.publish(
+        &crate::interfaces::PublishPass {
+            project: pass.project,
+            repository: pass.repository,
+            eligible: &eligible,
+            candidate: pass.candidate,
+            trigger: &publish_trigger,
+        },
+        pass.now,
+        pass.clock,
+    ) {
+        Ok(recognised) => recognised,
+        Err(error) => {
+            tracing::warn!(event = "review_publication_failed", project = %project, error = %error);
+            BTreeSet::new()
+        }
+    };
+    for (head, at_head) in &heads {
+        if recognised.contains(head) || pass.port.carries_verdict(project, head)? {
+            continue;
+        }
+        let head_requests = requests(pass.state, project, head).map_err(|e| e.to_string())?;
+        if head_requests
+            .iter()
+            .any(|r| matches!(r.standing, Standing::Selected | Standing::HandedOver))
+        {
+            continue;
+        }
+        ensure_fetched(&pass.project.root, &mut fetched)?;
+        let mut pulls_for_head: Vec<u64> = at_head.iter().map(|pull| pull.number).collect();
+        pulls_for_head.sort_unstable();
+        pulls_for_head.dedup();
+        pass.port.derive_pull_head(
+            &crate::interfaces::PullHeadQuery {
+                project: pass.project,
+                repository: pass.repository,
+                head,
+                pulls: &pulls_for_head,
+                trigger: &publish_trigger,
+            },
+            pass.now,
+            pass.clock,
+        )?;
+    }
     if let Some(company) = proposals {
         let pulls: Vec<&_eligibility::Eligible> = heads.values().flatten().collect();
         if let Some(mut obs) = proposal_obs {
@@ -250,24 +295,6 @@ pub(crate) fn observe(
         }
         _proposals::report(pass, company);
     }
-    let publish_trigger = publish_trigger_from(trigger);
-    let recognised = match pass.port.publish(
-        &crate::interfaces::PublishPass {
-            project: pass.project,
-            repository: pass.repository,
-            eligible: &eligible,
-            candidate: pass.candidate,
-            trigger: &publish_trigger,
-        },
-        pass.now,
-        pass.clock,
-    ) {
-        Ok(recognised) => recognised,
-        Err(error) => {
-            tracing::warn!(event = "review_publication_failed", project = %project, error = %error);
-            BTreeSet::new()
-        }
-    };
     // The candidate's coverage is derived before any pull request's head is
     // asked for: a covered candidate carries its derived approval, so a pull
     // request at the same head starts no review of it (`github-apps`,
@@ -619,6 +646,17 @@ fn ask_candidate(
     Ok(())
 }
 
+/// Fetches `origin` once per review pass so commits and canonical refs exist locally.
+fn ensure_fetched(root: &std::path::Path, fetched: &mut bool) -> Result<(), String> {
+    if !*fetched {
+        // The request's commits must be present where its consumer runs.
+        instrukt_core::git::run(root, ["fetch", "--quiet", REMOTE])
+            .map_err(|error| error.to_string())?;
+        *fetched = true;
+    }
+    Ok(())
+}
+
 /// Emits the review request of `head`: addressed to `pull` for a pull
 /// request's head, to the integration branch for a candidate. The project's
 /// checkout is fetched once per pass first.
@@ -629,12 +667,7 @@ fn emit(
     fetched: &mut bool,
 ) -> Result<(), String> {
     let project = &pass.project.slug;
-    if !*fetched {
-        // The request's commits must be present where its consumer runs.
-        instrukt_core::git::run(&pass.project.root, ["fetch", "--quiet", REMOTE])
-            .map_err(|error| error.to_string())?;
-        *fetched = true;
-    }
+    ensure_fetched(&pass.project.root, fetched)?;
     let base_branch = pull.map(|pull| pull.base_branch.as_str());
     let Some(base) = pinned_base(&pass.project.root, head, base_branch)? else {
         tracing::info!(event = "review_request_unpinned", project = %project, head = %head, "no merge base with the canonical branch or the pull request's base branch");

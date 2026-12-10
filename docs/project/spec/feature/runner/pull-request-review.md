@@ -85,8 +85,8 @@ dedicated observation database or lock file exists.
 
 | Pull request state | Outcome |
 | --- | --- |
-| Open, not draft, head branch in the project's repository, trusted author, current head carries no verdict from the configured reviewer identity | One review of that exact head. |
-| Current head already carries the reviewer identity's verdict | None. |
+| Open, not draft, head branch in the project's repository, trusted author, current head carries no verdict from the configured reviewer identity | Derived approval when every added commit is covered under `project/instrukt/spec/feature/workflow/integration-gate` with no gate holds blocking it; otherwise one independent review of that exact head. |
+| Current head already carries the reviewer identity's verdict or a standing derived approval | None. |
 | Draft | None until it is marked ready. |
 | Owned by a todo's work lifecycle | None; that lifecycle reviews it. |
 | Head branch in a fork | None. |
@@ -383,16 +383,20 @@ admitted proposal is the company context's answer
 - **Handoff.** For each open eligible pull request (non-draft, in-repository,
   not owned by a todo), the runner classifies its author under the trusted
   author rules above as either a configured App bot (mapped to company's
-  recorded local proposal source) or a trusted human GitHub author
-  (repository owner, organization member, or collaborator; never a bot;
-  mapped to company's trusted human pull-request source) and asks company
+  recorded local proposal source, restricted strictly to company knowledge,
+  rendered `AGENTS.md`, and `sources/<64-hex>.yaml`) or a trusted human GitHub
+  author (repository owner, organization member, or collaborator; never a bot;
+  mapped to company's trusted human pull-request source, which also admits
+  regular-file changes to `company.yaml` and `instrukt.yaml`) and asks company
   whether the current head is an admitted proposal for that source
   (`project/instrukt/spec/domain/company`). When company admits the head and
-  work answers that it holds a current approving verdict covering the
+  work answers that it holds a current approving verdict — either a head verdict
+  or a standing derived approval — covering the
   canonical branch and is not held by an unsatisfied pull-request owner gate
   (`project/instrukt/spec/feature/work/review-conversation`), instrukt emits
   `runner.proposal_approved`, waking the company's standing integrator to
-  integrate that exact head. No person merges
+  integrate that exact head (including on the same pass that derived the
+  approval). No person merges
   it: the integrator is the one writer of the company's default branch
   (`general/policy/commits`).
 - **Reports.** `instrukt events status` lists, with their doors, the
@@ -494,6 +498,18 @@ But when a trusted human GitHub author's pull request also changes a file outsid
 Then approving its head does not wake the integrator and the pull request waits for a person
 And when a configured App bot opens a pull request whose commits are not recorded local administrator proposals
 Then approving its head does not wake the integrator and the pull request waits for a person
+```
+
+### UC-RV5: A developer's exempted pull request receives derived approval and a trusted company author's exempted config pull request reaches the standing integrator
+
+```gherkin
+Given a project has opted in to automatic pull-request review
+When a trusted author opens an eligible ready pull request whose added commits are all covered by recorded exemptions or approvals with no gate holds blocking it
+Then its exact head receives a derived approval and review status without starting an independent reviewer
+When a trusted human GitHub author opens an eligible ready pull request in a company repository changing only company configuration files beside company knowledge with an exemption covering its commits
+Then its head receives a derived approval on the same pass and wakes the company's standing integrator to integrate that exact head
+But when a configured App bot opens a pull request changing company configuration files
+Then it is not admitted as a company proposal and waits for a person
 ```
 
 ## Known caveats
