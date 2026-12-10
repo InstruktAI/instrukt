@@ -1485,9 +1485,38 @@ fn translate(source: Snapshot) -> ProviderSnapshot {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LiveProject {
     pub id: String,
     pub root: PathBuf,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProjectsFetchError {
+    Unauthorized,
+    Cause(ExecutionRootCause),
+}
+
+impl ProjectsFetchError {
+    fn into_cause(self) -> ExecutionRootCause {
+        match self {
+            Self::Unauthorized => ExecutionRootCause::Unreachable,
+            Self::Cause(cause) => cause,
+        }
+    }
+}
+
+fn classify_projects_response(
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<Vec<LiveProject>, ProjectsFetchError> {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(ProjectsFetchError::Unauthorized);
+    }
+    if !status.is_success() {
+        return Err(ProjectsFetchError::Cause(ExecutionRootCause::Unreachable));
+    }
+    live_projects(body).map_err(ProjectsFetchError::Cause)
 }
 
 fn root_unavailable(checkout: &Path, cause: ExecutionRootCause) -> RuntimeError {
@@ -1502,14 +1531,14 @@ fn canonical_root(path: &Path) -> Option<PathBuf> {
     Some(absolute.canonicalize().unwrap_or(absolute))
 }
 
-pub(crate) fn fetch_live_projects(
+fn fetch_live_projects(
     endpoint: &url::Url,
     token: &str,
-) -> Result<Vec<LiveProject>, ExecutionRootCause> {
+) -> Result<Vec<LiveProject>, ProjectsFetchError> {
     let mut origin = endpoint.clone();
     origin
         .set_scheme("http")
-        .map_err(|_| ExecutionRootCause::MalformedMetadata)?;
+        .map_err(|_| ProjectsFetchError::Cause(ExecutionRootCause::MalformedMetadata))?;
     origin.set_path("/api/projects");
     origin.set_query(None);
     let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
@@ -1519,11 +1548,11 @@ pub(crate) fn fetch_live_projects(
     })
     .map_err(|error| {
         tracing::warn!(event = "t3_project_snapshot_failed", %error);
-        ExecutionRootCause::Unreachable
+        ProjectsFetchError::Cause(ExecutionRootCause::Unreachable)
     })?;
     let url = origin.as_str().to_owned();
     let bearer = format!("Bearer {token}");
-    let text = instrukt_outside::runtime::block_on(async {
+    let (status, text) = instrukt_outside::runtime::block_on(async {
         let response = client
             .get(&url)
             .header(reqwest::header::AUTHORIZATION, bearer.as_str())
@@ -1531,23 +1560,31 @@ pub(crate) fn fetch_live_projects(
             .await
             .map_err(|error| error.without_url().to_string())?;
         let status = response.status();
-        if !status.is_success() {
-            return Err(format!("HTTP {status}"));
-        }
-        response
-            .text()
-            .await
-            .map_err(|error| error.without_url().to_string())
+        let text = if status.is_success() {
+            response
+                .text()
+                .await
+                .map_err(|error| error.without_url().to_string())?
+        } else {
+            String::new()
+        };
+        Ok::<_, String>((status, text))
     })
     .map_err(|error| {
         tracing::warn!(event = "t3_project_snapshot_failed", %error);
-        ExecutionRootCause::Unreachable
+        ProjectsFetchError::Cause(ExecutionRootCause::Unreachable)
     })?
     .map_err(|error| {
         tracing::warn!(event = "t3_project_snapshot_failed", %error);
-        ExecutionRootCause::Unreachable
+        ProjectsFetchError::Cause(ExecutionRootCause::Unreachable)
     })?;
-    live_projects(&text)
+    if !status.is_success() {
+        tracing::warn!(
+            event = "t3_project_snapshot_failed",
+            error = %format!("HTTP {status}")
+        );
+    }
+    classify_projects_response(status, &text)
 }
 
 fn live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
@@ -1595,6 +1632,7 @@ pub(crate) fn exact_project_id_in(
 pub(crate) fn exact_project_id(
     home: &Home,
     env: &Env,
+    lease: Option<&ReadTokenLease>,
     checkout: &Path,
 ) -> Result<Option<String>, RuntimeError> {
     let endpoint = server_endpoint(home, env).map_err(|_| {
@@ -1608,15 +1646,33 @@ pub(crate) fn exact_project_id(
         };
         root_unavailable(checkout, cause)
     })?;
-    let mut token = Token::issue_scoped("orchestration:read", "instrukt-project-snapshot")
-        .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-    let result = fetch_live_projects(&endpoint, &token.secret)
-        .map_err(|cause| root_unavailable(checkout, cause))
-        .and_then(|projects| exact_project_id_in(&projects, checkout));
-    if let Err(cleanup) = token.revoke_quick() {
-        tracing::warn!(event = "t3_project_snapshot_token_cleanup_failed", %cleanup);
-    }
-    result
+    let projects = if let Some(lease) = lease {
+        let token = lease
+            .get_or_issue(TIMEOUT)
+            .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
+        match fetch_live_projects(&endpoint, &token) {
+            Ok(projects) => projects,
+            Err(ProjectsFetchError::Unauthorized) => {
+                lease.invalidate_if_matching(&token);
+                let fresh = lease
+                    .get_or_issue(TIMEOUT)
+                    .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
+                fetch_live_projects(&endpoint, &fresh)
+                    .map_err(|err| root_unavailable(checkout, err.into_cause()))?
+            }
+            Err(err) => return Err(root_unavailable(checkout, err.into_cause())),
+        }
+    } else {
+        let mut token = Token::issue_scoped("orchestration:read", "instrukt-project-snapshot")
+            .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
+        let result = fetch_live_projects(&endpoint, &token.secret)
+            .map_err(|err| root_unavailable(checkout, err.into_cause()));
+        if let Err(cleanup) = token.revoke_quick() {
+            tracing::warn!(event = "t3_project_snapshot_token_cleanup_failed", %cleanup);
+        }
+        result?
+    };
+    exact_project_id_in(&projects, checkout)
 }
 
 pub(crate) fn resolve_launch(
@@ -1635,7 +1691,7 @@ pub(crate) fn resolve_launch(
             .is_none_or(|launch| launch.project_id.is_empty())
         {
             let projects = fetch_live_projects(&endpoint, &token.secret)
-                .map_err(|cause| root_unavailable(&request.checkout, cause))?;
+                .map_err(|err| root_unavailable(&request.checkout, err.into_cause()))?;
             let project_id = exact_project_id_in(&projects, &request.checkout)?
                 .ok_or_else(|| root_unavailable(&request.checkout, ExecutionRootCause::Missing))?;
             let launch = request.native_launch.as_mut().ok_or_else(|| {
@@ -2280,5 +2336,43 @@ mod tests {
             None
         );
         let _ = instrukt_core::fsx::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_projects_response_distinguishes_unauthorized_unreachable_and_malformed() {
+        let valid_body = json!({
+            "projects": [
+                {"id": "proj-1", "workspaceRoot": "/srv/repo", "deletedAt": null},
+                {"id": "proj-2", "workspaceRoot": "/srv/gone", "deletedAt": "2026-11-01T00:00:00Z"}
+            ]
+        })
+        .to_string();
+        assert_eq!(
+            super::classify_projects_response(reqwest::StatusCode::OK, &valid_body),
+            Ok(vec![super::LiveProject {
+                id: "proj-1".into(),
+                root: PathBuf::from("/srv/repo"),
+            }])
+        );
+        assert_eq!(
+            super::classify_projects_response(reqwest::StatusCode::UNAUTHORIZED, ""),
+            Err(super::ProjectsFetchError::Unauthorized)
+        );
+        assert_eq!(
+            super::ProjectsFetchError::Unauthorized.into_cause(),
+            ExecutionRootCause::Unreachable
+        );
+        assert_eq!(
+            super::classify_projects_response(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "oops"),
+            Err(super::ProjectsFetchError::Cause(
+                ExecutionRootCause::Unreachable
+            ))
+        );
+        assert_eq!(
+            super::classify_projects_response(reqwest::StatusCode::OK, "{not-json"),
+            Err(super::ProjectsFetchError::Cause(
+                ExecutionRootCause::MalformedMetadata
+            ))
+        );
     }
 }
