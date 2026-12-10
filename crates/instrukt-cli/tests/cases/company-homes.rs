@@ -1038,14 +1038,32 @@ fn runner_admits_only_committed_default_branch_company_configuration_with_local_
                 .stdout,
         )
         .unwrap();
+        assert_eq!(
+            refused_status["admission"]["error"],
+            serde_json::Value::Null
+        );
         let findings = refused_status["admission"]["findings"].as_array().unwrap();
-        assert!(
-            findings.iter().any(|f| {
-                f["message"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("symbolic link"))
-            }),
-            "expected symlink refusal in admission findings, got: {findings:?}"
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(
+            findings[0]["document"],
+            serde_json::json!(company_yaml_path)
+        );
+        assert_eq!(findings[0]["key"], serde_json::json!(""));
+        let company_raw = company_yaml_path.display().to_string();
+        let company_canonical = company_dir
+            .canonicalize()
+            .unwrap_or_else(|_| company_dir.clone())
+            .join("company.yaml")
+            .display()
+            .to_string();
+        let redacted_message = findings[0]["message"]
+            .as_str()
+            .unwrap()
+            .replace(&company_canonical, "[COMPANY_YAML]")
+            .replace(&company_raw, "[COMPANY_YAML]");
+        insta::assert_snapshot!(
+            redacted_message,
+            @"[COMPANY_YAML] is a symbolic link, and a company home's settings document is never read through one; replace it with the regular file itself, then run the command again"
         );
     }
 }

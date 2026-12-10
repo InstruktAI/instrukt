@@ -630,7 +630,7 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         primary_before,
         "patching in linked worktree must leave primary company home untouched"
     );
-    let got_handle = stdout(
+    let got_handle: serde_json::Value = serde_json::from_slice(
         &env.run(
             &wt_subdir,
             [
@@ -639,11 +639,15 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
                 "--company",
                 "acme",
                 "connectors.slack.handle",
+                "--json",
             ],
         )
-        .success(),
-    );
-    assert_eq!(got_handle.trim(), "@acme");
+        .success()
+        .get_output()
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(got_handle, serde_json::json!("@acme"));
 
     // Outside the worktree, `get --company acme` still sees the primary checkout without `connectors`.
     let outside_connectors = env
@@ -652,10 +656,9 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
             ["config", "get", "--company", "acme", "connectors"],
         )
         .failure();
-    assert!(
-        stderr(&env, &outside_connectors).contains("does not exist"),
-        "expected primary home without connectors, got: {}",
-        stderr(&env, &outside_connectors)
+    insta::assert_snapshot!(
+        stderr(&env, &outside_connectors),
+        @"instrukt: `connectors` does not exist: no `connectors` in the configuration"
     );
 
     // `config validate --company acme` inside the worktree validates `<worktree>/company.yaml`
@@ -665,10 +668,9 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
     let override_validate = env
         .run(&wt_subdir, ["config", "validate", "--company", "acme"])
         .failure();
-    let override_out = stdout(&override_validate);
-    assert!(
-        override_out.contains("AGENTS.override.md"),
-        "expected AGENTS.override.md rendering finding in worktree validate, got: {override_out}"
+    insta::assert_snapshot!(
+        stdout(&override_validate),
+        @"AGENTS.override.md: Codex reads it in place of AGENTS.md, so it hides every committed update; instrukt never deletes it, so remove it unless it is your own"
     );
     std::fs::remove_file(worktree.join("AGENTS.override.md")).unwrap();
     env.run(&worktree, ["docs", "render"]).success();
