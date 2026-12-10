@@ -97,7 +97,9 @@ All Committizen types are allowed.
   authoring session routes independent review before handoff under
   `general/procedure/repository-authoring`. Every other commit owes no review: the
   author asks no reviewer and records the exemption with its basis instead. That covers removal of dead code, files, or obsolete snippets, a merge of work already reviewed where it was written, a
-  validation or mechanical repair, a rename or move (including snippet relocation),
+  validation or mechanical repair, schema- or hook-validated configuration updates
+  (`instrukt.yaml`, `company.yaml`, and validated third-party tool configs), a
+  rename or move (including snippet relocation),
   documentation curation that leaves rule semantics unchanged and does not expand any ambient set (demoting an `index.yaml` entry from `expanded` to `listed`, removing an `index.yaml` entry or `activation_trigger`, reordering index entries, or wiring `Required reads` on snippets outside every `expanded` or `agents` closure, where `instrukt docs validate` checks structural validity),
   formatting, and wording or
   prompt prose whose effect is presentation. Presentation wording its owner

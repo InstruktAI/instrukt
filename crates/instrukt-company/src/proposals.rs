@@ -21,7 +21,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_core::config::{CONFIG_FILE_NAME, CompanyIdentity, Configuration, Env};
+use instrukt_core::config::{
+    COMPANY_DOCUMENT, CONFIG_FILE_NAME, CompanyIdentity, Configuration, Env,
+};
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
@@ -110,6 +112,10 @@ fn is_regular_git_mode(mode: &str) -> bool {
     matches!(mode, "100644" | "100755")
 }
 
+fn is_regular_change_mode(old_mode: &str, new_mode: &str) -> bool {
+    is_regular_git_mode(new_mode) || (new_mode == "000000" && is_regular_git_mode(old_mode))
+}
+
 /// Company-owned admission rule for `sources/<64 lowercase ASCII hex>.yaml`
 /// beside `publication::is_company_knowledge`: checks path shape and git entry
 /// mode only (never file contents), refusing nested paths, symlinks (`120000`),
@@ -138,7 +144,15 @@ fn is_company_source_record(path: &Path, old_mode: &str, new_mode: &str) -> bool
     {
         return false;
     }
-    is_regular_git_mode(new_mode) || (new_mode == "000000" && is_regular_git_mode(old_mode))
+    is_regular_change_mode(old_mode, new_mode)
+}
+
+/// Admits regular-file changes to root company configuration (`company.yaml`,
+/// `instrukt.yaml`) for trusted human pull requests, refusing symlinks and
+/// submodules.
+fn is_company_config_file(path: &Path, old_mode: &str, new_mode: &str) -> bool {
+    (path == Path::new(COMPANY_DOCUMENT) || path == Path::new(CONFIG_FILE_NAME))
+        && is_regular_change_mode(old_mode, new_mode)
 }
 
 /// Parses NUL-delimited `git diff --raw --no-renames -z` output into
@@ -184,19 +198,39 @@ fn parse_raw_diff_z(output: &str) -> Result<Vec<ChangedPath>, String> {
 }
 
 /// Decides whether a head adding `commits` to the canonical branch and
-/// changing `changes` satisfies the non-empty-diff and strict company-knowledge
-/// (plus `sources/<64-hex>.yaml` regular-file) path guard.
-fn knowledge_paths_admission(commits: &[String], changes: &[ChangedPath]) -> Admission {
+/// changing `changes` satisfies the non-empty-diff and company path guard.
+/// When `allow_config` is `true` (trusted human pull requests only), regular-file
+/// changes to `company.yaml` and `instrukt.yaml` are admitted alongside company
+/// knowledge and `sources/<64-hex>.yaml`.
+fn paths_admission(commits: &[String], changes: &[ChangedPath], allow_config: bool) -> Admission {
     if commits.is_empty() {
         return Admission::NothingToAdmit;
     }
     match changes.iter().find(|change| {
         !instrukt_core::publication::is_company_knowledge(&change.path)
             && !is_company_source_record(&change.path, &change.old_mode, &change.new_mode)
+            && !(allow_config
+                && is_company_config_file(&change.path, &change.old_mode, &change.new_mode))
     }) {
         Some(change) => Admission::OutsideKnowledge(change.path.clone()),
         None => Admission::Admitted,
     }
+}
+
+/// Decides whether a head adding `commits` to the canonical branch and
+/// changing `changes` satisfies the non-empty-diff and strict company-knowledge
+/// (plus `sources/<64-hex>.yaml` regular-file) path guard.
+#[cfg(test)]
+fn knowledge_paths_admission(commits: &[String], changes: &[ChangedPath]) -> Admission {
+    paths_admission(commits, changes, false)
+}
+
+/// Decides whether a head adding `commits` to the canonical branch and
+/// changing `changes` is admitted for a trusted human pull request (company
+/// knowledge, `sources/<64-hex>.yaml`, plus regular-file `company.yaml` and
+/// `instrukt.yaml`).
+fn trusted_human_paths_admission(commits: &[String], changes: &[ChangedPath]) -> Admission {
+    paths_admission(commits, changes, true)
 }
 
 /// Decides whether a head adding `commits` to the canonical branch and
@@ -216,7 +250,7 @@ fn admission(
     {
         return Admission::NotAProposal(commit.clone());
     }
-    knowledge_paths_admission(commits, changes)
+    paths_admission(commits, changes, false)
 }
 
 /// What the repository says of one recorded commit.
@@ -611,7 +645,9 @@ pub(crate) fn admitted(
             let recorded = _store::read(home, &identity.key).map_err(lookup_error)?;
             admission(&commits, &recorded, &changes)
         }
-        ProposalSource::TrustedHumanPullRequest => knowledge_paths_admission(&commits, &changes),
+        ProposalSource::TrustedHumanPullRequest => {
+            trusted_human_paths_admission(&commits, &changes)
+        }
     };
     Ok(decision == Admission::Admitted)
 }

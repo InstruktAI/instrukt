@@ -9,6 +9,7 @@ use crate::conversations::SpeakerError;
 use super::{
     Admission, ChangedPath, Holding, Recorded, SpeakerDecision, admission, decide_speaker,
     is_company_source_record, knowledge_paths_admission, parse_raw_diff_z, retired,
+    trusted_human_paths_admission,
 };
 
 fn acme() -> ProjectSlug {
@@ -385,4 +386,79 @@ fn parse_raw_diff_z_parses_modes_and_paths_without_quoting_ambiguity() {
         ]
     );
     assert!(parse_raw_diff_z("").unwrap().is_empty());
+}
+
+#[test]
+fn trusted_human_pull_request_admits_regular_company_and_instrukt_yaml_beside_knowledge() {
+    let valid_source = valid_source_record_path();
+    let changes = vec![
+        ChangedPath {
+            path: PathBuf::from("docs/project/concept/a.md"),
+            old_mode: "000000".into(),
+            new_mode: "100644".into(),
+        },
+        ChangedPath {
+            path: PathBuf::from(&valid_source),
+            old_mode: "000000".into(),
+            new_mode: "100644".into(),
+        },
+        ChangedPath {
+            path: PathBuf::from("company.yaml"),
+            old_mode: "100644".into(),
+            new_mode: "100644".into(),
+        },
+        ChangedPath {
+            path: PathBuf::from("instrukt.yaml"),
+            old_mode: "100644".into(),
+            new_mode: "100644".into(),
+        },
+    ];
+    assert_eq!(
+        trusted_human_paths_admission(&commits(&["h1"]), &changes),
+        Admission::Admitted
+    );
+}
+
+#[test]
+fn trusted_human_pull_request_refuses_symlinks_submodules_and_other_paths_for_config_files() {
+    for (bad_path, old_mode, new_mode) in [
+        ("company.yaml", "000000", "120000"),
+        ("instrukt.yaml", "100644", "120000"),
+        ("company.yaml", "000000", "160000"),
+        ("sub/company.yaml", "000000", "100644"),
+        (".github/workflows/ci.yml", "000000", "100644"),
+    ] {
+        let changes = vec![ChangedPath {
+            path: PathBuf::from(bad_path),
+            old_mode: old_mode.into(),
+            new_mode: new_mode.into(),
+        }];
+        assert_eq!(
+            trusted_human_paths_admission(&commits(&["h1"]), &changes),
+            Admission::OutsideKnowledge(PathBuf::from(bad_path)),
+            "{bad_path} ({old_mode}->{new_mode}) must be refused"
+        );
+    }
+}
+
+#[test]
+fn recorded_bot_proposal_still_rejects_company_yaml_and_instrukt_yaml() {
+    let store = recorded(&[("a1", Recorded::Proposal)]);
+    for config_path in ["company.yaml", "instrukt.yaml"] {
+        assert_eq!(
+            admission(
+                &commits(&["a1"]),
+                &store,
+                &paths(&["docs/project/concept/a.md", config_path]),
+            ),
+            Admission::OutsideKnowledge(PathBuf::from(config_path))
+        );
+        assert_eq!(
+            knowledge_paths_admission(
+                &commits(&["a1"]),
+                &paths(&["docs/project/concept/a.md", config_path]),
+            ),
+            Admission::OutsideKnowledge(PathBuf::from(config_path))
+        );
+    }
 }

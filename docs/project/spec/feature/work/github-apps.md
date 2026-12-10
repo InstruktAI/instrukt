@@ -295,16 +295,25 @@ authoring session, only that session's exemption is admitted and the refusal
 names that session. When the commit names none, the exemption is admitted as
 the caller's declaration and recorded with the declaring session, when one
 resolves, and with the fact that the commit names no session; work neither
-refuses it for that nor supplies an author. An exemption counts in candidate
-coverage alone and never gives a commit a review status. The commit command
+refuses it for that nor supplies an author. An exemption counts in coverage
+derivation (`project/instrukt/spec/feature/workflow/integration-gate`), both for
+an integration candidate and for an eligible pull-request head
+(`project/instrukt/spec/feature/runner/pull-request-review`). When every commit
+an eligible pull-request head adds to the canonical branch is covered and no
+gate holds block it, work records a derived approval and publishes the
+`instrukt/review` `success` commit status and approving pull-request review just
+as for a covered candidate; an uncovered exemption alone gives a commit no
+review status. The commit command
 hands an author's no-review choice to this same admission once the commit
 exists, as that caller's exemption; it is admitted, refused and recorded
 exactly as `instrukt review exempt` would be, in the same store under the same
 lock.
 
-A derived approval is admitted only for the fetched integration head while the
+A derived approval is admitted only for a fetched integration head or eligible
+pull-request head while the
 canonical branch does not contain it, and only with the coverage finding it
-rests on. Until GitHub shows it as the commit's review status it stands only
+rests on. Until GitHub shows it as the commit's review status an integration
+candidate's derived approval stands only
 while that finding does: workflow derives the candidate's coverage again on
 each tick before anything of the approval is written
 (`project/instrukt/spec/feature/workflow/integration-gate`).
@@ -331,8 +340,8 @@ admitted on for automatic review
 (`project/instrukt/spec/feature/configuration/layered-configuration`), whether or not that project's todos module is on. It
 publishes the current verdict of each commit this computer holds evidence for:
 the current version of the head verdict that stands here, or its derived
-approval. An exemption publishes nothing, a verdict this computer handed off
-or set aside is not published from it, and a derived approval that GitHub
+approval. An uncovered exemption publishes nothing, a verdict this computer handed off
+or set aside is not published from it, and a candidate's derived approval that GitHub
 does not show yet is published only by a tick that found its coverage again
 (Admission of review evidence).
 

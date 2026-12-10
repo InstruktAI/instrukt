@@ -1738,6 +1738,18 @@ pub struct PublishPass<'a> {
     pub trigger: &'a PublishTrigger,
 }
 
+/// An eligible pull-request head and project state work needs to derive
+/// coverage (`pull-request-review`, Which heads are reviewed).
+pub struct PullHeadQuery<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub head: &'a instrukt_core::ids::CommitSha,
+    /// Sorted eligible pull-request numbers whose head this commit is.
+    pub pulls: &'a [u64],
+    /// What triggered status verification for this pass.
+    pub trigger: &'a PublishTrigger,
+}
+
 /// The active candidate and the project state work needs to derive its
 /// coverage (`integration-gate`, Review coverage of a candidate).
 pub struct CandidateQuery<'a> {
@@ -1845,6 +1857,15 @@ pub trait AutomaticReview: Send + Sync {
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CandidateFinding, String>;
+    /// Derives whether an eligible pull-request head `query` names is covered
+    /// without gate holds, and if so persists its derived approval and delivers
+    /// commit status + PR review.
+    fn derive_pull_head(
+        &self,
+        query: &PullHeadQuery<'_>,
+        now: Timestamp,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<bool, String>;
     /// Pure local check (zero GitHub calls, zero credentials): whether this
     /// project owes any verdict write, cold/triggered status or review read,
     /// candidate status write/check, or cold-computer recognition given

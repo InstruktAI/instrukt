@@ -446,6 +446,79 @@ pub(super) fn primary_gate_hold_cause(
     }
 }
 
+struct DerivedDelivery<'a> {
+    work: &'a ReviewWork,
+    project: &'a instrukt_runner::interfaces::ProjectRef,
+    repository: &'a str,
+    head: &'a CommitSha,
+    canonical: &'a str,
+    items: &'a [crate::workflow::CoveringItem],
+    pulls: &'a [u64],
+    trigger: &'a instrukt_runner::interfaces::PublishTrigger,
+    now: Timestamp,
+    clock: &'a dyn Fn() -> Timestamp,
+}
+
+/// Persists `Derived` in `review_derived_approvals` and delivers commit status
+/// (`instrukt/review` = `success`) and PR review on `pulls`.
+fn record_and_deliver_derived(delivery: DerivedDelivery<'_>) -> Result<(), ReviewError> {
+    let based = git::run(
+        &delivery.project.root,
+        ["merge-base", delivery.head.as_str(), delivery.canonical],
+    )?;
+    let coverage = serde_json::to_string_pretty(&serde_json::json!({
+        "candidate": delivery.head.as_str(),
+        "canonical": based.trim(),
+        "covering": delivery.items.iter().map(|item| serde_json::json!({
+            "commit": item.commit.as_str(),
+            "kind": item.kind.as_str(),
+            "evidence": item.reference,
+        })).collect::<Vec<_>>(),
+    }))
+    .map_err(|e| ReviewError::Record(e.to_string()))?;
+    let approval = Derived {
+        candidate: delivery.head.clone(),
+        canonical: based.trim().to_owned(),
+        name: ContentDigest::of(&coverage),
+        coverage,
+        moment: Moment::decided(delivery.now, None),
+        recorded_at: delivery.now,
+        withdrawn: None,
+        imported: false,
+    };
+    let mut db = _store::open(&delivery.work.home)?;
+    db.write(|tx| _store::record_derived(tx, &delivery.project.slug, &approval))?;
+    drop(db);
+    tracing::info!(
+        event = "review_derived_approval_recorded",
+        project = %delivery.project.slug,
+        candidate = %delivery.head,
+        items = delivery.items.len()
+    );
+    let reviewer = delivery
+        .work
+        .access
+        .review_identities()
+        .map_err(|error| refused(error.to_string()))?
+        .reviewer;
+    _recognition::Publication::new(_recognition::PublicationContext {
+        home: &delivery.work.home,
+        access: &delivery.work.access,
+        project: &delivery.project.slug,
+        repository: delivery.repository,
+        reviewer: &reviewer,
+        now: delivery.now,
+        clock: delivery.clock,
+    })?
+    .deliver(
+        delivery.head,
+        &derived_target(&approval),
+        delivery.pulls,
+        delivery.trigger,
+    )?;
+    Ok(())
+}
+
 /// Work's part of a candidate's coverage (`integration-gate`, Review
 /// coverage of a candidate): gate holds are checked locally before any
 /// settled verdict or derived approval short-circuit; otherwise the
@@ -589,51 +662,74 @@ pub(super) fn candidate_finding(
             )))
         }
         crate::workflow::Coverage::Covered(items) => {
-            let based = git::run(
-                &project.root,
-                ["merge-base", candidate.as_str(), canonical.as_str()],
-            )?;
-            let coverage = serde_json::to_string_pretty(&serde_json::json!({
-                "candidate": candidate.as_str(),
-                "canonical": based.trim(),
-                "covering": items.iter().map(|item| serde_json::json!({
-                    "commit": item.commit.as_str(),
-                    "kind": item.kind.as_str(),
-                    "evidence": item.reference,
-                })).collect::<Vec<_>>(),
-            }))
-            .map_err(|e| ReviewError::Record(e.to_string()))?;
-            let approval = Derived {
-                candidate: candidate.clone(),
-                canonical: based.trim().to_owned(),
-                name: ContentDigest::of(&coverage),
-                coverage,
-                moment: Moment::decided(now, None),
-                recorded_at: now,
-                withdrawn: None,
-                imported: false,
-            };
-            let mut db = _store::open(&work.home)?;
-            db.write(|tx| _store::record_derived(tx, &project.slug, &approval))?;
-            drop(db);
-            tracing::info!(event = "review_derived_approval_recorded", project = %project.slug, candidate = %candidate, items = items.len());
-            let reviewer = work
-                .access
-                .review_identities()
-                .map_err(|error| refused(error.to_string()))?
-                .reviewer;
-            _recognition::Publication::new(_recognition::PublicationContext {
-                home: &work.home,
-                access: &work.access,
-                project: &project.slug,
+            record_and_deliver_derived(DerivedDelivery {
+                work,
+                project,
                 repository,
-                reviewer: &reviewer,
+                head: candidate,
+                canonical: &canonical,
+                items: &items,
+                pulls,
+                trigger: query.trigger,
                 now,
                 clock,
-            })?
-            .deliver(candidate, &derived_target(&approval), pulls, query.trigger)?;
+            })?;
             Ok(CandidateFinding::Covered)
         }
+    }
+}
+
+/// Derives whether an eligible pull-request head `query` names is covered
+/// without gate holds, and if so persists its derived approval and delivers
+/// `instrukt/review` commit status (`success`) and PR review on `pulls`.
+///
+/// Uncovered, gate-held, or unanswerable heads return `Ok(false)` without
+/// emitting candidate holds or withdrawing anything, falling through to normal
+/// pull-request review.
+pub(super) fn derive_pull_head(
+    work: &ReviewWork,
+    query: &instrukt_runner::interfaces::PullHeadQuery<'_>,
+    now: Timestamp,
+    clock: &dyn Fn() -> Timestamp,
+) -> Result<bool, ReviewError> {
+    let (project, repository, head, pulls, trigger) = (
+        query.project,
+        query.repository,
+        query.head,
+        query.pulls,
+        query.trigger,
+    );
+    let Ok(owner_approval_required) = Configuration::load(&work.home, Some(&project.root))
+        .and_then(|cfg| cfg.review_owner_approval())
+    else {
+        return Ok(false);
+    };
+    match candidate_gate_holds(work, project, head, owner_approval_required) {
+        Ok(holds) if holds.is_empty() => {}
+        Ok(_) | Err(_) => return Ok(false),
+    }
+    let canonical_branch = git::default_branch(&project.root, REMOTE)?;
+    let canonical = format!("refs/remotes/{REMOTE}/{canonical_branch}");
+    let reader = CoverageReader { work, project };
+    match crate::workflow::coverage(&project.root, head, &canonical, &reader) {
+        crate::workflow::Coverage::Covered(items) if !items.is_empty() => {
+            record_and_deliver_derived(DerivedDelivery {
+                work,
+                project,
+                repository,
+                head,
+                canonical: &canonical,
+                items: &items,
+                pulls,
+                trigger,
+                now,
+                clock,
+            })?;
+            Ok(true)
+        }
+        crate::workflow::Coverage::Covered(_)
+        | crate::workflow::Coverage::Uncovered(_)
+        | crate::workflow::Coverage::CannotAnswer(_) => Ok(false),
     }
 }
 
@@ -650,7 +746,7 @@ pub(super) fn candidate_is_locally_covered(
     let reader = CoverageReader { work, project };
     Ok(matches!(
         crate::workflow::coverage(&project.root, candidate, &canonical, &reader),
-        crate::workflow::Coverage::Covered(_)
+        crate::workflow::Coverage::Covered(ref items) if !items.is_empty()
     ))
 }
 

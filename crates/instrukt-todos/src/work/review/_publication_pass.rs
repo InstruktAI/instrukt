@@ -235,7 +235,8 @@ pub(super) fn has_owed_publications(
         }
     }
 
-    // 3. Cold-computer recognition owed on noticed heads/PRs.
+    // 3. Cold-computer recognition owed on noticed heads/PRs, or locally
+    // covered PR heads whose derived approval is not recorded yet.
     let mut heads: Vec<&CommitSha> = eligible.iter().map(|(_, head)| head).collect();
     heads.sort();
     heads.dedup();
@@ -247,6 +248,24 @@ pub(super) fn has_owed_publications(
         }
         let pulls = pulls_for_commit(eligible, commit);
         if head_noticed(trigger, commit, &pulls) {
+            return Ok(true);
+        }
+        let held_locally = instrukt_core::git::succeeds(
+            &project_ref.root,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", commit.as_str()),
+            ],
+        )?;
+        if held_locally
+            && matches!(
+                _candidate::candidate_gate_holds(work, project_ref, commit, owner_approval_required),
+                Ok(holds) if holds.is_empty()
+            )
+            && _candidate::candidate_is_locally_covered(work, project_ref, commit).unwrap_or(false)
+        {
             return Ok(true);
         }
     }
