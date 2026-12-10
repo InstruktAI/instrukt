@@ -1,5 +1,5 @@
 ---
-source_sha256: c8873894e3f6ea05e7f90f4403530264381e169d3a699660ff3fb09f22b43a28
+source_sha256: e60692ac5ab7323543025a8dbaa2bd43d84f99b47dcb61b054649fa8090d14c4
 model: gemini-4-neon
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
