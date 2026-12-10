@@ -392,11 +392,12 @@ apps:
     full-member admission predicate (`### Who is answered`). `users_not_found`,
     deactivated users, bots, guests, and users outside the installed workspace
     refuse as `TargetError::NotFound`. A verified full member resolves to their
-    Slack user ID as the opaque `conversation` target (`is_direct = true`).
+    Slack user ID as both the opaque `conversation` target and
+    `TargetKind::Direct { recipient }`.
   - **Channel (`#channel`):** Paginates `users.conversations`
     (`types=public_channel,private_channel`, `exclude_archived=true`) and
     matches channel names case-insensitively, returning the channel ID
-    (`is_direct = false`) or refusing as `TargetError::NotFound` when the
+    (`TargetKind::Channel`) or refusing as `TargetError::NotFound` when the
     channel does not exist, is archived, or the bot has not been invited to it.
   - **Raw conversation identifier fallback:** Splits an optional
     `<channel>/<thread_ts>` pair (validating `thread_ts` when present), checks
@@ -404,7 +405,8 @@ apps:
     refuses archived or unjoined channels/groups (`is_member != true`), and for
     direct-message channels (`is_im = true`) verifies `channel.user` through
     `users.info` and the full-member admission predicate before admitting the
-    target.
+    target with `TargetKind::Direct { recipient: <channel.user> }` (and
+    `TargetKind::Channel` for joined channels/groups).
 - **Ordinary DM and channel outreach posting:** Direct outreach posts through
   the ordinary `### Posting` path (`chat.postMessage` with `markdown_text` and
   no `instrukt_private` metadata) under the existing `chat:write` scope. When

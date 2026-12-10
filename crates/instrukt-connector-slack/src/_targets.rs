@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use instrukt_connector::{
     ConnectorError, ReachableChannel, ReachableMember, ReachableTargets, ResolvedTarget,
-    TargetError, TargetSpec,
+    TargetError, TargetKind, TargetSpec,
 };
 use serde_json::Value;
 
@@ -137,8 +137,9 @@ async fn resolve_email(slack: &Slack, raw_email: &str) -> Result<ResolvedTarget,
     Ok(ResolvedTarget {
         conversation: user_id.to_owned(),
         display,
-        is_direct: true,
-        recipient: Some(user_id.to_owned()),
+        kind: TargetKind::Direct {
+            recipient: user_id.to_owned(),
+        },
     })
 }
 
@@ -155,8 +156,7 @@ async fn resolve_channel(slack: &Slack, name: &str) -> Result<ResolvedTarget, Ta
     Ok(ResolvedTarget {
         conversation: found.id,
         display: found.address,
-        is_direct: false,
-        recipient: None,
+        kind: TargetKind::Channel,
     })
 }
 
@@ -216,8 +216,9 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
         return Ok(ResolvedTarget {
             conversation: raw.to_owned(),
             display,
-            is_direct: true,
-            recipient: Some(user_id.to_owned()),
+            kind: TargetKind::Direct {
+                recipient: user_id.to_owned(),
+            },
         });
     }
     if info.get("is_member").and_then(Value::as_bool) != Some(true) {
@@ -234,8 +235,7 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
     Ok(ResolvedTarget {
         conversation: raw.to_owned(),
         display,
-        is_direct: false,
-        recipient: None,
+        kind: TargetKind::Channel,
     })
 }
 

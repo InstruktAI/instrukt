@@ -465,12 +465,13 @@ pub fn send_outreach(
     }
     let outreach_id = format!("outreach:{}", keyed::request_id()?);
     let _receipts = post_direct_pieces(connector.as_ref(), &resolved.conversation, &parts, now)?;
+    let is_direct = resolved.is_direct();
     Ok(PostedOutreach {
         company: binding.company.to_string(),
         connector: binding.connector,
         conversation: resolved.conversation,
         display: resolved.display,
-        is_direct: resolved.is_direct,
+        is_direct,
         turn: outreach_id,
         pieces: parts.len(),
     })

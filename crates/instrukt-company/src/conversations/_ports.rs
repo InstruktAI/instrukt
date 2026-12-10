@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use instrukt_connector::TargetSpec;
+use instrukt_connector::{TargetKind, TargetSpec};
 use instrukt_core::config::{Admitted, ConnectorNotify, Env};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
@@ -112,27 +112,22 @@ fn send_operator_alert_with(
             .resolve_target(&spec)
             .await
             .map_err(company_error)?;
-        if resolved.is_direct {
-            let recipient = resolved.recipient.as_deref().ok_or_else(|| {
-                CompanyError(format!(
-                    "direct target `{}` resolved without a provider recipient identity",
-                    target.target
-                ))
-            })?;
-            connector
+        match &resolved.kind {
+            TargetKind::Direct { recipient } => connector
                 .direct_message(recipient, text)
                 .await
                 .map(|_| ())
-                .map_err(company_error)
-        } else {
-            let parts = super::_outbound::split(text, connector.limits().message_chars);
-            for part in &parts {
-                connector
-                    .answer(&resolved.conversation, part)
-                    .await
-                    .map_err(company_error)?;
+                .map_err(company_error),
+            TargetKind::Channel => {
+                let parts = super::_outbound::split(text, connector.limits().message_chars);
+                for part in &parts {
+                    connector
+                        .answer(&resolved.conversation, part)
+                        .await
+                        .map_err(company_error)?;
+                }
+                Ok(())
             }
-            Ok(())
         }
     })
     .map_err(company_error)?
