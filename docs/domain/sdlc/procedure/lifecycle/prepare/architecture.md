@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Architecture derivation phase. Ground the approved PRD in code reality, author structural design decisions directly into the affected domain-spec or architecture design snippets, and write a reviewer-approved architecture delivery-reasoning artifact for downstream plan derivation.'
-visibility: internal
+visibility: local
 role: architect
 parameters:
   - name: slug

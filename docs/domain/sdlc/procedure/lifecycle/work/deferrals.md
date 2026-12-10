@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Judge out-of-scope entries recorded during build or live verification: decide each item, file only the observations that meet the filing standard, and mark deferrals as processed.'
-visibility: internal
+visibility: local
 role: deferrer
 parameters:
   - name: slug

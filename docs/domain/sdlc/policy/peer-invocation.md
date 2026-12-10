@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'How the todo orchestrator takes a design judgment still uncertain after grounding to one adversarial peer, and why no dispatched session invokes one.'
-visibility: internal
+visibility: local
 ---
 
 # Peer Invocation — Policy
