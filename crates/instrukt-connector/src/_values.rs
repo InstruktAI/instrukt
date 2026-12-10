@@ -357,17 +357,37 @@ impl TargetSpec {
     }
 }
 
+/// Whether a resolved target is a direct conversation with a specific member
+/// (carrying the provider user identity ready for
+/// [`crate::Connector::direct_message`]) or a channel/group conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetKind {
+    Direct { recipient: String },
+    Channel,
+}
+
 /// A provider-resolved outreach destination. `conversation` is the destination
-/// ready for [`crate::Connector::answer`]; when `is_direct` is `true`,
-/// `recipient` carries the provider user identity ready for
-/// [`crate::Connector::direct_message`].
+/// ready for [`crate::Connector::answer`], and `kind` distinguishes direct
+/// targets (with their provider `recipient` identity for
+/// [`crate::Connector::direct_message`]) from channel targets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedTarget {
     pub conversation: String,
     pub display: String,
-    pub is_direct: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipient: Option<String>,
+    pub kind: TargetKind,
+}
+
+impl ResolvedTarget {
+    pub fn is_direct(&self) -> bool {
+        matches!(self.kind, TargetKind::Direct { .. })
+    }
+
+    pub fn recipient(&self) -> Option<&str> {
+        match &self.kind {
+            TargetKind::Direct { recipient } => Some(recipient.as_str()),
+            TargetKind::Channel => None,
+        }
+    }
 }
 
 /// Why a direct-outreach target could not be resolved.

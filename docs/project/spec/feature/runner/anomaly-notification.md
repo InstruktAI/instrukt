@@ -53,10 +53,12 @@ When `runner.notify` targets a company connector, delivery executes directly
 through the company context's connector boundary (`CompanyPorts::send_operator_alert`),
 resolving `target` (`<email>`, `#<channel>`, or raw conversation id) under that
 company's existing connector credentials (`secrets.env`). Direct-message targets
-post through `Connector::direct_message` (direct-message privacy and
+(`TargetKind::Direct { recipient }`) post through `Connector::direct_message`
+using the resolved provider recipient identity (direct-message privacy and
 company-conversation context exclusion are governed by
 `project/instrukt/spec/feature/company/slack-connector`); channel targets
-post through `Connector::answer`. For session-referenced alerts, the runner
+(`TargetKind::Channel`) split to the connector's declared `message_chars` limit
+and post through `Connector::answer`. For session-referenced alerts, the runner
 resolves an optional deep link via `RuntimeAdapter::thread_link` on a best-effort
 basis. Shell-command delivery keeps its reference-and-deep-link operand contract
 and never passes free-text summaries into a shell. Connector delivery sends a

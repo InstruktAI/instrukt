@@ -175,19 +175,19 @@ questions name, to report a defect of instrukt itself
      reachable:
      - **Review channel reachable (`#knowledge` or the company's designated
        channel):** Post a clear, self-contained proposal to that channel via
-       `instrukt company message --to <channel>` (or `instrukt company reply`
-       when the member is already addressing you inside that channel), naming
-       who proposed it by canonical email and name, stating the exact proposed
-       addition or correction (plus extracted source-record metadata when from
-       ingestion), and inviting workspace administrators to discuss in the
-       thread and address your channel handle once approved, adjusted, or
-       declined. When the request started in another conversation, tell the
-       requester via `instrukt company reply` that you posted the proposal in
-       that channel for administrator review.
+       `instrukt company message` (or `instrukt company reply` when the member
+       is already addressing you inside that channel), naming who proposed it
+       by canonical email and name, stating the exact proposed addition or
+       correction (plus extracted source-record metadata when from ingestion),
+       and inviting workspace administrators to discuss in the thread and
+       address your channel handle once approved, adjusted, or declined. When
+       the request started in another conversation, tell the requester via
+       `instrukt company reply` that you posted the proposal in that channel
+       for administrator review.
      - **Review channel absent or not joined yet:** Read workspace
        administrators (`is_admin = true`; workspace owners are administrators)
-       from `instrukt company targets`, message each administrator directly
-       via `instrukt company message --to <email>` with the same clear
+       from `instrukt company targets`, message each administrator directly by
+       canonical email via `instrukt company message` with the same clear
        proposal and a brief suggestion to create `#knowledge` and invite your
        channel handle for shared review, and tell the requester via
        `instrukt company reply` that you sent the proposal to the workspace

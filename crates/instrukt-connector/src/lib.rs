@@ -22,5 +22,5 @@ pub use _values::{
     Captured, Clock, ConnectorError, ConversationDisplay, DirectMessageError, DirectMessageReceipt,
     Earlier, FetchedAttachment, Incoming, Limits, PermissionCheck, Place, ReachableChannel,
     ReachableMember, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget,
-    Sender, Status, TargetError, TargetSpec,
+    Sender, Status, TargetError, TargetKind, TargetSpec,
 };

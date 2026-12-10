@@ -11,7 +11,7 @@ use instrukt_company::conversations::Ports;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError, Declaration,
     Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind, Limits, Place, ResolvedTarget,
-    SecretResolver, Status, TargetError, TargetSpec,
+    SecretResolver, Status, TargetError, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConnectorNotify, Current, Env,
@@ -160,22 +160,14 @@ impl Connector for RecordingTeamsConnector {
             TargetSpec::Email(email) if email == "alice@acme.test" => Ok(ResolvedTarget {
                 conversation: "19:dm-thread@thread.v2".into(),
                 display: email.clone(),
-                is_direct: true,
-                recipient: Some("aad-user-42".into()),
+                kind: TargetKind::Direct {
+                    recipient: "aad-user-42".into(),
+                },
             }),
-            TargetSpec::Email(email) if email == "missing-recipient@acme.test" => {
-                Ok(ResolvedTarget {
-                    conversation: "19:dm-broken@thread.v2".into(),
-                    display: email.clone(),
-                    is_direct: true,
-                    recipient: None,
-                })
-            }
             TargetSpec::Channel(name) => Ok(ResolvedTarget {
                 conversation: format!("19:{name}@thread.tacv2"),
                 display: format!("#{name}"),
-                is_direct: false,
-                recipient: None,
+                kind: TargetKind::Channel,
             }),
             _ => Err(TargetError::NotFound("unknown target".into())),
         }
@@ -277,8 +269,7 @@ fn ports_start_meters_each_kind_under_its_own_declaration_key() -> TestResult {
 }
 
 #[test]
-fn operator_alerts_use_recipient_for_dms_fail_closed_when_missing_split_channels_and_skip_unrelated_kinds()
--> TestResult {
+fn operator_alerts_use_recipient_for_dms_split_channels_and_skip_unrelated_kinds() -> TestResult {
     let _guard = lock(&SERIAL);
     let (_root, home, acme) = setup_company_home()?;
     UNUSED_BUILDS.store(0, Ordering::SeqCst);
@@ -301,7 +292,7 @@ fn operator_alerts_use_recipient_for_dms_fail_closed_when_missing_split_channels
     );
     let now: Timestamp = "2030-01-01T10:00:00Z".parse()?;
 
-    // Direct target routes to `direct_message` using `resolved.recipient`, never `resolved.conversation`.
+    // Direct target routes to `direct_message` using `TargetKind::Direct { recipient }`, never `conversation`.
     ports.send_operator_alert(
         &home,
         &Env::default(),
@@ -320,30 +311,8 @@ fn operator_alerts_use_recipient_for_dms_fail_closed_when_missing_split_channels
     );
     assert!(lock(&RECORDED_ANSWERS).is_empty());
 
-    // Direct target with no resolved recipient fails closed without calling `direct_message` or `answer`.
-    lock(&RECORDED_DMS).clear();
-    let result = ports.send_operator_alert(
-        &home,
-        &Env::default(),
-        &ConnectorNotify {
-            company: acme.clone(),
-            connector: ProjectSlug::parse("teams")?,
-            target: "missing-recipient@acme.test".into(),
-        },
-        "should fail",
-        now,
-    );
-    let Err(err) = result else {
-        return Err("expected missing recipient to fail closed".into());
-    };
-    assert!(
-        err.to_string().contains("provider recipient identity"),
-        "unexpected error: {err}"
-    );
-    assert!(lock(&RECORDED_DMS).is_empty());
-    assert!(lock(&RECORDED_ANSWERS).is_empty());
-
     // Channel target splits to `connector.limits().message_chars` (10) and posts via `answer`.
+    lock(&RECORDED_DMS).clear();
     ports.send_operator_alert(
         &home,
         &Env::default(),

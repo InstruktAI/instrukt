@@ -5,7 +5,9 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
-use instrukt_connector::{Connector, ConnectorError, Declared, Kind, SecretResolver, TargetSpec};
+use instrukt_connector::{
+    Connector, ConnectorError, Declared, Kind, SecretResolver, TargetKind, TargetSpec,
+};
 use instrukt_connector_slack::{API_URL_SETTING, SlackEndpoint, SlackKind};
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
@@ -127,38 +129,48 @@ async fn resolve_target_populates_recipient_for_direct_targets_and_none_for_chan
     let by_email = connector
         .resolve_target(&TargetSpec::parse("alice@acme.test")?)
         .await?;
-    assert!(by_email.is_direct);
     assert_eq!(by_email.conversation, "UALICE");
-    assert_eq!(by_email.recipient.as_deref(), Some("UALICE"));
+    assert_eq!(
+        by_email.kind,
+        TargetKind::Direct {
+            recipient: "UALICE".into()
+        }
+    );
     assert_eq!(by_email.display, "alice@acme.test");
 
     let by_dm = connector
         .resolve_target(&TargetSpec::parse("D123")?)
         .await?;
-    assert!(by_dm.is_direct);
     assert_eq!(by_dm.conversation, "D123");
-    assert_eq!(by_dm.recipient.as_deref(), Some("UALICE"));
+    assert_eq!(
+        by_dm.kind,
+        TargetKind::Direct {
+            recipient: "UALICE".into()
+        }
+    );
 
     let by_threaded_dm = connector
         .resolve_target(&TargetSpec::parse("D123/1700000000.000100")?)
         .await?;
-    assert!(by_threaded_dm.is_direct);
     assert_eq!(by_threaded_dm.conversation, "D123/1700000000.000100");
-    assert_eq!(by_threaded_dm.recipient.as_deref(), Some("UALICE"));
+    assert_eq!(
+        by_threaded_dm.kind,
+        TargetKind::Direct {
+            recipient: "UALICE".into()
+        }
+    );
 
     let by_channel_name = connector
         .resolve_target(&TargetSpec::parse("#knowledge")?)
         .await?;
-    assert!(!by_channel_name.is_direct);
     assert_eq!(by_channel_name.conversation, "CKNOW");
-    assert_eq!(by_channel_name.recipient, None);
+    assert_eq!(by_channel_name.kind, TargetKind::Channel);
 
     let by_channel_id = connector
         .resolve_target(&TargetSpec::parse("CKNOW")?)
         .await?;
-    assert!(!by_channel_id.is_direct);
     assert_eq!(by_channel_id.conversation, "CKNOW");
-    assert_eq!(by_channel_id.recipient, None);
+    assert_eq!(by_channel_id.kind, TargetKind::Channel);
 
     Ok(())
 }
