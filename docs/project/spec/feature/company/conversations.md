@@ -264,6 +264,7 @@ Presence and automatic native succession rules still apply.
   when that message was admitted, are stored with the message and bound to the
   active addressed turn in instrukt-owned durable state (with its turn/run
   correlation) without reading any runtime database:
+<!-- planned-change:remove-standing-agent-company-gates -->
   - **Fail-closed point-of-use verification:** Every consumer reading active
     speaker (`project/instrukt/spec/feature/runner/mcp-access`,
     `project/instrukt/spec/feature/configuration/configuration-editing`, and
@@ -297,6 +298,38 @@ Presence and automatic native succession rules still apply.
     record clears when the addressed turn reaches a terminal state
     (`input-ready`, `failed`, or `gone`) or when a successor generation replaces
     the session.
+<!-- change:remove-standing-agent-company-gates -->
+  - **Fail-closed point-of-use verification:** Every consumer reading active
+    speaker (`project/instrukt/spec/feature/runner/mcp-access` and
+    knowledge-proposal recording under `project/instrukt/spec/domain/company`)
+    verifies against the runtime adapter's live state and turn correlation at
+    the moment of the call, distinguishing three outcomes:
+    1. **Verified active addressed turn:** when live state and turn correlation
+       confirm the recorded addressed turn is currently running in that session,
+       speaker lookup yields that turn's recorded member speaker.
+    2. **Fail-closed refusal / lookup error:** when the session is
+       `input-ready`, `failed`, or `gone`, when observing live runtime state or
+       reading instrukt-owned durable state fails with an observation or lookup
+       error, or when live turn correlation shows an unmatched addressed or
+       adjacent turn (including an adjacent-turn mismatch under
+       `session_scope: company`), speaker lookup fails closed with a
+       refusal/lookup error — never falling through to no speaker or the
+       company's service-account `login`, and preserving retry and
+       `unestablished` audit recording when the runtime or state store does not
+       answer (`project/instrukt/spec/domain/company`).
+    3. **Confirmed running direct operator or technical company-owner turn:**
+       when live state confirms a running turn in a bound conversation session
+       started directly by an operator or technical company owner (with no
+       addressed company-member turn), speaker lookup yields no addressed
+       member speaker — never inheriting a prior member's identity,
+       administrator status, or member credentials.
+  - **Lifecycle across reply and turn exit:** Queuing an explicit reply via
+    `instrukt company reply` does not clear the turn's active-speaker record,
+    so subsequent tool calls, MCP requests, and knowledge commits within the
+    same turn keep resolving that speaker. The active-speaker record clears
+    when the addressed turn reaches a terminal state (`input-ready`, `failed`,
+    or `gone`) or when a successor generation replaces the session.
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 ### Who is answered
 

@@ -69,12 +69,21 @@ refusal, never a transient failure, and never drops one
 
 ### Zero live runtime-database reads
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 All live operational paths — work dispatch, standing-agent activation and input
 observation, company conversation delivery and active-speaker verification, MCP
 access, admin-DM configuration patching, knowledge-proposal admission, review
 admission, and operational session listing — operate exclusively over the live
 adapter spine and instrukt-owned durable state. No live operational path opens
 or reads a runtime's internal database.
+<!-- change:remove-standing-agent-company-gates -->
+All live operational paths — work dispatch, standing-agent activation and input
+observation, company conversation delivery and active-speaker verification, MCP
+access, knowledge-proposal admission, review admission, and operational session
+listing — operate exclusively over the live adapter spine and instrukt-owned
+durable state. No live operational path opens or reads a runtime's internal
+database.
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 Any read-only access to a runtime's internal storage is strictly confined to
 declared optional non-live capabilities (cold text source, periodic thread

@@ -957,8 +957,11 @@ And `instrukt mcp sign-out` still removes the unusable login so the member can s
   local program, or that keeps state between calls, is not.
 - A credential value a server returns changed, encoded or in pieces is not
   recognised and is not removed.
+<!-- planned-change:remove-standing-agent-company-gates -->
 - Refusing a session in a company home until it is bound holds for a session
   that stays where the runner started it; it is not confinement.
+<!-- change:remove-standing-agent-company-gates -->
+<!-- /planned-change:remove-standing-agent-company-gates -->
 - A speaker's login is a stored value or a sign-in (interactive OAuth). A
   shared company API key impersonating arbitrary users is not supported.
 - A sign-in needs the person to open the link in a browser that reaches the

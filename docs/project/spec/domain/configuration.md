@@ -614,11 +614,19 @@ This context emits no events.
   `report`) (`project/instrukt/spec/feature/configuration/layered-configuration`,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 
+<!-- planned-change:remove-standing-agent-company-gates -->
 - **Workspace** — customer / supplier: configuration supplies the invoking
   repository's declared project slug for implicit default project scope
   resolution, and owns `workspace-read`/`workspace-write` capability admission
   and company-assigned session refusal
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- change:remove-standing-agent-company-gates -->
+- **Workspace** — customer / supplier: configuration supplies the invoking
+  repository's declared project slug for implicit default project scope
+  resolution, and owns `workspace-read`/`workspace-write` focused-role
+  capability admission
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- /planned-change:remove-standing-agent-company-gates -->
 
 - **Runtime** — published language: configuration consumes each compiled
   runtime's `RuntimeDeclaration` (name, native and workflow capabilities,
