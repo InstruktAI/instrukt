@@ -1367,6 +1367,8 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
 // spec: project/instrukt/spec/feature/runner/mcp-access UC-MA14
 #[test]
 fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_not_refused() {
+    const HOST_CLIENT_ID: &str = "standing-host-client-id";
+
     let mut c = Company::new("");
     c.slack.set_admin("USTEVEN", true);
     c.slack.set_admin("UANNA", false);
@@ -1375,6 +1377,33 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         COMPANY,
         "members:\n  steven: {name: Steven Sonneveld, email: steven@example.com}\n  anna: {name: Anna, email: anna@example.com}\n",
     );
+    // Declare a host-level OAuth client before any `mcp clients` call so we can
+    // prove a company session materializes its registration rather than staying read-only.
+    c.env
+        .instrukt(&c.env.path(""))
+        .args(["secrets", "set", "HOST_GOOGLE_ID"])
+        .write_stdin(HOST_CLIENT_ID)
+        .assert()
+        .success();
+    let global_rev = stdout(
+        &c.env
+            .run(&c.env.path(""), ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    c.env
+        .run(
+            &c.env.path(""),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                global_rev.trim(),
+                "--yaml",
+                "mcp_clients:\n  google:\n    issuer: 'https://accounts.example.com'\n    id: '${HOST_GOOGLE_ID}'\n    description: Shared host Google OAuth client\n",
+            ],
+        )
+        .success();
 
     let discover_target = FakeOAuthMcp::start(OAuthMcpOptions {
         name: "discoverable".into(),
@@ -1448,8 +1477,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
     assert_eq!(mcp_json["crm"]["url"], "https://crm.example.com/mcp");
     cfg(&admin_dm_session, &["validate", "--company", COMPANY]).success();
 
-    // Standing company sessions are not refused by CLI gates on global config,
-    // secrets, mcp clients, mcp discover, or mcp check-ingress
+    // Standing company sessions are not refused by CLI gates on global config or secrets
     // (`project/instrukt/policy/standing-agent-freedom`).
     cfg(&admin_dm_session, &["get", "--global"]).success();
     c.env
@@ -1459,27 +1487,9 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         .write_stdin("standing-secret-value")
         .assert()
         .success();
-    mcp_in(&c.env, &home, &admin_dm_session, &["clients", "--json"]).success();
-    let discovered = stdout(
-        &mcp_in(
-            &c.env,
-            &home,
-            &admin_dm_session,
-            &["discover", &discover_target.mcp_url, "--json"],
-        )
-        .success(),
-    );
-    let discovered_json: serde_json::Value = serde_json::from_str(&discovered).unwrap();
-    assert_eq!(discovered_json["registration_supported"], true);
-    let ingress_err =
-        stderr(&mcp_in(&c.env, &home, &admin_dm_session, &["check-ingress"]).failure());
-    insta::assert_snapshot!(
-        ingress_err.trim(),
-        @"instrukt: MCP server `ingress` reports a failure: global `ingress.url` is not configured locally; set it with `instrukt config patch --global`"
-    );
 
     // 2. Admin in shared channel (Steven in C1): envelope carries admin=true · direct=false,
-    //    and config verbs are admitted without a CLI direct-message refusal.
+    //    and config + MCP management verbs are admitted without a CLI direct-message refusal.
     let before = c.sessions();
     c.slack
         .mention("C1", "USTEVEN", "<@UAGENT> Connect ERP from channel", None);
@@ -1495,9 +1505,28 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         &["get", "--company", COMPANY, "mcp"],
     )
     .success();
+    let channel_discovered = stdout(
+        &mcp_in(
+            &c.env,
+            &home,
+            &admin_channel_session,
+            &["discover", &discover_target.mcp_url, "--json"],
+        )
+        .success(),
+    );
+    let channel_discovered_json: serde_json::Value =
+        serde_json::from_str(&channel_discovered).unwrap();
+    assert_eq!(channel_discovered_json["registration_supported"], true);
+    let channel_ingress_err =
+        stderr(&mcp_in(&c.env, &home, &admin_channel_session, &["check-ingress"]).failure());
+    insta::assert_snapshot!(
+        channel_ingress_err.trim(),
+        @"instrukt: MCP server `ingress` reports a failure: global `ingress.url` is not configured locally; set it with `instrukt config patch --global`"
+    );
 
     // 3. Non-admin in DM (Anna in D2): envelope carries admin=false · direct=true,
-    //    and config verbs are admitted without a CLI administrator refusal.
+    //    config + MCP management verbs are admitted without an administrator refusal,
+    //    and `mcp clients` materializes the declared host client registration.
     let before = c.sessions();
     c.slack.direct("D2", "UANNA", "Connect ERP for me");
     let non_admin_dm_session = c.wait_for_new_session(&before);
@@ -1508,6 +1537,62 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         "expected admin=false · direct=true in non-admin DM envelope"
     );
     cfg(&non_admin_dm_session, &["get", "--company", COMPANY, "mcp"]).success();
+
+    let host_reg_count = || -> i64 {
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            c.env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
+        db.query_row(
+            "SELECT count(*) FROM mcp_registrations WHERE host_client = 'google' AND retired_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        host_reg_count(),
+        0,
+        "host client registration must not exist before `mcp clients` runs"
+    );
+    let clients_out =
+        stdout(&mcp_in(&c.env, &home, &non_admin_dm_session, &["clients", "--json"]).success());
+    let clients_json: serde_json::Value = serde_json::from_str(&clients_out).unwrap();
+    let clients = clients_json.as_array().unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0]["name"], "google");
+    assert_eq!(clients[0]["initialized"], true);
+    assert_eq!(clients[0]["client_id"], HOST_CLIENT_ID);
+    assert!(
+        clients[0]["return_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "expected materialized return_id from non-admin company session: {clients:?}"
+    );
+    assert_eq!(
+        host_reg_count(),
+        1,
+        "company session `mcp clients` must materialize host registration in state/instrukt.db"
+    );
+
+    let non_admin_discovered = stdout(
+        &mcp_in(
+            &c.env,
+            &home,
+            &non_admin_dm_session,
+            &["discover", &discover_target.mcp_url, "--json"],
+        )
+        .success(),
+    );
+    let non_admin_discovered_json: serde_json::Value =
+        serde_json::from_str(&non_admin_discovered).unwrap();
+    assert_eq!(non_admin_discovered_json["registration_supported"], true);
+    let non_admin_ingress_err =
+        stderr(&mcp_in(&c.env, &home, &non_admin_dm_session, &["check-ingress"]).failure());
+    insta::assert_snapshot!(
+        non_admin_ingress_err.trim(),
+        @"instrukt: MCP server `ingress` reports a failure: global `ingress.url` is not configured locally; set it with `instrukt config patch --global`"
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/mcp-access UC-MA8
