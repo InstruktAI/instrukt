@@ -41,9 +41,8 @@ Global configuration and entry validation are owned by
 backup is not configured or is withheld due to a configuration finding, backup
 commands refuse with that finding and its configuration door
 (`sdlc/principle/design-fundamentals`, Fail Fast;
-`general/principle/trust-and-guardrails`). Command capability admission and
-refusal of company-assigned sessions are owned by
-`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+`general/principle/trust-and-guardrails`). Command capability admission is
+owned by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 
 ### Snapshot scope
 

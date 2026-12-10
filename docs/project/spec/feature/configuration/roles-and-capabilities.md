@@ -78,7 +78,7 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Configuration | `config-read`, `config-write`, `secrets-write` | `config get|show|validate|schema`, `config init|patch`, protected `secrets set|generate`; agents-file role/bundle edits are configuration writes. Secrets are never exposed by read grants. |
 | Repository | `repository-read`, `repository-write`, `code-commit` | `hooks status`; `init`, `hooks install|remove`; `repo commit` in the assigned authoring workspace. Raw git is outside this catalog. |
 | Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
-| Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. A company-assigned caller's `eval-read` reaches its own company's evaluation evidence only, whatever its scope; a report or lens asking for any other project or company is refused and reads nothing. |
+| Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
 | Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
 | Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
 | Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
@@ -130,34 +130,27 @@ caller alike (`project/instrukt/spec/feature/runner/worktree-reclamation`).
 `code-commit`, addressing the caller's current worktree (just as `instrukt
 repo commit` does), so `own` reaches it in a workspace the caller's assignment
 records and roleless ad-hoc sessions (with or without a runtime session ID)
-are admitted subject to the command's own workspace invariants. A session
-whose recorded assignment names a company (a company conversation's among
-them) is refused `instrukt repo submit` whatever its role class, naming the
-company knowledge-proposal path (`project/instrukt/spec/domain/company`) and
-recording or emitting nothing (`sdlc/policy/security-awareness`). Beyond that
-guard, the grant reaches the command; whether the current directory is an
-eligible non-todo, non-company-home linked worktree on a non-canonical branch
-with a clean tree is decided by
+are admitted subject to the command's own workspace invariants. Standing and
+agent sessions are not refused by company binding
+(`project/instrukt/policy/standing-agent-freedom`); whether the current
+directory is an eligible non-todo, non-company-repository linked worktree on a
+non-canonical branch with a clean tree is decided by
 `project/instrukt/spec/feature/runner/worktree-submission` and
 `project/instrukt/spec/domain/runner`, which bind every caller alike.
 
-
 `instrukt init --company <key>` belongs to the Repository family: it is
 `repository-write`, and its object is the company's home, a machine-wide
-object, so only `any` reaches it. Adding a company is the operator's: a
-session whose recorded assignment names a company, a company conversation's
-among them, is refused it whatever its class, naming the operator's door,
-and nothing is created
-(`project/instrukt/spec/feature/configuration/company-homes`, Generation).
+object, so only `any` reaches it for `focused` roles; standing and agent
+sessions are not refused by company binding
+(`project/instrukt/policy/standing-agent-freedom`,
+`project/instrukt/spec/feature/configuration/company-homes`, Generation).
 
 `instrukt company list` belongs to the Configuration family: it is
 `config-read`, and its object is the computer's companies directory, a
-machine-wide object, so only `any` reaches it for `focused` roles. Listing
-companies is the operator's: a session whose recorded assignment names a
-company, a company conversation's among them, is refused it whatever its class,
-naming the operator's door, and nothing is read or changed
-(`project/instrukt/spec/feature/configuration/company-homes`, Listing;
-`sdlc/policy/security-awareness`).
+machine-wide object, so only `any` reaches it for `focused` roles; standing
+and agent sessions are not refused by company binding
+(`project/instrukt/policy/standing-agent-freedom`,
+`project/instrukt/spec/feature/configuration/company-homes`, Listing).
 
 `instrukt docs units`, `instrukt docs budget` and `instrukt docs render --check`
 belong to the Documentation family as `docs-read`. Their object is the checkout
@@ -182,14 +175,13 @@ The detached `hooks worker` a post-hook starts remains `runner-execute`, and
 the sync it runs remains `publication`.
 
 `instrukt backup` belongs to the Installation and runner family, addressing
-this computer's installation (a machine-wide object reached only by `any`):
-`instrukt backup list` is `installation-read`, and `instrukt backup run` and
-`instrukt backup restore` are `installation-write`, matching
-`instrukt review export` and `instrukt review import`. A session whose recorded
-assignment names a company (a company conversation's among them) is refused
-every `instrukt backup` command whatever its class, naming the operator's door,
-and nothing runs (`project/instrukt/spec/feature/runner/home-backup`,
-`sdlc/policy/security-awareness`).
+this computer's installation (a machine-wide object reached only by `any` for
+`focused` roles): `instrukt backup list` is `installation-read`, and
+`instrukt backup run` and `instrukt backup restore` are `installation-write`,
+matching `instrukt review export` and `instrukt review import`; standing and
+agent sessions are not refused by company binding
+(`project/instrukt/policy/standing-agent-freedom`,
+`project/instrukt/spec/feature/runner/home-backup`).
 
 `instrukt workspace` belongs to the Workspaces family
 (`project/instrukt/spec/feature/workspace/living-workspaces`):
@@ -202,12 +194,9 @@ recorded assignment and `any` reaches any project's workspaces; a global
 workspace (`global/<name>`) is a machine-wide object reached only by `any`
 (being assigned to a project does not own the machine). The shipped `read`
 bundle carries `workspace-read` at `any`, the shipped `worker` bundle carries
-`workspace-write` at `own`, and `all` carries both at `any`. A session whose
-recorded assignment names a company (a company conversation's among them) is
-refused every `instrukt workspace` command whatever its class, naming the
-operator's door, and nothing runs
-(`project/instrukt/spec/feature/configuration/company-homes`,
-`sdlc/policy/security-awareness`).
+`workspace-write` at `own`, and `all` carries both at `any`. Enforcement
+applies only to `focused` roles; standing and agent sessions are not refused by
+company binding (`project/instrukt/policy/standing-agent-freedom`).
 
 `instrukt is-safe` belongs to the Screening family: it is `safety-check`,
 addressing the computer's configured global `llm.screening` endpoint as a
@@ -285,7 +274,7 @@ configuration for it converted in memory, migrating nothing, so a known
 assignment stays known. The upgrade boundary (`instrukt install` and
 `instrukt backup restore`,
 `project/instrukt/spec/feature/runner/module-installation`) admits or refuses
-its caller by that assignment's grants and the company-session rule, as on a
+its caller by that assignment's grants, as on a
 current home, before it backs anything up or migrates anything. Role-aware
 help lists what the assignment permits, and the diagnostic reads are admitted
 by its grants and report the older home
@@ -432,8 +421,6 @@ When a focused agent whose role holds installation-write runs instrukt install
 Then it is admitted, as on a current home
 When a focused agent asks for help or runs instrukt config validate
 Then its help lists only what its own role permits, and the validation is admitted by that role's grants, as on a current home
-But when a session whose assignment names a company runs instrukt backup restore
-Then it is refused naming the operator's door, and nothing is restored or migrated
 ```
 
 ## Known caveats

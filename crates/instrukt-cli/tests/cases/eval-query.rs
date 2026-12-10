@@ -1147,8 +1147,11 @@ fn refusals_lens_groups_refused_actions_by_action_role_window_and_code() {
         let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
         db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
             tx.execute(
-                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-ref','company-agent')",
-                [],
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('rev-ref','sdlc/procedure/handler','project:demo',1,'rev-ref',?1,?2,'{}','t3:reviewer-ref')",
+                instrukt_core::state_db::rusqlite::params![
+                    repo.path().to_string_lossy(),
+                    r#"{"role":"build-reviewer"}"#,
+                ],
             )
             .unwrap();
             Ok(())
@@ -1156,16 +1159,11 @@ fn refusals_lens_groups_refused_actions_by_action_role_window_and_code() {
         .unwrap();
     }
 
-    // Trigger two admission refusals under the current doctrine window.
-    for target in ["--project", "--company"] {
-        let arg = if target == "--project" {
-            "demo"
-        } else {
-            "beta"
-        };
+    // Trigger two focused admission refusals under the current doctrine window.
+    for _ in 0..2 {
         env.instrukt(env.home())
-            .env("T3CODE_THREAD_ID", "company-ref")
-            .args(["eval", "query", "summary", target, arg])
+            .env("T3CODE_THREAD_ID", "reviewer-ref")
+            .args(["install", "--module", "conversations"])
             .assert()
             .failure();
     }
@@ -1177,14 +1175,14 @@ fn refusals_lens_groups_refused_actions_by_action_role_window_and_code() {
     let groups = json["data"]["groups"].as_array().unwrap();
     assert!(
         groups.iter().any(|g| {
-            g["action"] == "eval.query"
-                && g["role"] == "company-agent"
+            g["action"] == "install"
+                && g["role"] == "build-reviewer"
                 && g["eval_fingerprint"] == current_fp
                 && g["outcome"] == "refused"
-                && g["code"] == "company_boundary_refused"
+                && g["code"] == "role_scope_refused"
                 && g["count"] == 2
         }),
-        "expected grouped refusal count=2 for company-agent: {groups:?}"
+        "expected grouped refusal count=2 for build-reviewer: {groups:?}"
     );
 }
 

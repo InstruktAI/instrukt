@@ -1,6 +1,6 @@
 //! Integration tests for governed-activity recording, write-free preservation,
-//! store-fault invariance, pointer-only hygiene, and company `eval-read`
-//! confinement (`project/instrukt/spec/feature/work/governed-activity`).
+//! store-fault invariance, pointer-only hygiene, and focused admission-refusal
+//! recording (`project/instrukt/spec/feature/work/governed-activity`).
 
 use std::time::Duration;
 
@@ -269,7 +269,7 @@ fn governed_recording_keeps_pointers_not_payloads() {
 
 // spec: project/instrukt/spec/feature/work/governed-activity UC-GA1
 #[test]
-fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
+fn focused_caller_admission_refusal_and_recording_with_silenced_logs() {
     let env = TestEnv::new();
     let repo = documented::project(
         &env,
@@ -297,8 +297,11 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
         db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
             tx.execute(
-                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:company-sess','company-agent')",
-                [],
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('rev-company','sdlc/procedure/handler','company:acme',1,'rev-company',?1,?2,'{}','t3:company-sess')",
+                instrukt_core::state_db::rusqlite::params![
+                    env.home().to_string_lossy(),
+                    r#"{"role":"build-reviewer"}"#,
+                ],
             )
             .unwrap();
             Ok(())
@@ -314,7 +317,7 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         &SessionAttributionRecord {
             session: instrukt_core::ids::SessionRef::parse("t3:company-sess").unwrap(),
             attributed_at: "2026-12-08T08:00:00Z".parse().unwrap(),
-            role: instrukt_core::ids::RoleName::parse("company-agent").unwrap(),
+            role: instrukt_core::ids::RoleName::parse("build-reviewer").unwrap(),
             provider: Some("claudeAgent".into()),
             model: Some("claude-sonnet-5-5".into()),
             model_version: None,
@@ -331,16 +334,19 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         .assert()
         .success();
 
-    // Refused at admission: company caller asking for another computer on `eval report`.
+    // Refused at admission: focused `build-reviewer` lacks `installation-write` for `install`.
     let refused = env
         .instrukt(env.home())
         .env("INSTRUKT_LOG_LEVEL", "off")
         .env("T3CODE_THREAD_ID", "company-sess")
-        .args(["eval", "report", "--computer", "0123456789abcdef"])
+        .args(["install", "--module", "conversations"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
-    insta::assert_snapshot!("company-eval-report-confinement-stderr", stderr.trim());
+    insta::assert_snapshot!(
+        stderr.trim(),
+        @"instrukt: role `build-reviewer` (focused) cannot perform installation-write on install with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact"
+    );
 
     // Examine the company's governed activity through `instrukt eval query activity --company acme --json`.
     let queried = env
@@ -359,7 +365,7 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
         entries.iter().any(|e| {
             e["action"] == "docs.get"
                 && e["session"] == "t3:company-sess"
-                && e["role"] == "company-agent"
+                && e["role"] == "build-reviewer"
                 && e["model"] == expected_model
                 && e["eval_fingerprint"].as_str() == current_fp.as_deref()
                 && e["outcome"] == "completed"
@@ -368,15 +374,15 @@ fn company_caller_eval_report_confinement_and_recording_with_silenced_logs() {
     );
     assert!(
         entries.iter().any(|e| {
-            e["action"] == "eval.report"
+            e["action"] == "install"
                 && e["session"] == "t3:company-sess"
-                && e["role"] == "company-agent"
+                && e["role"] == "build-reviewer"
                 && e["model"] == expected_model
                 && e["eval_fingerprint"].as_str() == current_fp.as_deref()
                 && e["outcome"] == "refused"
-                && e["code"] == "company_boundary_refused"
+                && e["code"] == "role_scope_refused"
         }),
-        "expected refused eval.report entry with company_boundary_refused: {entries:?}"
+        "expected refused install entry with role_scope_refused: {entries:?}"
     );
 }
 

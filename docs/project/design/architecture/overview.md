@@ -311,13 +311,12 @@ pre-effect local outbox database (`sdlc/policy/state-storage`), with
 in `state/instrukt.db` after connector acceptance (never holding
 `state/writer.lock` across external network I/O). Synchronous read-only or
 single-file company commands (`instrukt company targets`,
-`instrukt company message`, `instrukt company status`, `instrukt mcp`, admin-DM
-`instrukt config`, and `post-commit` knowledge proposals) never acquire
-`state/writer.lock`. Legacy `state/company-turn-status/*.json` currently
-remains on disk as a fenced divergence tracked in
-`project/instrukt/design/architecture/homes` (not a pattern for new features
-under `project/instrukt/adr/0003-two-store-sqlite-ceiling` and
-`project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+`instrukt company message`, `instrukt company status`, `instrukt mcp`, and
+`post-commit` knowledge proposals) never acquire `state/writer.lock`. Legacy
+`state/company-turn-status/*.json` currently remains on disk as a fenced
+divergence tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |

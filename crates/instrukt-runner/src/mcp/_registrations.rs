@@ -179,48 +179,25 @@ fn declared_to_registration(row: StoredDeclaredRow, ingress_url: Option<&str>) -
 
 /// List all global `mcp_clients.<name>` entries with their pinned issuers,
 /// non-secret client IDs, and stable shared return addresses. Never discloses any secret.
-pub fn list_host_clients(
-    home: &Home,
-    read_only: bool,
-    now: Timestamp,
-) -> Result<Vec<HostClientView>, McpError> {
+pub fn list_host_clients(home: &Home, now: Timestamp) -> Result<Vec<HostClientView>, McpError> {
     let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let declared = global.mcp_clients()?;
     let ingress_url = global.ingress_url()?;
     let mut out = Vec::new();
     for (name, client) in declared {
-        let reg = if read_only {
-            StateRead::open(&inspection)?
-                .map(|db| query_host_row(db.conn(), db.path(), name.as_str()))
-                .transpose()?
-                .flatten()
-                .map(|row| declared_to_registration(row, ingress_url.as_deref()))
-        } else {
-            Some(ensure_host_client_registration(
-                home,
-                &name,
-                &client,
-                ingress_url.as_deref(),
-                now,
-            )?)
-        };
-        let (initialized, client_id, return_id, return_address) = match reg {
-            Some(reg) => {
-                let addr = ingress_url
-                    .as_deref()
-                    .map(|base| return_address_for(Some(base), &reg.return_id));
-                (true, Some(reg.client_id), Some(reg.return_id), addr)
-            }
-            None => (false, None, None, None),
-        };
+        let reg =
+            ensure_host_client_registration(home, &name, &client, ingress_url.as_deref(), now)?;
+        let return_address = ingress_url
+            .as_deref()
+            .map(|base| return_address_for(Some(base), &reg.return_id));
         out.push(HostClientView {
             name: name.to_string(),
             issuer: client.issuer,
-            initialized,
-            client_id,
+            initialized: true,
+            client_id: Some(reg.client_id),
             description: client.description,
-            return_id,
+            return_id: Some(reg.return_id),
             return_address,
             has_secret: client.secret.is_some(),
         });
@@ -232,7 +209,6 @@ pub fn list_host_clients(
 pub fn list_company_clients(
     home: &Home,
     company: &ProjectSlug,
-    read_only: bool,
     now: Timestamp,
 ) -> Result<Vec<HostClientView>, McpError> {
     let inspection = home.clone();
@@ -245,45 +221,25 @@ pub fn list_company_clients(
         let Some(local_client) = server.sign_in.as_ref().and_then(|s| s.client.as_ref()) else {
             continue;
         };
-        let reg = if read_only {
-            StateRead::open(&inspection)?
-                .map(|db| query_company_row(db.conn(), db.path(), company.as_str(), name.as_str()))
-                .transpose()?
-                .flatten()
-                .map(|row| declared_to_registration(row, ingress_url.as_deref()))
-        } else {
-            Some(ensure_company_client_registration(
-                home,
-                company,
-                &name,
-                local_client,
-                "",
-                ingress_url.as_deref(),
-                now,
-            )?)
-        };
-        let (initialized, issuer, client_id, return_id, return_address) = match reg {
-            Some(reg) => {
-                let addr = ingress_url
-                    .as_deref()
-                    .map(|base| return_address_for(Some(base), &reg.return_id));
-                (
-                    true,
-                    reg.issuer,
-                    Some(reg.client_id),
-                    Some(reg.return_id),
-                    addr,
-                )
-            }
-            None => (false, String::new(), None, None, None),
-        };
+        let reg = ensure_company_client_registration(
+            home,
+            company,
+            &name,
+            local_client,
+            "",
+            ingress_url.as_deref(),
+            now,
+        )?;
+        let return_address = ingress_url
+            .as_deref()
+            .map(|base| return_address_for(Some(base), &reg.return_id));
         out.push(HostClientView {
             name: name.to_string(),
-            issuer,
-            initialized,
-            client_id,
+            issuer: reg.issuer,
+            initialized: true,
+            client_id: Some(reg.client_id),
             description: Some(server.description),
-            return_id,
+            return_id: Some(reg.return_id),
             return_address,
             has_secret: local_client.secret.is_some(),
         });
@@ -939,9 +895,7 @@ pub fn server_registration_hint(
     let ingress_url = global.ingress_url()?;
     let Some(db) = StateRead::open(&inspection)? else {
         let message = if let Some(client_ref) = &sign_in.client_ref {
-            format!(
-                "host client `{client_ref}` not initialized yet; run `instrukt mcp clients` as the local operator"
-            )
+            format!("host client `{client_ref}` not initialized yet; run `instrukt mcp clients`")
         } else if sign_in.client.is_some() {
             "declared client registration not initialized yet".into()
         } else {
@@ -964,7 +918,7 @@ pub fn server_registration_hint(
             })),
             None => Ok(Some(ServerRegistrationHint::Uninitialized {
                 message: format!(
-                    "host client `{client_ref}` not initialized yet; run `instrukt mcp clients` as the local operator"
+                    "host client `{client_ref}` not initialized yet; run `instrukt mcp clients`"
                 ),
             })),
         };
@@ -984,7 +938,7 @@ pub fn server_registration_hint(
             })),
             None => Ok(Some(ServerRegistrationHint::Uninitialized {
                 message: format!(
-                    "declared client registration not initialized yet; run `instrukt mcp clients --company {company}` as the local operator"
+                    "declared client registration not initialized yet; run `instrukt mcp clients --company {company}`"
                 ),
             })),
         };
