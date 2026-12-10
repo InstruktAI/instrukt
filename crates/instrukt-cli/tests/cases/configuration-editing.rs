@@ -529,3 +529,160 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
         @"gpt-{project}\n"
     );
 }
+
+// spec: project/instrukt/spec/feature/configuration/configuration-editing UC-CE5
+#[test]
+fn company_config_commands_address_linked_worktree_while_reading_home_secrets() {
+    let env = TestEnv::new();
+    let outside = env.path("");
+
+    // Set up global NATS declaration and `company-agent` procedure so
+    // `config validate --company acme` evaluates connector prerequisites cleanly.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nnats: {{}}\n"),
+    )
+    .unwrap();
+    crate::fixtures::conversing::publish_company_procedure(&env);
+
+    // Set up primary company home `acme` as a git repository with protected
+    // secrets on disk and a minimal project index for `AGENTS.md` rendering.
+    env.run(&outside, ["config", "init", "--company", "acme"])
+        .success();
+    for (name, val) in [
+        ("SLACK_APP_TOKEN", "xapp-home-secret"),
+        ("SLACK_BOT_TOKEN", "xoxb-home-secret"),
+    ] {
+        env.instrukt(&outside)
+            .args(["secrets", "set", name, "--company", "acme"])
+            .write_stdin(val)
+            .assert()
+            .success();
+    }
+    let company_home = env.instrukt_home().join("companies/acme");
+    std::fs::write(
+        company_home.join("instrukt.yaml"),
+        format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(company_home.join("docs/project")).unwrap();
+    std::fs::write(
+        company_home.join("docs/project/index.yaml"),
+        "expanded: []\n",
+    )
+    .unwrap();
+    env.git(&company_home, ["init", "--quiet", "--initial-branch=main"]);
+    env.run(&company_home, ["docs", "render"]).success();
+    env.git(&company_home, ["add", "-A"]);
+    env.git(&company_home, ["commit", "--quiet", "-m", "init acme"]);
+    let primary_before = std::fs::read(company_home.join("company.yaml")).unwrap();
+
+    // Create a linked worktree of `company-acme` and place a decoy
+    // `secrets.env` in it to prove secrets always resolve from `~/.instrukt/companies/acme/secrets.env`.
+    let worktree = env.path("acme-worktree");
+    env.git(
+        &company_home,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feat/company-edit",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    let wt_subdir = worktree.join("docs/project");
+    std::fs::write(worktree.join("secrets.env"), "OTHER_ONLY=decoy\n").unwrap();
+
+    // `config get --company acme` and `--revision` inside the linked worktree
+    // address `<worktree>/company.yaml`.
+    let wt_rev = stdout(
+        &env.run(
+            &wt_subdir,
+            ["config", "get", "--company", "acme", "--revision"],
+        )
+        .success(),
+    );
+    let wt_rev = wt_rev.trim();
+
+    // `config patch --company acme` patches `<worktree>/company.yaml` and validates
+    // `${SLACK_APP_TOKEN}` / `${SLACK_BOT_TOKEN}` against `~/.instrukt/companies/acme/secrets.env`,
+    // leaving `~/.instrukt/companies/acme/company.yaml` untouched.
+    env.run(
+        &wt_subdir,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            wt_rev,
+            "--yaml",
+            "connectors:\n  slack:\n    handle: '@acme'\n    app_token: '${SLACK_APP_TOKEN}'\n    bot_token: '${SLACK_BOT_TOKEN}'\n",
+        ],
+    )
+    .success();
+    assert_eq!(
+        std::fs::read(company_home.join("company.yaml")).unwrap(),
+        primary_before,
+        "patching in linked worktree must leave primary company home untouched"
+    );
+    let got_handle = stdout(
+        &env.run(
+            &wt_subdir,
+            [
+                "config",
+                "get",
+                "--company",
+                "acme",
+                "connectors.slack.handle",
+            ],
+        )
+        .success(),
+    );
+    assert_eq!(got_handle.trim(), "@acme");
+
+    // Outside the worktree, `get --company acme` still sees the primary checkout without `connectors`.
+    let outside_connectors = env
+        .run(
+            &outside,
+            ["config", "get", "--company", "acme", "connectors"],
+        )
+        .failure();
+    assert!(
+        stderr(&env, &outside_connectors).contains("does not exist"),
+        "expected primary home without connectors, got: {}",
+        stderr(&env, &outside_connectors)
+    );
+
+    // `config validate --company acme` inside the worktree validates `<worktree>/company.yaml`
+    // and checks `AGENTS.md` rendering against `<worktree>` (reporting an `AGENTS.override.md`
+    // placed in `<worktree>` while leaving primary clean).
+    std::fs::write(worktree.join("AGENTS.override.md"), "override\n").unwrap();
+    let override_validate = env
+        .run(&wt_subdir, ["config", "validate", "--company", "acme"])
+        .failure();
+    let override_out = stdout(&override_validate);
+    assert!(
+        override_out.contains("AGENTS.override.md"),
+        "expected AGENTS.override.md rendering finding in worktree validate, got: {override_out}"
+    );
+    std::fs::remove_file(worktree.join("AGENTS.override.md")).unwrap();
+    env.run(&worktree, ["docs", "render"]).success();
+    env.run(&wt_subdir, ["config", "validate", "--company", "acme"])
+        .success();
+
+    // `config init --company acme` inside a worktree where `company.yaml` is absent
+    // creates `<worktree>/company.yaml` without altering primary.
+    std::fs::remove_file(worktree.join("company.yaml")).unwrap();
+    env.run(&wt_subdir, ["config", "init", "--company", "acme"])
+        .success();
+    assert!(worktree.join("company.yaml").is_file());
+    assert_eq!(
+        std::fs::read(company_home.join("company.yaml")).unwrap(),
+        primary_before
+    );
+}

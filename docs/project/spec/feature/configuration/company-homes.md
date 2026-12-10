@@ -59,6 +59,11 @@ runs in its own isolated Linux guest on a host box under
   only from `company.yaml`. A `company.yaml` that is a symbolic link is
   refused before it is read, naming the path, as `.gitignore` is refused
   below.
+- **Committed default-branch admission.** Runner configuration admission reads
+  a company home's `company.yaml` and repository `instrukt.yaml` exclusively from
+  the committed canonical default branch (`main`) of the company's repository,
+  never from uncommitted working-tree edits or symbolic links on disk;
+  `secrets.env` remains machine-local on disk.
 - instrukt never deletes a company home.
 
 
@@ -159,7 +164,15 @@ from gitignored `secrets.env` and zero raw secret values
 
 `instrukt config init|get|patch|validate|schema --company <name>` address a
 company home's settings document with the verbs of
-`project/instrukt/spec/feature/configuration/configuration-editing`.
+`project/instrukt/spec/feature/configuration/configuration-editing`. When
+`init`, `get`, `patch`, or `validate` with `--company <name>` runs inside a
+linked worktree belonging to that company's repository
+(`~/.instrukt/companies/<name>/`), it addresses `<worktree>/company.yaml` (and
+`validate` renders and checks `AGENTS.md` against that worktree) while still
+validating and interpolating `${NAME}` secret references strictly against
+`~/.instrukt/companies/<name>/secrets.env` and leaving
+`~/.instrukt/companies/<name>/company.yaml` untouched; outside any linked
+worktree of that company, it addresses `~/.instrukt/companies/<name>/company.yaml`.
 `init --company <name>` creates the home folder and its settings document and
 leaves an existing home as it is. `schema --company <name>` shows every key
 this document can declare — connectors with each kind's setup, MCP servers,
@@ -375,6 +388,18 @@ When they ask which companies are on the computer
 Then they see each company by its key with its home
 And nothing on the computer or elsewhere has changed
 But a folder that holds no valid company settings is not listed as a company
+```
+
+### UC-CH9: Admit a company's committed configuration while leaving local secrets on disk
+
+```gherkin
+Given an operator has a company home whose repository commits its settings and project configuration on the default branch alongside local secrets on disk
+When an uncommitted or invalid edit sits in the company repository's working tree
+Then runner admission ignores the working-tree edit and admits only the committed default-branch configuration with the local secrets on disk
+When a new valid company setting is committed to the default branch
+Then the runner admits the committed setting on its next evaluation
+But when a symbolic link is committed in place of the company's settings document
+Then runner admission refuses that document without following the link
 ```
 
 ## Known caveats

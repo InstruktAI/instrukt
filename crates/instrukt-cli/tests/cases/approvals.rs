@@ -493,6 +493,7 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
             "workflow: {domain: acme, irreversible_sign_off: true}",
         ),
     );
+    tracked.repo.commit("config: enable irreversible sign-off");
     tracked.todo([
         "create",
         "gh-ap5",
@@ -707,6 +708,7 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
             "workflow: {domain: acme, irreversible_sign_off: true}",
         ),
     );
+    tracked.repo.commit("config: enable irreversible sign-off");
     tracked.todo([
         "create",
         "gh-irr-mention",

@@ -33,11 +33,45 @@ pub enum Layer {
     /// The `instrukt.yaml` at the root of the repository at this path.
     Project(PathBuf),
     /// The `company.yaml` of the company home of this name
-    /// (`~/.instrukt/companies/<name>/`); a document of its own, no layer.
-    Company(ProjectSlug),
+    /// (`~/.instrukt/companies/<name>/`), or inside a linked worktree
+    /// `checkout` of that company repository when `Some`.
+    Company {
+        name: ProjectSlug,
+        checkout: Option<PathBuf>,
+    },
 }
 
 impl Layer {
+    /// The primary company home layer for `name`.
+    pub fn company(name: ProjectSlug) -> Self {
+        Self::Company {
+            name,
+            checkout: None,
+        }
+    }
+
+    /// The `company.yaml` layer for `name`, addressing `cwd`'s linked worktree
+    /// when `cwd` is inside a linked worktree belonging to
+    /// `~/.instrukt/companies/<name>`, otherwise the company home itself.
+    pub fn company_at(home: &Home, name: &ProjectSlug, cwd: &Path) -> Result<Self, ConfigError> {
+        let checkout = linked_company_worktree(home, name, cwd)?;
+        Ok(Self::Company {
+            name: name.clone(),
+            checkout,
+        })
+    }
+
+    /// The root directory containing a company's `company.yaml` when this is
+    /// a `Company` layer.
+    pub fn company_dir(&self, home: &Home) -> Option<PathBuf> {
+        match self {
+            Layer::Company { name, checkout } => {
+                Some(checkout.clone().unwrap_or_else(|| home.company_dir(name)))
+            }
+            Layer::Global | Layer::Project(_) => None,
+        }
+    }
+
     /// The project layer of the repository containing `dir`.
     pub fn project_containing(dir: &Path) -> Result<Self, ConfigError> {
         match git::worktree_root(dir)? {
@@ -52,7 +86,7 @@ impl Layer {
         match self {
             Layer::Global => LayerKind::Global,
             Layer::Project(_) => LayerKind::Project,
-            Layer::Company(_) => LayerKind::Company,
+            Layer::Company { .. } => LayerKind::Company,
         }
     }
 
@@ -63,8 +97,9 @@ impl Layer {
         match self {
             Layer::Global => home.global_config(),
             Layer::Project(root) => root.join(CONFIG_FILE_NAME),
-            Layer::Company(name) => home
-                .company_dir(name)
+            Layer::Company { name, checkout } => checkout
+                .clone()
+                .unwrap_or_else(|| home.company_dir(name))
                 .join(_company_document::COMPANY_DOCUMENT),
         }
     }
@@ -73,7 +108,7 @@ impl Layer {
         match self {
             Layer::Global => "instrukt config init --global".into(),
             Layer::Project(_) => "instrukt config init".into(),
-            Layer::Company(name) => format!("instrukt config init --company {name}"),
+            Layer::Company { name, .. } => format!("instrukt config init --company {name}"),
         }
     }
 
@@ -151,6 +186,212 @@ pub(crate) fn read(path: &Path) -> Result<Option<Document>, ConfigError> {
     Ok(Some(Document { bytes, value }))
 }
 
+/// The mode git records a symbolic link with.
+const LINK_MODE: &str = "120000";
+
+/// Returns the canonicalized `git rev-parse --git-common-dir` of `dir`, or
+/// `None` when `dir` is outside any git repository.
+fn git_common_dir(dir: &Path) -> Result<Option<PathBuf>, ConfigError> {
+    let output = git::run_output(dir, ["rev-parse", "--git-common-dir"])?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("not a git repository")
+            || stderr.contains("this operation must be run in a work tree")
+        {
+            return Ok(None);
+        }
+        return Err(ConfigError::Git(git::GitError::Failed {
+            dir: dir.to_path_buf(),
+            args: "rev-parse --git-common-dir".into(),
+            status: output.status.to_string(),
+            stderr: stderr.trim().to_owned(),
+        }));
+    }
+    let raw = std::str::from_utf8(&output.stdout)
+        .map_err(|_| {
+            ConfigError::Git(git::GitError::NotUtf8 {
+                dir: dir.to_path_buf(),
+                args: "rev-parse --git-common-dir".into(),
+            })
+        })?
+        .trim_end_matches('\n');
+    let path = PathBuf::from(raw);
+    let abs = if path.is_absolute() {
+        path
+    } else {
+        dir.join(path)
+    };
+    let canonical = abs
+        .canonicalize()
+        .map_err(|source| ConfigError::Read { path: abs, source })?;
+    Ok(Some(canonical))
+}
+
+/// Returns the root of the linked worktree containing `cwd` when `cwd` is
+/// inside a linked worktree belonging to `~/.instrukt/companies/<name>`,
+/// verified by comparing canonicalized `git rev-parse --git-common-dir`.
+fn linked_company_worktree(
+    home: &Home,
+    name: &ProjectSlug,
+    cwd: &Path,
+) -> Result<Option<PathBuf>, ConfigError> {
+    let company_home = home.company_dir(name);
+    if !company_home.is_dir() || !cwd.is_dir() {
+        return Ok(None);
+    }
+    // Only treat `company_home` as a git repository when it is itself a
+    // repository root — never let git walk up to an ancestor directory.
+    let Some(home_root) = git::worktree_root(&company_home)? else {
+        return Ok(None);
+    };
+    let (Ok(home_root_canon), Ok(company_home_canon)) =
+        (home_root.canonicalize(), company_home.canonicalize())
+    else {
+        return Ok(None);
+    };
+    if home_root_canon != company_home_canon {
+        return Ok(None);
+    }
+    let Some(cwd_root) = git::worktree_root(cwd)? else {
+        return Ok(None);
+    };
+    if let Ok(cwd_canon) = cwd_root.canonicalize()
+        && cwd_canon == company_home_canon
+    {
+        return Ok(None);
+    }
+    let Some(cwd_common) = git_common_dir(&cwd_root)? else {
+        return Ok(None);
+    };
+    let Some(home_common) = git_common_dir(&company_home)? else {
+        return Ok(None);
+    };
+    if cwd_common == home_common {
+        Ok(Some(cwd_root))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
+/// `company.yaml`) strictly from `refs/heads/<default_branch>` of the git
+/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`.
+///
+/// Refuses symbolic links (`120000`) fail-closed and returns `Ok(None)` when
+/// the path is absent from that committed canonical tree.
+pub fn committed_root_document(
+    repo_root: &Path,
+    file_name: &str,
+) -> Result<Option<Vec<u8>>, ConfigError> {
+    let path = repo_root.join(file_name);
+    let worktree = git::worktree_root(repo_root)?;
+    let is_repo_root = worktree.as_ref().is_some_and(|root| {
+        root == repo_root
+            || matches!(
+                (root.canonicalize(), repo_root.canonicalize()),
+                (Ok(a), Ok(b)) if a == b
+            )
+    });
+    if !is_repo_root {
+        return Err(ConfigError::Read {
+            path,
+            source: std::io::Error::other(format!(
+                "{} is not a git repository root",
+                repo_root.display()
+            )),
+        });
+    }
+    let branch = git::default_branch(repo_root, "origin")?;
+    if branch.is_empty() {
+        return Err(ConfigError::Read {
+            path,
+            source: std::io::Error::other("repository has no default branch"),
+        });
+    }
+    let reference = format!("refs/heads/{branch}");
+    let tip = git::run(
+        repo_root,
+        ["for-each-ref", "--format=%(objectname)", reference.as_str()],
+    )?;
+    let tip = tip.trim();
+    if tip.is_empty() {
+        return Err(ConfigError::Read {
+            path,
+            source: std::io::Error::other(format!("canonical branch `{reference}` has no commit")),
+        });
+    }
+    let listing = git::run_bytes(repo_root, ["ls-tree", "-z", tip, "--", file_name])?;
+    if listing.is_empty() {
+        return Ok(None);
+    }
+    let mut blob_object: Option<String> = None;
+    for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = std::str::from_utf8(record).map_err(|_| ConfigError::Read {
+            path: path.clone(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "non-UTF-8 git ls-tree output",
+            ),
+        })?;
+        let Some((meta, entry_path)) = record.split_once('\t') else {
+            continue;
+        };
+        if entry_path != file_name {
+            continue;
+        }
+        let mut parts = meta.split(' ');
+        let (Some(mode), Some(kind), Some(object)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(ConfigError::Read {
+                path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("malformed git ls-tree entry for `{file_name}`"),
+                ),
+            });
+        };
+        if mode == LINK_MODE {
+            return Err(if file_name == _company_document::COMPANY_DOCUMENT {
+                ConfigError::LinkedCompanyDocument { path }
+            } else {
+                ConfigError::LinkedDocument { path }
+            });
+        }
+        if kind != "blob" || !matches!(mode, "100644" | "100755") || object.is_empty() {
+            return Err(ConfigError::Read {
+                path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "committed `{file_name}` in `{reference}` is not a regular file (`{mode} {kind}`)"
+                    ),
+                ),
+            });
+        }
+        blob_object = Some(object.to_owned());
+        break;
+    }
+    let Some(object) = blob_object else {
+        return Ok(None);
+    };
+    let bytes = git::run_bytes(repo_root, ["cat-file", "blob", &object])?;
+    Ok(Some(bytes))
+}
+
+/// Reads and parses a committed root configuration file strictly from
+/// `refs/heads/<default_branch>` of `repo_root`.
+pub(crate) fn read_committed_root_document(
+    repo_root: &Path,
+    file_name: &str,
+) -> Result<Option<Document>, ConfigError> {
+    let Some(bytes) = committed_root_document(repo_root, file_name)? else {
+        return Ok(None);
+    };
+    let path = repo_root.join(file_name);
+    let value = parse(&path, &bytes)?;
+    Ok(Some(Document { bytes, value }))
+}
+
 /// Reads `layer`'s document, with the path it was read from: a company's
 /// `company.yaml`, the project layer, the machine's layer. `None` when there is none. Nothing is
 /// converted.
@@ -159,10 +400,13 @@ pub(crate) fn read_layer(
     layer: &Layer,
 ) -> Result<Option<(PathBuf, Document)>, ConfigError> {
     let path = match layer {
-        Layer::Company(name) => match _company_document::resolve(home, name)? {
-            Some(path) => path,
-            None => return Ok(None),
-        },
+        Layer::Company { name, checkout } => {
+            let dir = checkout.clone().unwrap_or_else(|| home.company_dir(name));
+            match _company_document::resolve_in(&dir)? {
+                Some(path) => path,
+                None => return Ok(None),
+            }
+        }
         Layer::Global | Layer::Project(_) => layer.path(home),
     };
     Ok(read(&path)?.map(|document| (path, document)))
@@ -835,7 +1079,7 @@ pub(super) fn convert(
                 None
             };
             let migrated = super::_migrate::upcycle(doc.value, layer.kind(), global.as_ref());
-            if let Layer::Company(name) = layer {
+            if let Layer::Company { name, .. } = layer {
                 let findings = validate_company_structure(&path, &migrated, Some(name));
                 if !findings.is_empty() {
                     return Err(ConfigError::Invalid(Findings(findings)));
@@ -867,14 +1111,14 @@ pub fn init(
 ) -> Result<InitOutcome, ConfigError> {
     let started = Instant::now();
     let path = layer.path(home);
-    if let Layer::Company(name) = layer {
-        let dir = home.company_dir(name);
+    if let Layer::Company { name, checkout } = layer {
+        let dir = checkout.clone().unwrap_or_else(|| home.company_dir(name));
         crate::fsx::create_dir_all(&dir).map_err(|source| ConfigError::CreateHome {
             path: dir.clone(),
             source,
         })?;
         _company_document::ignore_local_material(&dir)?;
-        return _company_document::init_company(home, layer, name, started);
+        return _company_document::init_company(home, layer, name, &dir, started);
     }
     if path.exists() {
         return match migrate(home, layer)? {
@@ -1259,5 +1503,69 @@ mod tests {
         assert!(cfg.allows(super::super::AutostartPhase::Prep, "bug"));
         assert!(!cfg.allows(super::super::AutostartPhase::Prep, "change"));
         assert!(!cfg.allows(super::super::AutostartPhase::Prep, "task"));
+    }
+
+    #[test]
+    fn committed_root_document_returns_none_when_absent_and_company_at_resolves_linked_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let company = ProjectSlug::parse("acme").unwrap();
+        let company_home = home.company_dir(&company);
+        std::fs::create_dir_all(&company_home).unwrap();
+        git::run(&company_home, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+        git::run(&company_home, ["config", "user.email", "test@example.com"]).unwrap();
+        git::run(&company_home, ["config", "user.name", "Test"]).unwrap();
+        std::fs::write(company_home.join("README.md"), "acme\n").unwrap();
+        git::run(&company_home, ["add", "README.md"]).unwrap();
+        git::run(&company_home, ["commit", "--quiet", "-m", "initial"]).unwrap();
+
+        // Absent on committed `main` returns Ok(None), even if uncommitted file sits on disk.
+        std::fs::write(
+            company_home.join("company.yaml"),
+            "schema_version: 8\ncompany: acme\n",
+        )
+        .unwrap();
+        assert_eq!(
+            committed_root_document(&company_home, "company.yaml").unwrap(),
+            None
+        );
+
+        let worktree = dir.path().join("acme-wt");
+        git::run(
+            &company_home,
+            [
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feat/edit",
+                worktree.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let nested = worktree.join("docs");
+        std::fs::create_dir_all(&nested).unwrap();
+        let canonical_wt = worktree.canonicalize().unwrap();
+
+        // Inside linked worktree (root or subdir) resolves to `<worktree>/company.yaml`.
+        let from_wt = Layer::company_at(&home, &company, &nested).unwrap();
+        assert_eq!(
+            from_wt,
+            Layer::Company {
+                name: company.clone(),
+                checkout: Some(canonical_wt.clone()),
+            }
+        );
+        assert_eq!(from_wt.path(&home), canonical_wt.join("company.yaml"));
+
+        // Primary home checkout and unrelated directories resolve to `~/.instrukt/companies/<name>/company.yaml`.
+        let from_primary = Layer::company_at(&home, &company, &company_home).unwrap();
+        assert_eq!(from_primary, Layer::company(company.clone()));
+        assert_eq!(from_primary.path(&home), company_home.join("company.yaml"));
+
+        let unrelated = dir.path().join("other");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        let from_other = Layer::company_at(&home, &company, &unrelated).unwrap();
+        assert_eq!(from_other, Layer::company(company));
     }
 }

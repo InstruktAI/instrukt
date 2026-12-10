@@ -838,6 +838,7 @@ fn choose_board(project: &Project, board: &str) {
         .map(|line| format!("{line}\n"))
         .collect();
     std::fs::write(&layer, format!("{kept}board: {board}\n")).unwrap();
+    project.repo.commit("config: choose board");
 }
 
 /// The node id of the project's issue `number`.
@@ -1081,6 +1082,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         .unwrap()
         .replace("autostart: {enabled: false}", "autostart: {enabled: true}");
     std::fs::write(&layer, config).unwrap();
+    project.repo.commit("config: enable autostart");
     // People's label actions are the issue's events, read from where the
     // last read stopped; each actor's access is GitHub's answer.
     let label = |event: &str, name: &str, login: &str, permission: &str| {
@@ -2315,13 +2317,14 @@ fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slas
     });
 }
 
-/// Removes the board reference from the project layer at `checkout`.
-fn without_board(checkout: &Path) {
-    let file = checkout.join("instrukt.yaml");
+/// Removes the board reference from the project layer at `repo`.
+fn without_board(repo: &common::Repo) {
+    let file = repo.path().join("instrukt.yaml");
     let config = std::fs::read_to_string(&file)
         .unwrap()
         .replace("board: acme/1\n", "");
     std::fs::write(&file, config).unwrap();
+    repo.commit("config: remove board");
 }
 
 // spec: project/instrukt/spec/feature/work/github-record UC-GR11
@@ -2329,7 +2332,7 @@ fn without_board(checkout: &Path) {
 fn a_public_projects_new_board_is_public_and_a_maintainers_later_choice_is_kept() {
     let project = Project::new();
     project.github.set_repo_public(REPOSITORY);
-    without_board(project.repo.path());
+    without_board(&project.repo);
     project.create("cockpit", "bug", INTENT);
     project.tick();
     let todo = issue_node(&project, 1);
@@ -2343,7 +2346,7 @@ fn a_public_projects_new_board_is_public_and_a_maintainers_later_choice_is_kept(
         "the recorded board keeps the maintainer's choice"
     );
     let elsewhere = project.other_computer();
-    without_board(elsewhere.repo.path());
+    without_board(&elsewhere.repo);
     elsewhere.ok([
         "create",
         "dashboard",
@@ -2383,7 +2386,7 @@ fn a_new_board_github_will_not_make_public_is_set_up_private_and_holds_the_work(
     let project = Project::new();
     project.github.set_repo_public(REPOSITORY);
     project.github.set_project_visibility_refused(true);
-    without_board(project.repo.path());
+    without_board(&project.repo);
     let created = project.ok([
         "create",
         "cockpit",
@@ -2471,7 +2474,7 @@ fn projected_options(field: &Value) -> Vec<Value> {
 #[test]
 fn developer_follows_work_on_an_automatically_maintained_board() {
     let project = Project::new();
-    without_board(project.repo.path());
+    without_board(&project.repo);
     let config = std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap();
     let original_projects = project.github.project_numbers("acme");
     project.create(

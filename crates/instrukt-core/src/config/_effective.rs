@@ -187,15 +187,28 @@ impl Configuration {
     /// In a runner serving its admitted generation, only an admitted company
     /// home is one, as it was admitted.
     pub fn load_company(home: &Home, name: &ProjectSlug) -> Result<Self, ConfigError> {
-        let layer = Layer::Company(name.clone());
-        if let Some(admitted) = super::_admitted::served(home) {
+        Self::load_company_layer(home, &Layer::company(name.clone()))
+    }
+
+    /// Loads a company settings document from `layer` (either the primary
+    /// company home or a linked worktree of that company's repository).
+    pub fn load_company_layer(home: &Home, layer: &Layer) -> Result<Self, ConfigError> {
+        let Layer::Company { name, checkout } = layer else {
+            return Err(ConfigError::InvalidValue {
+                key: "company".into(),
+                message: "expected a company configuration layer".into(),
+            });
+        };
+        if checkout.is_none()
+            && let Some(admitted) = super::_admitted::served(home)
+        {
             if let Some(company) = admitted.company(name) {
                 return Ok(company.config.clone());
             }
             // A home the runner did not admit is refused as its file refuses
             // it; one its file would serve waits for the next wake to admit it.
             let path = layer.path(home);
-            let Some(value) = read_usable(home, &layer)? else {
+            let Some(value) = read_usable(home, layer)? else {
                 return Err(ConfigError::NoLayer {
                     path,
                     door: layer.init_door(),
@@ -208,7 +221,7 @@ impl Configuration {
             });
         }
         let path = layer.path(home);
-        let Some(value) = read_usable(home, &layer)? else {
+        let Some(value) = read_usable(home, layer)? else {
             return Err(ConfigError::NoLayer {
                 path,
                 door: layer.init_door(),

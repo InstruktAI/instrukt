@@ -98,6 +98,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("configure fixture");
     repo
 }
 /// `text` with the test's folder shown as `[TMP]` and a runtime project's
@@ -151,6 +152,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    web.commit("configure fixture");
     documented::sync(&env, &web);
     let company_dir = env.instrukt_home().join("companies/acme");
     std::fs::create_dir_all(&company_dir).unwrap();
@@ -162,6 +164,9 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
         ),
     )
     .unwrap();
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&company_dir, ["add", "company.yaml"]);
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
     assert_eq!(installed["resources"], serde_json::json!([]), "{installed}");
@@ -362,6 +367,7 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    first.commit("disable todos");
     env.run(env.home(), ["install"]).success();
     assert!(env.path("runtime-bin/active").exists());
     second.write("instrukt.yaml", "invalid: [");
@@ -427,6 +433,7 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("disable todos");
     env.run(env.home(), ["install"]).success();
     assert!(!env.path("runtime-bin/active").exists());
     assert!(!registration.exists(), "the wake-up remains registered");
@@ -609,6 +616,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     manager(&mut env);
     let repo = project(&env, "events", "{todos: false}");
     repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.commit("declare webhook");
     let health = ReceiverHealth::new(&env);
     event_config(
         &env,
@@ -715,6 +723,10 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         ],
     )
     .success();
+    let company_dir = env.instrukt_home().join("companies/acme");
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&company_dir, ["add", "company.yaml"]);
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
     repo.write(
         "instrukt.yaml",
         &format!(
@@ -722,6 +734,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("remove project webhook");
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
     assert!(env.path("runtime-bin/active").exists());
@@ -752,6 +765,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("declare project webhook");
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
     // Where this computer reacts itself, `runner.runtime` is configured.
@@ -779,6 +793,7 @@ fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
     repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.commit("declare webhook");
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("diagnostic-test-key")
@@ -960,6 +975,7 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .assert()
         .success();
     repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.commit("declare webhook");
     let first = ReceiverHealth::new(&env);
     event_config(
         &env,
@@ -1071,6 +1087,7 @@ fi
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("remove webhook");
     env.run(env.home(), ["install"]).success();
     assert!(!pending.exists());
     assert!(!current.exists());
@@ -1248,6 +1265,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("disable todos");
     // The marked line is this home's whatever it now says: it is withdrawn,
     // and every other line is kept.
     env.run(env.home(), ["install"]).success();
@@ -1262,6 +1280,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
         "instrukt.yaml",
         "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: true}\ngithub: {repository: fixture/project}\n",
     );
+    repo.commit("enable todos");
     let file_only = env.run(env.home(), ["install"]).failure();
     let report = String::from_utf8_lossy(&file_only.get_output().stdout)
         .replace(env.home().to_str().unwrap(), "[FIXTURE]")
@@ -1276,6 +1295,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
         "instrukt.yaml",
         "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: false}\n",
     );
+    repo.commit("disable todos again");
     env.run(env.home(), ["install"]).success();
     assert_eq!(std::fs::read_to_string(&selected).unwrap(), operator);
     assert_eq!(std::fs::read_to_string(&table).unwrap(), operator);
@@ -1378,6 +1398,7 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
         .assert()
         .success();
     repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.commit("declare webhook");
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
@@ -1594,6 +1615,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .assert()
         .success();
     repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.commit("declare webhook");
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     drop(socket);
@@ -1875,6 +1897,7 @@ fn history_fixture() -> (TestEnv, Repo) {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("configure fixture");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
@@ -2061,6 +2084,7 @@ fn background_maintenance_installs_only_its_dependencies() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("configure fixture");
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
@@ -2096,6 +2120,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("configure fixture");
     let github = env.with_fake_github();
     github.add_repo("fixture/project");
     env.run(env.home(), ["install", "--module", "todos"])
@@ -3788,6 +3813,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     );
     let repo = project(&env, "history", "{todos: false}");
     repo.write("instrukt.yaml", &history_project);
+    repo.commit("configure fixture");
     let global = env.instrukt_home().join("instrukt.yaml");
     // Global leaves `modules.history` on (default `true`) with no `runner.runtime`.
     std::fs::write(
@@ -3854,17 +3880,20 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("enable todos");
     env.run(env.home(), ["install"]).success();
     env.run(env.home(), ["install", "--check"]).success();
     assert!(definition.is_file());
     drop(server);
     repo.write("instrukt.yaml", &history_project);
+    repo.commit("disable todos");
     env.run(env.home(), ["install"]).success();
     assert!(!definition.exists());
     assert!(dir.join("js").is_dir());
     // A restore returns the global layer as installation wrote it, without
     // `state/nats/` or the unit.
     repo.write("instrukt.yaml", &history_project);
+    repo.commit("restore project config");
     std::fs::write(&global, &written).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     env.run(env.home(), ["install"]).failure();
@@ -3890,6 +3919,7 @@ fn operator_supplied_nats_is_reused_unchanged() {
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     );
+    repo.commit("configure fixture");
     std::fs::write(&global, declared).unwrap();
     let installed = json(&env, &["install", "--json"]);
     let nats = installed["resources"]
@@ -4794,6 +4824,14 @@ fn macos_local_speech_to_text_converges_config_and_withdraws_on_demand_loss() {
         serde_yaml_ng::from_str(&std::fs::read_to_string(&company_yaml).unwrap()).unwrap();
     settings.as_mapping_mut().unwrap().remove("connectors");
     std::fs::write(&company_yaml, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+    let company_dir = c.env.instrukt_home().join("companies/acme");
+    if company_dir.join(".git").exists() {
+        c.env.git(&company_dir, ["add", "company.yaml"]);
+        c.env.git(
+            &company_dir,
+            ["commit", "--quiet", "-m", "remove connectors"],
+        );
+    }
 
     c.env
         .run(&home, ["install", "--module", "conversations"])

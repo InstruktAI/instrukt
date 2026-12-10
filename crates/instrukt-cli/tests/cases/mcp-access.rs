@@ -96,6 +96,14 @@ impl Unattended {
                 .success();
             // An onboarded company's home has its runtime project.
             computer.env.place_company_project(company);
+            let company_dir = computer.env.instrukt_home().join("companies").join(company);
+            computer
+                .env
+                .git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+            computer.env.git(&company_dir, ["add", "company.yaml"]);
+            computer
+                .env
+                .git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
         }
         computer.tick();
         // The companies' facts are external: this computer is the ingress, so
@@ -685,6 +693,12 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         .run(&c.env.path(""), ["config", "init", "--company", "beta"])
         .success();
     c.env.place_company_project("beta");
+    let beta_dir = c.env.instrukt_home().join("companies/beta");
+    c.env
+        .git(&beta_dir, ["init", "--quiet", "--initial-branch=main"]);
+    c.env.git(&beta_dir, ["add", "company.yaml"]);
+    c.env
+        .git(&beta_dir, ["commit", "--quiet", "-m", "init company"]);
     patch_company(
         &c.env,
         "beta",

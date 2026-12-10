@@ -298,6 +298,7 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
                 "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\nregenerable: [{entry}]\n"
             ),
         );
+        repo.commit("declare regenerable");
     };
     // The installation findings that name the declaration.
     let reclamation_findings = || {
@@ -1044,8 +1045,9 @@ fn todos_require_valid_global_llm_screening() {
     );
     repo_no_cfg.commit("init bare");
     env.run(repo_no_cfg.path(), ["sync"]).success();
-    // Remove project instrukt.yaml from checkout so `admit_project` sees `value = None`.
-    std::fs::remove_file(repo_no_cfg.path().join("instrukt.yaml")).unwrap();
+    // Remove project instrukt.yaml from committed main so `admit_project` sees `value = None`.
+    repo_no_cfg.git(["rm", "--quiet", "instrukt.yaml"]);
+    repo_no_cfg.commit("remove instrukt.yaml");
     assert!(!repo_no_cfg.path().join("instrukt.yaml").exists());
 
     // 1. Global layer has `runner.runtime` + `nats` and NO `llm.screening`;

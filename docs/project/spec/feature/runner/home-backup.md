@@ -54,7 +54,7 @@ regenerable, ephemeral, and git-governed trees.
 | Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including `state/instrukt.db`, which holds work, runner, conversation, and review evidence tables, optional `state/history.db`, and any remaining legacy stores present before retirement). |
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
 | Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
-| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/` (including per-commit `proposals/<commit_sha>.json` records), and any `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/`. |
+| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml` (git-governed in the company repository, captured from the home checkout beside local state), `secrets.env`, local state under `.instrukt/` (including per-commit `proposals/<commit_sha>.json` records), and any `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/`. |
 
 Excluded unconditionally from every snapshot:
 

@@ -907,3 +907,145 @@ fn company_list_converts_older_committed_company_yaml_in_memory_and_refuses_newe
         stderr(&refused).replace(&home, "[INSTRUKT_HOME]")
     );
 }
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH9
+#[test]
+fn runner_admits_only_committed_default_branch_company_configuration_with_local_secrets() {
+    let env = TestEnv::new();
+    let here = env.path("");
+    let nats = NatsServer::new();
+    let slack = crate::fixtures::slack::FakeSlack::start();
+    let mut env = env;
+    env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
+    let _store = crate::fixtures::history::T3Store::create(&env);
+    let _rt = crate::fixtures::runtime::FakeRuntime::new(&env, "rt", false);
+
+    let nats_decl = nats.declaration(&env, None);
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    crate::fixtures::conversing::publish_company_procedure(&env);
+
+    // Initialize company repo with committed `company.yaml` and `instrukt.yaml` on `main`,
+    // keeping secrets strictly on disk in `~/.instrukt/companies/acme/secrets.env`.
+    env.run(&here, ["config", "init", "--company", "acme"])
+        .success();
+    env.place_company_project("acme");
+    secret(
+        &env,
+        "acme",
+        "SLACK_APP_TOKEN",
+        crate::fixtures::slack::APP_TOKEN,
+    );
+    secret(
+        &env,
+        "acme",
+        "SLACK_BOT_TOKEN",
+        crate::fixtures::slack::BOT_TOKEN,
+    );
+
+    let company_dir = env.instrukt_home().join("companies/acme");
+    let company_yaml_path = company_dir.join("company.yaml");
+    let project_yaml_path = company_dir.join("instrukt.yaml");
+    let valid_company_yaml = std::fs::read_to_string(&company_yaml_path).unwrap();
+    let valid_project_yaml = format!(
+        "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n",
+        instrukt_core::config::PROJECT_SCHEMA_VERSION
+    );
+    std::fs::write(&project_yaml_path, &valid_project_yaml).unwrap();
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(
+        &company_dir,
+        ["add", ".gitignore", "company.yaml", "instrukt.yaml"],
+    );
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+
+    // 1. Uncommitted invalid edits on disk are ignored by runner admission.
+    std::fs::write(&company_yaml_path, "schema_version: [\n").unwrap();
+    std::fs::write(&project_yaml_path, "schema_version: [\n").unwrap();
+    env.run(&here, ["tick"]).success();
+    let status: serde_json::Value = serde_json::from_slice(
+        &env.run(&here, ["events", "status", "--json"])
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(status["admission"]["error"], serde_json::Value::Null);
+    assert_eq!(status["admission"]["findings"], serde_json::json!([]));
+
+    // 2. Restore working tree and commit a Slack connector referencing local `secrets.env`.
+    std::fs::write(&company_yaml_path, &valid_company_yaml).unwrap();
+    std::fs::write(&project_yaml_path, &valid_project_yaml).unwrap();
+    let rev = stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "connectors:\n  slack:\n    handle: '@acme'\n    app_token: '${SLACK_APP_TOKEN}'\n    bot_token: '${SLACK_BOT_TOKEN}'\n",
+        ],
+    )
+    .success();
+    env.git(&company_dir, ["add", "company.yaml"]);
+    env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "add slack connector"],
+    );
+
+    let runner = crate::fixtures::conversing::Running::spawn(
+        env.instrukt_process(&here)
+            .arg("run")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    crate::fixtures::conversing::wait("committed company connector admission", || {
+        slack.connections() > 0
+    });
+    drop(runner);
+
+    // 3. Committed symlinked `company.yaml` on `main` is refused fail-closed.
+    #[cfg(unix)]
+    {
+        let outside = env.path("outside-company.yaml");
+        std::fs::write(&outside, &valid_company_yaml).unwrap();
+        std::fs::remove_file(&company_yaml_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &company_yaml_path).unwrap();
+        env.git(&company_dir, ["add", "company.yaml"]);
+        env.git(
+            &company_dir,
+            ["commit", "--quiet", "-m", "symlink company.yaml"],
+        );
+
+        let refused_status: serde_json::Value = serde_json::from_slice(
+            &env.run(&here, ["events", "status", "--json"])
+                .success()
+                .get_output()
+                .stdout,
+        )
+        .unwrap();
+        let findings = refused_status["admission"]["findings"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|f| {
+                f["message"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("symbolic link"))
+            }),
+            "expected symlink refusal in admission findings, got: {findings:?}"
+        );
+    }
+}

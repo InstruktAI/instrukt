@@ -165,7 +165,7 @@ pub fn run(args: ConfigArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 
 fn layer(global: bool, company: Option<&ProjectSlug>, ctx: &Ctx) -> anyhow::Result<Layer> {
     if let Some(name) = company {
-        Ok(Layer::Company(name.clone()))
+        Ok(Layer::company_at(&ctx.home, name, &ctx.cwd)?)
     } else if global {
         Ok(Layer::Global)
     } else {
@@ -201,7 +201,8 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         config::agents_value(&ctx.home, args.path.as_deref())?
     } else {
         let configuration = if let Some(name) = &args.company {
-            Configuration::load_company(&ctx.home, name)?
+            let layer = layer(false, Some(name), ctx)?;
+            Configuration::load_company_layer(&ctx.home, &layer)?
         } else if args.global {
             Configuration::load_global(&ctx.home)?
         } else {
@@ -328,8 +329,8 @@ fn validate(args: &LayerArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     // reports its findings beside configuration's, without repeating
     // company.yaml findings that `config::validate` already reported.
     let mut rendering = Vec::new();
-    if let Some(name) = &args.company {
-        rendering = instrukt_core::publication::company_findings(&ctx.home.company_dir(name))?
+    if let Some(company_dir) = layer.company_dir(&ctx.home) {
+        rendering = instrukt_core::publication::company_findings(&company_dir)?
             .into_iter()
             .filter(|finding| {
                 !matches!(

@@ -232,6 +232,15 @@ pub fn company_home(env: &TestEnv, name: &str, app: &str, bot: &str, settings: &
             .success();
     }
     patch_company(env, name, settings);
+    let company_dir = env.instrukt_home().join("companies").join(name);
+    if !company_dir.join(".git").exists() {
+        env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    }
+    env.git(&company_dir, ["add", ".gitignore", "company.yaml"]);
+    env.git(
+        &company_dir,
+        ["commit", "--quiet", "--allow-empty", "-m", "init company"],
+    );
 }
 
 /// Applies `settings` to the company home `name` through the configuration
@@ -256,6 +265,20 @@ pub fn patch_company(env: &TestEnv, name: &str, settings: &str) {
         ],
     )
     .success();
+    let company_dir = env.instrukt_home().join("companies").join(name);
+    if company_dir.join(".git").exists() {
+        env.git(&company_dir, ["add", "company.yaml"]);
+        env.git(
+            &company_dir,
+            [
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "patch company fixture",
+            ],
+        );
+    }
 }
 
 /// The declaration of a Slack connector reading both tokens from the home.
@@ -438,6 +461,21 @@ impl Company {
                 "{identity}members: {MEMBERS}\nconnectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}\n",
             ),
         ).unwrap();
+        instrukt_core::config::write_company_settings(
+            &company_path,
+            &ProjectSlug::parse(COMPANY).unwrap(),
+        )
+        .unwrap();
+        company
+            .env
+            .git(&company_path, ["init", "--quiet", "--initial-branch=main"]);
+        company
+            .env
+            .git(&company_path, ["add", ".gitignore", "company.yaml"]);
+        company.env.git(
+            &company_path,
+            ["commit", "--quiet", "--allow-empty", "-m", "init company"],
+        );
 
         let procedure = "assistance/procedure/company-assistance.md";
         let description = "Assist a company's people in their conversations.";

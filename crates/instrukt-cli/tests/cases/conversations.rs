@@ -1782,6 +1782,14 @@ fn prepared_status_company() -> Company {
     }
     // The copied company is onboarded: its home has its runtime project.
     company.env.place_company_project(COMPANY);
+    let company_dir = company.env.instrukt_home().join("companies").join(COMPANY);
+    company
+        .env
+        .git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    company.env.git(&company_dir, ["add", "company.yaml"]);
+    company
+        .env
+        .git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
     company
 }
 
@@ -2529,8 +2537,10 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     let project_layer = events.path().join("instrukt.yaml");
     let readable = std::fs::read_to_string(&project_layer).unwrap();
     std::fs::write(&project_layer, "schema_version: [\n").unwrap();
+    events.commit("break project layer");
     next_wake(&c, "kept");
     std::fs::write(&project_layer, &readable).unwrap();
+    events.commit("restore project layer");
     next_wake(&c, "replaced");
     // A request captured while native launch is unavailable is replayed from
     // what was captured once launch returns; a company document made
@@ -2549,12 +2559,15 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
                     .is_some_and(|failures| !failures.is_empty())
             })
     });
-    let company_document = c
-        .env
-        .instrukt_home()
-        .join(format!("companies/{COMPANY}/company.yaml"));
+    let company_dir = c.env.instrukt_home().join(format!("companies/{COMPANY}"));
+    let company_document = company_dir.join("company.yaml");
     let parseable = std::fs::read_to_string(&company_document).unwrap();
     std::fs::write(&company_document, "schema_version: [\n").unwrap();
+    c.env.git(&company_dir, ["add", "company.yaml"]);
+    c.env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "break company layer"],
+    );
     c.runtime.flag("start-failure", false);
     wait("the retained session", || c.sessions().len() == 2);
     let retained = c
@@ -2565,16 +2578,23 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     // Startup used its captured request while the company layer was unreadable.
     // The explicit reply command reads the current connector declaration.
     std::fs::write(&company_document, &parseable).unwrap();
+    c.env.git(&company_dir, ["add", "company.yaml"]);
+    c.env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "restore company layer"],
+    );
     c.finish_turn(&retained, 0, "Ada reviews it.");
     wait("the retained answer", || answers(&c) == 2);
     next_wake(&c, "replaced");
     // While the runner runs, the company's document is broken by hand and its
     // bot token's secret blanked.
-    let company_dir = c.env.instrukt_home().join(format!("companies/{COMPANY}"));
     let document = company_dir.join("company.yaml");
     let mut text = std::fs::read_to_string(&document).unwrap();
     text.push_str("bogus: 1\n");
     std::fs::write(&document, text).unwrap();
+    c.env.git(&company_dir, ["add", "company.yaml"]);
+    c.env
+        .git(&company_dir, ["commit", "--quiet", "-m", "add bogus field"]);
     let secrets = company_dir.join("secrets.env");
     let admitted_secrets = std::fs::read_to_string(&secrets).unwrap();
     let blanked: String = admitted_secrets
@@ -2624,6 +2644,11 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     // The retained generation chose the profile before the files were repaired.
     // Explicit CLI replies require the current company layer to be loadable.
     std::fs::write(&document, &parseable).unwrap();
+    c.env.git(&company_dir, ["add", "company.yaml"]);
+    c.env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "restore company document"],
+    );
     std::fs::write(&secrets, &admitted_secrets).unwrap();
     c.finish_turn(&second, 0, "They are ready.");
     wait("the second answer", || answers(&c) == 3);

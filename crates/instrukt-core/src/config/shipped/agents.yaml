@@ -23,7 +23,7 @@ roles:
   upstream-watcher: {github_app: project, class: standing, can: [read, record], order: [claude, antigravity, codex], tier: strong}
   event-handler: {github_app: project, class: standing, can: [all], order: [claude, antigravity, codex], tier: strong}
   company-agent: {github_app: project, class: standing, can: [read, tools, report], order: [claude, antigravity, codex], tier: strong}
-  technical-coordinator: {github_app: project, class: standing, can: [read, worker, record, report, tools], order: [antigravity, claude], tier: strong}
+  technical-coordinator: {github_app: project, class: standing, can: [read, configure, worker, record, report, tools], order: [antigravity, claude], tier: strong}
   installation-inspector: {github_app: project, class: standing, can: [read, configure, report, alert], order: [claude, antigravity, codex], tier: strong}
   prd-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [antigravity, claude, codex], tier: strong}
   architecture-reviewer: {github_app: reviewer, class: focused, can: [read, review], order: [antigravity, claude, codex], tier: strong}

@@ -19,7 +19,7 @@ use serde_yaml_ng::Value;
 
 use super::_connectors::DeclaredConnector;
 use super::_error::{ConfigError, Finding, FindingKind};
-use super::_layer::{Layer, inspected, read, read_layer};
+use super::_layer::{Layer, inspected, read, read_committed_root_document};
 use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
@@ -188,7 +188,7 @@ impl Admitted {
             }
             let layer = Layer::Project(record.checkout.clone());
             let document = record.checkout.join(super::CONFIG_FILE_NAME);
-            let value = read(&document)
+            let value = read_committed_root_document(&record.checkout, super::CONFIG_FILE_NAME)
                 .and_then(|doc| {
                     doc.map(|doc| {
                         super::_layer::inspected_over(
@@ -571,12 +571,13 @@ fn admit_company(
     agents: &Arc<Agents>,
     given: Given<'_>,
 ) -> Result<Option<AdmittedCompany>, Vec<Finding>> {
-    let layer = Layer::Company(name.clone());
+    let dir = home.company_dir(name);
+    let layer = Layer::company(name.clone());
     let document = layer.path(home);
-    let value = read_layer(home, &layer)
+    let value = read_committed_root_document(&dir, super::COMPANY_DOCUMENT)
         .and_then(|found| {
             found
-                .map(|(path, doc)| inspected(&layer, &path, doc.value))
+                .map(|doc| inspected(&layer, &document, doc.value))
                 .transpose()
         })
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
@@ -598,15 +599,22 @@ fn admit_company(
     let config = Configuration::company_from_value(home, name, &value)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?
         .pinned(agents);
-    let dir = home.company_dir(name);
     let project_layer = Layer::Project(dir.clone());
-    let project = read_layer(home, &project_layer)
+    let project_document = project_layer.path(home);
+    let project = read_committed_root_document(&dir, super::CONFIG_FILE_NAME)
         .and_then(|found| {
             found
-                .map(|(path, doc)| inspected(&project_layer, &path, doc.value))
+                .map(|doc| {
+                    super::_layer::inspected_over(
+                        &project_layer,
+                        &project_document,
+                        doc.value,
+                        given.global.flatten(),
+                    )
+                })
                 .transpose()
         })
-        .map_err(|error| vec![unreadable(project_layer.path(home), &error)])?;
+        .map_err(|error| vec![unreadable(project_document, &error)])?;
     let home_config = Configuration::from_layers(
         home,
         given.global.flatten().cloned(),
@@ -1326,6 +1334,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) {
+        if !dir.join(".git").exists() {
+            crate::git::run(dir, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+            crate::git::run(dir, ["config", "user.email", "test@example.com"]).unwrap();
+            crate::git::run(dir, ["config", "user.name", "Test"]).unwrap();
+        }
+        for (name, content) in files {
+            std::fs::write(dir.join(name), content).unwrap();
+            crate::git::run(dir, ["add", *name]).unwrap();
+        }
+        crate::git::run(dir, ["commit", "--quiet", "-m", message]).unwrap();
+    }
+
     #[test]
     fn a_company_home_directory_is_served_its_admitted_configuration() {
         let dir = scratch("company-home");
@@ -1334,16 +1355,19 @@ mod tests {
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
         let document = company_dir.join(super::super::COMPANY_DOCUMENT);
-        std::fs::write(
-            &document,
-            format!(
-                "schema_version: {}\ncompany: acme\nprofiles: [antigravity]\n",
-                super::super::COMPANY_SCHEMA_VERSION
-            ),
-        )
-        .unwrap();
+        commit_files(
+            &company_dir,
+            &[(
+                super::super::COMPANY_DOCUMENT,
+                &format!(
+                    "schema_version: {}\ncompany: acme\nprofiles: [antigravity]\n",
+                    super::super::COMPANY_SCHEMA_VERSION
+                ),
+            )],
+            "init company",
+        );
         let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete);
+        assert!(candidate.complete, "{:?}", candidate.findings);
         let current = Current::new(candidate.generation);
         serve(&home, &current);
         // The company's document becomes unparseable after admission: a
@@ -1367,17 +1391,20 @@ mod tests {
         let secrets = home.company_secrets_file(&company);
         std::fs::write(&secrets, "SLACK_APP=xapp-1\nSLACK_BOT=xoxb-1\n").unwrap();
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::write(
-            company_dir.join(super::super::COMPANY_DOCUMENT),
-            format!(
-                "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
-                super::super::COMPANY_SCHEMA_VERSION
-            ),
-        )
-        .unwrap();
+        commit_files(
+            &company_dir,
+            &[(
+                super::super::COMPANY_DOCUMENT,
+                &format!(
+                    "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
+                    super::super::COMPANY_SCHEMA_VERSION
+                ),
+            )],
+            "init company",
+        );
 
         let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete);
+        assert!(candidate.complete, "{:?}", candidate.findings);
         assert!(
             candidate
                 .findings
@@ -1394,6 +1421,179 @@ mod tests {
             admitted_company.connectors.is_empty(),
             "connectors must be withheld when global nats is absent"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn admitted_load_ignores_dirty_working_tree_configs_and_refuses_committed_symlinks() {
+        let dir = scratch("committed-only-admission");
+        let home = Home::at_user_home(dir.clone()).opened(crate::home::Opening::Diagnostic);
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+
+        // 1. Published project with valid committed `instrukt.yaml` on `main`,
+        //    plus dirty/broken uncommitted edit on disk.
+        let project_checkout = dir.join("proj");
+        std::fs::create_dir_all(&project_checkout).unwrap();
+        commit_files(
+            &project_checkout,
+            &[(
+                super::super::CONFIG_FILE_NAME,
+                &format!(
+                    "schema_version: {}\nproject: proj\nboard: acme/1\nmodules: {{todos: false}}\n",
+                    super::super::PROJECT_SCHEMA_VERSION
+                ),
+            )],
+            "init proj",
+        );
+        let head = crate::git::run(&project_checkout, ["rev-parse", "HEAD"]).unwrap();
+        let record = PublishedRecord {
+            project: ProjectSlug::parse("proj").unwrap(),
+            checkout: project_checkout.clone(),
+            commit: crate::ids::CommitSha::parse(head.trim()).unwrap(),
+            remote: None,
+        };
+        std::fs::write(
+            home.publication_state_dir().join("proj.yaml"),
+            serde_yaml_ng::to_string(&record).unwrap(),
+        )
+        .unwrap();
+
+        // Dirty broken edit on disk in project checkout must be ignored.
+        std::fs::write(
+            project_checkout.join(super::super::CONFIG_FILE_NAME),
+            "schema_version: [\n",
+        )
+        .unwrap();
+
+        // 2. Company home with valid committed `company.yaml` and `instrukt.yaml`,
+        //    plus dirty/broken uncommitted edits to both on disk.
+        let acme = ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&acme);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        commit_files(
+            &company_dir,
+            &[
+                (
+                    super::super::COMPANY_DOCUMENT,
+                    &format!(
+                        "schema_version: {}\ncompany: acme\n",
+                        super::super::COMPANY_SCHEMA_VERSION
+                    ),
+                ),
+                (
+                    super::super::CONFIG_FILE_NAME,
+                    &format!(
+                        "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n",
+                        super::super::PROJECT_SCHEMA_VERSION
+                    ),
+                ),
+            ],
+            "init company",
+        );
+        std::fs::write(
+            company_dir.join(super::super::COMPANY_DOCUMENT),
+            "schema_version: [\n",
+        )
+        .unwrap();
+        std::fs::write(
+            company_dir.join(super::super::CONFIG_FILE_NAME),
+            "schema_version: [\n",
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete, "{:?}", candidate.findings);
+        let proj = candidate
+            .generation
+            .projects()
+            .iter()
+            .find(|p| p.slug.as_str() == "proj")
+            .unwrap();
+        assert_eq!(
+            proj.config
+                .get(Some("board"), &crate::config::Env::default())
+                .unwrap(),
+            serde_yaml_ng::Value::String("acme/1".into())
+        );
+        let comp = candidate.generation.company(&acme).unwrap();
+        assert_eq!(
+            comp.home_config
+                .get(Some("company_name"), &crate::config::Env::default())
+                .unwrap(),
+            serde_yaml_ng::Value::String("Acme".into())
+        );
+
+        // 3. Committed change on `main` is admitted on next load.
+        commit_files(
+            &project_checkout,
+            &[(
+                super::super::CONFIG_FILE_NAME,
+                &format!(
+                    "schema_version: {}\nproject: proj\nboard: acme/2\nmodules: {{todos: false}}\n",
+                    super::super::PROJECT_SCHEMA_VERSION
+                ),
+            )],
+            "update board",
+        );
+        let updated = Admitted::load(&home).unwrap();
+        assert!(updated.complete, "{:?}", updated.findings);
+        assert_eq!(
+            updated
+                .generation
+                .projects()
+                .iter()
+                .find(|p| p.slug.as_str() == "proj")
+                .unwrap()
+                .config
+                .get(Some("board"), &crate::config::Env::default())
+                .unwrap(),
+            serde_yaml_ng::Value::String("acme/2".into())
+        );
+
+        // 4. Committed symlinked `instrukt.yaml` and `company.yaml` are refused fail-closed.
+        #[cfg(unix)]
+        {
+            let target = dir.join("outside.yaml");
+            std::fs::write(
+                &target,
+                format!(
+                    "schema_version: {}\nproject: proj\n",
+                    super::super::PROJECT_SCHEMA_VERSION
+                ),
+            )
+            .unwrap();
+            let proj_yaml = project_checkout.join(super::super::CONFIG_FILE_NAME);
+            let _ = std::fs::remove_file(&proj_yaml);
+            std::os::unix::fs::symlink(&target, &proj_yaml).unwrap();
+            crate::git::run(&project_checkout, ["add", super::super::CONFIG_FILE_NAME]).unwrap();
+            crate::git::run(&project_checkout, ["commit", "--quiet", "-m", "symlink"]).unwrap();
+
+            let comp_yaml = company_dir.join(super::super::COMPANY_DOCUMENT);
+            let _ = std::fs::remove_file(&comp_yaml);
+            std::os::unix::fs::symlink(&target, &comp_yaml).unwrap();
+            crate::git::run(&company_dir, ["add", super::super::COMPANY_DOCUMENT]).unwrap();
+            crate::git::run(&company_dir, ["commit", "--quiet", "-m", "symlink"]).unwrap();
+
+            let refused = Admitted::load(&home).unwrap();
+            assert!(!refused.complete);
+            assert!(
+                refused
+                    .findings
+                    .iter()
+                    .any(|f| f.document == proj_yaml && f.message.contains("symbolic link")),
+                "expected project symlink refusal, got: {:?}",
+                refused.findings
+            );
+            assert!(
+                refused
+                    .findings
+                    .iter()
+                    .any(|f| f.document == comp_yaml && f.message.contains("symbolic link")),
+                "expected company symlink refusal, got: {:?}",
+                refused.findings
+            );
+        }
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
