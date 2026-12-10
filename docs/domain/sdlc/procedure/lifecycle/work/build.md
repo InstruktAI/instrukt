@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Build phase. Execute implementation plan tasks, commit per task, and manage deferrals.'
-visibility: internal
+visibility: local
 role: builder
 parameters:
   - name: slug

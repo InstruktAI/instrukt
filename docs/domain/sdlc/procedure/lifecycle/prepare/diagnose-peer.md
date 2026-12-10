@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Dispatched bug-diagnosis peer procedure. Investigate independently, establish the causal mechanism, and author the diagnosis artifact without taking over prepare orchestration.
-visibility: internal
+visibility: local
 role: diagnoser
 parameters:
   - name: slug

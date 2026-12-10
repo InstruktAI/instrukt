@@ -1,6 +1,6 @@
 ---
 description: Assess watched upstream changes against project needs, admit and route warranted work, and report the outcome.
-visibility: internal
+visibility: local
 role: upstream-watcher
 subscriptions:
   - runner.upstream_changed

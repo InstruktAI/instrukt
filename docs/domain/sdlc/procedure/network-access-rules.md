@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'Use when writing or delivering code that opens outbound connections, or when a per-connection firewall prompts for a binary this repository ships'
 description: "Grant a project's own binaries outbound network access through rules committed in the repository that ships them — Little Snitch on macOS, OpenSnitch on Linux. Optional and host-dependent; a no-op where no such filter runs."
-visibility: internal
+visibility: local
 ---
 
 # Network Access Rules — Procedure

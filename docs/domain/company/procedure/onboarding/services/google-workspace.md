@@ -1,6 +1,6 @@
 ---
 description: Connect a company's Google Workspace services over MCP — the company's own Internal Google OAuth client in its own Cloud project, the services the operator and company owner agreed enabled, screened and declared, Workspace admin settings, and per-person Google sign-in.
-visibility: internal
+visibility: local
 ---
 
 # Google Workspace Service Onboarding — Procedure

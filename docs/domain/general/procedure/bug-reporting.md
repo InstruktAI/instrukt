@@ -1,7 +1,7 @@
 ---
 description: 'File instrukt/runtime/platform defects via `instrukt bugs report` (answer questions first; keep out of served chats).'
 activation_trigger: 'When instrukt, runtime, or platform violates its contract with an occurrence in hand.'
-visibility: internal
+visibility: local
 ---
 
 # Bug Reporting — Procedure

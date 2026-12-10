@@ -1,6 +1,6 @@
 ---
 description: Answer a project's fleet attention as its standing coordinator — resolve operational conditions, return what is a person's to decide and work that converges to the conversations it came from, apply the settlement an origin returns, and rest when no unheld todo remains.
-visibility: internal
+visibility: local
 role: sdlc-coordinator
 subscriptions:
   - runner.attention.*

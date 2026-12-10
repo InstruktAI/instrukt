@@ -1,6 +1,6 @@
 ---
 description: Write or renew the compressed unit of a source an entrypoint rendering holds in full — learn offline which units are stale, missing or orphaned, compress each named source's contract into flat, deduplicated rules in the compressed-unit notation, declare the digest it was written from, and leave every other unit untouched.
-visibility: internal
+visibility: local
 ---
 
 # Compressed Unit Authoring — Procedure

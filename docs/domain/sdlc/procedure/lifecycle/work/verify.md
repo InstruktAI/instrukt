@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Live behavioral verification phase. Ground candidate intent and fills, run Setup -> code-blind Driver -> anti-cheat Checker on isolated CI or local runtime slots, and return sanitized evidence-backed verification findings.'
-visibility: internal
+visibility: local
 role: verifier
 parameters:
   - name: slug
