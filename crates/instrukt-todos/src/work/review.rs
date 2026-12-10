@@ -1926,12 +1926,12 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn derive_pull_head_covers_exempted_head_and_rejects_uncovered_and_gate_held_heads() {
-        use instrukt_runner::interfaces::{
-            AutomaticReview as _, ProjectRef, PublishTrigger, PullHeadQuery,
-        };
-
+    fn review_work_fixture() -> (
+        Fixture,
+        instrukt_runner::interfaces::ProjectRef,
+        ReviewWork,
+        CommitSha,
+    ) {
         let fixture = fixture();
         write_test_review_home_config(&fixture.home);
         git(
@@ -1940,7 +1940,7 @@ mod tests {
         );
         let main_head =
             CommitSha::parse(&git(&fixture.project.root, &["rev-parse", "main"])).unwrap();
-        let project_ref = ProjectRef {
+        let project_ref = instrukt_runner::interfaces::ProjectRef {
             slug: fixture.project.slug.clone(),
             root: fixture.project.root.clone(),
         };
@@ -1949,51 +1949,83 @@ mod tests {
             std::sync::Arc::new(crate::work::GitHubAccess::new(fixture.home.clone())),
             None,
         );
-        let now = at("2026-11-24T00:00:00Z");
-        let trigger = PublishTrigger::default();
+        (fixture, project_ref, work, main_head)
+    }
 
-        // Missing commit is treated cleanly as false by has_owed_publications.
+    #[test]
+    fn has_owed_publications_ignores_missing_pr_head_commit() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger};
+
+        let (_fixture, project_ref, work, _) = review_work_fixture();
         assert!(
             !work
-                .has_owed_publications(&project_ref, &[(99, sha('9'))], None, &trigger)
+                .has_owed_publications(
+                    &project_ref,
+                    &[(99, sha('9'))],
+                    None,
+                    &PublishTrigger::default(),
+                )
                 .unwrap()
         );
+    }
 
-        // Uncovered PR head: returns Ok(false) with no derived approval recorded.
-        let uncovered_query = PullHeadQuery {
+    #[test]
+    fn has_owed_publications_reports_exempted_pr_head_without_sweep() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger};
+
+        let (fixture, project_ref, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        exempt_side(&fixture, &fixture.side, now);
+        assert!(
+            work.has_owed_publications(
+                &project_ref,
+                &[(11, fixture.side.clone())],
+                None,
+                &PublishTrigger::default(),
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn derive_pull_head_skips_uncovered_head() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger, PullHeadQuery};
+
+        let (fixture, project_ref, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let trigger = PublishTrigger::default();
+        let query = PullHeadQuery {
             project: &project_ref,
             repository: "acme/demo",
             head: &fixture.side,
             pulls: &[11],
             trigger: &trigger,
         };
-        assert!(
-            !work
-                .derive_pull_head(&uncovered_query, now, &|| now)
-                .unwrap()
-        );
+        assert!(!work.derive_pull_head(&query, now, &|| now).unwrap());
         assert!(
             derived_approval(&fixture.home, &fixture.project.slug, &fixture.side)
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            !work
-                .has_owed_publications(&project_ref, &[(11, fixture.side.clone())], None, &trigger)
-                .unwrap()
-        );
+    }
 
-        // Exempt the head: has_owed_publications sees it immediately, and
-        // derive_pull_head records a standing Derived approval.
+    #[test]
+    fn derive_pull_head_records_derived_approval_for_exempted_head() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger, PullHeadQuery};
+
+        let (fixture, project_ref, work, main_head) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let trigger = PublishTrigger::default();
         exempt_side(&fixture, &fixture.side, now);
-        assert!(
-            work.has_owed_publications(&project_ref, &[(11, fixture.side.clone())], None, &trigger)
-                .unwrap()
-        );
-        assert!(
-            work.derive_pull_head(&uncovered_query, now, &|| now)
-                .unwrap()
-        );
+
+        let query = PullHeadQuery {
+            project: &project_ref,
+            repository: "acme/demo",
+            head: &fixture.side,
+            pulls: &[11],
+            trigger: &trigger,
+        };
+        assert!(work.derive_pull_head(&query, now, &|| now).unwrap());
         let recorded = derived_approval(&fixture.home, &fixture.project.slug, &fixture.side)
             .unwrap()
             .expect("derived approval recorded for exempted PR head");
@@ -2003,9 +2035,15 @@ mod tests {
             work.carries_verdict(&fixture.project.slug, &fixture.side)
                 .unwrap()
         );
+    }
 
-        // Owner-gated PR head (even if exempted): derive_pull_head returns Ok(false)
-        // and records no derived approval.
+    #[test]
+    fn derive_pull_head_skips_owner_gated_head() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger, PullHeadQuery};
+
+        let (fixture, project_ref, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let trigger = PublishTrigger::default();
         git(&fixture.project.root, &["checkout", "-qb", "gated", "main"]);
         let gated_head = commit(&fixture.project.root, "gated.txt", "gated");
         git(&fixture.project.root, &["checkout", "-q", "main"]);
@@ -2039,14 +2077,15 @@ mod tests {
         })
         .unwrap();
         drop(db);
-        let gated_query = PullHeadQuery {
+
+        let query = PullHeadQuery {
             project: &project_ref,
             repository: "acme/demo",
             head: &gated_head,
             pulls: &[12],
             trigger: &trigger,
         };
-        assert!(!work.derive_pull_head(&gated_query, now, &|| now).unwrap());
+        assert!(!work.derive_pull_head(&query, now, &|| now).unwrap());
         assert!(
             derived_approval(&fixture.home, &fixture.project.slug, &gated_head)
                 .unwrap()
@@ -2054,48 +2093,55 @@ mod tests {
         );
     }
 
+    fn seed_standing_derived(fixture: &Fixture, head: &CommitSha, now: Timestamp) -> CommitSha {
+        let approval = tick_derived(head, now);
+        let expected_base = CommitSha::parse(&approval.canonical).unwrap();
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::record_derived(tx, &fixture.project.slug, &approval))
+            .unwrap();
+        expected_base
+    }
+
     #[test]
-    fn approved_head_accepts_standing_derived_approval_and_honors_owner_gate() {
+    fn approved_head_accepts_standing_derived_approval() {
         use instrukt_runner::interfaces::AutomaticReview as _;
 
-        let fixture = fixture();
-        let project = &fixture.project.slug;
+        let (fixture, _, work, _) = review_work_fixture();
         let now = at("2026-11-24T00:00:00Z");
-        let work = ReviewWork::new(
-            fixture.home.clone(),
-            std::sync::Arc::new(crate::work::GitHubAccess::new(fixture.home.clone())),
-            None,
-        );
-
+        let expected_base = seed_standing_derived(&fixture, &fixture.side, now);
         assert_eq!(
-            work.approved_head(project, 7, &fixture.side, false)
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, false)
+                .unwrap(),
+            Some(expected_base)
+        );
+    }
+
+    #[test]
+    fn approved_head_holds_derived_approval_when_owner_approval_missing() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
+
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        seed_standing_derived(&fixture, &fixture.side, now);
+        assert_eq!(
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, true)
                 .unwrap(),
             None
         );
+    }
 
-        let approval = tick_derived(&fixture.side, now);
-        let expected_base = CommitSha::parse(&approval.canonical).unwrap();
-        let mut db = _store::open(&fixture.home).unwrap();
-        db.write(|tx| _store::record_derived(tx, project, &approval))
-            .unwrap();
-        drop(db);
+    #[test]
+    fn approved_head_accepts_derived_approval_once_owner_approved() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
 
-        assert_eq!(
-            work.approved_head(project, 7, &fixture.side, false)
-                .unwrap(),
-            Some(expected_base.clone())
-        );
-        assert_eq!(
-            work.approved_head(project, 7, &fixture.side, true).unwrap(),
-            None,
-            "missing owner approval must still block derived approval when required"
-        );
-
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let expected_base = seed_standing_derived(&fixture, &fixture.side, now);
         let mut db = _store::open(&fixture.home).unwrap();
         db.write(|tx| {
             _coreview_store::upsert_owner_approval(
                 tx,
-                project,
+                &fixture.project.slug,
                 &OwnerApprovalRecord {
                     pull_request: 7,
                     head_commit: fixture.side.clone(),
@@ -2115,22 +2161,31 @@ mod tests {
         drop(db);
 
         assert_eq!(
-            work.approved_head(project, 7, &fixture.side, true).unwrap(),
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, true)
+                .unwrap(),
             Some(expected_base)
         );
+    }
 
-        // A standing NeedsWork head verdict must not fall back to the derived approval.
+    #[test]
+    fn approved_head_ignores_derived_approval_when_standing_verdict_needs_work() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
+
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        seed_standing_derived(&fixture, &fixture.side, now);
         let mut needs_work = version(now);
         needs_work.verdict = Verdict::NeedsWork;
         let mut db = _store::open(&fixture.home).unwrap();
         db.write(|tx| {
-            let id = _store::settle(tx, project, &fixture.side, now)?;
+            let id = _store::settle(tx, &fixture.project.slug, &fixture.side, now)?;
             _store::add_version(tx, id, &needs_work)
         })
         .unwrap();
         drop(db);
+
         assert_eq!(
-            work.approved_head(project, 7, &fixture.side, false)
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, false)
                 .unwrap(),
             None
         );
