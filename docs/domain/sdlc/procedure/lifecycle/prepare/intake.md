@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Feature-lane intake. Confirm observable behavior, shape the product target with its owner, and author the PRD and behavioral feature-spec contract before downstream derivation.'
-visibility: internal
+visibility: local
 role: intaker
 parameters:
   - name: slug

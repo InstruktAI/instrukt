@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Orchestration loop for prose-routed lifecycle primitives and worker session handling.'
-visibility: internal
+visibility: local
 ---
 
 # Orchestration — Procedure

@@ -1,6 +1,6 @@
 ---
 description: 'Integrate verified candidates (with independent exact-SHA review approval where required by `general/policy/commits`), restore a red main before repair, assess failed dependency updates, and clear or surface project upkeep obstructions.'
-visibility: internal
+visibility: local
 role: integrator
 parameters:
   - name: slug

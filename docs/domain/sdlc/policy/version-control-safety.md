@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Safety rules for git operations and handling uncommitted work.'
-visibility: internal
+visibility: local
 ---
 
 # Version Control Safety — Policy
