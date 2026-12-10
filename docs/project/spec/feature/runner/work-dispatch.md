@@ -34,7 +34,7 @@ configuration: the machine layer, `agents.yaml`, each company home's document wi
 the secrets its connector references resolved, and each considered project's layer,
 validated together. Adopted projects' `instrukt.yaml` and company homes'
 `company.yaml` and `instrukt.yaml` are admitted exclusively from the committed
-canonical default branch (`main`), never from uncommitted working-tree edits or
+canonical default branch, never from uncommitted working-tree edits or
 symbolic links on disk; machine-local `~/.instrukt/instrukt.yaml`,
 `~/.instrukt/agents.yaml`, and all `secrets.env` files remain read from disk. It is built when `run` or `tick` starts — an invalid machine
 layer or `agents.yaml` refuses the start, with the finding — and again at every

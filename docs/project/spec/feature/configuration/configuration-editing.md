@@ -255,7 +255,7 @@ And a repeated setup repairs only differing owned resources
 ```gherkin
 Given an operator's agent works inside a linked worktree of a company's repository while the company home holds its protected secrets on disk
 When the agent reads, patches, initializes, or validates that company's settings from inside the linked worktree
-Then the command reads, modifies, and validates the settings file in that worktree and leaves the primary company home's settings untouched
+Then the command reads, modifies, and validates the settings file and rendered entrypoint in that worktree while leaving the primary company home's settings untouched
 And secret references still validate against the company home's protected secrets file rather than any file in the worktree
 When the same command runs outside any linked worktree of that company
 Then it addresses the primary company home's settings file as usual
