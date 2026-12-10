@@ -1,6 +1,6 @@
 ---
 description: "Corrections for Antigravity's observed defaults: analysis stays read-only until execution, human restrictions outrank automated messages, and trained deference does not override stewardship."
-visibility: internal
+visibility: local
 ---
 
 # Antigravity — Policy

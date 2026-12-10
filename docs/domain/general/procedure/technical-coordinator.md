@@ -2,7 +2,7 @@
 description: 'Hold cross-repo technical picture, triage adopt/self-host/build, route into SDLC.'
 activation_trigger: 'Operator or repo/MCP/todo session triaging technical requests or adopt/self-host/build; `company-agent` and `sdlc-coordinator` stay put.'
 role: technical-coordinator
-visibility: internal
+visibility: local
 ---
 
 # Technical Coordinator — Procedure

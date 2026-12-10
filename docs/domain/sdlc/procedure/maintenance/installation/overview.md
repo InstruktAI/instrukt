@@ -1,6 +1,6 @@
 ---
 description: Answer held breaking stable releases, host backup and self-update obstructions, and event-spine dead letters and losses on this computer as its standing installation inspector.
-visibility: internal
+visibility: local
 role: installation-inspector
 subscriptions:
   - instrukt.installation.release_held

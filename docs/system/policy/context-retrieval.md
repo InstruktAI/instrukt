@@ -1,6 +1,6 @@
 ---
 description: 'Read role help first, load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
-visibility: internal
+visibility: local
 ---
 
 # Context Retrieval — Policy

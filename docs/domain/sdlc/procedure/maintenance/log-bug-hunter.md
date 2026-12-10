@@ -1,6 +1,6 @@
 ---
 description: 'Proactive log-scanning task that discovers a project''s runtime errors and files a minimal bug report for each untracked signal.'
-visibility: internal
+visibility: local
 role: bug-hunter
 ---
 

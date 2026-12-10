@@ -1,6 +1,6 @@
 ---
 description: Generate and show an evaluation report with process-change commit provenance and the limits of the recorded evidence.
-visibility: internal
+visibility: local
 activation_trigger: Use when the human asks to see evals or an evaluation report.
 ---
 # Evaluation Report — Procedure

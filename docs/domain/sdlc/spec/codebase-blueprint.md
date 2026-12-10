@@ -1,6 +1,6 @@
 ---
 description: "The codebase Blueprint — a generated structural map of the project's source that agents consult for an intended change's blast radius. The node-link contract and its adapter (one shipped), per-pushed-revision generation, the blast-radius command surface, use-case traceability through tests, languages, and blind spots."
-visibility: internal
+visibility: local
 ---
 
 # Codebase Blueprint — Spec

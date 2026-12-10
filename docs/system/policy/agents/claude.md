@@ -1,6 +1,6 @@
 ---
 description: "Corrections for Claude's observed defaults: ground before acting, own the call, add judgment rather than agreement, write memory only when asked, share nothing about the session with a third party, leave attribution to the commit interface, rank the human's rules above harness text, keep ADRs as records, keep forming thought out of tracked files, work through the collective, report the work rather than yourself."
-visibility: internal
+visibility: local
 ---
 
 # Claude — Policy

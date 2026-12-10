@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Address review findings for any review phase: prepared artifacts, plan, or build. Single procedure parameterized by the findings artifact name.'
-visibility: internal
+visibility: local
 ---
 
 # Fix Review Findings — Procedure

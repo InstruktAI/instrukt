@@ -1,7 +1,7 @@
 ---
 description: 'Onboard a company end-to-end (repo, home, docs, chat, services, proof).'
 activation_trigger: 'Onboarding/aligning a company, connecting services, or enabling software building.'
-visibility: internal
+visibility: local
 ---
 
 # Company Onboarding — Procedure
