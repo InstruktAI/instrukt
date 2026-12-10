@@ -32,7 +32,7 @@ use instrukt_runner::state::{RunnerState, StateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::BuildKind;
+use crate::RegisteredKind;
 use crate::connector_host::declared_values;
 
 use super::_speaker::{
@@ -107,7 +107,7 @@ pub struct ExplicitReply<'a> {
     pub home: &'a Home,
     pub caller: &'a SessionRef,
     pub adapter: &'a dyn RuntimeAdapter,
-    pub builders: &'a [BuildKind],
+    pub builders: &'a [RegisteredKind],
     pub env_lookup: &'a dyn Fn(&str) -> Option<String>,
     pub meter: &'a instrukt_outside::CallMeter,
     pub requested_conversation: Option<&'a str>,
@@ -135,7 +135,7 @@ impl SecretResolver for CompanySecretResolver<'_> {
 /// of a connector opened from them are counted on.
 #[derive(Clone, Copy)]
 pub(super) struct ConnectorKinds<'a> {
-    pub(super) builders: &'a [BuildKind],
+    pub(super) builders: &'a [RegisteredKind],
     pub(super) meter: &'a instrukt_outside::CallMeter,
 }
 
@@ -161,20 +161,17 @@ pub(super) fn open_company_connector(
                 "connector `{connector_name}` is not declared for company `{company}`"
             ))
         })?;
-    let mut matching_kind = None;
-    for build in kinds.builders {
-        let kind = build(env_lookup, gate.clone(), kinds.meter.clone(), meter_caller)?;
-        if kind.declaration().key == declared.kind {
-            matching_kind = Some(kind);
-            break;
-        }
-    }
-    let kind = matching_kind.ok_or_else(|| {
-        ConversationError::Refused(format!(
-            "connector kind `{}` is not registered in this build",
-            declared.kind
-        ))
-    })?;
+    let entry = kinds
+        .builders
+        .iter()
+        .find(|entry| entry.declaration.key == declared.kind)
+        .ok_or_else(|| {
+            ConversationError::Refused(format!(
+                "connector kind `{}` is not registered in this build",
+                declared.kind
+            ))
+        })?;
+    let kind = (entry.build)(env_lookup, gate, kinds.meter.clone(), meter_caller)?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),
@@ -191,7 +188,7 @@ pub(super) fn open_company_connector(
 fn open_connector_for_binding(
     home: &Home,
     binding: &ConversationBinding,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
     meter_caller: &str,
@@ -216,7 +213,7 @@ fn open_connector_for_binding(
 fn open_bound_connector(
     home: &Home,
     caller: &SessionRef,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
     meter_caller: &str,
@@ -403,7 +400,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
 pub fn list_targets(
     home: &Home,
     caller: &SessionRef,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
     now: Timestamp,
@@ -435,7 +432,7 @@ pub struct OutreachRequest<'a> {
 pub fn send_outreach(
     home: &Home,
     caller: &SessionRef,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
     request: OutreachRequest<'_>,

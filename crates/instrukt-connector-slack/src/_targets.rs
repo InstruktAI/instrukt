@@ -138,6 +138,7 @@ async fn resolve_email(slack: &Slack, raw_email: &str) -> Result<ResolvedTarget,
         conversation: user_id.to_owned(),
         display,
         is_direct: true,
+        recipient: Some(user_id.to_owned()),
     })
 }
 
@@ -155,6 +156,7 @@ async fn resolve_channel(slack: &Slack, name: &str) -> Result<ResolvedTarget, Ta
         conversation: found.id,
         display: found.address,
         is_direct: false,
+        recipient: None,
     })
 }
 
@@ -215,6 +217,7 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
             conversation: raw.to_owned(),
             display,
             is_direct: true,
+            recipient: Some(user_id.to_owned()),
         });
     }
     if info.get("is_member").and_then(Value::as_bool) != Some(true) {
@@ -232,6 +235,7 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
         conversation: raw.to_owned(),
         display,
         is_direct: false,
+        recipient: None,
     })
 }
 

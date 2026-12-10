@@ -357,12 +357,17 @@ impl TargetSpec {
     }
 }
 
-/// A provider-resolved outreach destination ready for [`crate::Connector::answer`].
+/// A provider-resolved outreach destination. `conversation` is the destination
+/// ready for [`crate::Connector::answer`]; when `is_direct` is `true`,
+/// `recipient` carries the provider user identity ready for
+/// [`crate::Connector::direct_message`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedTarget {
     pub conversation: String,
     pub display: String,
     pub is_direct: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
 }
 
 /// Why a direct-outreach target could not be resolved.

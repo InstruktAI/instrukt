@@ -18,3 +18,12 @@ pub type BuildKind =
         instrukt_outside::CallMeter,
         &str,
     ) -> Result<Box<dyn instrukt_connector::Kind>, instrukt_connector::ConnectorError>;
+
+/// One connector kind registered in a binary: its static declaration paired
+/// with its constructor so callers can match kind keys and derive meter caller
+/// names (`connector.<key>`) without constructing unrelated kinds.
+#[derive(Clone, Copy)]
+pub struct RegisteredKind {
+    pub declaration: &'static instrukt_connector::Declaration,
+    pub build: BuildKind,
+}
