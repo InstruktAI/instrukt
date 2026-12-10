@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/mcp-access.rs
+assertion_line: 2355
 expression: normalized_audit
 ---
 [TIME] level=INFO logger=instrukt::commands::mcp msg="" caller="steven@example.com" company=acme duration_ms=[MS] event=mcp_operation_completed on_behalf_of="anna@example.com" operation=tools/list server=erp succeeded=true tool=""
@@ -15,7 +16,7 @@ expression: normalized_audit
 [TIME] level=ERROR logger=instrukt msg="" error="the on-behalf-of call is refused: speaker Anna <anna@example.com> is not a workspace administrator" event=command_failed
 [TIME] level=WARNING logger=instrukt::commands::mcp msg="" caller=t3:[DM_SESSION] company=acme event=mcp_obo_refused on_behalf_of="anna@example.com" operation=tools/call reason="the on-behalf-of call is refused: `--obo` requires an addressed company member speaker turn" server=erp tool=whoami
 [TIME] level=ERROR logger=instrukt msg="" error="the on-behalf-of call is refused: `--obo` requires an addressed company member speaker turn" event=command_failed
-[TIME] level=WARNING logger=instrukt::commands::mcp msg="" caller=t3:unbound-thread company=acme event=mcp_obo_refused on_behalf_of="anna@example.com" operation=tools/call reason="the call is refused: this session works in company acme's home and no binding records it as that company's session yet; retry once the runner has recorded it" server=erp tool=whoami
-[TIME] level=ERROR logger=instrukt msg="" error="the call is refused: this session works in company acme's home and no binding records it as that company's session yet; retry once the runner has recorded it" event=command_failed
+[TIME] level=WARNING logger=instrukt::commands::mcp msg="" caller=t3:unbound-thread company="" event=mcp_obo_refused on_behalf_of="anna@example.com" operation=tools/call reason="the on-behalf-of call is refused: `--obo` requires a company conversation session" server=erp tool=whoami
+[TIME] level=ERROR logger=instrukt msg="" error="the on-behalf-of call is refused: `--obo` requires a company conversation session" event=command_failed
 [TIME] level=WARNING logger=instrukt::commands::mcp msg="" caller=local-operator company=acme event=mcp_obo_refused on_behalf_of="anna@example.com" operation=tools/list reason="the on-behalf-of call is refused: `--obo` requires an active company conversation session" server=open_docs tool=""
 [TIME] level=ERROR logger=instrukt msg="" error="the on-behalf-of call is refused: `--obo` requires an active company conversation session" event=command_failed
