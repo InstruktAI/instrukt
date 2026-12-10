@@ -189,6 +189,10 @@ onboarded company runs step 11, then step 7, then step 10.
      again. Once valid, commit `company.yaml` (with `pre-commit`-rendered
      `AGENTS.md`) and push `main` via normal `git` so the serving checkout
      returns to clean and CI updates `SKILL.md` on push.
+   - Recommend creating a `#knowledge` channel (or designating an existing
+     channel in company knowledge) and inviting the agent's channel handle so
+     non-admin knowledge proposals land in one shared review channel from day
+     one (and cloud agents without repository access discover the same route).
    - On Linux and in company guests (not on macOS, where `instrukt install`
      places a local speech-to-text server without asking), ask the operator
      whether they want to bring a public OpenAI-compatible speech-to-text
