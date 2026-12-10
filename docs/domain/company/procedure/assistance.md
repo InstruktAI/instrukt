@@ -1,6 +1,6 @@
 ---
 description: Assist a company's people in their conversations through the company's connected services — carry out each addressed message for the person who wrote it, and deliver replies through explicit frontstage commands.
-visibility: internal
+visibility: local
 role: company-agent
 ---
 
