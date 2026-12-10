@@ -1,5 +1,5 @@
-//! Loopback HTTP tests for Slack target resolution (`ResolvedTarget.recipient`
-//! and `is_direct` separation for `Connector::answer` vs `Connector::direct_message`).
+//! Loopback HTTP tests for Slack target resolution (`TargetKind::Direct { recipient }`
+//! vs `TargetKind::Channel` for `Connector::direct_message` vs `Connector::answer`).
 
 use std::error::Error;
 use std::sync::Arc;
