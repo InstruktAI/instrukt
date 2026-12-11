@@ -116,6 +116,7 @@ is `instrukt eval report`, which builds an HTML report from the record,
 together with the flavor's activatable report procedure that tells an agent
 when and how to run it and what to say about it.
 
+<!-- planned-change:company-members-and-channels-split -->
 The runner declares interfaces for reading and mutating work items through
 work’s command contract: recording claims, flushing pending reflection and
 reading people's controls on ticks, recording last-fired stamps, setting
@@ -137,6 +138,30 @@ and flavor-role lookup interfaces, wired by the CLI to todos only when enabled
 (`docs validate --no-todo-lookup` leaves todo-existence unwired for
 service-free structural checks, and work's todo-existence lookup reads local
 state without taking the writer lock or creating state files).
+<!-- change:company-members-and-channels-split -->
+The runner declares interfaces for reading and mutating work items through
+work’s command contract: recording claims, flushing pending reflection and
+reading people's controls on ticks, recording last-fired stamps, setting
+automatic holds, purging expired retained records, and reading and writing
+per-role session bindings. It also declares an interface for reading workflow
+state. The todos crate implements these contracts; the CLI wires them into the
+runner. Todo dispatch is realized in the runner against those interfaces,
+preserving todos → runner → runtime → core. The runner likewise declares
+conversation hosting in `instrukt run` and the conversation assignment lookup;
+`instrukt-company` implements them (along with direct explicit replies for
+`instrukt company reply`, direct outreach for `instrukt company message`,
+workspace member and reachable channel discovery for `instrukt company members`
+and `instrukt company channels`, and curated status updates for
+`instrukt company status`) and the CLI wires them, preserving
+company → runner → runtime → core. Blueprint supplies its release-owned tool
+lifecycle to runner's module installation; runner consumes that API rather than
+defining tool policy. Core likewise declares the hook-generation interface;
+the CLI wires blueprint into it when enabled. Core declares the todo-existence
+and flavor-role lookup interfaces, wired by the CLI to todos only when enabled
+(`docs validate --no-todo-lookup` leaves todo-existence unwired for
+service-free structural checks, and work's todo-existence lookup reads local
+state without taking the writer lock or creating state files).
+<!-- /planned-change:company-members-and-channels-split -->
 
 Core declares a caller-identity lookup interface for configuration interpolation
 and commit composition, and a configured-agent-runtimes interface for
@@ -304,6 +329,7 @@ non-blocking lock registered in live-home restore's fixed lock set beside
 | --- | --- | --- |
 | `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command, ordered strictly `ad-hoc-release` → `writer` when retiring a settled submission | taken again by the next ad-hoc release |
 
+<!-- planned-change:company-members-and-channels-split -->
 Company outbound replies (`instrukt company reply`, `instrukt company message`,
 and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
@@ -317,6 +343,22 @@ single-file company commands (`instrukt company targets`,
 divergence tracked in `project/instrukt/design/architecture/homes` (not a
 pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
 and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+<!-- change:company-members-and-channels-split -->
+Company outbound replies (`instrukt company reply`, `instrukt company message`,
+and terminal error replies) execute directly through the connector without a
+pre-effect local outbox database (`sdlc/policy/state-storage`), with
+`instrukt company reply` committing only a short post-effect settlement write
+in `state/instrukt.db` after connector acceptance (never holding
+`state/writer.lock` across external network I/O). Synchronous read-only or
+single-file company commands (`instrukt company members`,
+`instrukt company channels`, `instrukt company message`,
+`instrukt company status`, `instrukt mcp`, and `post-commit` knowledge
+proposals) never acquire `state/writer.lock`. Legacy
+`state/company-turn-status/*.json` currently remains on disk as a fenced
+divergence tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+<!-- /planned-change:company-members-and-channels-split -->
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
