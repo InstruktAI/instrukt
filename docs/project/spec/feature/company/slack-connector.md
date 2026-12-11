@@ -398,18 +398,34 @@ existing Slack apps:
 
 - **Member listing (`list_members`):**
   - Lists full workspace members by paginating `users.list` (`limit=200`, with
-    a hard page bound) under `users:read` and `users:read.email`, filtering
-    every user object through the exact full-member admission predicate of
-    `### Who is answered` (excluding deactivated accounts, bots, Slackbot,
-    guests, and external workspace users) and normalizing each supplied email
-    address to lowercase, returning each member's `id`, `name`, optional
-    canonical `email`, and `is_admin`.
+    a hard page bound of 25 pages) under `users:read` and `users:read.email`,
+    filtering every user object through the exact full-member admission
+    predicate of `### Who is answered` (excluding deactivated accounts, bots,
+    Slackbot, guests, and external workspace users) and normalizing each
+    supplied email address to lowercase, returning each member's `id`, `name`,
+    optional canonical `email`, and `is_admin`.
 - **Channel listing (`list_channels`):**
   - Lists reachable joined channels by paginating `users.conversations`
     (`types=public_channel,private_channel`, `exclude_archived=true`,
-    `limit=200`, with a hard page bound) under `channels:read` and
+    `limit=200`, with a hard page bound of 25 pages) under `channels:read` and
     `groups:read`, returning every non-archived channel the bot belongs to with
     `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
+
+Cost under `sdlc/policy/outside-call-cost` (counted per caller `company.members`
+and `company.channels` through `instrukt-outside::CallMeter`):
+
+- **Idle:** no charged calls (neither caller runs on a schedule or without a
+  caller request).
+- **Per request (`company.members`):** 1 `auth.test` call plus
+  `ceil(members / 200)` `users.list` pages (minimum 1, hard-capped at 25 pages;
+  at most 26 charged calls per invocation), and zero `users.conversations`
+  calls.
+- **Per request (`company.channels`):** `ceil(channels / 200)`
+  `users.conversations` pages (minimum 1, hard-capped at 25 pages; at most 25
+  charged calls per invocation), and zero `auth.test` or `users.list` calls.
+- **Growth:** linear in request count and `ceil(subjects / 200)` up to each
+  invocation's 25-page hard cap (`company.members` scales with workspace users;
+  `company.channels` scales with joined non-archived channels).
 <!-- /planned-change:company-members-and-channels-split -->
 - **Target resolution (`resolve_target`):**
   - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
