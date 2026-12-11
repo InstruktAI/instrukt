@@ -4470,7 +4470,7 @@ fn conversation_envelopes_carry_canonical_speaker_emails_and_block_name_spoofing
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV29
 #[test]
-fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound_callers() {
+fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers() {
     use crate::fixtures::conversing::wait_for_binding;
     use crate::fixtures::slack::Person;
 
@@ -4501,20 +4501,10 @@ fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound
     let session = c.session();
     wait_for_binding(&c.env, &session);
 
-    let json_out = c.targets_cmd(Some(&session), true).assert().success();
-    let targets: instrukt_connector::ReachableTargets =
-        serde_json::from_slice(&json_out.get_output().stdout).expect("valid targets json");
-    let channel_addrs: Vec<&str> = targets
-        .channels
-        .iter()
-        .map(|ch| ch.address.as_str())
-        .collect();
-    assert_eq!(channel_addrs, vec!["#general", "#ops-private"]);
-    assert!(!targets.channels[0].is_private);
-    assert!(targets.channels[1].is_private);
-
-    let member_emails: Vec<Option<&str>> =
-        targets.members.iter().map(|m| m.email.as_deref()).collect();
+    let members_json_out = c.members_cmd(Some(&session), true).assert().success();
+    let members: Vec<instrukt_connector::ReachableMember> =
+        serde_json::from_slice(&members_json_out.get_output().stdout).expect("valid members json");
+    let member_emails: Vec<Option<&str>> = members.iter().map(|m| m.email.as_deref()).collect();
     assert_eq!(
         member_emails,
         vec![
@@ -4524,40 +4514,69 @@ fn company_targets_lists_reachable_channels_and_full_members_and_refuses_unbound
         ]
     );
     assert!(
-        targets
-            .members
+        members
             .iter()
             .find(|m| m.email.as_deref() == Some("steven@example.com"))
             .is_some_and(|m| m.is_admin)
     );
+    assert!(
+        members
+            .iter()
+            .find(|m| m.email.as_deref() == Some("anna@example.com"))
+            .is_some_and(|m| !m.is_admin)
+    );
 
-    let text_out = c.targets_cmd(Some(&session), false).assert().success();
-    let rendered = String::from_utf8_lossy(&text_out.get_output().stdout).into_owned();
-    insta::assert_snapshot!(rendered, @r"
-    Channels:
-      #general (public, C_GEN)
-      #ops-private (private, C_OPS)
-    Members:
-      Anna <anna@example.com>
-      UBRAM <bram@example.com>
-      Steven <steven@example.com> (admin)
+    let members_text_out = c.members_cmd(Some(&session), false).assert().success();
+    let members_rendered =
+        String::from_utf8_lossy(&members_text_out.get_output().stdout).into_owned();
+    insta::assert_snapshot!(members_rendered, @r"
+    Anna <anna@example.com>
+    UBRAM <bram@example.com>
+    Steven <steven@example.com> (admin)
     ");
 
-    // Outside any session and from an unbound session are both refused.
-    let outside_err = c.targets_cmd(None, false).assert().failure();
-    let unbound_err = c
+    let channels_json_out = c.channels_cmd(Some(&session), true).assert().success();
+    let channels: Vec<instrukt_connector::ReachableChannel> =
+        serde_json::from_slice(&channels_json_out.get_output().stdout)
+            .expect("valid channels json");
+    let channel_addrs: Vec<&str> = channels.iter().map(|ch| ch.address.as_str()).collect();
+    assert_eq!(channel_addrs, vec!["#general", "#ops-private"]);
+    assert!(!channels[0].is_private);
+    assert!(channels[1].is_private);
+
+    let channels_text_out = c.channels_cmd(Some(&session), false).assert().success();
+    let channels_rendered =
+        String::from_utf8_lossy(&channels_text_out.get_output().stdout).into_owned();
+    insta::assert_snapshot!(channels_rendered, @r"
+    #general (public, C_GEN)
+    #ops-private (private, C_OPS)
+    ");
+
+    // Outside any session and from an unbound session are both refused for each command.
+    let members_outside = c.members_cmd(None, false).assert().failure();
+    let members_unbound = c
         .env
         .instrukt(&c.env.path(""))
         .env("T3CODE_THREAD_ID", "unbound-thread")
-        .args(["company", "targets"])
+        .args(["company", "members"])
+        .assert()
+        .failure();
+    let channels_outside = c.channels_cmd(None, false).assert().failure();
+    let channels_unbound = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "channels"])
         .assert()
         .failure();
     insta::assert_snapshot!(
-        "targets-unbound-refusals",
+        "members-and-channels-unbound-refusals",
         format!(
-            "[outside-session]\n{}\n[unbound-session]\n{}",
-            String::from_utf8_lossy(&outside_err.get_output().stderr).trim(),
-            String::from_utf8_lossy(&unbound_err.get_output().stderr).trim(),
+            "[members:outside-session]\n{}\n[members:unbound-session]\n{}\n[channels:outside-session]\n{}\n[channels:unbound-session]\n{}",
+            String::from_utf8_lossy(&members_outside.get_output().stderr).trim(),
+            String::from_utf8_lossy(&members_unbound.get_output().stderr).trim(),
+            String::from_utf8_lossy(&channels_outside.get_output().stderr).trim(),
+            String::from_utf8_lossy(&channels_unbound.get_output().stderr).trim(),
         )
     );
 }

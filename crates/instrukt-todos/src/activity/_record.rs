@@ -50,6 +50,10 @@ pub enum GovernedAction {
     CompanyReply,
     CompanyStatus,
     CompanyMessage,
+    CompanyMembers,
+    CompanyChannels,
+    /// Retired from CLI emission; kept strictly to deserialize immutable
+    /// historical `state/activity.db` rows.
     CompanyTargets,
     SessionsList,
     HistoryExtract,
@@ -148,6 +152,8 @@ impl GovernedAction {
             Self::CompanyReply => "company.reply",
             Self::CompanyStatus => "company.status",
             Self::CompanyMessage => "company.message",
+            Self::CompanyMembers => "company.members",
+            Self::CompanyChannels => "company.channels",
             Self::CompanyTargets => "company.targets",
             Self::SessionsList => "sessions.list",
             Self::HistoryExtract => "history.extract",
@@ -256,6 +262,8 @@ impl FromStr for GovernedAction {
             "company.reply" => Self::CompanyReply,
             "company.status" => Self::CompanyStatus,
             "company.message" => Self::CompanyMessage,
+            "company.members" => Self::CompanyMembers,
+            "company.channels" => Self::CompanyChannels,
             "company.targets" => Self::CompanyTargets,
             "sessions.list" => Self::SessionsList,
             "history.extract" => Self::HistoryExtract,
@@ -509,6 +517,29 @@ mod tests {
                     OutcomeCode::Unknown,
                 ],
             })
+        );
+        for action in [
+            GovernedAction::CompanyMembers,
+            GovernedAction::CompanyChannels,
+            GovernedAction::CompanyTargets,
+        ] {
+            let parsed: GovernedAction = action.as_str().parse().unwrap();
+            assert_eq!(parsed, action);
+            let wire = serde_json::to_string(&action).unwrap();
+            let back: GovernedAction = serde_json::from_str(&wire).unwrap();
+            assert_eq!(back, action);
+        }
+        assert_eq!(
+            "company.members".parse::<GovernedAction>(),
+            Ok(GovernedAction::CompanyMembers)
+        );
+        assert_eq!(
+            "company.channels".parse::<GovernedAction>(),
+            Ok(GovernedAction::CompanyChannels)
+        );
+        assert_eq!(
+            "company.targets".parse::<GovernedAction>(),
+            Ok(GovernedAction::CompanyTargets)
         );
         assert!("bogus.action".parse::<GovernedAction>().is_err());
         assert!("permission_denied".parse::<OutcomeCode>().is_err());

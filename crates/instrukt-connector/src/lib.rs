@@ -21,6 +21,6 @@ pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
     Captured, Clock, ConnectorError, ConversationDisplay, DirectMessageError, DirectMessageReceipt,
     Earlier, FetchedAttachment, Incoming, Limits, PermissionCheck, Place, ReachableChannel,
-    ReachableMember, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget,
-    Sender, Status, TargetError, TargetKind, TargetSpec,
+    ReachableMember, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget, Sender, Status,
+    TargetError, TargetKind, TargetSpec,
 };

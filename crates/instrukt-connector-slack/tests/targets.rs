@@ -1,12 +1,14 @@
-//! Loopback HTTP tests for Slack target resolution (`TargetKind::Direct { recipient }`
-//! vs `TargetKind::Channel` for `Connector::direct_message` vs `Connector::answer`).
+//! Loopback HTTP tests for Slack member listing, channel listing, and target
+//! resolution (`TargetKind::Direct { recipient }` vs `TargetKind::Channel` for
+//! `Connector::direct_message` vs `Connector::answer`).
 
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
 use instrukt_connector::{
-    Connector, ConnectorError, Declared, Kind, SecretResolver, TargetKind, TargetSpec,
+    Connector, ConnectorError, Declared, Kind, ReachableChannel, ReachableMember, SecretResolver,
+    TargetKind, TargetSpec,
 };
 use instrukt_connector_slack::{API_URL_SETTING, SlackEndpoint, SlackKind};
 use instrukt_outside::{CallMeter, Gate, Report};
@@ -172,5 +174,209 @@ async fn resolve_target_populates_recipient_for_direct_targets_and_none_for_chan
     assert_eq!(by_channel_id.conversation, "CKNOW");
     assert_eq!(by_channel_id.kind, TargetKind::Channel);
 
+    Ok(())
+}
+
+fn spawn_custom_slack_stub(
+    handler: impl Fn(&str) -> serde_json::Value + Send + 'static,
+) -> Result<(String, std::thread::JoinHandle<()>), Box<dyn Error>> {
+    let server = Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?;
+    let url = format!("http://{}/api", server.server_addr());
+    let handle = std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let body = handler(req.url());
+            let mut response = Response::from_string(body.to_string());
+            if let Ok(header) = Header::from_bytes("Content-Type", "application/json") {
+                response = response.with_header(header);
+            }
+            let _ = req.respond(response);
+        }
+    });
+    Ok((url, handle))
+}
+
+#[tokio::test]
+async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> TestResult {
+    // Rejects any call outside auth.test and users.list (including users.conversations).
+    let (url, _server) = spawn_custom_slack_stub(|path| {
+        if path.starts_with("/api/auth.test") {
+            json!({"ok": true, "user_id": "UBOT", "team_id": "T1"})
+        } else if path.starts_with("/api/users.list") && !path.contains("cursor=p2") {
+            json!({
+                "ok": true,
+                "members": [
+                    {
+                        "id": "UBOB",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_admin": false,
+                        "real_name": "Bob Builder",
+                        "profile": {"display_name": "Bob", "email": "bob@acme.test"}
+                    },
+                    {
+                        "id": "UBOT2",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": true,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "Deploy Bot",
+                        "profile": {"display_name": "Deploy", "email": "bot@acme.test"}
+                    },
+                    {
+                        "id": "USLACKBOT",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "Slackbot",
+                        "profile": {"display_name": "Slackbot"}
+                    },
+                    {
+                        "id": "UDELETED",
+                        "team_id": "T1",
+                        "deleted": true,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "Former",
+                        "profile": {"display_name": "Former", "email": "gone@acme.test"}
+                    },
+                    {
+                        "id": "UGUEST",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": true,
+                        "is_ultra_restricted": false,
+                        "real_name": "Guest",
+                        "profile": {"display_name": "Guest", "email": "guest@acme.test"}
+                    }
+                ],
+                "response_metadata": {"next_cursor": "p2"}
+            })
+        } else if path.starts_with("/api/users.list") && path.contains("cursor=p2") {
+            json!({
+                "ok": true,
+                "members": [
+                    {
+                        "id": "UALICE",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_admin": true,
+                        "real_name": "Alice Admin",
+                        "profile": {"display_name": "Alice", "email": "ALICE@Acme.Test"}
+                    },
+                    {
+                        "id": "UCAROL",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_admin": false,
+                        "real_name": "Carol",
+                        "profile": {"display_name": "Carol"}
+                    },
+                    {
+                        "id": "UEXT",
+                        "team_id": "TOTHER",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "External",
+                        "profile": {"display_name": "External", "email": "ext@other.test"}
+                    }
+                ],
+                "response_metadata": {"next_cursor": ""}
+            })
+        } else {
+            json!({"ok": false, "error": format!("unexpected path for list_members: {path}")})
+        }
+    })?;
+
+    let connector = open_slack(url)?;
+    let members = connector.list_members().await?;
+    assert_eq!(
+        members,
+        vec![
+            ReachableMember {
+                id: "UALICE".into(),
+                name: "Alice".into(),
+                email: Some("alice@acme.test".into()),
+                is_admin: true,
+            },
+            ReachableMember {
+                id: "UBOB".into(),
+                name: "Bob".into(),
+                email: Some("bob@acme.test".into()),
+                is_admin: false,
+            },
+            ReachableMember {
+                id: "UCAROL".into(),
+                name: "Carol".into(),
+                email: None,
+                is_admin: false,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestResult {
+    // Rejects any call outside users.conversations (including auth.test and users.list).
+    let (url, _server) = spawn_custom_slack_stub(|path| {
+        if path.starts_with("/api/users.conversations") && !path.contains("cursor=c2") {
+            json!({
+                "ok": true,
+                "channels": [
+                    {"id": "C_OPS", "name": "ops", "is_private": true, "is_archived": false},
+                    {"id": "C_OLD", "name": "archived-old", "is_private": false, "is_archived": true}
+                ],
+                "response_metadata": {"next_cursor": "c2"}
+            })
+        } else if path.starts_with("/api/users.conversations") && path.contains("cursor=c2") {
+            json!({
+                "ok": true,
+                "channels": [
+                    {"id": "C_GEN", "name": "general", "is_private": false, "is_archived": false}
+                ],
+                "response_metadata": {"next_cursor": ""}
+            })
+        } else {
+            json!({"ok": false, "error": format!("unexpected path for list_channels: {path}")})
+        }
+    })?;
+
+    let connector = open_slack(url)?;
+    let channels = connector.list_channels().await?;
+    assert_eq!(
+        channels,
+        vec![
+            ReachableChannel {
+                id: "C_GEN".into(),
+                name: "general".into(),
+                group: None,
+                address: "#general".into(),
+                is_private: false,
+            },
+            ReachableChannel {
+                id: "C_OPS".into(),
+                name: "ops".into(),
+                group: None,
+                address: "#ops".into(),
+                is_private: true,
+            },
+        ]
+    );
     Ok(())
 }
