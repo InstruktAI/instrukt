@@ -33,8 +33,8 @@ references a protected machine-local secret
 runtimes keep their model-provider keys belongs to
 `project/instrukt/spec/feature/configuration/agent-selection`.
 <!-- change:llm-endpoint-failover -->
-The endpoint — or an ordered failover list of endpoints — is chosen per purpose
-under global `llm` — such as `llm.screening` — in
+A non-empty ordered failover list of endpoints is chosen per purpose under
+global `llm` — such as `llm.screening` — in
 `project/instrukt/spec/feature/configuration/layered-configuration`, local or
 cloud. The capability-free guarantee holds for a plain model, one with no
 built-in search or browsing that runs nothing beyond what the request asks.
@@ -115,21 +115,23 @@ resolved under `project/instrukt/spec/feature/configuration/owned-files`) is
 refusal and its door without disclosing secret or embedded credential material.
 
 Once entry checks pass, the call walks the purpose's configured endpoints in
-declared order (a single-endpoint declaration behaving identically to a
-one-entry list), trying each endpoint with the same tool-less, single-prompt,
+declared order, trying each endpoint with the same tool-less, single-prompt,
 size-bounded request and returning `answered` from the first endpoint that
 produces a complete valid answer. An answer is never repaired, truncated or
 partly returned.
 
-When an endpoint cannot serve the call — because it is temporarily unavailable
-or rate-limited (judged through the outside gate, including an endpoint already
-inside an active outside-gate wait in the current process), returns quota
+A call is `refused` immediately, without retrying or failing over, and returns
+no answer when the model stops before finishing its answer because the size
+bound ran out, when the endpoint rejects the request as one it cannot serve
+(such as one too large for the model), or when the endpoint returns a malformed
+answer.
+
+When an endpoint cannot serve the call because it is temporarily unavailable or
+rate-limited (judged through the outside gate, including an endpoint already
+inside an active outside-gate wait in the current process) or returns quota
 exhaustion or another provider, authentication, transport or protocol error,
-rejects the request as one it cannot serve (such as exceeding that model's
-context size), cuts off its answer before finishing because the size bound ran
-out, or returns a malformed answer — the call fails over immediately to the
-next configured endpoint in order without pausing on the failed endpoint while
-later endpoints remain untried.
+the call fails over immediately to the next configured endpoint in order
+without pausing on the failed endpoint while later endpoints remain untried.
 
 Exhaustion across the configured list follows the outcomes observed:
 
@@ -142,18 +144,16 @@ Exhaustion across the configured list follows the outcomes observed:
   remaining bound and receives the earliest wait once that bound expires (a
   bound of nothing being at most one try per currently ready endpoint, with no
   pause and no `answered` outcome).
-- Once every configured endpoint has failed non-retryably with no temporarily
-  unavailable endpoint remaining, the call returns no answer without retrying:
-  `refused` when every endpoint ended in a post-call refusal (request
-  rejection, cut-off answer, or malformed answer), or a defect
-  (`sdlc/principle/design-fundamentals`) when a non-transient provider, client
-  or protocol error prevented an endpoint from serving the call.
+- Once every configured endpoint has failed with a non-transient provider,
+  authentication, client or protocol error and no temporarily unavailable
+  endpoint remains, the call fails without retrying as a defect
+  (`sdlc/principle/design-fundamentals`) and returns no answer.
 
 ### The endpoints
 
 | Setting | Meaning |
 | --- | --- |
-| Endpoint | The base address of an OpenAI-compatible chat-completions service, local or cloud, configured per purpose under global `llm`, such as `llm.screening` (`project/instrukt/spec/feature/configuration/layered-configuration`), either as a single entry or as a non-empty ordered failover list. Non-loopback endpoints require `https`, and endpoint addresses never embed credentials. |
+| Endpoint | The base address of an OpenAI-compatible chat-completions service, local or cloud, configured per purpose under global `llm`, such as `llm.screening` (`project/instrukt/spec/feature/configuration/layered-configuration`), as a non-empty ordered failover list. Non-loopback endpoints require `https`, and endpoint addresses never embed credentials. |
 | Model | The model the endpoint serves the call with. |
 | API key | Optional secret reference resolved from the machine's secrets (`project/instrukt/spec/feature/configuration/owned-files`); absent for an endpoint that needs none. |
 | Timeout | Optional per-request time bound for one try against the endpoint. |
@@ -161,12 +161,10 @@ Exhaustion across the configured list follows the outcomes observed:
 Every try to an endpoint runs through the outside gate
 (`project/instrukt/design/architecture/outside-gate`), keyed independently per
 endpoint so a wait or cooldown on one endpoint never blocks another configured
-endpoint. Mirroring ordered failover semantics in
-`project/instrukt/spec/feature/configuration/agent-selection`, subsequent calls
-in the same process skip an endpoint while its outside-gate wait is active and
-resume trying it in declared order once its wait lapses, while keeping
-capability-free calls stateless with no local database or durable failover
-store.
+endpoint. Subsequent calls in the same process skip an endpoint while its
+outside-gate wait is active and resume trying it in declared order once its
+wait lapses, keeping capability-free calls stateless with no local database or
+durable failover store.
 <!-- /planned-change:llm-endpoint-failover -->
 
 ## Use cases

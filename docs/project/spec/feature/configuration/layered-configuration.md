@@ -318,10 +318,9 @@ never configures `llm`. When absent, `llm.screening` is unconfigured.
 
 When present, a capability-free purpose under `llm` (such as `llm.screening`
 and future capability-free callers under
-`project/instrukt/spec/feature/screening/capability-free-calls`) declares
-either a single endpoint mapping or a non-empty ordered list of endpoint
-mappings tried in declared failover order; a single mapping stays valid and
-behaves identically to a one-entry list. Each endpoint mapping declares:
+`project/instrukt/spec/feature/screening/capability-free-calls`) declares a
+non-empty ordered list of endpoint mappings tried in declared failover order
+(a single endpoint is a one-entry list). Each endpoint mapping declares:
 
 - **Required:**
   - `url` — base address of an OpenAI-compatible chat-completions service: an
@@ -347,25 +346,26 @@ behaves identically to a one-entry list. Each endpoint mapping declares:
     request try against that endpoint.
 
 An `llm` declaration in a project layer or company home, an unknown purpose key
-under `llm`, an empty endpoint list (`[]`), a non-mapping list element, an
-unknown subkey, a missing `url` or `model`, an invalid `url`, a literal
-`api_key` instead of a `${NAME}` reference, or an out-of-range `timeout` on any
-entry is a validation finding at `llm` naming the offending key or entry (never
-disclosing embedded credentials or secret values; literal `api_key` values and
-embedded URL credentials, queries or fragments are redacted across every entry
-before display or diagnostics). `config patch` refuses a write introducing such
-a finding; `config validate --global`, `config validate` and `config validate
---company <name>` report it without changing anything.
+under `llm`, a non-list value (such as a bare endpoint mapping), an empty
+endpoint list (`[]`), a non-mapping list element, an unknown subkey, a missing
+`url` or `model`, an invalid `url`, a literal `api_key` instead of a `${NAME}`
+reference, or an out-of-range `timeout` on any entry is a validation finding at
+`llm` naming the offending key or entry (never disclosing embedded credentials
+or secret values; literal `api_key` values and embedded URL credentials,
+queries or fragments are redacted across every entry before display or
+diagnostics). `config patch` refuses a write introducing such a finding;
+`config validate --global`, `config validate` and `config validate --company
+<name>` report it without changing anything.
 
-An invalid `llm.screening` declaration in a loaded global layer (including an
-empty list, or any entry with an invalid field or an unresolved or blank
-optional `api_key` secret in `~/.instrukt/secrets.env`) withholds screening
-admission as a whole and — where `modules.todos` is effectively on — produces
-the `modules.todos` cross-setting finding withholding `todos` admission as
-well: capability-free calls, `instrukt is-safe`, and `modules.todos` refuse
-naming the cause and configuration/secrets door without disclosing secret or
-embedded credential material, while every other capability the global layer
-admits runs unchanged.
+An invalid `llm.screening` declaration in a loaded global layer (including a
+non-list value, an empty list, or any entry with an invalid field or an
+unresolved or blank optional `api_key` secret in `~/.instrukt/secrets.env`)
+withholds screening admission as a whole and — where `modules.todos` is
+effectively on — produces the `modules.todos` cross-setting finding withholding
+`todos` admission as well: capability-free calls, `instrukt is-safe`, and
+`modules.todos` refuse naming the cause and configuration/secrets door without
+disclosing secret or embedded credential material, while every other capability
+the global layer admits runs unchanged.
 
 `llm.transcription` (`project/instrukt/spec/feature/company/message-attachments`)
 declares a single endpoint mapping with the same endpoint fields and validation
@@ -486,7 +486,7 @@ unrelated settings, and the generated editor schema declares the key.
 | `mcp.<name>` (`url`, `description`; in a company home `speaker_login` (`stored` with `credential`, or `sign-in` with optional `sign_in` mode, scopes, host `client_ref` or local `client` references, and identity request) and a `login` reference; in the global layer a `login` reference) | global layer or company home; a company home's declaration replaces the machine-wide one of the same name for that company | runner MCP access |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
 | `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
-| `llm.screening` (under top-level `llm` map; single endpoint mapping or non-empty ordered failover list of endpoint mappings, each with required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`, optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`, and optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
+| `llm.screening` (under top-level `llm` map; non-empty ordered failover list of endpoint mappings, each with required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`, optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`, and optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
 | `llm.transcription` (under top-level `llm` map; single endpoint mapping with the same endpoint fields and rules as an entry of `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
@@ -889,6 +889,22 @@ The global and project schemas' forward conversion (version constants owned by
   `modules.todos` fails as not permitted in the global layer, and project
   `modules.history` fails as not permitted in the project layer.
 
+<!-- planned:llm-endpoint-failover -->
+The global schema's forward conversion (advancing `GLOBAL_SCHEMA_VERSION` in
+`crates/instrukt-core/src/config/_schema.rs`, with the conversion step in
+`crates/instrukt-core/src/config/_migrate.rs`; project and company schema
+versions are unchanged) wraps any legacy single-endpoint mapping under a
+capability-free `llm.<purpose>` (such as `llm.screening`) into a one-entry
+ordered list in one lossless step, preserving every field and every unrelated
+setting (`sdlc/policy/backward-compatibility-hygiene`). Conversion persists on
+disk only at the upgrade boundary (`instrukt install` and live `instrukt backup
+restore`, `project/instrukt/spec/feature/configuration/owned-files`) and runs
+in memory on diagnostic reads (`instrukt config validate`). On the current
+global schema, a bare single-endpoint mapping for a capability-free
+`llm.<purpose>` fails validation and atomic configuration writes as an invalid
+value.
+<!-- /planned:llm-endpoint-failover -->
+
 ### Environment
 
 `INSTRUKT_NOW=<RFC 3339>` overrides the clock, for verification and
@@ -1121,9 +1137,9 @@ Then validation reports the offending setting and configuration writes refuse it
 
 ```gherkin
 Given an operator manages a computer's global configuration for capability-free model calls
-When the operator declares a non-empty ordered list of valid OpenAI-compatible endpoints (or keeps a single endpoint declaration) and validates or writes the global configuration
-Then configuration accepts and admits the endpoints in their declared order while preserving compatibility with single-endpoint declarations
-But when the declaration is an empty list, contains an invalid endpoint entry or unresolved secret reference, or is placed in a project layer or company home
+When the operator declares a non-empty ordered list of valid OpenAI-compatible endpoints and validates or writes the global configuration
+Then configuration accepts and admits the endpoints in their declared order
+But when the declaration is not a list, is an empty list, contains an invalid endpoint entry or unresolved secret reference, or is placed in a project layer or company home
 Then validation reports the offending declaration without disclosing credentials, configuration writes refuse it, and admission for that purpose is withheld
 ```
 <!-- /planned:llm-endpoint-failover -->
