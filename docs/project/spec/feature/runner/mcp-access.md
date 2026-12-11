@@ -5,6 +5,7 @@ description: MCP access — agents reach declared MCP servers through `instrukt 
 
 ## What it is
 
+<!-- planned-change:platform-mcp-sign-in -->
 An agent reaches an MCP server through `instrukt mcp`, never through its
 agent program's own settings. A server is declared once, for the machine or
 for one company. Listing servers costs one line each; a server's tools enter
@@ -13,6 +14,17 @@ code: the person being answered, or the company itself when nobody is asking.
 A person's login is either a value stored for them or one they sign in for
 once, in their own browser, when a call first needs it; instrukt keeps a
 signed-in login and renews it itself for as long as the server lets it.
+<!-- change:platform-mcp-sign-in -->
+An agent reaches an MCP server through `instrukt mcp`, never through its
+agent program's own settings. A server is declared once, for the machine or
+for one company. Listing servers costs one line each; a server's tools enter
+the agent's context only when it lists them. A call carries the right login by
+code: the person being answered, the company itself when nobody is asking, or
+the machine operator's own login on a machine-wide server. A signed-in login is
+obtained once in the person's or operator's own browser when a call first needs
+it; instrukt keeps that login encrypted at rest and renews it itself for as
+long as the server lets it.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 ## Canonical fields
 
@@ -37,6 +49,7 @@ mcp:
         email_field: message
 ```
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Field | Contract |
 | --- | --- |
 | `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
@@ -52,6 +65,24 @@ mcp:
 | `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
 | `sign_in.accept_return_without_issuer` | With `speaker_login: sign-in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
 | `sign_in.identity.url`, `sign_in.identity.email_field` | With `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+<!-- change:platform-mcp-sign-in -->
+| Field | Contract |
+| --- | --- |
+| `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
+| `url` | The server's network address. Required. It is an `https` address, or an `http` address on this computer's loopback; any other address is a validation finding, because a login would cross the network unprotected. |
+| `description` | One line saying what the server is for; `list` shows it. Required. A description that spans lines is a validation finding. |
+| `speaker_login` | Company home only: how a speaker's login is obtained. `stored`, the default: the value stored for the speaker's member entry under `credential`. `sign-in`: the speaker signs in to the server once, and instrukt keeps that login (see Sign-in). |
+| `credential` | Company home only, with `speaker_login: stored`: the name under `members.<member>.credentials` whose value a speaker's call carries (`project/instrukt/spec/feature/configuration/company-homes`). |
+| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own login, references that home's secrets file, requires `credential` or `speaker_login: sign-in`, and is carried only by a call with no speaker; it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own static login, references the machine's secrets file, and is mutually exclusive with `sign_in`. |
+| `sign_in` | In a company home with `speaker_login: sign-in`, or directly in the global layer (mutually exclusive with `login`): enables and configures interactive OAuth browser sign-in (see Sign-in). Declaring `sign_in` on a global server marks it authenticated (not open), so it is never offered to company sessions. |
+| `sign_in.mode` | Under `sign_in`, optional: `authorization-code`, the default and only mode: interactive browser sign-in. |
+| `sign_in.scopes` | Under `sign_in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
+| `sign_in.client_ref` | Under `sign_in`, optional: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across the host and every company that references it, without exposing the host's secrets to any company home. |
+| `sign_in.client.id`, `sign_in.client.secret` | Company home only, with `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
+| `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
+| `sign_in.accept_return_without_issuer` | Under `sign_in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
+| `sign_in.identity.url`, `sign_in.identity.email_field` | Company home only, with `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 Global `mcp_clients.<name>` (declared only in `~/.instrukt/instrukt.yaml`) holds
 reusable host-level OAuth clients whose `issuer` (required authorization server
@@ -76,14 +107,22 @@ contracts for a company home, and `instrukt config schema --global mcp` (and
 `mcp_clients`) for the computer
 (`project/instrukt/spec/feature/configuration/configuration-editing`).
 
+<!-- planned-change:platform-mcp-sign-in -->
 A declaration that carries none of `credential`, `login` and `speaker_login:
 sign-in` is an open server: its calls carry no login. A company home's
 declaration takes the place of a machine-wide declaration of the same name for
 that company's work.
+<!-- change:platform-mcp-sign-in -->
+A declaration that carries none of `credential`, `login`, `speaker_login:
+sign-in` and `sign_in` is an open server: its calls carry no login. A company
+home's declaration takes the place of a machine-wide declaration of the same
+name for that company's work.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 A shared company API key impersonating arbitrary users is not supported;
 `speaker_login` takes only `stored` or `sign-in`.
 
+<!-- planned-change:platform-mcp-sign-in -->
 These are validation findings naming the server and the field: an unknown
 field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
 `credential` or `sign_in` in the global layer; `mcp_clients` outside the global
@@ -98,6 +137,24 @@ the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; a `login`
 without `credential` or `speaker_login: sign-in` in a company home; and a
 missing `url` or `description`.
+<!-- change:platform-mcp-sign-in -->
+These are validation findings naming the server and the field: an unknown
+field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
+`credential`, `sign_in.client` or `sign_in.identity` in the global layer;
+`login` and `sign_in` set together in the global layer; `mcp_clients` outside
+the global layer; `speaker_login: stored` without `credential`;
+`speaker_login: sign-in` together with `credential`; `sign_in` without
+`speaker_login: sign-in` in a company home; both `sign_in.client` and
+`sign_in.client_ref` set together; `sign_in.client_ref` naming no declared
+global `mcp_clients.<name>` key (in either a company home or the global layer);
+`sign_in.mode` other than `authorization-code`; `sign_in.client` without `id`;
+an `accept_return_without_issuer`, a client's `signed_return` or a
+`mcp_clients.<name>.signed_return` that is not `true` or `false`; one of
+the two `sign_in.identity` fields without the other; an identity `url` that is
+not an absolute `https` address or carries credentials or a fragment; a `login`
+without `credential` or `speaker_login: sign-in` in a company home; and a
+missing `url` or `description`.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 ### Whose declarations a call sees
 
@@ -105,11 +162,19 @@ The command takes its caller from the selected runtime's caller identity
 (`project/instrukt/spec/feature/runtime/adapter`), and reads the runner's
 recorded assignment for that session.
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Caller | Declarations |
 | --- | --- |
 | A session whose recorded assignment names a company home | That company's, and the machine-wide open servers it does not replace. A machine-wide server that carries a login is offered there only when the company home declares that server itself. `--company` naming another company is refused. |
 | The local operator, outside any session, with `--company <name>` | The same as that company's sessions see. |
 | Any other caller | Every machine-wide declaration. |
+<!-- change:platform-mcp-sign-in -->
+| Caller | Declarations |
+| --- | --- |
+| A session whose recorded assignment names a company home | That company's, and the machine-wide open servers it does not replace. An authenticated machine-wide server (carrying either static `login` or interactive `sign_in`) is offered there only when the company home declares that server itself. `--company` naming another company is refused. |
+| The local operator, outside any session, with `--company <name>` | The same as that company's sessions see. |
+| Any other caller | Every machine-wide declaration. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 A session without a recorded company assignment is served as any other caller
 regardless of its working directory; the working directory neither withholds
@@ -147,6 +212,7 @@ address no member lists, has no member entry. A speaker's signed-in login is
 kept for the company, the speaker's address and the server; no member entry is
 needed for it.
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Declaration | Speaker | Login |
 | --- | --- | --- |
 | Open, machine-wide or a company's | Any, or none | None. |
@@ -158,6 +224,20 @@ needed for it.
 | A company's, with `login` | None | The company's `login`. |
 | A company's, without `login` | None | The call is refused naming the server and the missing company login. |
 | Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
+<!-- change:platform-mcp-sign-in -->
+| Declaration | Speaker | Login |
+| --- | --- | --- |
+| Open, machine-wide or a company's | Any, or none | None. |
+| A company's, `stored` | A speaker whose member entry holds that credential | That member's credential. |
+| A company's, `stored` | A speaker with no member entry, or whose entry lacks it | The call is refused naming the speaker and the missing credential. |
+| A company's, `sign-in` | A speaker with a usable login for the server | That login, renewed first when it runs out. |
+| A company's, `sign-in` | A speaker with no usable login for the server | A sign-in starts, and the call waits for it. |
+| A company's, `sign-in` | A speaker recorded without an email address | The call is refused naming the speaker and the missing address. |
+| A company's, with `login` | None | The company's `login`. |
+| A company's, without `login` | None | The call is refused naming the server and the missing company login. |
+| Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
+| Machine-wide, with `sign_in` | None: it is offered to no session that has a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 A call that has a speaker never carries a company's or the machine's login. A
 stored value is sent as the request's `Authorization` header; a signed-in login
@@ -232,6 +312,7 @@ followed by that path. Each registration is kept in the state database with its
 issuer, client identifier, return id and return address, and for a declared
 client the SHA-256 digest of its secret.
 
+<!-- planned-change:platform-mcp-sign-in -->
 The client is the one referenced by `sign_in.client_ref` (global
 `mcp_clients.<name>`) or declared under `sign_in.client` when there is one. A
 global `mcp_clients.<name>` registration is host-scoped: instrukt creates one
@@ -254,6 +335,30 @@ open sign-ins of the retired registration become unusable: they are removed and
 cancelled without a revocation request, and the next call starts a sign-in. A
 code or refresh token issued to one client is never sent with another client's
 credentials.
+<!-- change:platform-mcp-sign-in -->
+The client is the one referenced by `sign_in.client_ref` (global
+`mcp_clients.<name>`) or declared under `sign_in.client` when there is one. A
+global `mcp_clients.<name>` registration is host-scoped: instrukt creates one
+stable `<return id>` and return address for that host client and reuses it
+across the machine home and every company home referencing it, so the host
+operator registers the redirect URI with the vendor (such as Google Cloud or
+Microsoft Entra) once rather than per server or per company. State binding and
+`iss` verification keep machine-wide and per-company, per-speaker sign-ins
+isolated. The client authenticates at the token and revocation endpoints with
+its secret by HTTP Basic authentication, or in the request body when the
+authorization server lists only `client_secret_post`; a client declared without
+a secret sends only its identifier. The operator registers a declared client's
+return address with the authorization server; `instrukt mcp clients` (for global
+clients) and `instrukt mcp list` (both machine-wide and `--company <company>`)
+show it along with the non-secret client identifier (never the secret). When
+`ingress.url` changes, the operator updates it there. When a declared client's
+identifier or secret no longer matches its registration, that registration is
+retired and a new one, with a new return id, is made for the declared client as
+it now is. The logins and open sign-ins of the retired registration become
+unusable: they are removed and cancelled without a revocation request, and the
+next call starts a sign-in. A code or refresh token issued to one client is
+never sent with another client's credentials.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 Without a declared client instrukt registers one where the authorization
 server offers registration: a public client (`token_endpoint_auth_method:
@@ -293,11 +398,23 @@ authorization server whose metadata does not list `S256` among its code
 challenge methods is not used; a call that needs it is refused naming the
 server and the missing `S256`.
 
+<!-- planned-change:platform-mcp-sign-in -->
 Who signed in is learned in one of two ways (see Who signed in). Without
 `sign_in.identity`, the authorization server must be an OpenID Provider: its
 OpenID Connect discovery document names a UserInfo endpoint and a key set.
 When it is not, the call is refused naming the server and the missing
 `sign_in.identity`.
+<!-- change:platform-mcp-sign-in -->
+In a company home, who signed in is learned in one of two ways (see Exchange
+and who signed in). Without `sign_in.identity`, the authorization server must
+be an OpenID Provider: its OpenID Connect discovery document names a UserInfo
+endpoint and a key set. When it is not, the call is refused naming the server
+and the missing `sign_in.identity`. A machine-wide sign-in serves the single
+machine operator with no speaker address to match against, so it does not
+require an OpenID Provider UserInfo endpoint or `sign_in.identity` (while still
+enforcing PKCE `S256`, `resource`, host-client issuer pinning, and issuer proof
+as below).
+<!-- /planned-change:platform-mcp-sign-in -->
 
 #### Live OAuth discovery and ingress reachability check
 
@@ -369,6 +486,42 @@ waiting at that moment the runner tells the speaker by direct message that
 they are signed in and can ask again. No turn is started for it. A pending
 sign-in that is not completed within ten minutes of its making expires, and
 the next call starts a new one.
+
+<!-- planned:platform-mcp-sign-in -->
+#### Machine-wide sign-in
+
+A `call` or `list-tools` to a machine-wide server declared with `sign_in`
+follows the same MCP authorization discovery, PKCE (`S256`), `resource`
+indicator, host-client issuer pinning, issuer-proof checks (`iss`, signed
+return, or operator acceptance), cluster return claim, and encrypted storage
+under `INSTRUKT_STATE_KEY`, scoped strictly to the single-operator machine home
+and isolated from every company home (never colliding with any company name and
+never read or messaged by any company connector worker):
+
+- **Direct link surface:** No company chat connector is used. When no usable
+  login exists and no return for an open sign-in has arrived yet, instrukt
+  presents the single-use sign-in link directly on the invoking command surface
+  so the local operator can open it in their browser. A local operator invoking
+  outside any session sees the link immediately and waits up to 90 seconds for
+  browser completion (finishing the call in place if completed within that
+  window); a caller inside a session receives the link promptly without
+  stalling on a blind wait before the operator has seen it. Once the operator
+  completes sign-in in their browser within the ten-minute pending lifetime, a
+  follow-up call claims the return from the cluster endpoint, encrypts and
+  stores the login, and completes the request. No code, verifier, client
+  secret, or token is ever printed or logged.
+- **Single-operator exchange and renewal:** Because the machine home has one
+  operator and no speaker email address to match against, exchange and renewal
+  perform no speaker-email matching (when a signed return is taken, full
+  signed-return ID token validation still runs before and after code exchange).
+  Once stored, the login is reused transparently by the local operator and all
+  platform sessions, renewed proactively before expiry and once on HTTP `401`
+  (single-flight across concurrent callers), and removed to start a fresh
+  sign-in when renewal is refused with `invalid_grant` or no refresh token was
+  issued. Fail-closed decryption on a missing, replaced, or corrupted
+  `INSTRUKT_STATE_KEY` holds identically and recovers via `instrukt mcp
+  sign-out`.
+<!-- /planned:platform-mcp-sign-in -->
 
 #### The link
 
@@ -634,11 +787,20 @@ failed one does not keep a removed login.
 
 #### Ending a login
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Who | Does |
 | --- | --- |
 | The person | Asks the agent to be signed out of a server, or of all; the agent runs `instrukt mcp sign-out [<name>]`, which acts for the speaker of its turn: their company, their address and the named server or every server. |
 | The local operator | Removes a person's logins for a company with `instrukt mcp sign-out --company <company> --email <address> [<name>]`, outside any session; inside a session this form is refused, and no caller selects another person that way. |
 | The authorization server | Refuses a renewal with `invalid_grant`. |
+<!-- change:platform-mcp-sign-in -->
+| Who | Does |
+| --- | --- |
+| A company speaker | Asks the company agent to be signed out of a server, or of all; the agent runs `instrukt mcp sign-out [<name>]`, which acts for the speaker of its turn: their company, their address and the named server or every server. |
+| The local operator (machine-wide) or a platform session | Removes the machine operator's signed-in login(s) and open sign-ins for one machine-wide server or all with `instrukt mcp sign-out [<name>]` (outside any session without `--company`/`--email`, or inside a session with no company assignment). Passing `--email` without `--company` or inside any session is refused. |
+| The local operator (for a company) | Removes a person's logins for a company with `instrukt mcp sign-out --company <company> --email <address> [<name>]`, outside any session; inside a session this form is refused, and no caller selects another person that way. |
+| The authorization server | Refuses a renewal with `invalid_grant`. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 A removal covers the login and every sign-in of that company, person and
 server, or of every server, that is open or being exchanged: they close as
@@ -694,6 +856,7 @@ the local operator's.
 
 ### Commands
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Command | Does |
 | --- | --- |
 | `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
@@ -704,6 +867,18 @@ the local operator's.
 | `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+<!-- change:platform-mcp-sign-in -->
+| Command | Does |
+| --- | --- |
+| `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client (in a company home or the global layer) the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
+| `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in, never disclosing secrets, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
+| `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
+| `instrukt mcp sign-out [<name>]` | In a company session with a speaker, removes the speaker's signed-in login for that server, or for every server of the company (refused in a company session with no speaker). Outside any session without `--company`/`--email`, or in a session with no company assignment, removes the machine operator's signed-in login and open sign-ins for that machine-wide server or every machine-wide server. |
+| `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 - `list` and `list-tools` accept `--json`.
 - `list-tools` carries the login a call to that server would carry and is
@@ -922,6 +1097,45 @@ Then a call using that login fails closed naming `INSTRUKT_STATE_KEY` without di
 And `instrukt mcp sign-out` still removes the unusable login so the member can sign in again
 ```
 
+<!-- planned:platform-mcp-sign-in -->
+### UC-MA19: Operator signs in once to a machine-wide MCP server and platform sessions reuse the login
+
+```gherkin
+Given the machine operator has declared a machine-wide MCP server configured for interactive OAuth sign-in
+And the operator has never signed in to that server
+When the operator or a platform session lists that server's tools or calls one of its tools
+Then instrukt initiates OAuth sign-in through the ingress return path without requiring a company chat connector
+And presents the single-use sign-in link directly on the command surface without disclosing codes, verifiers, client secrets, or tokens
+When the operator completes sign-in in their browser through that link
+Then the call (or a follow-up call within the pending sign-in lifetime) reaches the server under the signed-in login
+And the credentials are stored encrypted at rest under the machine-local state key
+And subsequent platform sessions reuse that login without prompting the operator to sign in again
+But when the operator or a platform session signs out of that machine-wide server
+Then the stored login is removed and revoked where the authorization server offers revocation
+And the next call starts a new interactive sign-in
+```
+
+### UC-MA20: Renew an expired or rejected machine-wide MCP login automatically
+
+```gherkin
+Given the machine operator has signed in to a machine-wide MCP server
+When the stored access token nears expiry or the server rejects it as unauthorized during a tool listing or tool call
+Then instrukt renews the login automatically using its refresh token and completes the call without prompting the operator again
+But when the authorization server refuses the renewal or no refresh token was issued
+Then the unusable login is removed and a new interactive sign-in starts with a fresh link on the command surface
+```
+
+### UC-MA21: Keep authenticated machine-wide MCP servers invisible to company sessions
+
+```gherkin
+Given the machine operator has declared an authenticated machine-wide MCP server (with interactive sign-in or a static machine login) and an open machine-wide MCP server
+When a company-scoped session lists visible MCP servers
+Then it sees the open machine-wide server (unless replaced by that company) and never sees the authenticated machine-wide server
+When that company-scoped session attempts to list tools or call the authenticated machine-wide server by name
+Then the call is refused without exposing the server or the machine operator's login
+```
+<!-- /planned:platform-mcp-sign-in -->
+
 ## Known caveats
 
 - Only servers reached over the network are supported. A server that runs as a
@@ -996,6 +1210,13 @@ And `instrukt mcp sign-out` still removes the unusable login so the member can s
   the supported ones, such as `EdDSA` or `ES512`, does not offer the signed
   return: its sign-ins are refused unless it names itself on the return or
   the operator accepts returns without an issuer.
+<!-- planned:platform-mcp-sign-in -->
+- A machine-wide sign-in serves the single machine operator: once completed,
+  every platform and unbound session on this computer can call that server
+  under the operator's granted scopes until sign-out or revocation, and no
+  speaker-email matching applies because the machine home has no per-speaker
+  identity.
+<!-- /planned:platform-mcp-sign-in -->
 
 ## See Also
 
