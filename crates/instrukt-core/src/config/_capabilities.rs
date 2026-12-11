@@ -38,27 +38,18 @@ pub struct ProjectedService {
     pub description: String,
 }
 
-/// One company person projected from `members.<key>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectedPerson {
-    pub key: ProjectSlug,
-    pub name: String,
-    pub email: String,
-}
-
 /// Strictly non-secret capability projection of a committed `company.yaml`,
 /// with every group deterministically sorted by key/name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompanyCapabilities {
     pub connectors: Vec<ProjectedConnector>,
     pub services: Vec<ProjectedService>,
-    pub people: Vec<ProjectedPerson>,
 }
 
 impl CompanyCapabilities {
-    /// Whether all three projected capability groups are empty.
+    /// Whether both projected capability groups are empty.
     pub fn is_empty(&self) -> bool {
-        self.connectors.is_empty() && self.services.is_empty() && self.people.is_empty()
+        self.connectors.is_empty() && self.services.is_empty()
     }
 }
 
@@ -162,21 +153,9 @@ pub fn committed_company_capabilities(
             })
             .collect();
 
-    let mut people: Vec<ProjectedPerson> = super::_company::members(value.get("members"))
-        .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?
-        .iter()
-        .map(|member| ProjectedPerson {
-            key: member.key.clone(),
-            name: member.name.clone(),
-            email: member.email.clone(),
-        })
-        .collect();
-    people.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
-
     Ok(CompanyCapabilities {
         connectors,
         services,
-        people,
     })
 }
 
@@ -284,28 +263,12 @@ members:
                     description: "ERP records",
                 },
             ],
-            people: [
-                ProjectedPerson {
-                    key: ProjectSlug(
-                        "alex",
-                    ),
-                    name: "Alex Rivera",
-                    email: "alex@acme.test",
-                },
-                ProjectedPerson {
-                    key: ProjectSlug(
-                        "zoe",
-                    ),
-                    name: "zoe",
-                    email: "zoe@acme.test",
-                },
-            ],
         }
         "#);
     }
 
     #[test]
-    fn minimal_v8_and_v7_without_connectors_project_empty_capabilities() {
+    fn minimal_v8_and_members_only_v7_project_empty_capabilities() {
         let v8 = format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n");
         let caps =
             committed_company_capabilities(Some(v8.as_bytes()), Some(&slug("acme"))).unwrap();
@@ -314,19 +277,11 @@ members:
         let v7 = "schema_version: 7\ncompany: acme\nmembers:\n  sam:\n    email: sam@acme.test\n";
         let caps =
             committed_company_capabilities(Some(v7.as_bytes()), Some(&slug("acme"))).unwrap();
+        assert!(caps.is_empty());
         insta::assert_debug_snapshot!(caps, @r#"
         CompanyCapabilities {
             connectors: [],
             services: [],
-            people: [
-                ProjectedPerson {
-                    key: ProjectSlug(
-                        "sam",
-                    ),
-                    name: "sam",
-                    email: "sam@acme.test",
-                },
-            ],
         }
         "#);
     }
