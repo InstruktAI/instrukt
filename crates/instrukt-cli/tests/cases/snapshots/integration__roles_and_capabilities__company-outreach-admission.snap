@@ -2,10 +2,14 @@
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
 expression: "outreach_admission.join(\"\\n\")"
 ---
-[targets:company-agent]
+[members:company-agent]
 instrukt: conversation: this session is not bound to an active company conversation
-[targets:builder]
-instrukt: role `builder` (focused) cannot perform company-reply on company targets with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
+[members:builder]
+instrukt: role `builder` (focused) cannot perform company-reply on company members with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
+[channels:company-agent]
+instrukt: conversation: this session is not bound to an active company conversation
+[channels:builder]
+instrukt: role `builder` (focused) cannot perform company-reply on company channels with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
 [message:company-agent]
 instrukt: conversation: this session is not bound to an active company conversation
 [message:builder]

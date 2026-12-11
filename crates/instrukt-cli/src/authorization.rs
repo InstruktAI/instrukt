@@ -112,7 +112,10 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "create" | "update" | "freeze" | "unfreeze" | "remove" | "reactivate",
         ] => TodoWrite,
         ["company", "list"] => ConfigRead,
-        ["company", "reply" | "status" | "message" | "targets"] => CompanyReply,
+        [
+            "company",
+            "reply" | "status" | "message" | "members" | "channels",
+        ] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show" | "extract" | "maintain"] => HistoryRead,
         ["events", "bind"] => StandingBind,
