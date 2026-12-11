@@ -67,8 +67,8 @@ pub use _backup::{
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _capabilities::{
-    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedPerson,
-    ProjectedService, committed_company_capabilities,
+    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedService,
+    committed_company_capabilities,
 };
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
 pub use _company::{Member, Members};
