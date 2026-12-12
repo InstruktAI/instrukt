@@ -141,6 +141,14 @@ once, deduplicated, while preserving the existing restoration obligation.
 - **A todo enters the lifecycle once its outcome has converged.** Contracts
   still to be written or reviewed are preparation work (above) and never delay
   filing. An outcome still forming does not enter the lifecycle.
+- **Give preparation a starting kind.** For an agreed request that belongs in
+  the lifecycle as a `feature` or `change`, use the conversation and the
+  bounded creation check. Is the outcome already settled? File a `change`
+  for bounded work. If defining the capability still takes product decisions
+  with the human, file a `feature` and name what remains open in `input`.
+  Preserve the outcome, constraints and origin either way. Leave technical
+  investigation to preparation when only the kind is at issue. The choice guides
+  pickup without duplicating preparation (`general/policy/human-contract`).
 <!-- planned-change:hold-records-who-it-waits-on -->
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo is created with `--after <slugs>`, and leaves the wait on its own when
@@ -464,6 +472,14 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   authorizing-conversation rule; revising a derived requirement, architecture,
   or plan leaves the earlier comparison intact.
 
+- **Confirm the route at entry.** The `todo-orchestrator` checks the
+  starting kind against the outcome above using the evidence already in the
+  entry audit, before dispatching even a fast-track build. Observable
+  behavior determines documentation obligations. Complexity and blast radius
+  determine engineering depth. Neither alone calls for product decisions.
+  Revisit the kind when preparation exposes a mismatch. A routing correction
+  changes no intent and does not repeat a cleared origin comparison. A
+  discrepancy in the intent itself follows the origin path above.
 - **Perform the kind's deeper landscape judgment at its actual phase.** These
   checks are not equivalent and do not all occur at creation:
   - `feature` — intake reconciles the broader todo landscape before scoping

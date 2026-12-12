@@ -1,6 +1,6 @@
 ---
-source_sha256: 580dc280228a8bc5eb8cfc09bf787b223b482ed5ad572879b6d652c3c7be5ec1
-model: claude-fable-5-2
+source_sha256: cd9d733a3366d8e6ce0ae9d4eb29ee64388105543bb700c379bd710c3a1a242a
+model: gpt-6.3-astra
 ---
 - MUST apply configured action values to identified assignment and session.
 
@@ -39,6 +39,7 @@ model: claude-fable-5-2
 - MUST creating session write pending carriers naming todo in one-off worktree per `general/policy/commits`, commit with `instrukt repo commit --todo <slug> --review`, independently review exact committed head (author declaration not review), submit via `instrukt repo submit`, leave post-merge worktree/branch cleanup to mechanical runner (`general/policy/shared-machine-resources`), file held naming branch merge onto main; todo worktree exists only once orchestrator starts.
 - MUST judge doc impact by intelligence: identify required pending contracts | explicit `doc_impact_none` basis; NEVER workflow derivation or creation command grade prose/infer semantic impact.
 - MUST file once outcome converged; unwritten/unreviewed contracts are preparation, not filing delay; forming outcome never enters lifecycle.
+- MUST choose starting kind for agreed feature/change requests from conversation + bounded creation check: settled bounded outcome -> `change` | capability needs product decisions with human -> `feature`, name open decisions in `input`; preserve outcome/constraints/origin; NEVER research technical unknowns solely for kind -- guide pickup without duplicating preparation (`general/policy/human-contract`).
 - MUST place converged work waiting on another todo with `--after <slugs>` (auto-unwait on delivery); concrete external condition including written-ahead contract branch merge -> create with `--hold --reason <text>` naming condition per hold rule, held from first revision.
 - MUST before every `instrukt todo create` and ad-hoc start run bounded creation check: read `instrukt todo list` live work, each plausible match's `input`, inspect state if build start affects choice; read `git worktree list` for active non-todo worktrees/branches and project open PRs; if runtime lists/reads threads use `runtime.look_around` to find unsettled non-todo top-level threads in project/home, inspect plausible overlaps via `runtime.inspect_thread` and `runtime.read_thread`, opening/latest messages; read-only, NEVER message/interrupt merely to ask what doing; use `runtime.message_peer` only if inspection confirms real overlap needing boundary/sequencing coordination -- cheap obvious-home check, not deep premise reconciliation.
 - NEVER create plainly covered work; small addition to existing `change`, `bug` or `feature` not started build -> live claimant amends | dormant unclaimed -> finding session amends directly; check/amend live work, parked intent re-grounded on pickup; no sibling to bypass artifact authority; separate todo warranted if independently shippable, substantial, or related todo building/finalizing.
@@ -77,6 +78,7 @@ model: claude-fable-5-2
 - agent-originated with no human lineage = skip human-origin comparison.
 - MUST repair before retire: correct project, docs, dependencies, repairable operational omissions in place, also input for agent-originated no-human-lineage; human-lineage discrepancy returns to origin, never downstream rewrite; retire only confirmed duplicate, owner uncorrectable in place, process intent defensible by neither authorized intent nor principles, defect claim lacking grounding evidence and human request, input with no defensible intent, no actionable continuation; human-owned consequence returns only that consequence to owner, technical process intent agent-owned; scheduling/`hold` do not decide validity.
 - MUST re-compare cleared human-lineage `input` only on material new input version, changed direction read-only under same origin rule; derived requirements/architecture/plan changes leave comparison intact.
+- MUST `todo-orchestrator` confirm starting kind by same outcome test from entry-audit evidence before dispatch incl fast-track; revisit on preparation mismatch; observable behavior decides doc duty, complexity/blast radius engineering depth, neither alone needs product decisions; route correction preserves intent and cleared origin comparison, intent discrepancy follows origin path above.
 - MUST deeper landscape at kind's actual phase, not equivalent creation checks: `feature` intake broader reconciliation before scoping (`sdlc/procedure/lifecycle/prepare/intake`); `bug` diagnose triage exact-defect duplicate before investigation (`sdlc/procedure/lifecycle/prepare/diagnose`), later plan drafting broader overlap (`sdlc/procedure/lifecycle/prepare/plan-draft`); `change` plan draft broader overlap before planning (same plan-draft); `task` bounded entry audit only, deep task landscape not implemented.
 
 ## Reconcile a flagged live todo

@@ -1,10 +1,10 @@
 ---
-source_sha256: 724847a190b9db938e86ba38198e08d7d913d719a9faf58b9b8601534d2fed67
-model: gemini-4-neon
+source_sha256: de16ceae7c169855e9ec3ac9d70e4ddbe107edb0ff23fb3ed4e91cd7951aba24
+model: gpt-6.3-astra
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
 - MUST situate premise against observable product behavior, credible intended state, todo landscape; internal shapes only for avoiding duplicates/later reconciliation, never veto betterment.
-- scope = `kind=feature` only; confirm observer-visible behavior (human/agent/operator) before authoring; mismatch -> `change`, prepare routing, no feature-lane artifacts.
+- scope = `kind=feature` only; MUST on first entry before eliciting/authoring check need for product decisions; input + contracts already settle bounded outcome | no observable behavior change -> return evidence for `change` to `todo-orchestrator` per `sdlc/procedure/lifecycle/overview`, release clean attempt via `instrukt todo stamp`, stop before feature artifacts; orchestrator decides.
 - `prd` workflow.artifact = ephemeral delivery guidance (MoSCoW scope, Why, actors, risks, brownfield context), stays `workflow.artifacts`, retires after delivery; required every confirmed feature.
 - MUST author/enrich durable feature spec(s) at `docs/project/spec/feature/<context>/<concept-name>.md` for every confirmed behavioral feature incl agent/operator CLI/event/structured runtime; business value, prose behavioral contract, Gherkin only admitted user goals per `sdlc/procedure/feature-spec-authoring`; classify use case before drafting scenarios, may need no Gherkin, no separate test-specs phase; pending carriers per `general/procedure/doc-snippet-authoring`.
 - MUST note domain spec touchpoints (aggregates/events/invariants), CLI-surface/architecture docs in PRD Scope / "Docs to author or update" when affected; architecture authors actual updates.
@@ -21,13 +21,13 @@ model: gemini-4-neon
 <!-- @config: runtime.message_peer -->
 ### 1. Establish mode and orient
 - MUST apply artifact discovery per `sdlc/policy/preparation-artifact-quality` first: `instrukt todo artifacts list {slug}`; walk governing contracts/existing specs before PRD or feature-spec draft; ground existing behavioral contracts/use cases; re-entry read relevant existing artifacts incl `architecture`, `implementation-plan`, `log`.
-- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); clear intent/scope/success -> skip needless elicitation, continue applicable prepare; sparse/ambiguous -> elicit human before writing; human absent -> no PRD, surface gap against `@input` and stop.
+- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); first entry mismatch -> return as above; confirmed feature -> elicit only missing product decisions, human absent -> no draft, surface gap against `@input` and stop; settlement through elicitation/refinement -> continue feature PRD + approval from answers.
 - no `input`, human present -> elicit PO directly; no slug -> create before writing artifacts.
 ### 1.5 Confirm behavioral feature intent (hard gate before authoring)
 - MUST before PRD/feature spec ground observer and changed observable outcome from input/current contract; silence not classification; genuinely intent-owned residue -> one focused question.
 - human-facing capability/outcome experienced by end user/customer/operator -> continue and author/enrich feature spec.
 - agent/operator-facing CLI verb, service contract, logged/structured decision, event, invariant, validation outcome, default -> continue and author/enrich spec with typed actor; NEVER skip for non-human observer.
-- non-behavioral refactor/migration/dependency/build tooling/backfill/infrastructure reshape with no observer-visible contract delta -> `instrukt todo update {slug} --kind change`, leave intake/re-enter prepare, no PRD/feature spec.
+- non-behavioral refactor/migration/dependency/build tooling/backfill/infrastructure reshape with no observer-visible contract delta -> return mismatch as above for orchestrator decision before authoring.
 - behavioral contract need vs use-case need = distinct; apply `sdlc/procedure/feature-spec-authoring` to stakeholder goal before Gherkin; validation/default/event MAY be prose only.
 - MUST derive `<concept-name>` from durable domain noun as PO roadmap capability (short noun-shaped user benefit stable across deliveries), NEVER todo slug; equals/contains/obvious rewording -> rederive; no capability after grounding observer/outcome = evidence kind mismatch.
 - MUST treat input-prescribed doc path at most hint, classify actual work/concept; input authors must not prescribe doc paths (`preparation-artifact-quality`).

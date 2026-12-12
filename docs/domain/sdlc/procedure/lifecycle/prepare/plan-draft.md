@@ -217,8 +217,14 @@ states:
 Apply the same six open shaping focuses from `sdlc/policy/preparation-artifact-quality`, but never use the
 plan to acquire product authority the input does not carry. A discovered
 product outcome beyond the authorized horizon returns to the feature intent
-path. For a bug, betterment may make the root-cause removal coherent and
-durable; it does not add adjacent hardening or capability.
+path. If delivering the requested `change` itself requires an unresolved
+product decision, identify the choice and its consequence, release the
+clean attempt with `instrukt todo stamp` and return
+that evidence to the `todo-orchestrator` for a kind decision under
+`sdlc/procedure/lifecycle/overview` before drafting the plan. Technical
+design questions remain with planning. For a bug, betterment may make
+the root-cause removal coherent and durable. It adds no adjacent hardening
+or capability.
 
 The plan may be technically richer than the input where safe, correct
 implementation requires it. It may not turn that technical governance into a
