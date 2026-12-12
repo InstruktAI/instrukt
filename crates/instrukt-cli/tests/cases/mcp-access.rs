@@ -4515,11 +4515,15 @@ fn operator_sign_out_during_renewal_fences_the_rotated_grant() {
         let renew = s.spawn(|| mcp(env, "waiting", &["list-tools", "files"]).failure());
         op.oauth.wait_for_exchange_held();
         mcp(env, "operator", &["sign-out", "files"]).success();
+        // The old token is already spent. Only the rotated grant remains at the provider.
+        assert_eq!(op.oauth.refresh_exchanges(), 1);
+        assert_eq!(op.oauth.active_refresh_tokens(), 1);
         op.oauth.release_exchange();
         renew.join().unwrap();
     });
     assert_eq!(op.login_count(), 0);
     assert!(!op.oauth.revocations().is_empty());
+    assert_eq!(op.oauth.active_refresh_tokens(), 0);
     op.sign_in();
 }
 

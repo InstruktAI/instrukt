@@ -1118,6 +1118,10 @@ impl FakeOAuthMcp {
         self.state.lock().unwrap().rejected_bearers
     }
 
+    pub fn active_refresh_tokens(&self) -> usize {
+        self.state.lock().unwrap().refresh_tokens.len()
+    }
+
     pub fn refresh_exchanges(&self) -> usize {
         self.state.lock().unwrap().refresh_exchanges
     }
