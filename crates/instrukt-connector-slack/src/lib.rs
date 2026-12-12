@@ -13,8 +13,8 @@ use std::time::Duration;
 use instrukt_connector::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError,
     Declaration, Declared, DirectMessageError, DirectMessageReceipt, Earlier, Field, Inbox,
-    Incoming, Kind, Place, ReachableTargets, RefusalReason, ResolvedTarget, Rule, SecretResolver,
-    Sender, Status, TargetError, TargetSpec,
+    Incoming, Kind, Place, ReachableChannel, ReachableMember, RefusalReason, ResolvedTarget, Rule,
+    SecretResolver, Sender, Status, TargetError, TargetSpec,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -897,8 +897,12 @@ impl Connector for Slack {
             .map_err(slack_failed)
     }
 
-    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
-        _targets::list_targets(self).await
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
+        _targets::list_members(self).await
+    }
+
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        _targets::list_channels(self).await
     }
 
     async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {

@@ -366,6 +366,7 @@ and one read again after a restart, before what accompanies a message is
 captured and framed. The connector also keeps the channel and the time Slack
 gives each such message it posted.
 
+<!-- planned-change:company-members-and-channels-split -->
 ### Reachable targets and direct outreach
 
 The Slack connector implements the provider-neutral target listing and target
@@ -386,6 +387,46 @@ apps:
     `### Who is answered` (excluding deactivated accounts, bots, Slackbot,
     guests, and external workspace users) and normalizing each supplied email
     address to lowercase.
+<!-- change:company-members-and-channels-split -->
+### Reachable members, channels, and direct outreach
+
+The Slack connector implements the provider-neutral member listing, channel
+listing, and target resolution contract of `project/instrukt/spec/domain/company`
+exclusively under the existing bot scopes declared in `### The Slack app` —
+requiring no additional scope (`im:write` is not added) and no reinstall of
+existing Slack apps:
+
+- **Member listing (`list_members`):**
+  - Lists full workspace members by paginating `users.list` (`limit=200`, with
+    a hard page bound of 25 pages) under `users:read` and `users:read.email`,
+    filtering every user object through the exact full-member admission
+    predicate of `### Who is answered` (excluding deactivated accounts, bots,
+    Slackbot, guests, and external workspace users) and normalizing each
+    supplied email address to lowercase, returning each member's `id`, `name`,
+    optional canonical `email`, and `is_admin`.
+- **Channel listing (`list_channels`):**
+  - Lists reachable joined channels by paginating `users.conversations`
+    (`types=public_channel,private_channel`, `exclude_archived=true`,
+    `limit=200`, with a hard page bound of 25 pages) under `channels:read` and
+    `groups:read`, returning every non-archived channel the bot belongs to with
+    `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
+
+Neither command makes idle calls. Under `sdlc/policy/outside-call-cost`,
+`instrukt-outside::CallMeter` counts the requests each CLI caller sends.
+
+- `company.members` makes one `auth.test` identity lookup and one `users.list`
+  call per page requested, up to 26 charged calls and no `users.conversations`.
+- `company.channels` makes one `users.conversations` call per page requested,
+  up to 25 charged calls and no `auth.test` or `users.list`.
+
+Each listing requests a first page even for an empty result. As the workspace
+grows, each additional cursor followed costs one call until the page cap.
+[Slack can return short pages with a continuation cursor](https://docs.slack.dev/apis/web-api/pagination/),
+and filtering can discard even a whole page. The number of displayed members
+or channels therefore cannot predict the cost. Each invocation repeats the
+lookup, so the total grows linearly with requests for the same pages.
+
+<!-- /planned-change:company-members-and-channels-split -->
 - **Target resolution (`resolve_target`):**
   - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
     `users:read.email`, and verifies the returned user record through the

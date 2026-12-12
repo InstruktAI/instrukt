@@ -134,6 +134,7 @@ onboarded company runs step 11, then step 7, then step 10.
    invitation. Lead them to accept it: one action, from GitHub's email or
    their GitHub notifications for `company-<key>`; their part is done when the
    repository opens for them. Run `instrukt config validate --company <key>`.
+<!-- planned-change:company-members-and-channels-split -->
 3. **Write the company's knowledge.** Work on a branch in a separate
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,
@@ -160,6 +161,36 @@ onboarded company runs step 11, then step 7, then step 10.
    owner prepares and independently reviews the ordinary sources and compatible
    binary/workflow pins. Follow the shipping release's upgrade guide; no
    automatic semantic converter or permission change is part of onboarding.
+<!-- change:company-members-and-channels-split -->
+3. **Write the company's knowledge.** Work on a branch in a separate
+   worktree of the company repository, keeping the serving home on its reviewed
+   default branch (`general/policy/commits`). Use the ordinary project position,
+   index and optional schema under `general/spec/snippet-authoring-schema`.
+   Record the company's purpose, work, each person's business function and area
+   ownership, documented service routes and access rules there. Identify every
+   area owner in company knowledge by canonical email address — recording who
+   owns business operations, HR, accounts, and platform administration — so the
+   company's agent routes requests and escalations directly to the right person
+   without relying on first names; full workspace members and reachable channels
+   are discovered dynamically from the connected messaging workspace via
+   `instrukt company members` and `instrukt company channels`, while
+   `members.<member>` in `company.yaml` exists strictly for
+   `speaker_login: stored` MCP credential bindings.
+   Record the company's public line from step 1 in its knowledge, and classify
+   each authored snippet's `visibility` under `general/policy/artifact-scope`
+   (`internal` default; `local` for computer-only operational notes; `public`
+   only for snippets written to be read by outsiders). When the company has
+   existing material from step 1, take it in through
+   `company/procedure/ingestion` (`instrukt docs get
+   company/procedure/ingestion --closure`). Author company-owned
+   facts and instructions for the local project selection; do not copy shared
+   manuals into it. Apply `general/policy/snippet-value-contract`, validate the
+   documents, render/check the root entrypoint and commit the reviewed source.
+   For an existing flat company corpus, retain its current outputs while its
+   owner prepares and independently reviews the ordinary sources and compatible
+   binary/workflow pins. Follow the shipping release's upgrade guide; no
+   automatic semantic converter or permission change is part of onboarding.
+<!-- /planned-change:company-members-and-channels-split -->
 4. **Choose the agent's profiles, where the company needs its own.** Working in
    the separate onboarding worktree from step 3, when the company's agent is to
    run on other agent profiles than the computer's, declare `profiles` via

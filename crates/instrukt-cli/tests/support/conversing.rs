@@ -648,15 +648,30 @@ impl Company {
             .success();
     }
 
-    /// Lists reachable company targets via `instrukt company targets`.
-    pub fn targets_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
+    /// Lists full workspace members via `instrukt company members`.
+    pub fn members_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
         let here = self.env.path("");
         let mut cmd = self.env.instrukt(&here);
         if let Some(session) = session {
             let native = self.runtime.native_id(session);
             cmd.env("T3CODE_THREAD_ID", &native);
         }
-        cmd.args(["company", "targets"]);
+        cmd.args(["company", "members"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
+    /// Lists reachable joined channels via `instrukt company channels`.
+    pub fn channels_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "channels"]);
         if json {
             cmd.arg("--json");
         }

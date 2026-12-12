@@ -753,13 +753,14 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         )
     );
 
-    // `instrukt company targets` and `instrukt company message` follow the same
-    // `company-reply:own` capability boundary: admitted for `company-agent`
-    // (reaching the conversation-binding check) and refused by capability
-    // admission for `builder`.
+    // `instrukt company members`, `instrukt company channels`, and `instrukt company message`
+    // follow the same `company-reply:own` capability boundary: admitted for `company-agent`
+    // (reaching the conversation-binding check) and refused by capability admission for
+    // `builder`.
     let mut outreach_admission = Vec::new();
     for (label, args) in [
-        ("targets", vec!["company", "targets"]),
+        ("members", vec!["company", "members"]),
+        ("channels", vec!["company", "channels"]),
         (
             "message",
             vec![

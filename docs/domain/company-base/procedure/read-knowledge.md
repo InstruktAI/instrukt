@@ -23,10 +23,11 @@ repository.
    read them before answering or acting. Distinguish documented facts from
    assumptions, and return any missing company fact to the person who knows
    it.
-3. Read people's names and canonical email addresses from the computed Company
-   Capabilities directory rather than duplicating them in company knowledge;
-   keep each person's business function and area ownership (who handles what
-   and who decides what) in the company's own knowledge documents.
+3. Read live agents, channels, and connected services from the computed Company
+   Capabilities section, and record and read each person's business function
+   and area ownership (who handles what and who decides what, identified by
+   canonical email address) in the company's own `docs/project/` knowledge
+   documents.
 4. Keep knowledge edits scoped to the company's own repository. Domain skills
    (such as skills for the company's business tools or platforms) supply
    operating knowledge to work by rather than documents to rewrite in company

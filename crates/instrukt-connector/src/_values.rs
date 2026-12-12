@@ -310,13 +310,6 @@ pub struct ReachableMember {
     pub is_admin: bool,
 }
 
-/// Reachable channels and full workspace members for one connector.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReachableTargets {
-    pub channels: Vec<ReachableChannel>,
-    pub members: Vec<ReachableMember>,
-}
-
 /// A parsed CLI target address for direct company outreach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetSpec {
