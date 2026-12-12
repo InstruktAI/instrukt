@@ -337,6 +337,7 @@ impl EventCatalog {
         declarations.push(super::ReleaseHeld::declaration());
         declarations.extend(crate::maintenance::declarations());
         declarations.push(super::OperatorAttentionNeeded::declaration());
+        declarations.push(super::OperatorAttentionRequested::declaration());
         Self::new(declarations)
     }
 

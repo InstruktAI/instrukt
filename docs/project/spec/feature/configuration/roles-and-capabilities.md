@@ -73,6 +73,11 @@ write forms can map to different actions. New command paths declare their
 mapping; a missing mapping is a defect, never an unclassified bypass.
 
 
+In the Events row, the assignment's project and the caller's standing
+procedure session describe the objects covered by focused `own` grants.
+Standing, general and unassigned callers can signal without either binding
+(`project/instrukt/policy/standing-agent-freedom`).
+
 <!-- planned-change:platform-mcp-sign-in -->
 | Family | Actions | Objects and current instrukt surface |
 | --- | --- | --- |
@@ -244,14 +249,14 @@ owner-only GitHub-mention turn and cited-comment admission invariants
 (`project/instrukt/spec/feature/work/approvals`,
 `project/instrukt/spec/feature/work/github-record`).
 
-`instrukt events alert --episode <key> --summary <text>` belongs to the Events
-family as `operator-alert` (`Action::OperatorAlert`), carried by the shipped
-`alert` bundle (`scope: own`) on standing operator-facing roles
-(`sdlc-coordinator`, `integrator`, `installation-inspector`) and at `scope: any`
-in `all`. Focused workers, todo orchestrators, company conversation sessions,
-and unassigned callers are refused by the command boundary itself before any
-event is recorded or published
-(`project/instrukt/spec/feature/runner/anomaly-notification`).
+Only a `focused` caller needs an effective grant to alert or raise.
+The respective `any` grants remove the object limits of `own`. An absent
+grant or an unmet focused scope stops the command before it records or
+publishes a signal.
+
+The signal and its target follow
+`project/instrukt/spec/feature/runner/anomaly-notification` and
+`project/instrukt/spec/feature/runner/fleet-attention`.
 
 ### Caller and object resolution
 
@@ -349,11 +354,9 @@ answer a condition; and `orchestrate`, reaching that project's sessions.
 `report` files a defect of the system it works through into the project that
 owns the defect, as it does for a company's agent.
 
-A raise is `attention-raise`, carried by `orchestrate`, so every orchestrating
-and standing role that orchestrates holds it. A shipped focused worker or
-reviewer holds no `attention-raise`: its raise is refused, and it returns the
-condition to the orchestrator that dispatched it in its own output, which
-raises it when it cannot resolve it.
+The shipped bundles in the agents file declare which roles receive
+`attention-raise` and `operator-alert`. The usual command surface those
+grants describe for a standing or general agent is guidance.
 
 A subscribed procedure with no explicit `role` receives `event-handler` at
 entry and in its resolved publication metadata. The author can declare a role

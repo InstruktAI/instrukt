@@ -164,13 +164,3 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     }
     Ok(ExitCode::SUCCESS)
 }
-
-/// A private, finite maintenance process can outlive this caller's bounded wait.
-/// Like the existing hook worker, it inherits application roots and gets its own
-/// process group. A reaper waits if this short-lived parent remains running.
-pub(super) fn arrange(ctx: &Ctx) -> anyhow::Result<()> {
-    if !history::enabled(&ctx.home)? {
-        return Ok(());
-    }
-    super::runner::start_maintenance(ctx, &["history", "maintain"], "history")
-}

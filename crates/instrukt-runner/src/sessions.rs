@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use instrukt_core::capabilities::{Action, Capabilities};
 use instrukt_core::config::{Configuration, Env, RuntimeDeclaration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
@@ -483,6 +484,8 @@ impl<'c> Sessions<'c> {
         cwd: &Path,
         since: Option<Duration>,
         now: jiff::Timestamp,
+        caller: Option<&SessionRef>,
+        capabilities: Option<&Capabilities>,
     ) -> Result<Vec<ListedSession>, SessionsError> {
         let project = self.config.project()?.ok_or_else(|| {
             SessionsError::Refused("session listing needs a registered project".into())
@@ -551,6 +554,9 @@ impl<'c> Sessions<'c> {
                 settled: thread.settled,
                 last_activity,
             });
+        }
+        if capabilities.is_some_and(|caps| !caps.admits(Action::SessionObserve, false)) {
+            listed.retain(|thread| Some(&thread.session) == caller);
         }
         listed.sort_by(|a, b| {
             b.last_activity

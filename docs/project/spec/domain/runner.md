@@ -1864,6 +1864,20 @@ received the answer, and the callers that spent most of that allowance in its
 window. Every process hands its counts over through the runner's published
 count contract and never writes the record otherwise.
 
+MCP tool operations and connector alerts spend no calls while idle.
+Each tool operation pays for session setup, one request per catalog page
+or one tool call, and any stream opens and session teardown. Count only
+requests sent, including authentication and any replay after renewal.
+Cost grows with requested operations and pages, independent
+of the number of unused servers
+(`project/instrukt/spec/feature/runner/mcp-access`).
+
+Each alert delivery attempt pays for the connector requests to resolve
+and reach its configured destination (`project/instrukt/spec/domain/company`).
+Cost grows with delivered parts, resolution pages and attempts. Repeating
+a recorded episode adds no delivery attempt. The caller counts include
+requests sent on failed attempts (`sdlc/policy/outside-call-cost`).
+
 | Aspect | Declaration |
 | --- | --- |
 | Nature | Authoritative: which caller spent what is held nowhere else; the service knows only its own totals per allowance. |
@@ -1995,12 +2009,20 @@ todo subject, or the project's canonical main ref for
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
-Operator attention for standing-agent human waits is an occurrence on the local
-event spine (`project/instrukt/spec/feature/runner/anomaly-notification`):
+Operator attention travels as a local occurrence through the retained
+`operator-alert` consumer. Delivery and episode identity follow
+`project/instrukt/spec/feature/runner/anomaly-notification`.
 
-| Event | Emitted when | Payload | Idempotency key | Consumer |
-| --- | --- | --- | --- | --- |
-| `runner.operator_attention_needed` | A bound standing procedure session calls `instrukt events alert --episode <key> --summary <text>` while parking on a human-only operator decision/blocker, or a runner wake observes a bound standing procedure session parked in runtime `needs-input` on a run that has not already alerted | `session`, `role`, optional `procedure`, exact `home`, `episode`, sanitized single-line `summary`, optional `run_id`, optional `deep_link` | Computer machine ID, `session`, and `episode` (with automatic `needs-input` suppressed when `events` already holds a `runner.operator_attention_needed` row for that `(session, run_id)`) | Retained local-scope NATS `operator-alert` consumer (delivering once via `runner.notify` — shell command or company connector through `CompanyPorts::send_operator_alert` — and retrying/dead-lettering on configured delivery failure; no shipped procedure subscribes to this event, while the generic activation matcher retains its ordinary subscription contract) |
+| Event | Producer and subject | Origin and facts |
+| --- | --- | --- |
+| `runner.operator_attention_needed` | A bound standing procedure signals a wait or the runner observes one. The subject is the session. | The standing home supplies the origin. The fact carries the session, role, home, episode, summary and available procedure, run and link. |
+| `instrukt.operator.attention_requested` | An explicit alert outside a bound standing procedure concerns the calling session, or the emitting computer when there is no session. | The recorded home supplies the origin when available. Otherwise the origin is none. The fact carries the episode and summary, with session, role, home, run and link only as available. |
+
+The two declarations share the standing alert's occurrence key for a session.
+A change of binding during an episode cannot turn a repeat into a new alert.
+A computer subject uses a distinct key space. Both declarations participate
+in same-run suppression when a session and run are known
+(`project/instrukt/spec/feature/runner/event-envelope`).
 
 The hold, repeated-failure and episode-end types are appended through the
 fleet-attention contract in the transaction of work's record change. A stopped
@@ -2098,9 +2120,10 @@ their typed subjects (`project/instrukt/spec/feature/runner/event-envelope`).
 `instrukt.system.event.lost` the lost stream range; neither has an origin, as
 declared in Canonical fields.
 
-The `runner.attention.*` events concern a todo in its project origin; a
-condition between todos names the others, and a raise its raising session, as
-related references.
+The `runner.attention.*` events concern a todo in its project origin, apart
+from the canonical ref for a main advance. A condition between todos names
+the others as related references. A raise includes its caller session only
+when present (`project/instrukt/spec/feature/runner/fleet-attention`).
 
 `instrukt.installation.release_held` concerns this computer's installation
 (`install:<computer>/instrukt`) with `origin: none` (`EventScope::Local`,

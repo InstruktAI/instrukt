@@ -34,6 +34,8 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
+mod _command;
+pub use _command::{Command, Invocation, Maintenance};
 mod _github_pass;
 pub(crate) use _github_pass::RoundTrigger;
 mod _holder;
@@ -91,6 +93,8 @@ pub const SERVICE_FLAG: &str = "--service";
 /// A runner invocation could not run.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
+    #[error("{0}")]
+    NoDemand(&'static str),
     #[error("async runtime unavailable: {0}")]
     AsyncRuntime(std::io::Error),
     #[error(transparent)]
@@ -195,12 +199,6 @@ pub fn considered(admitted: &Admitted) -> Vec<Considered> {
             }
         })
         .collect()
-}
-
-/// [`considered`] in a generation admitted from the files now.
-pub fn considered_projects(home: &Home) -> Result<Vec<Considered>, RunnerError> {
-    let candidate = Admitted::load(home)?;
-    Ok(considered(&candidate.generation))
 }
 
 /// Whether a tick did its work or found the runner busy.
@@ -380,7 +378,7 @@ impl Admission {
 /// stopped, holding the runner lock throughout. Its configuration is one
 /// admitted generation, built when it starts and again on every wake; what
 /// depends on something outside instrukt retries in its own thread.
-pub fn run(
+fn run(
     cx: &RunnerContext<'_>,
     clock: impl Fn() -> Timestamp + Send + Sync + 'static,
     interval: Duration,
@@ -901,7 +899,7 @@ pub fn activity_capture_targets(admitted: &Admitted) -> Vec<crate::interfaces::C
 
 /// Runs one bounded background runtime-activity capture pass, logging via
 /// `tracing` only (no persisted worker failure files under `state/runner-workers/`).
-pub fn run_activity_capture(home: &Home, env: &Env, admitted: &Admitted, wiring: &RunnerWiring) {
+fn run_activity_capture(home: &Home, env: &Env, admitted: &Admitted, wiring: &RunnerWiring) {
     let targets = activity_capture_targets(admitted);
     if !targets.is_empty() {
         run_activity_capture_targets(home, env, wiring, &targets);
