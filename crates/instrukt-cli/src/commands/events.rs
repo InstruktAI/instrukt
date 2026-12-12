@@ -53,8 +53,9 @@ enum EventsCommand {
         #[arg(long)]
         obligation: String,
     },
-    /// Alert the operator from a bound standing session when human attention
-    /// or action is needed. Deduplicates by `(session, episode)`.
+    /// Record a request for operator attention once per episode for this
+    /// session, or this computer when outside a session. Delivery requires
+    /// active event transport and a runner processing the configured route.
     Alert {
         /// Stable deduplication key for this attention episode (1-128 printable non-whitespace ASCII characters).
         #[arg(long)]
@@ -235,7 +236,7 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx, caller: SignalCaller<'_>) -> anyhow:
                 &ctx.home,
                 &env,
                 &runtimes,
-                instrukt_runner::standing::StandingAlertRequest {
+                instrukt_runner::standing::AlertRequest {
                     caller,
                     episode: &episode,
                     summary: &summary,

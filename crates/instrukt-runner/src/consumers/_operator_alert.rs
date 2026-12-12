@@ -1,5 +1,4 @@
-//! Retained local NATS consumer delivering `runner.operator_attention_needed`
-//! events through global `runner.notify` (command or company connector).
+//! One retained local consumer delivers both operator attention occurrences.
 
 use std::sync::Arc;
 
@@ -10,7 +9,9 @@ use serde_json::{Value, json};
 
 use super::{Consumer, Interest, ReactionError};
 use crate::anomaly::{DeliveryOutcome, OperatorAlert};
-use crate::events::{EventEnvelope, OperatorAttentionNeeded, ReferenceKind, TypePattern};
+use crate::events::{
+    EventEnvelope, OperatorAttentionNeeded, OperatorAttentionRequested, ReferenceKind, TypePattern,
+};
 use crate::interfaces::CompanyPorts;
 use crate::transport::EventScope;
 
@@ -30,10 +31,13 @@ pub(crate) fn consumer(
     Ok(Consumer {
         name: OPERATOR_ALERT_CONSUMER.into(),
         interest: Interest {
-            patterns: vec![TypePattern::parse(OperatorAttentionNeeded::EVENT_TYPE)?],
+            patterns: vec![
+                TypePattern::parse(OperatorAttentionNeeded::EVENT_TYPE)?,
+                TypePattern::parse(OperatorAttentionRequested::EVENT_TYPE)?,
+            ],
             own_computer_only: true,
             external_on_reacting: false,
-            subject_kinds: vec![ReferenceKind::Session],
+            subject_kinds: vec![ReferenceKind::Session, ReferenceKind::Computer],
             home_kinds: Vec::new(),
         },
         scopes: vec![EventScope::Local],
@@ -47,14 +51,41 @@ fn react(
     event: &EventEnvelope,
     now: Timestamp,
 ) -> Result<Value, ReactionError> {
-    if event.event_type != OperatorAttentionNeeded::EVENT_TYPE {
-        return Ok(json!({ "ignored": event.event_type }));
-    }
-    let fact: OperatorAttentionNeeded = serde_json::from_value(Value::Object(event.data.clone()))
-        .map_err(|error| ReactionError {
+    let invalid = |error: serde_json::Error| ReactionError {
         stage: OPERATOR_ALERT_CONSUMER.into(),
         detail: format!("invalid {} payload: {error}", event.event_type),
-    })?;
+    };
+    let data = Value::Object(event.data.clone());
+    let alert = match event.event_type.as_str() {
+        OperatorAttentionNeeded::EVENT_TYPE => {
+            let fact: OperatorAttentionNeeded = serde_json::from_value(data).map_err(invalid)?;
+            OperatorAlert::StandingWait {
+                session: fact.session,
+                role: fact.role,
+                home: fact.home,
+                summary: fact.summary,
+                deep_link: fact.deep_link,
+            }
+        }
+        OperatorAttentionRequested::EVENT_TYPE => {
+            let fact: OperatorAttentionRequested = serde_json::from_value(data).map_err(invalid)?;
+            let (reference, deep_link) = match fact.session {
+                Some(session) => (session.to_string(), fact.deep_link),
+                None => (
+                    format!("{}:{}", ReferenceKind::Computer.as_str(), event.source),
+                    None,
+                ),
+            };
+            OperatorAlert::Explicit {
+                reference,
+                role: fact.role,
+                home: fact.home,
+                summary: fact.summary,
+                deep_link,
+            }
+        }
+        _ => return Ok(json!({ "ignored": event.event_type })),
+    };
     let delivery = delivery.ok_or_else(|| ReactionError {
         stage: OPERATOR_ALERT_CONSUMER.into(),
         detail: "operator-alert delivery context is unavailable".into(),
@@ -70,13 +101,6 @@ fn react(
             })?;
             &loaded
         }
-    };
-    let alert = OperatorAlert::StandingWait {
-        session: fact.session,
-        role: fact.role,
-        home: fact.home,
-        summary: fact.summary,
-        deep_link: fact.deep_link,
     };
     match crate::anomaly::deliver(
         home,
