@@ -31,14 +31,18 @@ bug-report command. `--human-involved true|false` records audit attribution.
 <!-- planned-change:hold-records-who-it-waits-on -->
 `--after <slugs>` records prerequisites. `--hold --reason <text>` records a
 dispatch hold in the creation transaction. `--icebox` sets the initial status
-to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
-sets an optional agent preference.
+to iceboxed.
 <!-- change:hold-records-who-it-waits-on -->
 `--after <slugs>` records prerequisites. `--hold --reason <text> --needs-human <true|false>`
 records a dispatch hold in the creation transaction. `--icebox` sets the initial status
-to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
-sets an optional agent preference.
+to iceboxed.
 <!-- /planned-change:hold-records-who-it-waits-on -->
+
+<!-- planned-change:explicit-role-models -->
+For a task, `--agent <name> [--tier light|standard|strong|premium]`
+sets an optional agent preference.
+<!-- change:explicit-role-models -->
+<!-- /planned-change:explicit-role-models -->
 
 ### Kinds
 
@@ -115,8 +119,15 @@ ISO-8601 instant for `at` or `cron:<minute hour day month weekday>` for `cron`.
 Timing and firing decisions belong to the runner; work retains the schedule
 and task-firing stamps.
 
+<!-- planned-change:explicit-role-models -->
 A task record carries an optional agent/model preference. Dispatch consults
 that task preference before the role mapping in `~/.instrukt/agents.yaml`.
+<!-- change:explicit-role-models -->
+A task has no model preference. Creation and updates accept neither
+`--agent` nor `--tier`. The selection returned for a worker assignment
+is evidence of that assignment. New selections follow
+`project/instrukt/spec/feature/configuration/agent-selection`.
+<!-- /planned-change:explicit-role-models -->
 
 ### Reads and changes
 
@@ -190,8 +201,7 @@ retained failure. A refusal leaves the attempt open.
 <!-- planned-change:hold-records-who-it-waits-on -->
 `instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
 `--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
-`--hold --reason <text>`, `--release`, `--unclaim` and, for a task,
-`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
+`--hold --reason <text>`, `--release`, `--unclaim`. Relationship and hold
 semantics remain in the dependencies-and-holds spec. `--force` permits
 permanent orphan-artifact handling during a kind migration; it grants no
 general bypass of claims, holds or review.
@@ -201,14 +211,19 @@ above; the active set remains the default.
 `instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
 `--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
 `--hold --reason <text> --needs-human <true|false>`, `--needs-human <true|false>`
-alone on a held todo, `--release`, `--unclaim` and, for a task,
-`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
+alone on a held todo, `--release`, `--unclaim`. Relationship and hold
 semantics remain in the dependencies-and-holds spec. `--force` permits
 permanent orphan-artifact handling during a kind migration; it grants no
 general bypass of claims, holds or review.
 Listing selections expose the iceboxed, removed and delivered sets described
 above; the active set remains the default.
 <!-- /planned-change:hold-records-who-it-waits-on -->
+
+<!-- planned-change:explicit-role-models -->
+For a task, `instrukt todo update <slug>` also admits
+`--agent <name> [--tier light|standard|strong|premium]`.
+<!-- change:explicit-role-models -->
+<!-- /planned-change:explicit-role-models -->
 
 ### Parking, withdrawal and delivery
 

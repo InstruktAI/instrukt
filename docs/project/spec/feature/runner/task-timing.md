@@ -27,6 +27,7 @@ workflow engine of its own. The work context owns task
 records, artifacts and stamps; workflow owns preparation and authorization; this feature owns time
 eligibility and missed-run decisions.
 
+<!-- planned-change:explicit-role-models -->
 | Task-record field | Meaning |
 | --- | --- |
 | `at: <ISO-8601>` | One-off scheduled time. |
@@ -34,6 +35,14 @@ eligibility and missed-run decisions.
 | `catch_up: once` | Default: missed occurrences result in one catch-up run rather than a replay of every missed occurrence. |
 | `catch_up: skip` | Missed occurrences are skipped. |
 | Optional agent/model preference | Dispatch consults it before the role mapping in `~/.instrukt/agents.yaml`. |
+<!-- change:explicit-role-models -->
+| Task-record field | Meaning |
+| --- | --- |
+| `at: <ISO-8601>` | One-off scheduled time. |
+| `cron: "<expr>"` | Recurring schedule. |
+| `catch_up: once` | Default: missed occurrences result in one catch-up run rather than a replay of every missed occurrence. |
+| `catch_up: skip` | Missed occurrences are skipped. |
+<!-- /planned-change:explicit-role-models -->
 
 The task record holds its schedule. Instrukt applies the same due-time and
 missed-run logic on every machine; the external scheduler's own missed-run

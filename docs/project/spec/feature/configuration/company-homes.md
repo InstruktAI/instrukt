@@ -290,6 +290,7 @@ never in the home (`project/instrukt/spec/feature/runner/mcp-access`).
 profiles: [sunfield-claude, sunfield-codex]
 ```
 
+<!-- planned-change:explicit-role-models -->
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
 declares. Every session that runs in the company's home is started on that
 order in place of the machine-wide one, under the selection rule of
@@ -304,6 +305,22 @@ profile, provider instance, or credential of its own. A name the machine's
 `agents.yaml` does not declare is a validation finding naming the company and
 the profile; an empty list is a finding naming the company. A home without
 `profiles` uses the machine-wide mapping.
+<!-- change:explicit-role-models -->
+`profiles` is an ordered list of profile names the machine's `agents.yaml`
+declares. For sessions in this home the list confines selection to those accounts
+and supplies their priority. The role supplies the model choices under
+`project/instrukt/spec/feature/configuration/agent-selection`. On a shared host,
+`profiles` binds a company home to its own BYOS provider account through the
+runtime's optional multi-account provider isolation capability
+(`project/instrukt/spec/feature/runtime/adapter`); inside a dedicated
+per-company Linux guest (`project/instrukt/design/architecture/company-hosting`),
+the guest's own `agents.yaml` and provider logins belong exclusively to that
+company. A company home declares no
+profile, provider instance, or credential of its own. A name the machine's
+`agents.yaml` does not declare is a validation finding naming the company and
+the profile; an empty list is a finding naming the company. A home without
+`profiles` uses the machine-wide mapping.
+<!-- /planned-change:explicit-role-models -->
 
 ## Use cases
 
