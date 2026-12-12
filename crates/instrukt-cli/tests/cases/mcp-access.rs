@@ -3296,6 +3296,57 @@ fn approve_company_call(
 }
 
 #[test]
+fn expired_company_exchange_releases_the_next_sign_in() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    let env = &company.env;
+    let skip = company.slack.posts().len();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    oauth.hold_next_exchange();
+    let refused = std::thread::scope(|s| {
+        let call = s.spawn(|| {
+            mcp_in(
+                env,
+                &home,
+                &session,
+                &["call", "archive", "whoami", "--json", "{}"],
+            )
+            .failure()
+        });
+        let link = wait_for_slack_sign_in_link(&company.slack, "D1", skip, "archive");
+        assert_eq!(
+            oauth.approve_fragment_return(&link, "steven@example.com").0,
+            200
+        );
+        oauth.wait_for_exchange_held();
+        // Advance the fixture's deadline relative to the response without racing the clock.
+        let dated = db.execute(
+            "UPDATE mcp_sign_ins SET expires_at = '2020-01-02T00:00:00Z' WHERE state = 'exchanging' AND company = ?1",
+            [COMPANY],
+        );
+        oauth.release_exchange();
+        assert_eq!(dated.unwrap(), 1);
+        call.join().unwrap()
+    });
+    insta::assert_snapshot!(common::stderr(&refused), @"instrukt: MCP server `archive` reports a failure: sign-in expired");
+    let closed: bool = db
+        .query_row(
+            "SELECT state = 'expired' AND closed_at IS NOT NULL AND code_verifier IS NULL
+                AND nonce IS NULL AND link IS NULL AND NOT EXISTS(SELECT 1 FROM mcp_logins)
+         FROM mcp_sign_ins WHERE company = ?1",
+            [COMPANY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(closed);
+    assert_eq!(oauth.revocations().len(), 1);
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    company.kill_runner();
+}
+
+#[test]
 fn operator_clears_company_logins_after_the_home_is_removed() {
     let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
     approve_company_call(&company, &oauth, &home, &session, "archive");
@@ -4736,6 +4787,16 @@ fn operator_sign_out_during_exchange_prevents_login_resurrection() {
     });
     assert_eq!(op.login_count(), 0);
     assert_eq!(op.oauth.revocations().len(), 1);
+    let cancelled: bool = op
+        .computer
+        .db()
+        .query_row(
+            "SELECT state = 'cancelled' FROM mcp_sign_ins WHERE server = 'files'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(cancelled);
     let fresh = prompt_url(&op.list().failure());
     assert_ne!(fresh, link);
 }

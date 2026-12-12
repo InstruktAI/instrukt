@@ -766,11 +766,22 @@ impl<'a> LoginKey<'a> {
             .map_err(StateDbError::sqlite(read.path()))
     }
 
-    fn expire(self, conn: &Connection, path: &Path, now: Timestamp) -> Result<(), StateDbError> {
-        conn.execute("UPDATE mcp_sign_ins SET state='expired',closed_at=?1,code_verifier=NULL,nonce=NULL,link=NULL
-            WHERE company=?2 AND person=?3 AND server=?4 AND (state='open' OR (?5 AND state='exchanging')) AND expires_at <= ?1",
-            params![now.to_string(),self.company,self.person,self.server,self.is_operator()]).map_err(StateDbError::sqlite(path))?;
-        if self.is_operator() {
+    fn expire(
+        self,
+        conn: &Connection,
+        path: &Path,
+        now: Timestamp,
+        digest: Option<&str>,
+    ) -> Result<(), StateDbError> {
+        // A late response may close only its own exchange. A new caller can also
+        // retire an abandoned exchange before looking for a pending sign-in.
+        conn.execute(
+            "UPDATE mcp_sign_ins SET state='expired', closed_at=?1, code_verifier=NULL, nonce=NULL, link=NULL
+             WHERE company=?2 AND person=?3 AND server=?4 AND state IN ('open','exchanging')
+               AND expires_at <= ?1 AND (?5 IS NULL OR state_digest=?5)",
+            params![now.to_string(), self.company, self.person, self.server, digest],
+        ).map_err(StateDbError::sqlite(path))?;
+        if self.is_operator() && digest.is_none() {
             let removed = conn.execute(
                 "DELETE FROM mcp_sign_ins WHERE company=?1 AND person=?2 AND julianday(closed_at) <= julianday(?3)-1",
                 params![self.company, self.person, now.to_string()],
@@ -1231,7 +1242,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             if (login_key.is_operator() || retired_id.is_some()) && login_key.query_raw_login(tx, &path)?.is_some() {
                 return Ok(Err("another caller completed sign-in. Repeat the command".into()));
             }
-            login_key.expire(tx, &path, Timestamp::now())?;
+            login_key.expire(tx, &path, Timestamp::now(), None)?;
             let pending = match PendingSignIn::load_existing(
                 tx,
                 &path,
@@ -1709,18 +1720,27 @@ fn complete_claimed_return(
         login_key.encrypt_login_tokens(&state_key, &access_token, refresh_token.as_deref())?;
 
     let now_str = now.to_string();
-    let saved = {
+    enum Settlement {
+        Saved,
+        Expired,
+        Cancelled,
+    }
+    let settlement = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
-            let exchanging: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM mcp_sign_ins
-                   WHERE state_digest = ?1 AND state = 'exchanging' AND generation = ?2 AND expires_at > ?3)",
-                params![state_digest, pending.generation, Timestamp::now().to_string()], |r| r.get(0),
-            ).map_err(StateDbError::sqlite(&path))?;
-            if !exchanging || login_key.current_generation(tx, &path)? != pending.generation
+            login_key.expire(tx, &path, Timestamp::now(), Some(state_digest))?;
+            let state: Option<String> = tx.query_row(
+                "SELECT state FROM mcp_sign_ins WHERE state_digest = ?1 AND generation = ?2",
+                params![state_digest, pending.generation], |r| r.get(0),
+            ).optional().map_err(StateDbError::sqlite(&path))?;
+            if state.as_deref() == Some("expired") {
+                return Ok(Settlement::Expired);
+            }
+            if state.as_deref() != Some("exchanging")
+                || login_key.current_generation(tx, &path)? != pending.generation
                 || !registration.active(tx, &path)? {
-                return Ok(false);
+                return Ok(Settlement::Cancelled);
             }
             tx.execute(
                 "INSERT INTO mcp_logins
@@ -1768,24 +1788,22 @@ fn complete_claimed_return(
                 params![now_str, told_at, state_digest],
             )
             .map_err(StateDbError::sqlite(&path))?;
-            Ok(true)
+            Ok(Settlement::Saved)
         })?
     };
-    if !saved {
-        revoke_direct(
-            auth,
-            &registration.client_id,
-            client_secret,
-            refresh_token.as_deref(),
-            &access_token,
-        );
-        return Err(McpError::Server {
-            server: server.name.to_string(),
-            cause: "sign-in was cancelled by a sign-out".into(),
-        });
-    }
-
-    Ok(bearer_logins(&server.name, access_token))
+    let cause = match settlement {
+        Settlement::Saved => return Ok(bearer_logins(&server.name, access_token)),
+        Settlement::Expired => "sign-in expired",
+        Settlement::Cancelled => "sign-in was cancelled by a sign-out",
+    };
+    revoke_direct(
+        auth,
+        &registration.client_id,
+        client_secret,
+        refresh_token.as_deref(),
+        &access_token,
+    );
+    Err(login_key.error(cause))
 }
 
 #[allow(clippy::too_many_arguments)]
