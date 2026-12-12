@@ -92,7 +92,7 @@ pub(super) async fn supervise(
     workers.spawn({
         let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
         async move {
-            status_worker(&connection, stopping).await;
+            status_worker(connection, stopping).await;
             "status"
         }
     });
@@ -329,25 +329,32 @@ fn status_pass(
 }
 
 /// The status for one company, a courtesy kept on a best-effort basis apart
-/// from conversation delivery, so no status call holds a message. Reads the
-/// in-memory `EphemeralTracker` and lock-free `state/company-turn-status/`
-/// files on `STATUS_TICK` and on admission/state transitions.
-async fn status_worker(connection: &Connection, mut stop: watch::Receiver<bool>) {
-    let Connection {
-        home, company, key, ..
-    } = connection;
+/// from conversation delivery, so no status call holds a message. Each tick
+/// or notification takes one snapshot with file and database reads off the
+/// async executor before making any provider calls.
+async fn status_worker(connection: Arc<Connection>, mut stop: watch::Receiver<bool>) {
+    let Connection { company, key, .. } = connection.as_ref();
     let mut attempted: HashMap<Place, (Instant, Status)> = HashMap::new();
     let mut owed = Owed::default();
     let mut failing: Option<String> = None;
     while !*stop.borrow() {
-        let pass = connection
-            .open()
-            .map_err(|error| error.to_string())
-            .map(|connector| {
-                let unfinished =
-                    conversations::unfinished(&connection.ephemeral, home, company, key);
-                (connector, unfinished)
-            });
+        let pass = match connection.open() {
+            Ok(connector) => {
+                let source = Arc::clone(&connection);
+                tokio::task::spawn_blocking(move || {
+                    conversations::unfinished(
+                        &source.ephemeral,
+                        &source.home,
+                        &source.company,
+                        &source.key,
+                    )
+                })
+                .await
+                .map(|unfinished| (connector, unfinished))
+                .map_err(|error| format!("status snapshot failed: {error}"))
+            }
+            Err(error) => Err(error.to_string()),
+        };
         match pass {
             Ok((connector, unfinished)) => {
                 if let Some(cause) = failing.take() {
