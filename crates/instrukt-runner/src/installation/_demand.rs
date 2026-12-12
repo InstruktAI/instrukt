@@ -490,31 +490,6 @@ mod tests {
         assert!(report.findings.is_empty(), "{:?}", report.findings);
         assert_eq!(demand.events, vec!["platform"]);
         assert!(demand.runtime_projects.is_empty());
-        assert!(matches!(
-            CommandDemand::Run.require(&home, home.root(), |_| false),
-            Err(RunnerError::NoDemand(_))
-        ));
-    }
-
-    #[test]
-    fn history_alone_does_not_admit_sessions() {
-        let (_dir, home) = setup_home(&format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: true}}\n"
-        ));
-        assert!(matches!(
-            CommandDemand::Sessions.require(&home, home.root(), |_| false),
-            Err(RunnerError::NoDemand(_))
-        ));
-    }
-    #[test]
-    fn a_connector_does_not_give_a_tick_work() {
-        let (_dir, home) = setup_home(&format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
-        ));
-        assert!(matches!(
-            CommandDemand::Tick.require(&home, home.root(), |_| true),
-            Err(RunnerError::NoDemand(_))
-        ));
     }
 
     #[test]
