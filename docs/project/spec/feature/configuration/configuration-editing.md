@@ -93,7 +93,7 @@ overrides of the shipped agent selection
   defaults. Mappings — the top-level sections, each role and profile entry,
   and each mapping within them — are compared key by key. Any other value is
   dropped when it equals the shipped value whole; that includes lists, such as
-  each bundle entry's grants and a role's `can` and `order`. A mapping left
+  each bundle entry's grants and a role's `can` and `candidates`. A mapping left
   empty is dropped. When nothing but `schema_version` remains,
   the file is removed. An empty patch therefore reduces a full copy of the
   defaults to its overrides and leaves the effective selection unchanged.

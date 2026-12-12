@@ -11,6 +11,7 @@
 mod _admitted;
 mod _agents;
 mod _agents_file;
+mod _agents_v4;
 mod _autostart;
 mod _backup;
 mod _capabilities;
@@ -51,9 +52,9 @@ mod _webhooks;
 use std::path::{Path, PathBuf};
 
 pub use _agents::{
-    AgentPreference, AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
-    RETIRED_ORCHESTRATOR_ROLES, RoleSelection, SHIPPED_AGENTS, TODO_ORCHESTRATOR_ROLE,
-    current_role,
+    AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
+    RETIRED_ORCHESTRATOR_ROLES, RoleCandidate, RoleSelection, SHIPPED_AGENTS,
+    TODO_ORCHESTRATOR_ROLE, current_role,
 };
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
 
@@ -77,7 +78,7 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{BoardRef, Configuration, OfflineDefaults, Tier, WatchedRef};
+pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{

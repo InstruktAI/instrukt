@@ -620,8 +620,7 @@ Configuration reads and documentation remain usable without a runtime.
 
 Model selection is role-keyed configuration in `~/.instrukt/agents.yaml`,
 independent of these layers and of procedure content. A procedure's `role`
-selects a role mapping, falling back to `default`; per-task overrides win.
-The full profile, tier-chain, readiness, availability and upgrade contracts are
+selects the ordered candidates defined under
 `project/instrukt/spec/feature/configuration/agent-selection`. That same role map
 carries `class`, scoped `can` grants with named `bundles`, and `github_app` under
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`. The

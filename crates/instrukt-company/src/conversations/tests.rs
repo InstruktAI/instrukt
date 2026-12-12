@@ -936,7 +936,6 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     let state = RunnerState::new(&home);
     let mut db = StateDb::open(&home).unwrap();
     let start_req = serde_json::to_string(&RuntimeStart {
-        preferences: Vec::new(),
         selection: None,
         selection_evidence: None,
         checkout: std::path::PathBuf::from("/tmp/acme"),
@@ -951,7 +950,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             command_id: "cmd-open".into(),
             existing_worktree: None,
         }),
-        profiles: Default::default(),
+        candidates: None,
     })
     .unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {

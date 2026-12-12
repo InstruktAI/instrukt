@@ -9,14 +9,18 @@ use instrukt_core::workspace::{self, EnvelopeMigration};
 use super::{BackupTargets, MigrationError, MigrationFindings, MigrationParticipant};
 
 pub(super) struct Configuration {
-    global: PathBuf,
+    machine_files: [PathBuf; 3],
     pending: MachineMigration,
 }
 
 impl Configuration {
     pub(super) fn inspect(home: &Home) -> Result<Self, MigrationError> {
         Ok(Self {
-            global: home.global_config(),
+            machine_files: [
+                home.global_config(),
+                home.agents_file(),
+                home.agents_deployment_file(),
+            ],
             pending: config::machine_migration(home)?,
         })
     }
@@ -40,7 +44,8 @@ impl MigrationParticipant for Configuration {
     }
 
     fn backup_targets(&self, targets: &mut BackupTargets) {
-        targets.documents.push(self.global.clone());
+        // Preserve the entire machine configuration even on a store-only upgrade.
+        targets.documents.extend(self.machine_files.iter().cloned());
         targets.documents.extend(
             self.pending
                 .documents()

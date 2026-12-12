@@ -142,7 +142,6 @@ impl Fixture {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },

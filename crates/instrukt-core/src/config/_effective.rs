@@ -18,34 +18,6 @@ use super::_schema::{self, DEFAULT_GITHUB_API_URL, LayerKind};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 
-/// One model chain tier in a role or task preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tier {
-    Light,
-    Standard,
-    Strong,
-    Premium,
-}
-
-impl Tier {
-    /// `strong`, `standard` or `light`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Tier::Strong => "strong",
-            Tier::Premium => "premium",
-            Tier::Standard => "standard",
-            Tier::Light => "light",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        [Tier::Strong, Tier::Standard, Tier::Light, Tier::Premium]
-            .into_iter()
-            .find(|mode| mode.as_str() == text)
-    }
-}
-
 /// A ref the runner watches (`events.watch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedRef {

@@ -172,8 +172,30 @@ pub(super) const SCHEMA: Schema = Schema {
              ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
         ),
         Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
+        Migration::Step(retire_task_preferences),
     ],
 };
+
+/// Keep historical selection inputs beside the exact generation they
+/// described. SQLite edits only the top-level array, preserving other fields.
+fn retire_task_preferences(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE todos RENAME COLUMN agent TO retired_agent;
+                      ALTER TABLE todos RENAME COLUMN tier TO retired_tier;",
+    )?;
+    for table in [
+        "runtime_bindings",
+        "runtime_generations",
+        "procedure_responsibilities",
+        "procedure_generations",
+        "manual_standing_reservations",
+        "connected_conversations",
+    ] {
+        tx.execute(&format!("UPDATE {table} SET request=json_remove(json_set(request,'$.retired_preferences',json_extract(request,'$.preferences')),'$.preferences')
+            WHERE request IS NOT NULL AND json_type(request,'$.preferences')='array'"),[])?;
+    }
+    Ok(())
+}
 
 /// Version 47: the event streams hold delivery bookkeeping, so its six
 /// tables go. Refused, naming each count, while retries or parkings are
