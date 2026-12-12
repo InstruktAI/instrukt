@@ -3123,6 +3123,67 @@ fn start_hybrid_company(
     (c, cluster, receiver, oauth, home, session)
 }
 
+fn approve_company_call(
+    company: &Company,
+    oauth: &FakeOAuthMcp,
+    home: &Path,
+    session: &str,
+    server: &str,
+) {
+    let slack = &company.slack;
+    let skip = slack.posts().len();
+    std::thread::scope(|s| {
+        let approver = s.spawn(|| {
+            let link = wait_for_slack_sign_in_link(slack, "D1", skip);
+            assert_eq!(
+                oauth.approve_fragment_return(&link, "steven@example.com").0,
+                200
+            );
+        });
+        mcp_in(
+            &company.env,
+            home,
+            session,
+            &["call", server, "whoami", "--json", "{}"],
+        )
+        .success();
+        approver.join().unwrap();
+    });
+}
+
+#[test]
+fn operator_clears_company_logins_after_the_home_is_removed() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    company.kill_runner();
+    let env = &company.env;
+    std::fs::rename(home, env.path("removed-company")).unwrap();
+    env.run(
+        env.home(),
+        [
+            "mcp",
+            "sign-out",
+            "--company",
+            COMPANY,
+            "--email",
+            "steven@example.com",
+        ],
+    )
+    .success();
+    let remaining: usize = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap()
+    .query_row(
+        "SELECT count(*) FROM mcp_logins WHERE company=?1",
+        [COMPANY],
+        |r| r.get(0),
+    )
+    .unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(oauth.revocations().len(), 1);
+}
+
 #[test]
 fn signed_return_rejects_query_delivery_with_zero_exchanges() {
     let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_query");

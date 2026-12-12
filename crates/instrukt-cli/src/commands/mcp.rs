@@ -199,12 +199,22 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         Command::SignOut { name, email } => {
             let server = name.as_deref().map(ProjectSlug::parse).transpose()?;
-            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
             if caller.session.is_some() && email.is_some() {
                 anyhow::bail!("only the local operator outside a session can use --email");
             }
-            speak(ctx, &caller, &mut view)?;
-            let target = match &view.company {
+            // Outside a session, withdrawal uses the recorded keys even after the company home is gone.
+            let session_view = if caller.session.is_some() {
+                let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
+                speak(ctx, &caller, &mut view)?;
+                Some(view)
+            } else {
+                None
+            };
+            let company = match &session_view {
+                Some(view) => view.company.as_ref(),
+                None => asked.as_ref(),
+            };
+            let target = match company {
                 None => {
                     if email.is_some() {
                         anyhow::bail!("machine sign-out does not take --email");
@@ -214,7 +224,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     })?)
                 }
                 Some(company) => {
-                    let email = if caller.session.is_some() {
+                    let email = if let Some(view) = &session_view {
                         view.speaker
                             .as_ref()
                             .ok_or_else(|| {
