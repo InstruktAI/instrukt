@@ -404,6 +404,7 @@ struct ExchangeGate {
 pub struct FakeOAuthMcp {
     pub base_url: String,
     pub mcp_url: String,
+    pub authorization_endpoint: url::Url,
     state: Arc<Mutex<OAuthState>>,
     exchange_gate: Arc<ExchangeGate>,
     held_responder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -422,6 +423,7 @@ impl FakeOAuthMcp {
         let addr = http.server_addr().to_ip().unwrap();
         let base_url = format!("http://{addr}");
         let mcp_url = format!("{base_url}/mcp");
+        let authorization_endpoint = url::Url::parse(&format!("{base_url}/authorize")).unwrap();
 
         let state = Arc::new(Mutex::new(OAuthState {
             signing_key: initial_key,
@@ -464,6 +466,7 @@ impl FakeOAuthMcp {
             let stop = Arc::clone(&stop);
             let base = base_url.clone();
             let mcp = mcp_url.clone();
+            let authorize = authorization_endpoint.clone();
             std::thread::spawn(move || {
                 let hdr =
                     |name: &str, value: &str| tiny_http::Header::from_bytes(name, value).unwrap();
@@ -547,7 +550,7 @@ impl FakeOAuthMcp {
                         state.lock().unwrap().discovery_calls += 1;
                         let mut doc = json!({
                             "issuer": base,
-                            "authorization_endpoint": format!("{base}/authorize"),
+                            "authorization_endpoint": authorize.as_str(),
                             "token_endpoint": format!("{base}/token"),
                             "revocation_endpoint": format!("{base}/revoke"),
                             "scopes_supported": ["openid", "email", "mcp:read"],
@@ -1042,6 +1045,7 @@ impl FakeOAuthMcp {
         Self {
             base_url,
             mcp_url,
+            authorization_endpoint,
             state,
             exchange_gate,
             held_responder,

@@ -4104,6 +4104,7 @@ fn unbound_session_in_company_folder_reaches_machine_wide_open_mcp_servers() {
 }
 
 struct Operator {
+    client_secret: &'static str,
     _receiver: Receiver,
     _cluster: NatsServer,
     oauth: FakeOAuthMcp,
@@ -4115,6 +4116,7 @@ impl Operator {
         let computer = Computer::new();
         let cluster = NatsServer::new();
         let receiver = Receiver::start_with_url(&computer, &cluster);
+        let client_secret = "fixture-secret";
         let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
             name: "files".into(),
             registration_supported: false,
@@ -4124,10 +4126,10 @@ impl Operator {
             signed_return_supported: signed,
             id_token_algs: None,
             ema_jwt_bearer_supported: false,
-            expected_client: Some(("files-id".into(), "fixture-secret".into())),
+            expected_client: Some(("files-id".into(), client_secret.into())),
         });
         let env = &computer.env;
-        for (reference, value) in [("FILES_ID", "files-id"), ("FILES_SECRET", "fixture-secret")] {
+        for (reference, value) in [("FILES_ID", "files-id"), ("FILES_SECRET", client_secret)] {
             env.instrukt(env.home())
                 .args(["secrets", "set", reference])
                 .write_stdin(value)
@@ -4142,6 +4144,7 @@ impl Operator {
             &format!("mcp_clients:\n  files: {{issuer: '{}', id: '${{FILES_ID}}', secret: '${{FILES_SECRET}}', signed_return: {signed}}}\nmcp:\n  files: {{url: '{}', description: Personal files, sign_in: {{client_ref: files, scopes: ['mcp:read']}}}}\n",oauth.base_url,oauth.mcp_url)
         ]).success();
         Self {
+            client_secret,
             _receiver: receiver,
             _cluster: cluster,
             oauth,
@@ -4207,6 +4210,14 @@ fn operator_signs_in_once_across_platform_sessions() {
     let prompt = op.list().failure();
     let link = prompt_url(&prompt);
     let parsed = url::Url::parse(&link).unwrap();
+    let mut destination = parsed.clone();
+    destination.set_query(None);
+    assert!(destination == op.oauth.authorization_endpoint);
+    let secret = op.client_secret.as_bytes();
+    assert!(!contains_bytes(&prompt.get_output().stdout, secret));
+    assert!(!parsed.query_pairs().any(|(name, value)| {
+        contains_bytes(name.as_bytes(), secret) || contains_bytes(value.as_bytes(), secret)
+    }));
     let query: std::collections::BTreeMap<_, _> = parsed.query_pairs().collect();
     insta::assert_snapshot!(query["scope"].as_ref(), @"mcp:read");
     insta::assert_snapshot!(stdout(&prompt).replace(&link,"[authorization URL]"), @r#"
