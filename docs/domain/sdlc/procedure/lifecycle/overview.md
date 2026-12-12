@@ -281,8 +281,35 @@ When invoking a peer role or exchanging messages across sessions (for example
    `sdlc/policy/todo-creation-discipline` — including, for human-lineage work
    across every kind (`feature`, `change`, `bug`, `task`), the one read-only
    comparison against the authorizing human conversation via
-   `runtime.read_thread` and origin return via `runtime.message_peer`. For
-   repository work, then resolve the repository's canonical
+   `runtime.read_thread` and origin return via `runtime.message_peer`.
+
+   **Correct a feature/change mismatch.** You own the kind decision at that
+   audit and when the intaker or planner returns new evidence. Apply
+   `sdlc/policy/todo-creation-discipline` in either direction. For a settled
+   change, choose planning or the bounded fast track. A capability
+   needing product decisions goes to feature intake.
+   Once intake develops that intent, finish the feature route through PRD
+   approval. Keep adjacent suggestions outside the requested outcome.
+   On disagreement, resolve the specific premise before dispatch.
+
+   Before implementation, with no worker attempt outstanding, correct
+   a mismatch on the same todo with `instrukt todo update`.
+   Confirm the resulting kind and evidence in the ledger. Preserve existing
+   approvals only where current, including the human gate on any PRD still
+   present. On refusal or incompatible evidence, stop the affected work and
+   resolve the blocker without forcing the update or discarding evidence.
+   Once implementation starts the kind is fixed. Route any newly discovered
+   intent gap to its origin before acting on it.
+
+   A correction grants no permission to proceed. Recheck holds, dependencies,
+   approvals and effective `runner.autostart` for the resulting kind and
+   phase before continuing. For automatic dispatch, if the corrected route
+   cannot start preparation automatically, unclaim and stop for deliberate
+   pickup. At build entry honour the work gate. Neither the old dispatch
+   nor the kind change releases a hold. Resume from the ledger on the
+   corrected route.
+
+   For repository work, then resolve the repository's canonical
    default branch `<default-branch>` and `<canonical-ref>`, and handle all Git
    lookups and ancestry exit codes (`0` = ancestor, `1` = confirmed
    non-ancestor, other non-zero = fatal lookup error), using the exact rules in

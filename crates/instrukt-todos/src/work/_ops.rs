@@ -12,9 +12,7 @@ use instrukt_core::machine;
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_core::{git, github};
 use instrukt_runner::events::{Event, EventLog};
-use instrukt_runner::interfaces::{
-    AgentPreference, AssignmentKind, CatchUp, ProjectRef, TaskSchedule, TodoKind,
-};
+use instrukt_runner::interfaces::{AssignmentKind, CatchUp, ProjectRef, TaskSchedule, TodoKind};
 
 use super::_attempts;
 use super::_diff::{DiffLine, diff_lines};
@@ -46,7 +44,6 @@ pub struct CreateRequest {
     pub group: Option<TodoSlug>,
     pub schedule: Option<TaskSchedule>,
     pub catch_up: Option<CatchUp>,
-    pub agent: Option<AgentPreference>,
     pub human_involved: Option<bool>,
     /// A manual dispatch hold committed with the todo, for this reason.
     pub hold: Option<String>,
@@ -66,7 +63,6 @@ pub struct UpdateRequest {
     pub hold: Option<String>,
     pub release: bool,
     pub unclaim: bool,
-    pub agent: Option<AgentPreference>,
     /// Permits permanent orphan-artifact handling during a kind migration.
     pub force: bool,
 }
@@ -169,10 +165,10 @@ impl Work {
             ));
         }
         if request.kind != TodoKind::Task
-            && (request.schedule.is_some() || request.agent.is_some() || request.catch_up.is_some())
+            && (request.schedule.is_some() || request.catch_up.is_some())
         {
             return Err(WorkError::refused(
-                "a schedule, catch-up policy and agent preference belong to a task; this todo is not one",
+                "a schedule and catch-up policy belong to a task; this todo is not one",
             ));
         }
         if request.icebox && request.hold.is_some() {
@@ -248,7 +244,6 @@ impl Work {
             group: None,
             schedule: request.schedule.clone(),
             catch_up: request.catch_up.unwrap_or_default(),
-            agent: request.agent.clone(),
             branch: None,
             delivery: None,
             removal: None,
@@ -1465,10 +1460,6 @@ fn apply_update(
         task_field(record, "a schedule")?;
         record.schedule = schedule.clone();
     }
-    if let Some(agent) = &request.agent {
-        task_field(record, "an agent preference")?;
-        record.agent = Some(agent.clone());
-    }
     if let Some(group) = &request.group {
         match group {
             Some(parent) => {
@@ -1593,10 +1584,7 @@ fn change_kind(record: &mut TodoRecord, kind: TodoKind, force: bool) -> Result<(
                 || (entering_task && REPOSITORY_ARTIFACTS.contains(name))
         })
         .map(str::to_owned)
-        .chain(
-            (leaving_task && (record.schedule.is_some() || record.agent.is_some()))
-                .then(|| "the task schedule and agent preference".to_owned()),
-        )
+        .chain((leaving_task && record.schedule.is_some()).then(|| "the task schedule".to_owned()))
         .collect();
     if !orphans.is_empty() && !force {
         return Err(WorkError::refused(format!(
@@ -1607,7 +1595,6 @@ fn change_kind(record: &mut TodoRecord, kind: TodoKind, force: bool) -> Result<(
     }
     if leaving_task {
         record.schedule = None;
-        record.agent = None;
     }
     record.kind = kind;
     Ok(())
@@ -2357,7 +2344,6 @@ mod tests {
             group: None,
             schedule: None,
             catch_up: CatchUp::Once,
-            agent: None,
             branch: None,
             delivery: None,
             removal: None,
@@ -2954,7 +2940,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },
@@ -3106,7 +3091,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: Some("waiting on vendor reply".into()),
             },
@@ -3176,7 +3160,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },
@@ -3240,7 +3223,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },

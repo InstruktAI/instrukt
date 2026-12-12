@@ -2,6 +2,7 @@
 use crate::common;
 use crate::fixtures::documented;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::os::unix::fs::PermissionsExt;
 
 fn manager(env: &mut TestEnv) {
@@ -94,8 +95,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: {slug}\nmodules: {modules}\ngithub: {{repository: fixture/project}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\nmodules: {modules}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -148,8 +148,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     web.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"
         ),
     );
     web.commit("configure fixture");
@@ -204,7 +203,7 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
         ),
     ).unwrap();
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]));
     let resources: Vec<ResourceKind> = installed["resources"]
@@ -358,13 +357,12 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal() {
     let first = project(&env, "first", "{todos: true}");
     let second = project(&env, "second", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: first\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: first\nmodules: {{todos: false}}\n"
         ),
     );
     first.commit("disable todos");
@@ -382,7 +380,7 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
     manager(&mut env);
     let repo = project(&env, "work", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install"]).success();
     assert!(env.path("runtime-bin/active").exists());
     let (definition_dir, service_name) = if cfg!(target_os = "macos") {
@@ -429,8 +427,7 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: work\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: work\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("disable todos");
@@ -615,7 +612,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{todos: false}");
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"));
     repo.commit("declare webhook");
     let health = ReceiverHealth::new(&env);
     event_config(
@@ -730,8 +727,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("remove project webhook");
@@ -761,8 +757,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"
         ),
     );
     repo.commit("declare project webhook");
@@ -792,7 +787,7 @@ fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"));
     repo.commit("declare webhook");
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
@@ -974,7 +969,7 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let first = ReceiverHealth::new(&env);
     event_config(
@@ -1083,8 +1078,7 @@ fi
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("remove webhook");
@@ -1250,7 +1244,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
     fake_uv(&env);
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.set_env("PATH", "");
     env.run(env.home(), ["install"]).success();
     let installed = std::fs::read_to_string(&table).unwrap();
@@ -1261,8 +1255,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: cron-work\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cron-work\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("disable todos");
@@ -1278,7 +1271,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     env.set_env("INSTRUKT_CRONTAB_FILE", selected.to_str().unwrap());
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: true}\ngithub: {repository: fixture/project}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cron-work\nmodules: {{history: false, todos: true}}\ngithub: {{repository: fixture/project}}\n"),
     );
     repo.commit("enable todos");
     let file_only = env.run(env.home(), ["install"]).failure();
@@ -1293,7 +1286,9 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     assert_eq!(std::fs::read_to_string(&table).unwrap(), operator);
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cron-work\nmodules: {{history: false, todos: false}}\n"
+        ),
     );
     repo.commit("disable todos again");
     env.run(env.home(), ["install"]).success();
@@ -1397,7 +1392,7 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
@@ -1451,7 +1446,7 @@ fn installation_inspection_reads_retained_foreign_project_facts_without_entering
     manager(&mut env);
     let repo = project(&env, "retained", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install"]).success();
     let before = env
         .run(env.home(), ["install", "--check", "--json"])
@@ -1506,7 +1501,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     )
     .unwrap();
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     // Exact pre-change field set; only installation-specific addresses are substituted.
     let original = include_str!("../fixtures/installation-owned-v2-676e017-cron.json")
         .replace("__HOME__", env.home().to_str().unwrap())
@@ -1614,7 +1609,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -1777,7 +1772,7 @@ fn github_installation() -> (TestEnv, Repo, common::github::FakeGitHub) {
     fake_uv(&env);
     let repo = project(&env, "github-ready", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
     let config = std::fs::read_to_string(&file).unwrap();
     std::fs::write(file, format!("{config}ticks: off\n")).unwrap();
@@ -1819,26 +1814,31 @@ fn github_check(env: &TestEnv, repo: &Repo, healthy: bool) -> serde_json::Value 
 #[test]
 fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or_local_files() {
     let (env, repo, github) = github_installation();
-    github.add_project("fixture", 1);
-    let issue = github.seed_issue(
-        "fixture/project",
-        common::github::IssueSeed {
-            title: "Existing work".into(),
-            ..Default::default()
-        },
-    );
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: github-ready\nmodules: {history: false, todos: true}\nrunner: {runtime: t3}\ngithub: {repository: fixture/project}\nboard: fixture/1\n");
-    let issues = github.issues("fixture/project");
-    let artifacts = github.artifacts("fixture/project", issue);
-    let fields = github.project_fields("fixture", 1);
-    let views = github.project_views("fixture", 1);
-    let items = github.project_items("fixture", 1);
+    github.add_project("fixture", 1).unwrap();
+    let issue = github
+        .seed_issue(
+            "fixture/project",
+            common::github::IssueSeed {
+                title: "Existing work".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: github-ready\nmodules: {{history: false, todos: true}}\nrunner: {{runtime: t3}}\ngithub: {{repository: fixture/project}}\nboard: fixture/1\n"));
+    let issues = github.issues("fixture/project").unwrap();
+    let artifacts = github.artifacts("fixture/project", issue).unwrap();
+    let fields = github.project_fields("fixture", 1).unwrap();
+    let views = github.project_views("fixture", 1).unwrap();
+    let items = github.project_items("fixture", 1).unwrap();
     assert_eq!(github_check(&env, &repo, true), serde_json::json!([]));
-    assert_eq!(github.issues("fixture/project"), issues);
-    assert_eq!(github.artifacts("fixture/project", issue), artifacts);
-    assert_eq!(github.project_fields("fixture", 1), fields);
-    assert_eq!(github.project_views("fixture", 1), views);
-    assert_eq!(github.project_items("fixture", 1), items);
+    assert_eq!(github.issues("fixture/project").unwrap(), issues);
+    assert_eq!(
+        github.artifacts("fixture/project", issue).unwrap(),
+        artifacts
+    );
+    assert_eq!(github.project_fields("fixture", 1).unwrap(), fields);
+    assert_eq!(github.project_views("fixture", 1).unwrap(), views);
+    assert_eq!(github.project_items("fixture", 1).unwrap(), items);
 }
 
 #[test]
@@ -1856,18 +1856,20 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
 #[test]
 fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     let (env, repo, github) = github_installation();
-    github.respond_once(
-        "GET",
-        "/repos/fixture/project/issues",
-        common::github::CannedResponse {
-            status: 429,
-            headers: vec![
-                ("X-RateLimit-Remaining".into(), "0".into()),
-                ("X-RateLimit-Reset".into(), "4070908800".into()),
-            ],
-            body: serde_json::json!({"message":"rate limited"}),
-        },
-    );
+    github
+        .respond_once(
+            "GET",
+            "/repos/fixture/project/issues",
+            common::github::CannedResponse {
+                status: 429,
+                headers: vec![
+                    ("X-RateLimit-Remaining".into(), "0".into()),
+                    ("X-RateLimit-Reset".into(), "4070908800".into()),
+                ],
+                body: serde_json::json!({"message":"rate limited"}),
+            },
+        )
+        .unwrap();
     insta::assert_json_snapshot!(
         "github-readiness-rate-limited",
         github_check(&env, &repo, false)
@@ -1878,10 +1880,10 @@ fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
 fn github_readiness_is_outside_an_events_only_inspection() {
     let (env, repo, github) = github_installation();
     std::fs::remove_file(env.instrukt_home().join("secrets.env")).unwrap();
-    github.clear_requests();
+    github.clear_requests().unwrap();
     env.run(repo.path(), ["install", "--check", "--module", "events"])
         .success();
-    assert!(github.requests().is_empty());
+    assert!(github.requests().unwrap().is_empty());
 }
 
 /// History alone, with the home's own NATS server declared: no event
@@ -1893,8 +1895,7 @@ fn history_fixture() -> (TestEnv, Repo) {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -1987,17 +1988,7 @@ fn background_maintenance_installs_only_its_dependencies() {
     };
     assert!(tick.is_file());
     if cfg!(target_os = "macos") {
-        let output = env
-            .command(&common::tool_executable("python3"), env.home())
-            .args([
-                "-c",
-                "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
-            ])
-            .arg(&tick)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let definition: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let definition = read_plist(&env, &tick);
         assert_eq!(
             definition["ProgramArguments"],
             json!([
@@ -2080,8 +2071,7 @@ fn background_maintenance_installs_only_its_dependencies() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -2116,13 +2106,12 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: work\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: work\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo.commit("configure fixture");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install", "--module", "todos"])
         .success();
     env.run(env.home(), ["install", "--module", "todos", "--check"])
@@ -2199,7 +2188,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     )
     .unwrap();
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let missing_uv = env
         .run(env.home(), ["install", "--module", "todos", "--json"])
         .failure();
@@ -2255,8 +2244,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: blueprint\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: blueprint\nmodules: {{todos: false}}\n"
         ),
     );
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
@@ -2862,6 +2850,9 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {{history: true}}\n{nats_decl}{llm_decl}"
     );
     std::fs::write(&global, &older_global).unwrap();
+    let agents = c.env.instrukt_home().join("agents.yaml");
+    let previous = "schema_version: 4\nroles: {planner: {tier: light}}\n";
+    std::fs::write(&agents, previous).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
         Connection::open(path)
             .unwrap()
@@ -2888,7 +2879,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 9 is older than this build's 16; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 56; run `instrukt install` to back it up and migrate it",
+  "configuration [HOME]/agents.yaml: schema_version 4 is older than this build's 5; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 57; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -2947,7 +2939,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [HOME]/agents.yaml has schema_version 4, older than the current 5; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -2981,6 +2973,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     );
     std::fs::remove_file(&backups).unwrap();
 
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
     // Installing one module backs the home up as found, migrates every pending
     // store and legacy proposal DB, removes retired satellite files, migrates
     // global config (surfacing retention_notice), and only then starts the
@@ -3007,7 +3000,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 56",
+      "migrated the state database ([DB]) from schema version 45 to 57",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
@@ -3017,6 +3010,11 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         .collect();
     assert_eq!(taken.len(), 1);
     let backup = &taken[0];
+    assert_eq!(
+        std::fs::read_to_string(backup.join("agents.yaml")).unwrap(),
+        previous
+    );
+    assert_ne!(std::fs::read_to_string(&agents).unwrap(), previous);
     assert_eq!(
         std::fs::read_to_string(backup.join("instrukt.yaml")).unwrap(),
         older_global
@@ -3372,7 +3370,14 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     assert!(legacy_lock.exists());
     assert!(std::fs::symlink_metadata(&legacy_symlink).is_ok());
 
-    c.env.run(&home, ["install"]).success();
+    // A history-only install restarts the registered runner only after a
+    // migration. Removing retired company files alone must leave it running.
+    assert!(manager.registered());
+    let pid = manager.pid().unwrap();
+    c.env
+        .run(&home, ["install", "--module", "history"])
+        .success();
+    assert_eq!(manager.pid(), Some(pid));
     assert!(!legacy_db.exists());
     assert!(!legacy_lock.exists());
     assert!(db_file.exists());
@@ -3657,6 +3662,51 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     );
 }
 
+// The platform fixture uses plistlib to decode the installed launchd job.
+fn read_plist(env: &TestEnv, path: &std::path::Path) -> serde_json::Value {
+    let output = env
+        .command(&common::tool_executable("python3"), env.home())
+        .args([
+            "-c",
+            "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn backup_schedule(env: &TestEnv, paths: &[String]) -> String {
+    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
+        .canonicalize()
+        .unwrap();
+    let mut fields = Vec::new();
+    for path in paths {
+        let path = std::path::Path::new(path);
+        if cfg!(target_os = "macos") {
+            let job = read_plist(env, path);
+            fields.push(format!(
+                "{} {}",
+                job["ProgramArguments"], job["StartCalendarInterval"]
+            ));
+        } else {
+            let unit = std::fs::read_to_string(path).unwrap();
+            fields.extend(
+                unit.lines()
+                    .filter(|line| {
+                        matches!(line.split_once('='), Some(("ExecStart" | "OnCalendar", _)))
+                    })
+                    .map(str::to_owned),
+            );
+        }
+    }
+    fields.sort();
+    fields
+        .join("\n")
+        .replace(executable.to_str().unwrap(), "[CLI]")
+}
+
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI16
 #[test]
 fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer() {
@@ -3711,15 +3761,7 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
     assert!(!paths.is_empty());
-    let joined_contents: String = paths
-        .iter()
-        .map(|p| std::fs::read_to_string(p).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(joined_contents.contains("backup"));
-    assert!(joined_contents.contains("run"));
-    assert!(joined_contents.contains("15"));
-
+    let first = backup_schedule(&env, &paths);
     let checked = json(&env, &["install", "--check", "--json"]);
     let checked_res = checked["resources"]
         .as_array()
@@ -3739,12 +3781,20 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
         .find(|r| r["name"] == "backup timer")
         .unwrap();
     assert_eq!(rep_res["disposition"], "repaired", "{repaired}");
-    let repaired_contents: String = paths
-        .iter()
-        .map(|p| std::fs::read_to_string(p).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(repaired_contents.contains("45"));
+    let schedules = format!("{first}\n{}", backup_schedule(&env, &paths));
+    if cfg!(target_os = "macos") {
+        insta::assert_snapshot!(schedules, @r#"
+        ["[CLI]","backup","run"] {"Hour":4,"Minute":15}
+        ["[CLI]","backup","run"] {"Hour":5,"Minute":45}
+        "#);
+    } else {
+        insta::assert_snapshot!(schedules, @r#"
+        ExecStart="[CLI]" backup run
+        OnCalendar=*-*-* 04:15:00
+        ExecStart="[CLI]" backup run
+        OnCalendar=*-*-* 05:45:00
+        "#);
+    }
 
     write_backup_cfg("05:45", false);
     let withheld_out = env.run(env.home(), ["install", "--json"]).failure();
@@ -3808,8 +3858,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let history_project = format!(
-        "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-        instrukt_core::config::PROJECT_SCHEMA_VERSION
+        "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
     );
     let repo = project(&env, "history", "{todos: false}");
     repo.write("instrukt.yaml", &history_project);
@@ -3837,18 +3886,17 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let dir = env.instrukt_home().join("state/nats");
     let conf = std::fs::read_to_string(dir.join("nats.conf")).unwrap();
     let other = env.path("other-nats.conf");
-    let (_, rest) = conf.split_once('\n').unwrap();
+    let (identity, rest) = conf.split_once('\n').unwrap();
+    let owned_name = identity.split_once(':').unwrap().1.trim().trim_matches('"');
+    assert!(!owned_name.is_empty());
     std::fs::write(&other, format!("server_name: \"someone-else\"\n{rest}")).unwrap();
     let foreign = common::nats::NatsServer::from_config(&other, port);
     let refused = env.run(env.home(), ["install", "--json"]).failure();
     let report: serde_json::Value = serde_json::from_slice(&refused.get_output().stdout).unwrap();
-    assert!(
-        report["findings"][0]
-            .as_str()
-            .unwrap()
-            .contains("another NATS server answers"),
-        "{report}"
-    );
+    let conflict = masked(&env, report["findings"][0].as_str().unwrap())
+        .replace(&format!("127.0.0.1:{port}"), "127.0.0.1:[PORT]")
+        .replace(owned_name, "[OWNED]");
+    insta::assert_snapshot!(conflict, @"nats: another NATS server answers at nats://127.0.0.1:[PORT], named `someone-else` rather than this home's `[OWNED]`; stop the server holding that port, or remove `nats.local.url` to have installation choose another, then run `instrukt install`");
     drop(foreign);
     let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
     env.run(env.home(), ["install"]).success();
@@ -3866,7 +3914,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     // With `nats` written, the minute wake-up alone keeps the server: its
     // runner stays in the computer fleet, which the server serves.
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let with_github = std::fs::read_to_string(&global).unwrap();
     std::fs::write(
         &global,
@@ -3876,8 +3924,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo.commit("enable todos");
@@ -3915,8 +3962,7 @@ fn operator_supplied_nats_is_reused_unchanged() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -4151,8 +4197,7 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
     assert!(!resources.contains(&ResourceKind::Receiver));
 }
 
-#[test]
-fn upgrade_boundary_includes_activity_store_via_module_stores() {
+fn current_home() -> TestEnv {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
     std::fs::write(
@@ -4163,6 +4208,59 @@ fn upgrade_boundary_includes_activity_store_via_module_stores() {
         ),
     )
     .unwrap();
+
+    env
+}
+
+#[test]
+fn install_removes_retired_company_files_and_leaves_symlinks_untouched() {
+    let env = current_home();
+    let state = env.instrukt_home().join("state");
+    let outside_target = env.path("do-not-delete");
+    std::fs::write(&outside_target, b"keep").unwrap();
+    let regular_names = [
+        "company-replies.db",
+        "company-replies.db-wal",
+        "company-replies.db-shm",
+        "company-replies.db-journal",
+        "company-replies.lock",
+        "connector-read-back.sqlite",
+        "connector-read-back.sqlite-wal",
+        "connector-read-back.sqlite-shm",
+    ];
+    for name in regular_names {
+        std::fs::write(state.join(name), b"legacy").unwrap();
+    }
+    let symlink_path = state.join("connector-read-back.sqlite-journal");
+    std::os::unix::fs::symlink(&outside_target, &symlink_path).unwrap();
+    let unrelated = state.join("keep-me.txt");
+    std::fs::write(&unrelated, b"unrelated").unwrap();
+
+    let checked = json(&env, &["install", "--check", "--json"]);
+    assert_eq!(checked["findings"], serde_json::json!([]));
+    for name in regular_names {
+        assert!(state.join(name).exists());
+    }
+    assert!(symlink_path.is_symlink());
+
+    let installed = json(&env, &["install", "--json"]);
+    let repeat = json(&env, &["install", "--json"]);
+    assert_eq!(
+        installed["notices"].as_array().unwrap().len(),
+        repeat["notices"].as_array().unwrap().len() + regular_names.len()
+    );
+    assert!(!env.instrukt_home().join("backups").exists());
+    for name in regular_names {
+        assert!(!state.join(name).exists(), "{name} should be removed");
+    }
+    assert!(symlink_path.is_symlink());
+    assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
+    assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
+}
+
+#[test]
+fn upgrade_boundary_includes_activity_store_via_module_stores() {
+    let env = current_home();
 
     // Seed state/activity.db at a newer schema version than this build knows.
     let activity_db = env.instrukt_home().join("state/activity.db");

@@ -45,10 +45,6 @@ class Metadata(TypedDict):
 # Directories outside the crates' folders that crates compile or read, with
 # those crates; each entry cites its readers.
 OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
-    # crates/instrukt-blueprint/src/lib.rs (a #[path] module of its unit tests) and
-    # crates/instrukt-cli/tests/common/mod.rs (its integration harness, which
-    # clippy checks with the crate's other targets).
-    PurePath("tests/support"): ("instrukt-blueprint", "instrukt-cli"),
     # crates/instrukt-todos/src/workflow/_testing.rs: the real flavor's authoring source.
     PurePath("docs/domain/sdlc/workflow"): ("instrukt-todos",),
     # crates/instrukt-core/build.rs and publication/_company_base.rs: compiled release sources.

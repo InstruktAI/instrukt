@@ -489,7 +489,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 | Backup storage | Any S3-compatible object storage | `backup` |
 | Doctrine | The domains you adopt, fork or write | git |
 
-**Models.** Each role maps to a tier (`light`, `standard`, `strong` or `premium`) and to an ordered list of provider profiles. instrukt uses the first profile that is ready. When an account reaches its usage limit, the next selection moves on to the next profile. Changing which model a role uses changes no procedure. [Agent selection →](docs/project/spec/feature/configuration/agent-selection.md)
+**Models.** A role's `candidates` list pairs each account profile with a model, reasoning effort and native settings. The runner tries eligible choices in order, even when a profile appears again later. An exhausted model stays unavailable at every effort on that account. Inspect inherited choices with `instrukt config show agents`, read the literal settings and revision with `instrukt config get --agents` and `instrukt config get --agents --revision`, then replace the role's list with `instrukt config patch --agents --revision <rev> --from-file <patch>`. Each fresh task firing uses its role. Existing sessions keep their selection. [Agent selection →](docs/project/spec/feature/configuration/agent-selection.md)
 
 **Runtime.** Everything in instrukt talks to the runtime through one neutral interface, and only the command-line program knows the concrete adapter. [Runtime adapter →](docs/project/spec/feature/runtime/adapter.md)
 

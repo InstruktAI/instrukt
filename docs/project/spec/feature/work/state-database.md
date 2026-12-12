@@ -284,7 +284,7 @@ bindings) only through work's command contract.
 | `group_slug` | The holder's last-known slug, for a holder not stored on this computer, or `NULL`. |
 | `schedule` | A task's schedule: an ISO-8601 instant with offset, or `cron:<five fields>`; `NULL` for none. |
 | `catch_up` | `once` or `skip`. |
-| `agent`, `tier` | A task's agent preference and tier, or `NULL`. |
+| `retired_agent`, `retired_tier` | Historical task preference preserved on upgrade. New records leave both empty and work commands never select from them. |
 | `claim_machine`, `claim_session`, `claim_at` | The execution claim: holding computer, claiming session, time; `NULL` when unclaimed. `claim.held` is `claim_machine IS NOT NULL`. |
 | `branch` | The work branch recorded at build start. |
 | `delivered_commit`, `delivered_at`, `delivered_by` | Completion evidence. |
@@ -1621,10 +1621,17 @@ submissions remain in `events` as operational accounting.
 
 The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model subjects, typed
 available/unavailable/degraded status, optional absolute expiry and reason.
-Migration moves the prior todo preference column and its fast/med/slow values
-to tier light/standard/strong. Absence of capacity marks means available;
+Absence of capacity marks means available;
 expired marks lapse at the command clock. These are internal storage details;
 agents use `instrukt agents availability|status`, never direct database queries.
+
+The upgrade retires the task preference on every retained todo without
+changing its schedule, approvals, bindings or history. Previous preference
+values remain historical evidence only. Retained runtime requests and
+manual reservations preserve captured selections, options, start keys,
+session observations and retry state. Their former preference lists have
+no selection effect under
+`project/instrukt/spec/feature/runner/session-continuity`.
 
 ## Use cases
 
@@ -1693,7 +1700,7 @@ And an earlier pre-migration backup directory under `backups/pre-migrate-*` also
 When the operator inspects pending upgrades with `instrukt install --check`
 Then both the older state database and the earlier pre-migration backup holding plaintext credentials are reported without modifying disk
 When the operator runs `instrukt install`
-Then the state database advances to schema version 56 with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
+Then the state database advances to the current schema version with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
 And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, the new pre-migration backup copy, or the earlier pre-migration backup copy
 And both the new and earlier pre-migration backup copies retain their original schema versions, non-credential records, and validly encrypted credentials that survive restoration onto a schema-56 build without double-encryption
 And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database

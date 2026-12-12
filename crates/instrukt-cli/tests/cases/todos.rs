@@ -10,6 +10,7 @@
 use crate::common;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow::Crew;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_todos::evidence::artifact_names;
 use support::{Project, redact, stdout};
 
@@ -140,7 +141,7 @@ fn a_request_filed_with_its_kind_is_retained_as_a_todo_with_a_durable_identity()
     let shown = project.ok(["show", "nested-lists"]);
     let _listed = project.ok(["list"]);
     assert!(
-        project.github.requests().is_empty(),
+        project.github.requests().unwrap().is_empty(),
         "todo create, show, and list must not contact GitHub"
     );
 
@@ -192,7 +193,7 @@ fn withdrawn_work_is_recoverable_with_its_intent_and_evidence_until_the_window_p
         ))
     );
     assert!(
-        project.github.requests().is_empty(),
+        project.github.requests().unwrap().is_empty(),
         "todo remove, reactivate, and show must not contact GitHub"
     );
 }
@@ -203,7 +204,9 @@ fn filing_changing_preparing_and_working_on_a_todo_name_the_switch_while_trackin
     let project = Project::new();
     project.repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules:\n  todos: false\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
     );
 
     let refusals: Vec<String> = [
@@ -264,13 +267,6 @@ fn recorded(project: &Project) {
 }
 
 /// What a command printed on stderr, the test's directory shown as `[TMP]`.
-fn stderr(project: &Project, assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8_lossy(&assert.get_output().stderr).replace(
-        project.env.path("").to_str().unwrap().trim_end_matches('/'),
-        "[TMP]",
-    )
-}
-
 // spec: project/instrukt/spec/feature/work/todos UC-TD9
 #[test]
 fn a_report_without_approval_shows_the_questions_and_files_nothing() {
@@ -282,7 +278,10 @@ fn a_report_without_approval_shows_the_questions_and_files_nothing() {
     )
     .success();
     assert!(stdout(&shown).is_empty());
-    insta::assert_snapshot!("bug-report-questions", stderr(&project, &shown));
+    insta::assert_snapshot!(
+        "bug-report-questions",
+        project.env.normalized_stderr(&shown)
+    );
     insta::assert_snapshot!(project.ok(["list"]), @"no todos");
 }
 
@@ -327,7 +326,7 @@ fn a_faced_report_is_filed_as_a_bug_in_the_project_it_names() {
     )
     .failure()
     .code(1);
-    insta::assert_snapshot!(stderr(&project, &refused), @"instrukt: this computer records no project `elsewhere`; name the owning project with `--project <slug>`: this computer records demo");
+    insta::assert_snapshot!(project.env.normalized_stderr(&refused), @"instrukt: this computer records no project `elsewhere`; name the owning project with `--project <slug>`: this computer records demo");
     insta::assert_snapshot!(
         redact(&project.ok(["list"])),
         @"fix-sync-drops-the-ops-domain · bug · active · reflection pending"
@@ -406,7 +405,7 @@ fn a_bug_filed_as_ordinary_work_is_sent_to_the_front_door() {
         }
         let refused = project.todo(args).failure().code(1);
         insta::allow_duplicates! {
-            insta::assert_snapshot!(stderr(&project, &refused), @"instrukt: bug records are created by `instrukt bugs report '<description>'`");
+            insta::assert_snapshot!(project.env.normalized_stderr(&refused), @"instrukt: bug records are created by `instrukt bugs report '<description>'`");
         }
     }
     insta::assert_snapshot!(project.ok(["list"]), @"no todos");
@@ -447,7 +446,7 @@ fn a_further_round_keeps_the_worker_that_did_the_earlier_one() {
         .set_env("INSTRUKT_NOW", "2030-01-05T08:00:00Z");
     common::agent_profiles(
         &crew.project.env,
-        "default: {order: [claude], tier: standard}\nprofiles:\n  claude:\n    standard: [{model: claude-opus-5-5, effort: high}]\n",
+        "default: {candidates: [{profile: claude, model: claude-opus-5-5, effort: high}]}\n",
     );
     crew.project
         .create(slug, "change", "Keep list depth inside block quotes.");
@@ -676,4 +675,141 @@ fn a_worker_bound_in_one_role_is_refused_a_binding_of_another() {
             String::from_utf8_lossy(&refused.get_output().stderr)
         ))
     );
+}
+
+#[test]
+fn task_preferences_are_rejected_before_creation_or_update() {
+    let project = Project::new();
+    project
+        .todo([
+            "create",
+            "pinned",
+            "Run once.",
+            "--kind",
+            "task",
+            "--agent",
+            "codex",
+        ])
+        .failure()
+        .code(2);
+    project
+        .todo([
+            "create",
+            "pinned",
+            "Run once.",
+            "--kind",
+            "task",
+            "--tier",
+            "strong",
+        ])
+        .failure()
+        .code(2);
+    project.create("pinned", "task", "Run once.");
+    let before = project.ok(["show", "pinned", "--json"]);
+    project
+        .todo(["update", "pinned", "--agent", "codex"])
+        .failure()
+        .code(2);
+    project
+        .todo(["update", "pinned", "--tier", "strong"])
+        .failure()
+        .code(2);
+    assert_eq!(project.ok(["show", "pinned", "--json"]), before);
+}
+
+#[test]
+fn a_failed_reselection_keeps_permission_to_retry_the_only_candidate() {
+    let crew = Crew::new();
+    let slug = "single-choice";
+    crew.project
+        .create(slug, "change", "Preserve reservation identity.");
+    crew.next("prepare", slug);
+    let tree = crew.phase_workspace(slug, true);
+    let env = &crew.project.env;
+    common::agent_profiles(
+        env,
+        "default: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: medium, serviceTier: priority}]}",
+    );
+    let attempt = || {
+        env.instrukt(&tree)
+            .args(["todo", "attempt", slug, "--role", "planner", "--brief", "-"])
+            .write_stdin("Plan the change.")
+            .assert()
+    };
+    let first: serde_json::Value =
+        serde_json::from_slice(&attempt().success().get_output().stdout).unwrap();
+    env.run(
+        &tree,
+        [
+            "todo",
+            "attempt",
+            slug,
+            "--role",
+            "planner",
+            "--attempt",
+            "1",
+            "--not-started",
+            "--reason",
+            "Rejected before creation.",
+        ],
+    )
+    .success();
+    env.run(
+        &tree,
+        [
+            "agents",
+            "status",
+            "codex",
+            "unavailable",
+            "--reason",
+            "capacity",
+        ],
+    )
+    .success();
+    attempt().failure();
+    env.run(&tree, ["agents", "status", "codex", "available"])
+        .success();
+    let retry: serde_json::Value =
+        serde_json::from_slice(&attempt().success().get_output().stdout).unwrap();
+    assert_eq!(retry, first);
+    assert_eq!(retry["dispatch_allowed"].as_bool(), Some(true));
+    insta::assert_json_snapshot!(retry["selection"]["options"], @r#"
+    {
+      "reasoningEffort": "medium",
+      "serviceTier": "priority"
+    }
+    "#);
+}
+
+#[test]
+fn updating_a_migrated_task_keeps_its_pin_as_evidence_only() {
+    let p = Project::new();
+    p.ok([
+        "create",
+        "daily",
+        "Check the report.",
+        "--kind",
+        "task",
+        "--approved",
+        "--schedule",
+        "cron:0 10 * * *",
+    ]);
+    let path = p.env.instrukt_home().join("state/instrukt.db");
+    let db = instrukt_core::state_db::rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
+        UPDATE todos SET agent='personal',tier='strong' WHERE slug='daily';
+        PRAGMA user_version=56;",
+    )
+    .unwrap();
+    drop(db);
+    p.env.upgrade().success();
+    p.ok(["update", "daily", "--schedule", "cron:0 12 * * *"]);
+    let shown: serde_json::Value =
+        serde_json::from_str(&p.ok(["show", "daily", "--json"])).unwrap();
+    assert!(shown.get("agent").is_none() && shown.get("tier").is_none());
+    let db = instrukt_core::state_db::rusqlite::Connection::open(path).unwrap();
+    let kept:bool=db.query_row("SELECT retired_agent='personal' AND retired_tier='strong' AND schedule='cron:0 12 * * *' FROM todos WHERE slug='daily'",[],|row|row.get(0)).unwrap();
+    assert!(kept);
 }

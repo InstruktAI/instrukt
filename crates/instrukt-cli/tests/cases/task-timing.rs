@@ -385,7 +385,7 @@ fn a_task_failure_committed_before_interrupted_reflection_is_notified_on_the_nex
     // The first new revision is the automatic hold. Keep GitHub's answer
     // to its issue update pending so the runner cannot proceed beyond local
     // commit/reflection.
-    let pause = project.github.pause_once("PATCH", "/issues/1");
+    let pause = project.github.pause_once("PATCH", "/issues/1").unwrap();
     project.env.set_env("INSTRUKT_NOW", "2030-01-06T09:01:20Z");
     let mut tick = project
         .env

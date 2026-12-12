@@ -64,6 +64,10 @@ name = "instrukt-runner"
 allow = ["FSL-1.1-ALv2"]
 
 [[licenses.exceptions]]
+name = "instrukt-test-support"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
 name = "instrukt-todos"
 allow = ["FSL-1.1-ALv2"]
 

@@ -832,7 +832,10 @@ mod tests {
         let repo = Repo::new();
         repo.commit(
             "instrukt.yaml",
-            "schema_version: 6\nproject: demo\n",
+            &format!(
+                "schema_version: {}\nproject: demo\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
             "adopt",
         );
         repo.commit(
@@ -880,7 +883,10 @@ mod tests {
         let repo = Repo::new();
         repo.commit(
             "instrukt.yaml",
-            "schema_version: 6\nproject: demo\n",
+            &format!(
+                "schema_version: {}\nproject: demo\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
             "adopt",
         );
         repo.commit(

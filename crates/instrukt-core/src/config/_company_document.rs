@@ -237,14 +237,18 @@ mod tests {
     }
 
     const COMPANY_YAML: &str = "company: acme\n";
-    const PROJECT_LAYER: &str =
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\n";
+    fn project_layer() -> String {
+        format!(
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\n",
+            crate::config::PROJECT_SCHEMA_VERSION
+        )
+    }
 
     #[test]
     fn company_yaml_beside_a_project_layer_is_present() {
         let (_root, home, dir) = home_with(&[
             (COMPANY_DOCUMENT, COMPANY_YAML),
-            (CONFIG_FILE_NAME, PROJECT_LAYER),
+            (CONFIG_FILE_NAME, &project_layer()),
         ]);
         assert_eq!(
             resolve(&home, &acme()).unwrap(),
@@ -254,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_generated_home_without_company_yaml_holds_no_company_document() {
-        let (_root, home, _dir) = home_with(&[(CONFIG_FILE_NAME, PROJECT_LAYER)]);
+        let (_root, home, _dir) = home_with(&[(CONFIG_FILE_NAME, &project_layer())]);
         assert_eq!(resolve(&home, &acme()).unwrap(), None);
     }
 

@@ -291,8 +291,8 @@ profiles: [northwind-claude, northwind-codex]
 ```
 
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
-declares. Every session that runs in the company's home is started on that
-order in place of the machine-wide one, under the selection rule of
+declares. For sessions in this home the list confines selection to those accounts
+and supplies their priority. The role supplies the model choices under
 `project/instrukt/spec/feature/configuration/agent-selection`. On a shared host,
 `profiles` binds a company home to its own BYOS provider account through the
 runtime's optional multi-account provider isolation capability

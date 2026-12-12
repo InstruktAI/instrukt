@@ -73,7 +73,13 @@ mod tests {
     #[test]
     fn any_other_mapping_is_the_project_layer() {
         assert_eq!(
-            classify_root(Some(b"schema_version: 6\nproject: demo\n")),
+            classify_root(Some(
+                format!(
+                    "schema_version: {}\nproject: demo\n",
+                    crate::config::PROJECT_SCHEMA_VERSION
+                )
+                .as_bytes()
+            )),
             RootDocument::ProjectLayer {
                 slug: Some(ProjectSlug::parse("demo").unwrap()),
                 company_repository: false,
@@ -85,7 +91,11 @@ mod tests {
     fn a_project_layer_declaring_company_repository_is_a_companys_repository() {
         assert_eq!(
             classify_root(Some(
-                b"schema_version: 6\nproject: company-acme\ncompany_repository: true\n"
+                format!(
+                    "schema_version: {}\nproject: company-acme\ncompany_repository: true\n",
+                    crate::config::PROJECT_SCHEMA_VERSION
+                )
+                .as_bytes()
             )),
             RootDocument::ProjectLayer {
                 slug: Some(ProjectSlug::parse("company-acme").unwrap()),

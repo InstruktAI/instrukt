@@ -74,17 +74,17 @@ impl Server {
         let mut providers = Vec::new();
         let agents =
             instrukt_core::config::Agents::parse(instrukt_core::config::SHIPPED_AGENTS).unwrap();
-        for profile in agents.profiles.values() {
-            let mut models = std::collections::BTreeSet::new();
-            for chain in [
-                &profile.light,
-                &profile.standard,
-                &profile.strong,
-                &profile.premium,
-            ] {
-                for entry in chain {
-                    models.insert(entry["model"].as_str().unwrap().to_owned());
+        for (name, mut models) in agents.inventory() {
+            let profile = &agents.profiles[name];
+            // The test runtime also offers models outside the shipped role choices.
+            match profile.kind {
+                instrukt_core::config::HarnessKind::Codex => {
+                    models.extend(["gpt-6-luna", "gpt-6.2-astra", "gpt-6-astra"])
                 }
+                instrukt_core::config::HarnessKind::Claude => {
+                    models.extend(["claude-fable-5-2", "claude-haiku-5-5"])
+                }
+                _ => {}
             }
             let kind = serde_json::to_value(profile.kind).unwrap();
             let driver = if kind == "claude" {

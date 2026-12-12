@@ -119,18 +119,14 @@ fn seed(env: &TestEnv) {
     assert!(published.cleanup_failures.is_empty());
 }
 
-fn stdout(assert: assert_cmd::assert::Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
-}
-
 // spec: project/instrukt/spec/feature/blueprint/use-case-trace UC-ST1
 #[test]
 fn tracing_a_use_case_shows_its_tests_and_the_code_they_reach() {
     let env = TestEnv::new();
     let repo = project(&env);
     seed(&env);
-    let out = stdout(
-        env.run(repo.path(), ["specs", "trace", SPEC_ID, "UC-TH1"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["specs", "trace", SPEC_ID, "UC-TH1"])
             .success(),
     );
     insta::assert_snapshot!(out, @r"
@@ -152,8 +148,8 @@ fn tracing_files_shows_the_use_cases_at_stake_by_spec_folder_and_the_files_witho
     let repo = project(&env);
     seed(&env);
     let absolute = repo.path().join("src/thing.rs");
-    let out = stdout(
-        env.run(
+    let out = common::stdout(
+        &env.run(
             repo.path(),
             [
                 "specs",

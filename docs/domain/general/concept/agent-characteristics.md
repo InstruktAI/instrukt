@@ -9,8 +9,9 @@ visibility: local
 
 These observations inform role-mapping judgment. Model choice is configured
 by role, with a default for unlisted roles, independently of procedure content.
-Profiles identify existing runtime provider instances and typed per-tier model
-chains. Procedures supply their role rather than model-selection settings.
+Profiles identify existing runtime provider instances. Each role lists its
+candidates in fallback order, with the profile, model, reasoning effort and
+applicable native options together. Procedures supply their role rather than model-selection settings.
 Runtime startable profiles are distinct from the agent CLIs receiving deployed
 instructions.
 
@@ -161,26 +162,20 @@ does not establish strengths, weaknesses or billing, that gap remains explicit.
 - Typical order: after the characterized frontier pair pending evidence;
   billing and capability determine placement.
 
-### Dispatch tiers
+### Choosing candidates
 
-A tier selects the ordered model chain within each configured profile. Provider-native effort is a separate chain-entry setting, not the tier itself. Role mappings supply the tier; procedures declare only their role. Shipped chains use high effort throughout.
-
-- **strong**: work whose error is costly and hard to see — novel design, analysis,
-  planning, root-cause diagnosis, and every review except one of a
-  documentation-only scope that directs no agent differently.
-- **standard**: routine work against a settled plan — implementation, fixes,
-  refactoring — and review of a documentation-only scope that directs no agent
-  differently.
-- **light**: mechanical, clerical work whose result is checked at a glance.
-- **premium**: an explicit higher-cost model chain, ending with the strong model as fallback. It is selected explicitly through configuration or a task override.
+Match model capability and reasoning effort to the cost of an error and
+how easily someone can detect it. Novel design, diagnosis and substantive
+review warrant more scrutiny than mechanical work checked at a glance.
+Keep fallbacks useful when capacity is scarce. A change of effort on the
+same exhausted account and model supplies no new capacity.
 
 ### Collaboration selection
 
 When an agent needs a partner for collaborative discovery or sparring:
 
 1. Select the complementary agent — the one whose cognitive profile covers your blind spots.
-2. Resolve the collaborator's role mapping; **strong** is a shipped heuristic
-   for substantial collaboration, and configuration owns the actual tier.
+2. Use the collaborator's configured role candidates in order.
 
 Default collaboration pairs:
 
