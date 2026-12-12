@@ -15,13 +15,6 @@ use common::{Repo, TestEnv};
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SHIPPED_AGENTS};
 use serde_yaml_ng::Value;
 
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(&assert.get_output().stderr)
-        .replace(base.trim_end_matches('/'), "[TMP]")
-}
-
 fn revision(env: &TestEnv, cwd: &Path) -> String {
     let out = env.run(cwd, ["config", "get", "--revision"]).success();
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
@@ -87,7 +80,8 @@ fn a_revision_checked_patch_preserves_settings_and_refuses_stale_or_invalid_chan
     // Another writer using the revision it originally read must read again.
     let content = repo.read("instrukt.yaml");
     let refused = patch(&env, &repo, &before, "board: acme/8").failure();
-    let diagnostic = stderr(&env, &refused)
+    let diagnostic = env
+        .normalized_stderr(&refused)
         .replace(&before, "[ORIGINAL]")
         .replace(&after, "[CURRENT]");
     insta::assert_snapshot!("stale-revision", diagnostic);
@@ -101,12 +95,12 @@ fn a_revision_checked_patch_preserves_settings_and_refuses_stale_or_invalid_chan
         "runtimes: []\nboard: maybe\nactions:\n  echo: {command: echo, takes_files: not-a-bool}\n",
     )
     .failure();
-    insta::assert_snapshot!("invalid-patch", stderr(&env, &refused));
+    insta::assert_snapshot!("invalid-patch", env.normalized_stderr(&refused));
     assert_eq!(repo.read("instrukt.yaml"), content);
     assert_eq!(revision(&env, repo.path()), after);
 
     let not_a_mapping = patch(&env, &repo, &after, "- a list").failure();
-    insta::assert_snapshot!(stderr(&env, &not_a_mapping), @"instrukt: the patch is not a YAML mapping");
+    insta::assert_snapshot!(env.normalized_stderr(&not_a_mapping), @"instrukt: the patch is not a YAML mapping");
     assert_eq!(repo.read("instrukt.yaml"), content);
 
     // A null removes a key; the patch may come from a file or standard input.
@@ -156,7 +150,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
             ],
         )
         .failure();
-    insta::assert_snapshot!("global-patch-before-init", stderr(&env, &before));
+    insta::assert_snapshot!("global-patch-before-init", env.normalized_stderr(&before));
 
     env.run(&outside, ["config", "init", "--global"]).success();
     let global: Value = serde_yaml_ng::from_str(
@@ -171,7 +165,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     env.run(&outside, ["config", "validate", "--global"])
         .success();
     // Configure global `llm.screening` so default-on `modules.todos` validates cleanly for the adopted project below.
-    let global_rev = stdout(
+    let global_rev = common::stdout(
         &env.run(&outside, ["config", "get", "--global", "--revision"])
             .success(),
     );
@@ -216,7 +210,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
             ],
         )
         .failure();
-    insta::assert_snapshot!("project-patch-before-init", stderr(&env, &before));
+    insta::assert_snapshot!("project-patch-before-init", env.normalized_stderr(&before));
     env.run(repo.path(), ["config", "init"]).success();
     assert_eq!(
         repo.read("instrukt.yaml"),
@@ -251,7 +245,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let newer_repo = env.git_repo("newer");
     newer_repo.write("instrukt.yaml", &newer);
     let refused = env.run(newer_repo.path(), ["config", "init"]).failure();
-    insta::assert_snapshot!("newer-schema", stderr(&env, &refused));
+    insta::assert_snapshot!("newer-schema", env.normalized_stderr(&refused));
     assert_eq!(newer_repo.read("instrukt.yaml"), newer);
 
     // A linked worktree is named after the primary worktree.
@@ -276,7 +270,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     // A folder that normalizes to no identity is refused.
     let unnamed = env.git_repo("___");
     let refused = env.run(unnamed.path(), ["config", "init"]).failure();
-    insta::assert_snapshot!("empty-slug", stderr(&env, &refused));
+    insta::assert_snapshot!("empty-slug", env.normalized_stderr(&refused));
     assert!(!unnamed.path().join("instrukt.yaml").exists());
 
     // Machine-owned migration belongs to install, not config init.
@@ -286,10 +280,6 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let refused = env.run(&outside, ["config", "init", "--global"]).failure();
     insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-}
-
-fn stdout(assert: &Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
 }
 
 /// The Slack app manifest `project/instrukt/spec/feature/company/slack-connector`
@@ -345,12 +335,12 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
     // The help of the configuration command names the verb.
     insta::assert_snapshot!(
         "config-help",
-        stdout(&env.run(&here, ["config", "-h"]).success())
+        common::stdout(&env.run(&here, ["config", "-h"]).success())
     );
 
     // Every key of a company home, its connector kinds' setup and its
     // services' fields, with no company home on the computer.
-    let whole = stdout(&schema(&[]).success());
+    let whole = common::stdout(&schema(&[]).success());
     insta::assert_snapshot!("company-home-schema", whole);
     assert!(
         !env.instrukt_home().join("companies/acme").exists(),
@@ -360,17 +350,19 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
     // A path shows that key and what lies under it.
     insta::assert_snapshot!(
         "company-connectors-schema",
-        stdout(&schema(&["connectors"]).success())
+        common::stdout(&schema(&["connectors"]).success())
     );
     insta::assert_snapshot!(
         "company-slack-connector-schema",
-        stdout(&schema(&["connectors.slack"]).success())
+        common::stdout(&schema(&["connectors.slack"]).success())
     );
 
     // The JSON Schema carries the same setup, the specification's manifest in
     // full, and the token fields a Slack entry requires.
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout(&schema(&["--json", "connectors.slack"]).success())).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&common::stdout(
+        &schema(&["--json", "connectors.slack"]).success(),
+    ))
+    .unwrap();
     let setup = json["description"].as_str().unwrap();
     let (_, manifest) = setup.split_once("\nManifest:\n").unwrap();
     assert_eq!(
@@ -382,14 +374,14 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         serde_json::json!(["handle", "app_token", "bot_token"])
     );
     let whole_json: serde_json::Value =
-        serde_json::from_str(&stdout(&schema(&["--json"]).success())).unwrap();
+        serde_json::from_str(&common::stdout(&schema(&["--json"]).success())).unwrap();
     assert_eq!(
         whole_json["properties"]["connectors"]["properties"]["slack"],
         json
     );
     // And a member entry as validation reads it.
     let members: serde_json::Value =
-        serde_json::from_str(&stdout(&schema(&["--json", "members"]).success())).unwrap();
+        serde_json::from_str(&common::stdout(&schema(&["--json", "members"]).success())).unwrap();
     assert_eq!(whole_json["properties"]["members"], members);
     let entry = &members["additionalProperties"];
     assert_eq!(entry["required"], serde_json::json!(["email"]));
@@ -400,7 +392,7 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
     env.run(&here, ["config", "init", "--company", "acme"])
         .success();
     let company_patch = |yaml: &str| {
-        let revision = stdout(
+        let revision = common::stdout(
             &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
                 .success(),
         );
@@ -434,12 +426,15 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         company_patch("connectors: {slack: {signing_secret: '${SLACK_SIGNING}'}}").failure();
     insta::assert_snapshot!(
         "company-undeclarable-connector-field",
-        stderr(&env, &refused)
+        env.normalized_stderr(&refused)
     );
 
     // A key a company home cannot declare names the keys it can declare there.
     let unknown = schema(&["board"]).failure();
-    insta::assert_snapshot!("company-schema-undeclarable-key", stderr(&env, &unknown));
+    insta::assert_snapshot!(
+        "company-schema-undeclarable-key",
+        env.normalized_stderr(&unknown)
+    );
 }
 
 // Smoke/wiring: `config get|patch --agents` reaches the real CLI in a bound
@@ -472,13 +467,13 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
     let agents_path = handler.computer.env.instrukt_home().join("agents.yaml");
     std::fs::write(&agents_path, serde_yaml_ng::to_string(&full).unwrap()).unwrap();
 
-    let agents_rev = stdout(
+    let agents_rev = common::stdout(
         &handler
             .call(&["config", "get", "--agents", "--revision"])
             .assert()
             .success(),
     );
-    let plan_reviewer_before = stdout(
+    let plan_reviewer_before = common::stdout(
         &handler
             .call(&["config", "get", "--agents", "roles.plan-reviewer", "--json"])
             .assert()
@@ -511,7 +506,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
         expected_stored
     );
     assert_eq!(
-        stdout(
+        common::stdout(
             &handler
                 .call(&["config", "get", "--agents", "roles.plan-reviewer", "--json"])
                 .assert()
@@ -520,7 +515,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
         plan_reviewer_before
     );
     insta::assert_snapshot!(
-        stdout(
+        common::stdout(
             &handler
                 .call(&["config", "get", "--agents", "profiles.codex.standard.0.model"])
                 .assert()
@@ -599,7 +594,7 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
 
     // `config get --company acme` and `--revision` inside the linked worktree
     // address `<worktree>/company.yaml`.
-    let wt_rev = stdout(
+    let wt_rev = common::stdout(
         &env.run(
             &wt_subdir,
             ["config", "get", "--company", "acme", "--revision"],
@@ -642,7 +637,7 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
             ],
         )
         .success();
-    insta::assert_snapshot!(stdout(&got_handle), @"@acme");
+    insta::assert_snapshot!(common::stdout(&got_handle), @"@acme");
 
     // Outside the worktree, `get --company acme` still sees the primary checkout without `connectors`.
     let outside_connectors = env
@@ -652,7 +647,7 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         )
         .failure();
     insta::assert_snapshot!(
-        stderr(&env, &outside_connectors),
+        env.normalized_stderr(&outside_connectors),
         @"instrukt: `connectors` does not exist: no `connectors` in the configuration"
     );
 
@@ -664,7 +659,7 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         .run(&wt_subdir, ["config", "validate", "--company", "acme"])
         .failure();
     insta::assert_snapshot!(
-        stdout(&override_validate),
+        common::stdout(&override_validate),
         @"AGENTS.override.md: Codex reads it in place of AGENTS.md, so it hides every committed update; instrukt never deletes it, so remove it unless it is your own"
     );
     std::fs::remove_file(worktree.join("AGENTS.override.md")).unwrap();

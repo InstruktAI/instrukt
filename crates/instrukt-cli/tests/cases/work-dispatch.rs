@@ -109,11 +109,11 @@ fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
     let mut project = Tracked::new(true);
     create_change(&project);
 
-    project.github.stop();
+    project.github.stop().unwrap();
     project.tick();
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
 
-    project.github.resume();
+    project.github.resume().unwrap();
     project.tick();
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
     insta::assert_snapshot!(
@@ -1310,13 +1310,14 @@ fn prep_only_autostart_holds_at_build_entry_and_resumes_on_release() {
         "runner must not wake the retained orchestrator while automatic hold stands: {:?}",
         project.rt.calls()
     );
-    let labels_while_held: Vec<String> = project.github.issue("acme/demo", 1).unwrap()["labels"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v["name"].as_str())
-        .map(str::to_owned)
-        .collect();
+    let labels_while_held: Vec<String> =
+        project.github.issue("acme/demo", 1).unwrap().unwrap()["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["name"].as_str())
+            .map(str::to_owned)
+            .collect();
     assert!(
         labels_while_held.iter().any(|l| l == "on-hold"),
         "automatic build-entry hold must reflect on-hold on GitHub: {labels_while_held:?}"
@@ -1403,12 +1404,8 @@ fn master_autostart_disabled_stops_both_prep_and_work_pickup() {
         project.rt.calls()
     );
     assert!(
-        !project
-            .rt
-            .calls()
-            .iter()
-            .any(|call| call.starts_with("thread ")),
-        "expected no thread start or send calls: {:?}",
+        project.rt.thread_calls().is_empty(),
+        "unexpected thread operations: {:?}",
         project.rt.calls()
     );
     let listing = project.todo(["list"]);
@@ -1424,7 +1421,8 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
     let project = Tracked::new(true);
     project
         .github
-        .set_collaborator_permission(REPOSITORY, "alice", "admin");
+        .set_collaborator_permission(REPOSITORY, "alice", "admin")
+        .unwrap();
 
     // 1. Repository feature waiting for human PRD approval (unclaimed).
     project.todo([
@@ -1613,7 +1611,7 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
         project.rt.calls()
     );
 
-    let issues = project.github.issues(REPOSITORY);
+    let issues = project.github.issues(REPOSITORY).unwrap();
     let issue_of = |slug: &str| -> u64 {
         issues
             .iter()
@@ -1627,27 +1625,36 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
     let done_issue = issue_of("done-item");
 
     // (b), (c), (d): collaborator mentions `@instruktai-author` on all three!
-    project.github.seed_comment(
-        REPOSITORY,
-        feat_issue,
-        "alice",
-        "OWNER",
-        "@instruktai-author looks good, please approve PRD",
-    );
-    project.github.seed_comment(
-        REPOSITORY,
-        task_issue,
-        "alice",
-        "OWNER",
-        "@instruktai-author can you clarify step 2?",
-    );
-    project.github.seed_comment(
-        REPOSITORY,
-        done_issue,
-        "alice",
-        "OWNER",
-        "@instruktai-author status check?",
-    );
+    project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            feat_issue,
+            "alice",
+            "OWNER",
+            "@instruktai-author looks good, please approve PRD",
+        )
+        .unwrap();
+    project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            task_issue,
+            "alice",
+            "OWNER",
+            "@instruktai-author can you clarify step 2?",
+        )
+        .unwrap();
+    project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            done_issue,
+            "alice",
+            "OWNER",
+            "@instruktai-author status check?",
+        )
+        .unwrap();
 
     project.tick_sweep();
 
@@ -1709,6 +1716,7 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
     let done_replies: Vec<String> = project
         .github
         .comments(REPOSITORY, done_issue)
+        .unwrap()
         .into_iter()
         .filter(|c| c["user"]["login"].as_str() == Some("instruktai[bot]"))
         .map(|c| {

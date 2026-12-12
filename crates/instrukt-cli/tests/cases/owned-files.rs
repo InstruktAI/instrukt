@@ -3,6 +3,7 @@
 use crate::common;
 use crate::fixtures::event_transport as transport_support;
 use common::TestEnv;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use std::os::unix::fs::PermissionsExt;
 
@@ -179,7 +180,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     use assert_cmd::assert::OutputAssertExt;
     let mut env = TestEnv::new();
     let repo = env.git_repo("development");
-    repo.write("instrukt.yaml","schema_version: 6\nproject: development\n")
+    repo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: development\n"))
         .write("docs/system/index.yaml","expanded: []\n")
         .write("docs/system/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
         .write("scripts/dev-instrukt",include_str!("../../../../scripts/dev-instrukt"))
@@ -233,6 +234,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
         .write_stdin("machine-only")
         .assert()
         .success();
+    let original_secrets = std::fs::read(normal.join("secrets.env")).unwrap();
     let machine_config = std::fs::read(normal.join("instrukt.yaml")).unwrap();
     for root in [repo.path(), two.as_path()] {
         env.command(&root.join("scripts/dev-instrukt"), root)
@@ -336,9 +338,8 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     assert!(normal.join("secrets.env").exists());
     assert!(private_a.join("secrets.env").exists());
     assert!(
-        !std::fs::read_to_string(normal.join("secrets.env"))
-            .unwrap()
-            .contains("GENERATED")
+        std::fs::read(normal.join("secrets.env")).unwrap() == original_secrets,
+        "machine secrets changed"
     );
     assert!(!private_b.join("secrets.env").exists());
 }

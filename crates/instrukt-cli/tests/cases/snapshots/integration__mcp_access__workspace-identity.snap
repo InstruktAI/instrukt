@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: public(&acme_out)
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "workspace verified steven@example.com"
+    }
+  ],
+  "isError": false
+}

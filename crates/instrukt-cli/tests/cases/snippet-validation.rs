@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 
 /// A snippet of `taxonomy` with every required section, `extra`
 /// frontmatter lines and `body` appended to its last section.
@@ -61,7 +62,9 @@ fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {todos: false}\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
+        ),
     );
     repo
 }
@@ -167,24 +170,11 @@ fn valid_tree(repo: &Repo) {
     );
 }
 
-struct Run {
-    out: String,
-    err: String,
-    success: bool,
-}
-
-fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
-    let output = env
-        .instrukt(repo.path())
-        .args(["docs", "validate"])
-        .args(args)
-        .output()
-        .unwrap();
-    Run {
-        out: String::from_utf8(output.stdout).unwrap(),
-        err: String::from_utf8(output.stderr).unwrap(),
-        success: output.status.success(),
-    }
+fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> common::Run {
+    env.capture(
+        repo.path(),
+        ["docs", "validate"].into_iter().chain(args.iter().copied()),
+    )
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
@@ -194,7 +184,7 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
     let repo = project(&env);
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ncompany_repository: true\nmodules: {{todos: false}}\n"),
     );
     valid_tree(&repo);
     let clean = validate(&env, &repo, &[]);
@@ -459,7 +449,9 @@ fn findings_print_as_a_json_list_with_file_code_and_value() {
     // The valid tree names its project snippets as project `demo`'s.
     clean.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {todos: false}\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
+        ),
     );
     valid_tree(&clean);
     let run = validate(&env, &clean, &["--json"]);
@@ -502,7 +494,10 @@ fn named_paths_limit_the_run_to_those_files_and_their_cross_snippet_checks() {
 fn publish_crew_flavor(env: &TestEnv) {
     let flows = env.git_repo("flows");
     flows
-        .write("instrukt.yaml", "schema_version: 6\nproject: flows\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: flows\n"),
+        )
         .write(
             "docs/domain/crew/workflow/workflow.yaml",
             "orchestrator: lead\nrequires: []\nroles: [lead, reviewer, checker]\n",
@@ -533,7 +528,7 @@ fn with_todos_on_a_procedure_role_the_selected_flavor_does_not_declare_is_report
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: true}}\nworkflow: {{domain: crew}}\n"),
     )
     .write(
         "docs/domain/crew/workflow/workflow.yaml",
@@ -617,7 +612,7 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
     // A company's repository validates by the same ordinary position rules.
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ncompany_repository: true\nmodules: {{todos: false}}\n"),
     )
     .write(
         "docs/system/principle/root.md",
@@ -807,8 +802,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: true}}\nworkflow: {{domain: crew}}\ngithub: {{repository: acme/demo}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: true}}\nworkflow: {{domain: crew}}\ngithub: {{repository: acme/demo}}\n"
         ),
     )
     .write(
@@ -905,8 +899,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     work.repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\nworkflow:\n  domain: crew\ngithub:\n  repository: {}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION,
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\nworkflow:\n  domain: crew\ngithub:\n  repository: {}\n",
             crate::fixtures::work::REPOSITORY
         ),
     );

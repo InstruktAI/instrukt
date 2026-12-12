@@ -7,6 +7,7 @@ use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks as hooks;
 use common::nats::NatsServer;
 use hooks::{BODY, GITHUB, NATIVE, Receiver, SECRET, declare, events};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_runner::events::{EventHome, EventRef, ReferenceKind};
 use instrukt_runner::transport::EventScope;
 use sha2::{Digest, Sha256};
@@ -106,7 +107,7 @@ fn one_receiver_verifies_multiple_project_protocols_with_isolated_claims() {
     let (computer, nats, receiver) = setup();
     let other = documented::project(&computer.env, "other", &[]);
     documented::sync(&computer.env, &other);
-    other.write("instrukt.yaml", "schema_version: 6\nproject: other\nwebhooks: {erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}\n");
+    other.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}, github: {{verify: github, secret: '${{HOOK_KEY}}'}}}}\n"));
     other.write(".env", &format!("HOOK_KEY={SECRET}\n"));
     for route in [NATIVE, "/hooks/inbound/project/other/erp"] {
         assert_eq!(receiver.signed(route, BODY, SECRET, &[]).0, 202);

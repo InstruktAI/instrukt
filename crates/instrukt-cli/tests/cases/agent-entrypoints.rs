@@ -9,6 +9,7 @@
 use crate::common;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::publication::GENERATED_LINE;
 
 /// A snippet of `taxonomy` (concept, policy, principle or procedure) with every
@@ -45,17 +46,7 @@ fn snippet(taxonomy: &str, title: &str, extra: &str, reads: &[&str]) -> String {
 }
 
 fn layer(slug: &str) -> String {
-    format!("schema_version: 6\nproject: {slug}\n")
-}
-
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(bytes).replace(base.trim_end_matches('/'), "[TMP]")
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stdout)
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\n")
 }
 
 /// Every file below `dir` outside `.git`, with its bytes.
@@ -102,7 +93,10 @@ fn ci_catches_instructions_a_commit_left_stale() {
     repo.write("instrukt.yaml", &layer("demo"))
         .write("docs/domain/unselected/index.yaml", "[: no\n");
     let nothing = render(&[]).success();
-    insta::assert_snapshot!("render_without_project_index", stdout(&env, &nothing));
+    insta::assert_snapshot!(
+        "render_without_project_index",
+        env.normalized_stdout(&nothing)
+    );
     assert!(!repo.path().join("AGENTS.md").exists());
     let house = snippet("policy", "House", "", &["sdlc/policy/tests"]);
     repo.write("docs/project/policy/house.md", &house)
@@ -134,7 +128,7 @@ fn ci_catches_instructions_a_commit_left_stale() {
 
     // The check fails, names the stale file and writes nothing.
     let stale = render(&["--check"]).failure();
-    insta::assert_snapshot!("check_names_the_stale_file", stdout(&env, &stale));
+    insta::assert_snapshot!("check_names_the_stale_file", env.normalized_stdout(&stale));
     assert_eq!(files_below(repo.path()), tree_before);
 
     // The developer renders and commits; the check passes.
@@ -156,19 +150,22 @@ fn ci_catches_instructions_a_commit_left_stale() {
         );
         let refused = render(&[]).failure();
         let checked = render(&["--check"]).failure();
-        assert_eq!(stdout(&env, &checked), stdout(&env, &refused));
+        assert_eq!(
+            env.normalized_stdout(&checked),
+            env.normalized_stdout(&refused)
+        );
         insta::assert_snapshot!(
             format!("unsupported_directive_{name}"),
-            stdout(&env, &refused)
+            env.normalized_stdout(&refused)
         );
         insta::allow_duplicates! {
             // The render meant to write and ends with one line saying so; the
             // check is a report, and its findings are its output.
             insta::assert_snapshot!(
-                shown(&env, &refused.get_output().stderr),
+                env.normalized_stderr(&refused),
                 @"instrukt: the findings above leave their files as they were; fix them and run `instrukt docs render` again"
             );
-            insta::assert_snapshot!(shown(&env, &checked.get_output().stderr), @"");
+            insta::assert_snapshot!(env.normalized_stderr(&checked), @"");
         }
         assert_eq!(repo.read("AGENTS.md"), committed);
     }
@@ -304,7 +301,7 @@ fn a_policy_mapped_to_one_runtime_reaches_only_that_runtime() {
         .commit("reject a malformed provider name");
     let refused = env.run(platform.path(), ["sync"]).failure();
     // Retain this snapshot identity for malformed-name rejection.
-    insta::assert_snapshot!("unsupported_agent_cli", stdout(&env, &refused));
+    insta::assert_snapshot!("unsupported_agent_cli", env.normalized_stdout(&refused));
     assert_eq!(
         std::fs::read(home.join(".claude/CLAUDE.md")).unwrap(),
         claude
@@ -329,7 +326,8 @@ fn a_domain_without_an_index_is_published_but_absent_from_the_global_files() {
 
     insta::assert_snapshot!(
         "sync_domain_without_index",
-        stdout(&env, &synced).replace(&platform.head(), "[SHA]")
+        env.normalized_stdout(&synced)
+            .replace(&platform.head(), "[SHA]")
     );
     insta::assert_snapshot!(
         "global_file_without_unindexed_domain",
@@ -340,7 +338,7 @@ fn a_domain_without_an_index_is_published_but_absent_from_the_global_files() {
         .success();
     insta::assert_snapshot!(
         "unindexed_domain_listing",
-        common::mask_published_commits(&stdout(&env, &listed))
+        common::mask_published_commits(&env.normalized_stdout(&listed))
     );
 }
 
@@ -352,7 +350,7 @@ fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
         .map(|path| {
             format!(
                 "== {}\n{}",
-                shown(env, path.display().to_string().as_bytes()),
+                env.normalized_text(&path.display().to_string()),
                 std::fs::read_to_string(path).unwrap()
             )
         })
@@ -446,7 +444,8 @@ fn every_configured_agent_runtime_starts_with_the_doctrine_in_its_home() {
         let synced = env.run(platform.path(), ["sync"]).success();
         format!(
             "{step}:\n{}",
-            stdout(&env, &synced).replace(&platform.head(), "[SHA]")
+            env.normalized_stdout(&synced)
+                .replace(&platform.head(), "[SHA]")
         )
     };
 
@@ -483,7 +482,10 @@ fn every_configured_agent_runtime_starts_with_the_doctrine_in_its_home() {
     let on_demand = env
         .run(platform.path(), ["docs", "get", "--domain", "sdlc"])
         .success();
-    insta::assert_snapshot!("configured_on_demand_domain", stdout(&env, &on_demand));
+    insta::assert_snapshot!(
+        "configured_on_demand_domain",
+        env.normalized_stdout(&on_demand)
+    );
     assert!(!home.join(".fx/AGENTS.md").exists());
     insta::assert_snapshot!(
         "configured_claude_settings",
@@ -738,7 +740,9 @@ fn two_computers_commit_the_same_instructions() {
     let status = first.run(first_repo.path(), ["hooks", "status"]).success();
     insta::assert_snapshot!(
         "status_naming_a_configured_value",
-        stdout(&first, &status).replace(&first_repo.head(), "[SHA]")
+        first
+            .normalized_stdout(&status)
+            .replace(&first_repo.head(), "[SHA]")
     );
 }
 
@@ -899,7 +903,7 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
     let home = env.git_repo(&relative);
     home.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write(
         "docs/project/index.yaml",
@@ -966,8 +970,8 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
         "company_rendering_names_the_entry",
         format!(
             "{}{}",
-            stdout(&env, &checked),
-            shown(&env, &checked.get_output().stderr)
+            env.normalized_stdout(&checked),
+            env.normalized_stderr(&checked)
         )
     );
 }
@@ -1010,7 +1014,7 @@ fn a_developer_reads_in_full_what_their_agents_were_given() {
     let copy = env.instrukt_home().join("rendered/claude.uncompressed.md");
     assert!(copy.starts_with(env.instrukt_home()));
     assert!(!copy.starts_with(env.home().join(".claude")));
-    let text = |path: &std::path::Path| shown(&env, &std::fs::read(path).unwrap());
+    let text = |path: &std::path::Path| env.normalized_bytes(&std::fs::read(path).unwrap());
     insta::assert_snapshot!(
         "global_file_naming_its_uncompressed_copy",
         format!(
@@ -1029,8 +1033,7 @@ fn company_capabilities_project_into_agents_md_and_pre_commit_converts_company_y
     repo.write(
         "instrukt.yaml",
         format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"
         )
         .as_str(),
     )
@@ -1169,9 +1172,9 @@ webhooks:
         .success();
     insta::assert_snapshot!(
         "company_capabilities_pre_commit_invalid_v7_err",
-        shown(&env, &hook_run.get_output().stderr)
+        env.normalized_stderr(&hook_run)
     );
-    let hook_status = stdout(&env, &env.run(repo.path(), ["hooks", "status"]).success());
+    let hook_status = env.normalized_stdout(&env.run(repo.path(), ["hooks", "status"]).success());
     insta::assert_snapshot!(
         "company_capabilities_pre_commit_invalid_v7_status",
         hook_status
@@ -1184,8 +1187,8 @@ webhooks:
     let combined = |assert: &assert_cmd::assert::Assert| {
         format!(
             "{}{}",
-            stdout(&env, assert),
-            shown(&env, &assert.get_output().stderr)
+            env.normalized_stdout(assert),
+            env.normalized_stderr(assert)
         )
     };
 
