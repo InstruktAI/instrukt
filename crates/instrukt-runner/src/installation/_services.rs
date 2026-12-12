@@ -1845,7 +1845,7 @@ mod tests {
             github: &github,
             now: jiff::Timestamp::UNIX_EPOCH,
             company: None,
-            module_stores: vec![],
+            migrations: Default::default(),
             migrated: false,
             defer_runner_restart: false,
             meter: &meter,

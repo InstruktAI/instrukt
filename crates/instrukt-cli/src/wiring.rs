@@ -175,12 +175,16 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     })
 }
 
-/// The SQLite stores of the contexts outside the runner: work's activity
-/// store (`state/activity.db`, under `state/activity.lock`).
-pub fn module_stores(
+/// Installation and live restore must consider every owner, including
+/// stores left by modules which are now disabled.
+pub fn migration_sources(
     home: &instrukt_core::home::Home,
-) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
-    Ok(vec![instrukt_todos::activity::store(home)])
+) -> Result<instrukt_runner::installation::MigrationSources, instrukt_core::config::ConfigError> {
+    Ok(instrukt_runner::installation::MigrationSources {
+        stores: vec![instrukt_todos::activity::store(home)],
+        review: Some(instrukt_todos::work::review::review_migration),
+        company: Some(instrukt_company::conversations::company_migration),
+    })
 }
 
 /// The company the runner hosts, built with the binary's connector
