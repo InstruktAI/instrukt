@@ -177,28 +177,44 @@ async fn resolve_target_populates_recipient_for_direct_targets_and_none_for_chan
     Ok(())
 }
 
-fn spawn_custom_slack_stub(
+struct StopOnDrop(Arc<Server>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.unblock();
+    }
+}
+
+async fn list_from_stub<T>(
     handler: impl Fn(&str) -> serde_json::Value + Send + 'static,
-) -> Result<(String, std::thread::JoinHandle<()>), Box<dyn Error>> {
-    let server = Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?;
-    let url = format!("http://{}/api", server.server_addr());
-    let handle = std::thread::spawn(move || {
+    list: impl AsyncFnOnce(Box<dyn Connector>) -> Result<T, ConnectorError>,
+) -> Result<T, Box<dyn Error>> {
+    let server = Arc::new(Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?);
+    let connector = open_slack(format!("http://{}/api", server.server_addr()))?;
+    let content_type = Header::from_bytes("Content-Type", "application/json")
+        .map_err(|()| "invalid Slack fixture content type")?;
+    let stop = StopOnDrop(Arc::clone(&server));
+    let worker = tokio::task::spawn_blocking(move || {
         for req in server.incoming_requests() {
-            let body = handler(req.url());
-            let mut response = Response::from_string(body.to_string());
-            if let Ok(header) = Header::from_bytes("Content-Type", "application/json") {
-                response = response.with_header(header);
-            }
-            let _ = req.respond(response);
+            let path = req.url().to_owned();
+            let body = handler(&path);
+            let response =
+                Response::from_string(body.to_string()).with_header(content_type.clone());
+            req.respond(response)
+                .map_err(|err| format!("writing Slack response for {path}: {err}"))?;
         }
+        Ok::<_, String>(())
     });
-    Ok((url, handle))
+    let result = list(connector).await;
+    drop(stop);
+    worker.await??;
+    Ok(result?)
 }
 
 #[tokio::test]
 async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> TestResult {
     // Rejects any call outside auth.test and users.list (including users.conversations).
-    let (url, _server) = spawn_custom_slack_stub(|path| {
+    let handler = |path: &str| {
         if path.starts_with("/api/auth.test") {
             json!({"ok": true, "user_id": "UBOT", "team_id": "T1"})
         } else if path.starts_with("/api/users.list") && !path.contains("cursor=p2") {
@@ -301,10 +317,8 @@ async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> Te
         } else {
             json!({"ok": false, "error": format!("unexpected path for list_members: {path}")})
         }
-    })?;
-
-    let connector = open_slack(url)?;
-    let members = connector.list_members().await?;
+    };
+    let members = list_from_stub(handler, async |connector| connector.list_members().await).await?;
     assert_eq!(
         members,
         vec![
@@ -334,7 +348,7 @@ async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> Te
 #[tokio::test]
 async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestResult {
     // Rejects any call outside users.conversations (including auth.test and users.list).
-    let (url, _server) = spawn_custom_slack_stub(|path| {
+    let handler = |path: &str| {
         if path.starts_with("/api/users.conversations") && !path.contains("cursor=c2") {
             json!({
                 "ok": true,
@@ -355,10 +369,9 @@ async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestR
         } else {
             json!({"ok": false, "error": format!("unexpected path for list_channels: {path}")})
         }
-    })?;
-
-    let connector = open_slack(url)?;
-    let channels = connector.list_channels().await?;
+    };
+    let channels =
+        list_from_stub(handler, async |connector| connector.list_channels().await).await?;
     assert_eq!(
         channels,
         vec![
