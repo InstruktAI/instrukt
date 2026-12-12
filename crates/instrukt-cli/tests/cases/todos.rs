@@ -140,7 +140,7 @@ fn a_request_filed_with_its_kind_is_retained_as_a_todo_with_a_durable_identity()
     let shown = project.ok(["show", "nested-lists"]);
     let _listed = project.ok(["list"]);
     assert!(
-        project.github.requests().is_empty(),
+        project.github.requests().unwrap().is_empty(),
         "todo create, show, and list must not contact GitHub"
     );
 
@@ -192,7 +192,7 @@ fn withdrawn_work_is_recoverable_with_its_intent_and_evidence_until_the_window_p
         ))
     );
     assert!(
-        project.github.requests().is_empty(),
+        project.github.requests().unwrap().is_empty(),
         "todo remove, reactivate, and show must not contact GitHub"
     );
 }

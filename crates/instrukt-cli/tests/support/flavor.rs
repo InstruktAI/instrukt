@@ -122,15 +122,19 @@ impl Tracked {
         with_nats: bool,
     ) -> Self {
         let mut env = TestEnv::new();
-        let github = FakeGitHub::start();
-        github.add_repo(REPOSITORY).add_project("acme", 1);
+        let github = crate::common::github::start();
+        github
+            .add_repo(REPOSITORY)
+            .unwrap()
+            .add_project("acme", 1)
+            .unwrap();
         let rt = FakeRuntime::new(&env, "rt", false);
         if with_nats {
             global_layer(&env, modules, &[&rt]);
         } else {
             global_layer_without_nats(&env, modules, &[&rt], "");
         }
-        github.configure(&env);
+        env.configure_github(&github);
         env.set_env("GITHUB_TOKEN", "test-token");
         let repo = env.git_repo("demo");
         repo.write(

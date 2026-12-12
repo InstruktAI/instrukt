@@ -335,13 +335,13 @@ fn company_computer() -> (TestEnv, common::github::FakeGitHub, std::path::PathBu
         .set_installation_permissions(
             1,
             serde_json::json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","organization_projects":"write","administration":"write"}),
-        )
-        .install_on_org("homes")
-        .set_account("homes", "Organization")
-        .set_account("acme-admin", "User")
-        .set_account("ana", "User");
+        ).unwrap()
+        .install_on_org("homes").unwrap()
+        .set_account("homes", "Organization").unwrap()
+        .set_account("acme-admin", "User").unwrap()
+        .set_account("ana", "User").unwrap();
     let remotes = env.route_github_remotes(&github.url());
-    github.serve_remotes(&remotes);
+    github.serve_remotes(&remotes).unwrap();
     (env, github, remotes)
 }
 
@@ -372,6 +372,7 @@ fn declare_owner(env: &TestEnv, org: &str) {
 fn writes(github: &common::github::FakeGitHub) -> Vec<String> {
     github
         .requests()
+        .unwrap()
         .into_iter()
         .filter(|request| request.method != "GET" && !request.path.ends_with("/access_tokens"))
         .filter(|request| request.path != "/graphql")
@@ -469,14 +470,14 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     }
     let skeleton = files_on_main(&env, &remote);
     assert_eq!(skeleton.len(), committed.len());
-    assert_eq!(github.is_private("homes/company-acme"), Some(true));
+    assert_eq!(github.is_private("homes/company-acme").unwrap(), Some(true));
     // The company's GitHub administrator is an administrator of it, and its
     // default branch is set.
     insta::assert_debug_snapshot!(
         "company-created-github",
         (
-            github.collaborators("homes/company-acme"),
-            github.default_branch("homes/company-acme"),
+            github.collaborators("homes/company-acme").unwrap(),
+            github.default_branch("homes/company-acme").unwrap(),
         )
     );
 
@@ -533,7 +534,10 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     )
     .success();
     let globex_remote = remotes.join("homes/company-globex.git");
-    assert_eq!(github.is_private("homes/company-globex"), Some(true));
+    assert_eq!(
+        github.is_private("homes/company-globex").unwrap(),
+        Some(true)
+    );
     let identity = |text: String| text.replace("acme", "globex").replace("Acme", "Globex");
     assert_eq!(
         files_on_main(&env, &globex_remote),

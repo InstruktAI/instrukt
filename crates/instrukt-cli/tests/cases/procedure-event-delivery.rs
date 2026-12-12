@@ -1736,36 +1736,46 @@ fn pending_mention_pair() -> (crate::fixtures::flavor::Tracked, u64, u64) {
     // First tick dispatches the orchestrator `s1` and reflects the issue.
     project.tick();
     assert_eq!(project.rt.started_count(), 1);
-    let issue_num = project.github.issues(REPOSITORY)[0]["number"]
+    let issue_num = project.github.issues(REPOSITORY).unwrap()[0]["number"]
         .as_u64()
         .unwrap();
     project
         .github
-        .set_collaborator_permission(REPOSITORY, "alice", "admin");
+        .set_collaborator_permission(REPOSITORY, "alice", "admin")
+        .unwrap();
     // Prior context comment by alice so `[Instrukt GitHub Context]` is emitted too.
-    project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "Prior collaborator context before the mention.",
-    );
+    project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "Prior collaborator context before the mention.",
+        )
+        .unwrap();
 
     // Two admitted mentions share the thread but must not share a turn.
-    project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author first mention body",
-    );
-    let m2_comment_id = project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author second mention body",
-    );
+    project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author first mention body",
+        )
+        .unwrap();
+    let m2_comment_id = project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author second mention body",
+        )
+        .unwrap();
     (project, issue_num, m2_comment_id)
 }
 
@@ -1948,11 +1958,14 @@ fn github_mention_delivery_isolates_envelopes_and_preserves_identity_across_retr
     assert!(!run_b.is_empty());
     assert_ne!(run_a, run_b);
 
-    project.github.edit_comment(
-        REPOSITORY,
-        m2_comment_id,
-        "@instruktai-author second mention EDITED before interrupted replay",
-    );
+    project
+        .github
+        .edit_comment(
+            REPOSITORY,
+            m2_comment_id,
+            "@instruktai-author second mention EDITED before interrupted replay",
+        )
+        .unwrap();
 
     // Interrupted-turn replay: fail the send before reaching T3 so we verify BOTH
     // fresh dispatch_command_id + rotated boundary + refreshed text AND observation.reference == replayed_run rejection.
@@ -2079,11 +2092,14 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
 
     // Edit mention 2 on GitHub WHILE it is still `pending` behind mention 1;
     // delayed delivery must refresh and deliver the current edited text, not the stale snapshot!
-    project.github.edit_comment(
-        REPOSITORY,
-        m2_comment_id,
-        "@instruktai-author second mention EDITED while pending",
-    );
+    project
+        .github
+        .edit_comment(
+            REPOSITORY,
+            m2_comment_id,
+            "@instruktai-author second mention EDITED while pending",
+        )
+        .unwrap();
 
     // Let mention 1 enter `run_A`, and arm `reject-next-command` so mention 2 (selected
     // immediately after mention 1 enters) exercises `CommandPreviouslyRejected` first!
@@ -2171,20 +2187,26 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
     // Drain the accepted second mention before admitting the next pair.
     project.rt.consume("s1");
     project.tick();
-    let _m3_id = project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author third mention holds the slot",
-    );
-    let m4_comment_id = project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author fourth mention will drop its handle while pending",
-    );
+    let _m3_id = project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author third mention holds the slot",
+        )
+        .unwrap();
+    let m4_comment_id = project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author fourth mention will drop its handle while pending",
+        )
+        .unwrap();
     project
         .rt
         .fake()
@@ -2197,11 +2219,14 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
             |r| r.get(0),
         )
         .unwrap();
-    project.github.edit_comment(
-        REPOSITORY,
-        m4_comment_id,
-        "No longer addressing the author handle.",
-    );
+    project
+        .github
+        .edit_comment(
+            REPOSITORY,
+            m4_comment_id,
+            "No longer addressing the author handle.",
+        )
+        .unwrap();
     // Let m3 accept & enter, then tick so m4 is evaluated while pending.
     project.tick();
     project.rt.consume("s1");
@@ -2224,20 +2249,26 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
 
     // Todo placed on `--hold` while its live orchestrator holds the claim
     // must NOT receive a queued pending mention when the waiting slot clears!
-    let _m5_id = project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author fifth mention occupies slot before hold",
-    );
-    let _m6_id = project.github.seed_comment(
-        REPOSITORY,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author sixth mention queued before hold",
-    );
+    let _m5_id = project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author fifth mention occupies slot before hold",
+        )
+        .unwrap();
+    let _m6_id = project
+        .github
+        .seed_comment(
+            REPOSITORY,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author sixth mention queued before hold",
+        )
+        .unwrap();
     project
         .rt
         .fake()

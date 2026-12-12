@@ -204,7 +204,7 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
         ),
     ).unwrap();
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]));
     let resources: Vec<ResourceKind> = installed["resources"]
@@ -358,7 +358,7 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal() {
     let first = project(&env, "first", "{todos: true}");
     let second = project(&env, "second", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install"]).success();
     first.write(
         "instrukt.yaml",
@@ -382,7 +382,7 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
     manager(&mut env);
     let repo = project(&env, "work", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install"]).success();
     assert!(env.path("runtime-bin/active").exists());
     let (definition_dir, service_name) = if cfg!(target_os = "macos") {
@@ -1250,7 +1250,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
     fake_uv(&env);
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.set_env("PATH", "");
     env.run(env.home(), ["install"]).success();
     let installed = std::fs::read_to_string(&table).unwrap();
@@ -1451,7 +1451,7 @@ fn installation_inspection_reads_retained_foreign_project_facts_without_entering
     manager(&mut env);
     let repo = project(&env, "retained", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install"]).success();
     let before = env
         .run(env.home(), ["install", "--check", "--json"])
@@ -1506,7 +1506,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     )
     .unwrap();
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     // Exact pre-change field set; only installation-specific addresses are substituted.
     let original = include_str!("../fixtures/installation-owned-v2-676e017-cron.json")
         .replace("__HOME__", env.home().to_str().unwrap())
@@ -1777,7 +1777,7 @@ fn github_installation() -> (TestEnv, Repo, common::github::FakeGitHub) {
     fake_uv(&env);
     let repo = project(&env, "github-ready", "{todos: true}");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let file = env.instrukt_home().join("instrukt.yaml");
     let config = std::fs::read_to_string(&file).unwrap();
     std::fs::write(file, format!("{config}ticks: off\n")).unwrap();
@@ -1819,26 +1819,31 @@ fn github_check(env: &TestEnv, repo: &Repo, healthy: bool) -> serde_json::Value 
 #[test]
 fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or_local_files() {
     let (env, repo, github) = github_installation();
-    github.add_project("fixture", 1);
-    let issue = github.seed_issue(
-        "fixture/project",
-        common::github::IssueSeed {
-            title: "Existing work".into(),
-            ..Default::default()
-        },
-    );
+    github.add_project("fixture", 1).unwrap();
+    let issue = github
+        .seed_issue(
+            "fixture/project",
+            common::github::IssueSeed {
+                title: "Existing work".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     repo.write("instrukt.yaml", "schema_version: 6\nproject: github-ready\nmodules: {history: false, todos: true}\nrunner: {runtime: t3}\ngithub: {repository: fixture/project}\nboard: fixture/1\n");
-    let issues = github.issues("fixture/project");
-    let artifacts = github.artifacts("fixture/project", issue);
-    let fields = github.project_fields("fixture", 1);
-    let views = github.project_views("fixture", 1);
-    let items = github.project_items("fixture", 1);
+    let issues = github.issues("fixture/project").unwrap();
+    let artifacts = github.artifacts("fixture/project", issue).unwrap();
+    let fields = github.project_fields("fixture", 1).unwrap();
+    let views = github.project_views("fixture", 1).unwrap();
+    let items = github.project_items("fixture", 1).unwrap();
     assert_eq!(github_check(&env, &repo, true), serde_json::json!([]));
-    assert_eq!(github.issues("fixture/project"), issues);
-    assert_eq!(github.artifacts("fixture/project", issue), artifacts);
-    assert_eq!(github.project_fields("fixture", 1), fields);
-    assert_eq!(github.project_views("fixture", 1), views);
-    assert_eq!(github.project_items("fixture", 1), items);
+    assert_eq!(github.issues("fixture/project").unwrap(), issues);
+    assert_eq!(
+        github.artifacts("fixture/project", issue).unwrap(),
+        artifacts
+    );
+    assert_eq!(github.project_fields("fixture", 1).unwrap(), fields);
+    assert_eq!(github.project_views("fixture", 1).unwrap(), views);
+    assert_eq!(github.project_items("fixture", 1).unwrap(), items);
 }
 
 #[test]
@@ -1856,18 +1861,20 @@ fn github_readiness_refuses_a_missing_protected_key_even_with_process_tokens() {
 #[test]
 fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
     let (env, repo, github) = github_installation();
-    github.respond_once(
-        "GET",
-        "/repos/fixture/project/issues",
-        common::github::CannedResponse {
-            status: 429,
-            headers: vec![
-                ("X-RateLimit-Remaining".into(), "0".into()),
-                ("X-RateLimit-Reset".into(), "4070908800".into()),
-            ],
-            body: serde_json::json!({"message":"rate limited"}),
-        },
-    );
+    github
+        .respond_once(
+            "GET",
+            "/repos/fixture/project/issues",
+            common::github::CannedResponse {
+                status: 429,
+                headers: vec![
+                    ("X-RateLimit-Remaining".into(), "0".into()),
+                    ("X-RateLimit-Reset".into(), "4070908800".into()),
+                ],
+                body: serde_json::json!({"message":"rate limited"}),
+            },
+        )
+        .unwrap();
     insta::assert_json_snapshot!(
         "github-readiness-rate-limited",
         github_check(&env, &repo, false)
@@ -1878,10 +1885,10 @@ fn github_readiness_reports_rate_limiting_as_unmet_and_preserves_local_state() {
 fn github_readiness_is_outside_an_events_only_inspection() {
     let (env, repo, github) = github_installation();
     std::fs::remove_file(env.instrukt_home().join("secrets.env")).unwrap();
-    github.clear_requests();
+    github.clear_requests().unwrap();
     env.run(repo.path(), ["install", "--check", "--module", "events"])
         .success();
-    assert!(github.requests().is_empty());
+    assert!(github.requests().unwrap().is_empty());
 }
 
 /// History alone, with the home's own NATS server declared: no event
@@ -2122,7 +2129,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     );
     repo.commit("configure fixture");
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     env.run(env.home(), ["install", "--module", "todos"])
         .success();
     env.run(env.home(), ["install", "--module", "todos", "--check"])
@@ -2199,7 +2206,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     )
     .unwrap();
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let missing_uv = env
         .run(env.home(), ["install", "--module", "todos", "--json"])
         .failure();
@@ -3866,7 +3873,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     // With `nats` written, the minute wake-up alone keeps the server: its
     // runner stays in the computer fleet, which the server serves.
     let github = env.with_fake_github();
-    github.add_repo("fixture/project");
+    github.add_repo("fixture/project").unwrap();
     let with_github = std::fs::read_to_string(&global).unwrap();
     std::fs::write(
         &global,

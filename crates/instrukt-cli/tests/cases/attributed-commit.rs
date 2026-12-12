@@ -488,7 +488,7 @@ fn an_assigned_agent_commits_with_its_author_and_session() {
     insta::assert_snapshot!("session-line-refused", stderr(&env, &refused));
     assert_eq!(repo.head(), head, "nothing was committed");
     assert_eq!(staged(&repo), staged_before, "the index is untouched");
-    assert!(github.requests().is_empty());
+    assert!(github.requests().unwrap().is_empty());
 }
 
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC2

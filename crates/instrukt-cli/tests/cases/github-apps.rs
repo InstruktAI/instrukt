@@ -43,7 +43,8 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
     assert_eq!(worker["branch"].as_str(), Some("app-record/work"));
     project
         .github
-        .set_branch(REPOSITORY, "app-record/work", &built);
+        .set_branch(REPOSITORY, "app-record/work", &built)
+        .unwrap();
     crew.write("app-record", "review-findings", "No findings.");
     let reviewer = crew.worker(
         "app-record",
@@ -73,15 +74,17 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
         .assert()
         .success();
     project.tick();
-    let pulls = project.github.pulls(REPOSITORY);
+    let pulls = project.github.pulls(REPOSITORY).unwrap();
     assert_eq!(pulls.len(), 1);
     let reviews = project
         .github
-        .reviews(REPOSITORY, pulls[0]["number"].as_u64().unwrap());
+        .reviews(REPOSITORY, pulls[0]["number"].as_u64().unwrap())
+        .unwrap();
     assert_eq!(reviews.len(), 1);
     let issue = project
         .github
         .issues(REPOSITORY)
+        .unwrap()
         .into_iter()
         .find(|issue| issue.get("pull_request").is_none())
         .unwrap();
@@ -89,10 +92,11 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
         project
             .github
             .project_items("acme", 1)
+            .unwrap()
             .iter()
             .any(|(node, _)| Some(node.as_str()) == issue["node_id"].as_str())
     );
-    let requests = project.github.requests();
+    let requests = project.github.requests().unwrap();
     let issue_writes: Vec<_> = requests
         .iter()
         .filter(|request| request.method != "GET" && request.path.contains("/issues"))
@@ -152,11 +156,11 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
     // First sweep after publish (+31m): populates conditional ETags for statuses & PR reviews without reposting.
     let sweep_1 = t0 + jiff::SignedDuration::from_mins(31);
     project.tick_at(sweep_1);
-    let before_unchanged = project.github.requests().len();
+    let before_unchanged = project.github.requests().unwrap().len();
     // Next sweep (+62m): conditional GETs all return 304 Not Modified.
     let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(sweep_2);
-    let unchanged_requests = &project.github.requests()[before_unchanged..];
+    let unchanged_requests = &project.github.requests().unwrap()[before_unchanged..];
     assert!(
         unchanged_requests
             .iter()
@@ -182,7 +186,7 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
     let published = serde_json::json!({
         "pull_request_reviews": project
             .github
-            .reviews(REPOSITORY, pull)
+            .reviews(REPOSITORY, pull).unwrap()
             .iter()
             .filter(|review| reviewer(&review["user"]))
             .map(|review| serde_json::json!({
@@ -193,7 +197,7 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
             .collect::<Vec<_>>(),
         "reviewed_commit_statuses": project
             .github
-            .statuses(REPOSITORY, &head)
+            .statuses(REPOSITORY, &head).unwrap()
             .iter()
             .filter(|status| reviewer(&status["creator"]))
             .map(|status| serde_json::json!({
@@ -205,7 +209,7 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
             .collect::<Vec<_>>(),
         "later_head_statuses": project
             .github
-            .statuses(REPOSITORY, &later)
+            .statuses(REPOSITORY, &later).unwrap()
             .iter()
             .filter(|status| reviewer(&status["creator"]))
             .count(),
@@ -236,9 +240,9 @@ fn unrecorded_destination_reads_conditionally_before_writing() {
     project
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-02T12:01:00Z"))
         .success();
-    let before = project.github.requests().len();
+    let before = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    let reqs = &project.github.requests()[before..];
+    let reqs = &project.github.requests().unwrap()[before..];
     assert_eq!(
         reqs.iter()
             .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
@@ -253,10 +257,10 @@ fn unrecorded_destination_reads_conditionally_before_writing() {
         1,
         "unrecorded status destination must perform 1 conditional GET before POST: {reqs:?}"
     );
-    let reviews = project.github.reviews(REPOSITORY, pull);
+    let reviews = project.github.reviews(REPOSITORY, pull).unwrap();
     assert_eq!(reviews.len(), 1);
     let review_url = reviews[0]["html_url"].as_str().unwrap().to_owned();
-    let statuses = project.github.statuses(REPOSITORY, &head);
+    let statuses = project.github.statuses(REPOSITORY, &head).unwrap();
     assert_eq!(statuses[0]["state"].as_str(), Some("failure"));
     assert_eq!(
         statuses[0]["target_url"].as_str(),
@@ -280,16 +284,16 @@ fn revised_verdict_publishes_directly_without_reading_statuses_or_reviews_first(
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-02T12:01:00Z"))
         .success();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 1);
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap().len(), 1);
 
     // Revising the verdict writes the new review + linked status directly with
     // ZERO prior GET /statuses or GET /reviews calls.
     project
         .record_at(&reviewer, &head, "approve", Some("2030-04-02T12:03:00Z"))
         .success();
-    let before_rev = project.github.requests().len();
+    let before_rev = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
-    let rev_reqs = &project.github.requests()[before_rev..];
+    let rev_reqs = &project.github.requests().unwrap()[before_rev..];
     assert_eq!(
         rev_reqs
             .iter()
@@ -300,10 +304,10 @@ fn revised_verdict_publishes_directly_without_reading_statuses_or_reviews_first(
         0,
         "revised verdict must write new review and status without reading first: {rev_reqs:?}"
     );
-    let reviews_after = project.github.reviews(REPOSITORY, pull);
+    let reviews_after = project.github.reviews(REPOSITORY, pull).unwrap();
     assert_eq!(reviews_after.len(), 2);
     let new_review_url = reviews_after[1]["html_url"].as_str().unwrap().to_owned();
-    let statuses_after = project.github.statuses(REPOSITORY, &head);
+    let statuses_after = project.github.statuses(REPOSITORY, &head).unwrap();
     assert_eq!(statuses_after[0]["state"].as_str(), Some("success"));
     assert_eq!(
         statuses_after[0]["target_url"].as_str(),
@@ -347,9 +351,9 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
 
     // Tick between sweeps (+4m): candidate is new in git -> derives approval and writes
     // status without prior GET /statuses on candidate, persisting review_publications.
-    let before_derive = project.github.requests().len();
+    let before_derive = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
-    let derive_reqs = &project.github.requests()[before_derive..];
+    let derive_reqs = &project.github.requests().unwrap()[before_derive..];
     assert!(
         derive_reqs
             .iter()
@@ -359,9 +363,9 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
 
     // Next tick between sweeps (+6m): `status_shows` settles directly from
     // `review_publications` with ZERO GET /statuses/{candidate} reads.
-    let before_settled = project.github.requests().len();
+    let before_settled = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
-    let settled_reqs = &project.github.requests()[before_settled..];
+    let settled_reqs = &project.github.requests().unwrap()[before_settled..];
     assert_eq!(
         settled_reqs
             .iter()
@@ -380,9 +384,9 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
     project
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-03T12:07:00Z"))
         .success();
-    let before_hold = project.github.requests().len();
+    let before_hold = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(8));
-    let hold_reqs = &project.github.requests()[before_hold..];
+    let hold_reqs = &project.github.requests().unwrap()[before_hold..];
     assert_eq!(
         hold_reqs
             .iter()
@@ -401,9 +405,9 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
 
     // Repeating tick between sweeps (+10m): recorded gate-hold status already matches
     // in review_publications -> 0 GETs and 0 POSTs on candidate status.
-    let before_hold_idle = project.github.requests().len();
+    let before_hold_idle = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(10));
-    let hold_idle_reqs = &project.github.requests()[before_hold_idle..];
+    let hold_idle_reqs = &project.github.requests().unwrap()[before_hold_idle..];
     assert_eq!(
         hold_idle_reqs
             .iter()
@@ -431,34 +435,37 @@ fn foreign_status_drift_republishes_on_sweep_including_review_url_drift() {
         .record_at(&reviewer, &head, "approve", Some("2030-04-04T12:01:00Z"))
         .success();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    let original_url = project.github.reviews(REPOSITORY, pull)[0]["html_url"]
+    let original_url = project.github.reviews(REPOSITORY, pull).unwrap()[0]["html_url"]
         .as_str()
         .unwrap()
         .to_owned();
 
     // Simulate external drift: reviewer bot's status on GitHub is overwritten
     // with a stale/missing target_url (no link to the review).
-    project.github.set_review_status_with_creator(
-        REPOSITORY,
-        &head,
-        common::github::StatusState::Success,
-        "instruktai-reviewer[bot]",
-        "drifted description",
-        None,
-    );
+    project
+        .github
+        .set_review_status_with_creator(
+            REPOSITORY,
+            &head,
+            common::github::StatusState::Success,
+            "instruktai-reviewer[bot]",
+            "drifted description",
+            None,
+        )
+        .unwrap();
 
     // On next sweep (+31m): conditional read detects the drift and republishes
     // the exact status with target_url restored.
-    let before_sweep = project.github.requests().len();
+    let before_sweep = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(31));
-    let sweep_reqs = &project.github.requests()[before_sweep..];
+    let sweep_reqs = &project.github.requests().unwrap()[before_sweep..];
     assert!(
         sweep_reqs
             .iter()
             .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{head}"))),
         "sweep must detect drifted status and republish: {sweep_reqs:?}"
     );
-    let newest = &project.github.statuses(REPOSITORY, &head)[0];
+    let newest = &project.github.statuses(REPOSITORY, &head).unwrap()[0];
     assert_eq!(newest["target_url"].as_str(), Some(original_url.as_str()));
 }
 
@@ -484,6 +491,7 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
         project
             .github
             .statuses(REPOSITORY, &head)
+            .unwrap()
             .iter()
             .any(|s| s["context"] == "instrukt/review" && s["state"] == "success")
     );
@@ -493,7 +501,7 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
     let mut cold_env = common::TestEnv::new();
     let cold_rt = crate::fixtures::runtime::FakeRuntime::new(&cold_env, "rt", false);
     crate::fixtures::runtime::global_layer_with(&cold_env, "", &[&cold_rt], "ticks: off\n");
-    project.github.configure(&cold_env);
+    cold_env.configure_github(&project.github);
     cold_env.set_env("GITHUB_TOKEN", "test-token");
     let origin_url = project
         .repo
@@ -520,9 +528,9 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
 
     // On initial sweep (+31m): the cold computer reads GitHub, recognises the
     // bot-published verdict, and starts NO second review session.
-    let reqs_before_sweep = project.github.requests().len();
+    let reqs_before_sweep = project.github.requests().unwrap().len();
     run_cold_tick(&mut cold_env, t0 + jiff::SignedDuration::from_mins(31));
-    let sweep_reqs = &project.github.requests()[reqs_before_sweep..];
+    let sweep_reqs = &project.github.requests().unwrap()[reqs_before_sweep..];
     assert!(
         sweep_reqs.iter().any(|r| r.method == "GET"
             && (r.path.ends_with(&format!("/commits/{head}/statuses"))
@@ -537,7 +545,7 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
 
     // On the next idle round between sweeps (+36m): the head stays unasked for
     // review from cached validators with ZERO GitHub requests.
-    let reqs_before_idle = project.github.requests().len();
+    let reqs_before_idle = project.github.requests().unwrap().len();
     run_cold_tick(&mut cold_env, t0 + jiff::SignedDuration::from_mins(36));
     assert_eq!(
         cold_rt.started_count(),
@@ -545,7 +553,7 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
         "recognised verdict must stay unasked for review on idle rounds between sweeps"
     );
     assert_eq!(
-        project.github.requests().len(),
+        project.github.requests().unwrap().len(),
         reqs_before_idle,
         "idle round after cold recognition must make 0 GitHub requests"
     );
@@ -568,25 +576,28 @@ fn unknown_outcome_accepted_review_revision_reuses_accepted_write_without_duplic
         .record_at(&reviewer, &head, "approve", Some("2030-04-06T12:01:00Z"))
         .success();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 1);
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap().len(), 1);
 
     // Revise verdict to `needs_work`; GitHub accepts the POST review but answers
     // 502 (unknown-outcome write failure), invalidating the prior row.
     project
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-06T12:03:00Z"))
         .success();
-    project.github.accept_then_respond_once(
-        "POST",
-        &format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"),
-        CannedResponse {
-            status: 502,
-            headers: vec![],
-            body: serde_json::json!({"message": "Bad Gateway"}),
-        },
-    );
+    project
+        .github
+        .accept_then_respond_once(
+            "POST",
+            &format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"),
+            CannedResponse {
+                status: 502,
+                headers: vec![],
+                body: serde_json::json!({"message": "Bad Gateway"}),
+            },
+        )
+        .unwrap();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
     assert_eq!(
-        project.github.reviews(REPOSITORY, pull).len(),
+        project.github.reviews(REPOSITORY, pull).unwrap().len(),
         2,
         "GitHub must have accepted the revised review before returning 502"
     );
@@ -594,9 +605,9 @@ fn unknown_outcome_accepted_review_revision_reuses_accepted_write_without_duplic
     // Next round between sweeps (+6m, no sweep, no notice): reads reviews
     // conditionally, recognises the already-accepted revision, posts ZERO
     // duplicate reviews, and links the commit status to the accepted review.
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
-    let retry_reqs = &project.github.requests()[reqs_before..];
+    let retry_reqs = &project.github.requests().unwrap()[reqs_before..];
     assert!(
         retry_reqs
             .iter()
@@ -612,11 +623,11 @@ fn unknown_outcome_accepted_review_revision_reuses_accepted_write_without_duplic
         "retry must recognise accepted review and POST zero duplicates: {retry_reqs:?}"
     );
     assert_eq!(
-        project.github.reviews(REPOSITORY, pull).len(),
+        project.github.reviews(REPOSITORY, pull).unwrap().len(),
         2,
         "accepted review must not be duplicated on retry"
     );
-    let newest_status = &project.github.statuses(REPOSITORY, &head)[0];
+    let newest_status = &project.github.statuses(REPOSITORY, &head).unwrap()[0];
     assert_eq!(newest_status["state"].as_str(), Some("failure"));
 }
 
@@ -637,26 +648,29 @@ fn unknown_outcome_accepted_status_revision_reuses_accepted_write_without_duplic
         .record_at(&reviewer, &head, "approve", Some("2030-04-06T13:01:00Z"))
         .success();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    assert_eq!(project.github.statuses(REPOSITORY, &head).len(), 1);
+    assert_eq!(project.github.statuses(REPOSITORY, &head).unwrap().len(), 1);
 
     // Revise verdict to `needs_work`; PR review POST succeeds, then GitHub
     // accepts the status POST while returning 502 (unknown outcome).
     project
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-06T13:03:00Z"))
         .success();
-    project.github.accept_then_respond_once(
-        "POST",
-        &format!("/repos/{REPOSITORY}/statuses/{head}"),
-        CannedResponse {
-            status: 502,
-            headers: vec![],
-            body: serde_json::json!({"message": "Bad Gateway"}),
-        },
-    );
+    project
+        .github
+        .accept_then_respond_once(
+            "POST",
+            &format!("/repos/{REPOSITORY}/statuses/{head}"),
+            CannedResponse {
+                status: 502,
+                headers: vec![],
+                body: serde_json::json!({"message": "Bad Gateway"}),
+            },
+        )
+        .unwrap();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
-    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 2);
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap().len(), 2);
     assert_eq!(
-        project.github.statuses(REPOSITORY, &head).len(),
+        project.github.statuses(REPOSITORY, &head).unwrap().len(),
         2,
         "GitHub must have accepted the revised status before returning 502"
     );
@@ -664,9 +678,9 @@ fn unknown_outcome_accepted_status_revision_reuses_accepted_write_without_duplic
     // Next round between sweeps (+6m, no sweep, no notice): reads statuses
     // conditionally, recognises the already-accepted status, and posts ZERO
     // duplicate statuses.
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
-    let retry_reqs = &project.github.requests()[reqs_before..];
+    let retry_reqs = &project.github.requests().unwrap()[reqs_before..];
     assert!(
         retry_reqs
             .iter()
@@ -682,7 +696,7 @@ fn unknown_outcome_accepted_status_revision_reuses_accepted_write_without_duplic
         "retry must recognise accepted status and POST zero duplicates: {retry_reqs:?}"
     );
     assert_eq!(
-        project.github.statuses(REPOSITORY, &head).len(),
+        project.github.statuses(REPOSITORY, &head).unwrap().len(),
         2,
         "accepted status must not be duplicated on retry"
     );
@@ -705,30 +719,33 @@ fn known_refused_review_revision_preserves_record_and_retries_without_reading() 
         .record_at(&reviewer, &head, "approve", Some("2030-04-06T14:01:00Z"))
         .success();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
-    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 1);
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap().len(), 1);
 
     // Revise verdict to `needs_work`, but fail the POST with 401 (known
     // refused — GitHub did not apply the write).
     project
         .record_at(&reviewer, &head, "needs_work", Some("2030-04-06T14:03:00Z"))
         .success();
-    project.github.respond_once(
-        "POST",
-        &format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"),
-        CannedResponse {
-            status: 401,
-            headers: vec![],
-            body: serde_json::json!({"message": "Bad credentials"}),
-        },
-    );
+    project
+        .github
+        .respond_once(
+            "POST",
+            &format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"),
+            CannedResponse {
+                status: 401,
+                headers: vec![],
+                body: serde_json::json!({"message": "Bad credentials"}),
+            },
+        )
+        .unwrap();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(4));
-    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 1);
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap().len(), 1);
 
     // Next round between sweeps (+6m, no sweep, no notice): prior row stayed
     // intact, so retry writes directly with ZERO GET /pulls/{pull}/reviews.
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
-    let retry_reqs = &project.github.requests()[reqs_before..];
+    let retry_reqs = &project.github.requests().unwrap()[reqs_before..];
     assert_eq!(
         retry_reqs
             .iter()
@@ -745,5 +762,5 @@ fn known_refused_review_revision_preserves_record_and_retries_without_reading() 
         1,
         "retry after known-refused 401 must POST revised review directly: {retry_reqs:?}"
     );
-    assert_eq!(project.github.reviews(REPOSITORY, pull).len(), 2);
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap().len(), 2);
 }

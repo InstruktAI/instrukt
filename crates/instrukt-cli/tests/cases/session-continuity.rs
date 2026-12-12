@@ -1129,7 +1129,8 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
     );
     let head = p.env.git(&retained, ["rev-parse", "HEAD"]);
     p.github
-        .set_branch(flavor::REPOSITORY, "round-trip/work", &head);
+        .set_branch(flavor::REPOSITORY, "round-trip/work", &head)
+        .unwrap();
     p.env
         .instrukt(&retained)
         .env("T3CODE_THREAD_ID", fake.native_id("s1"))

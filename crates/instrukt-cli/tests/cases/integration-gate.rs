@@ -30,7 +30,8 @@ fn finalized(ci: bool) -> Tracked {
     if ci {
         project
             .github
-            .set_status(REPOSITORY, &project.repo.head(), "ci", StatusState::Success);
+            .set_status(REPOSITORY, &project.repo.head(), "ci", StatusState::Success)
+            .unwrap();
     }
     project.todo([
         "create",
@@ -192,12 +193,15 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     );
     let failed = work_head(&project);
     push_candidate(&project, &failed);
-    project.github.set_check_run(
-        REPOSITORY,
-        &failed,
-        "test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &failed,
+            "test",
+            CheckRun::Completed(Conclusion::Failure),
+        )
+        .unwrap();
     project.tick();
     assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
     project.rt.set_status(INTEGRATOR, "ended ok");
@@ -222,7 +226,8 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     assert_eq!(project.rt.started_count(), 3);
     project
         .github
-        .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress);
+        .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress)
+        .unwrap();
     let sweep_1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep_1.to_string()).success();
     assert_eq!(
@@ -232,12 +237,15 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     );
     assert_eq!(project.rt.started_count(), 3);
 
-    project.github.set_check_run(
-        REPOSITORY,
-        &repaired,
-        "test",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &repaired,
+            "test",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep_2.to_string()).success();
 
@@ -286,7 +294,8 @@ fn failing_main() -> (Tracked, String) {
     promote(&project, &delivered);
     project
         .github
-        .set_status(REPOSITORY, &delivered, "ci", StatusState::Failure);
+        .set_status(REPOSITORY, &delivered, "ci", StatusState::Failure)
+        .unwrap();
     project.tick();
     (project, delivered)
 }
@@ -320,12 +329,15 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
         "the revert's CI is still running"
     );
 
-    project.github.set_check_run(
-        REPOSITORY,
-        &revert,
-        "test",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &revert,
+            "test",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep.to_string()).success();
 
@@ -482,11 +494,15 @@ fn observation_only() -> Tracked {
     project.repo.git(["push", "--quiet", "origin", "main"]);
     documented::sync(&project.env, &project.repo);
     let head = project.repo.git(["rev-parse", "HEAD"]);
-    project.github.set_branch(REPOSITORY, "main", &head);
     project
         .github
-        .set_status(REPOSITORY, &head, "ci", StatusState::Success);
-    project.github.clear_requests();
+        .set_branch(REPOSITORY, "main", &head)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &head, "ci", StatusState::Success)
+        .unwrap();
+    project.github.clear_requests().unwrap();
     project
 }
 
@@ -503,7 +519,7 @@ fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
         .collect();
     std::fs::write(&secrets, kept).unwrap();
     project.tick().success();
-    assert!(project.github.requests().is_empty());
+    assert!(project.github.requests().unwrap().is_empty());
 }
 
 #[test]
@@ -512,16 +528,37 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
     let until: jiff::Timestamp = "2030-01-01T00:05:00Z".parse().unwrap();
     project
         .github
-        .rate_limit_next(1, until.as_second().try_into().unwrap());
+        .rate_limit_next(1, until.as_second().try_into().unwrap())
+        .unwrap();
     project.tick_at("2030-01-01T00:00:00Z").success();
-    assert_eq!(project.github.requests_to("GET", "/status").len(), 0);
-    assert_eq!(project.github.requests_to("GET", "/check-runs").len(), 0);
-    project.github.clear_requests();
+    assert_eq!(
+        project.github.requests_to("GET", "/status").unwrap().len(),
+        0
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to("GET", "/check-runs")
+            .unwrap()
+            .len(),
+        0
+    );
+    project.github.clear_requests().unwrap();
     project.tick_at("2030-01-01T00:01:00Z").success();
-    assert!(project.github.requests().is_empty());
+    assert!(project.github.requests().unwrap().is_empty());
     project.tick_at("2030-01-01T00:05:01Z").success();
-    assert_eq!(project.github.requests_to("GET", "/status").len(), 1);
-    assert_eq!(project.github.requests_to("GET", "/check-runs").len(), 1);
+    assert_eq!(
+        project.github.requests_to("GET", "/status").unwrap().len(),
+        1
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to("GET", "/check-runs")
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
@@ -547,12 +584,15 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         "origin",
         "HEAD:refs/heads/feature/unrelated",
     ]);
-    project.github.set_check_run(
-        REPOSITORY,
-        &unrelated,
-        "unrelated required test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &unrelated,
+            "unrelated required test",
+            CheckRun::Completed(Conclusion::Failure),
+        )
+        .unwrap();
     let branch = "deps/libraries";
     updater.write("dependency.txt", "selected dependency update\n");
     let head = updater.commit("build: update a pinned dependency");
@@ -569,7 +609,8 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     ] {
         project
             .github
-            .set_check_run(REPOSITORY, &head, "required test", run);
+            .set_check_run(REPOSITORY, &head, "required test", run)
+            .unwrap();
         sweep_clock += jiff::SignedDuration::from_mins(31);
         project.tick_at(&sweep_clock.to_string()).success();
         assert_eq!(project.rt.started_count(), 0);
@@ -587,15 +628,18 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
                 ],
             ),
         ] {
-            project.github.respond_once(
-                "GET",
-                &suffix,
-                common::github::CannedResponse {
-                    status: 200,
-                    body: serde_json::json!({"total_count": 31, "check_runs": checks}),
-                    headers: Vec::new(),
-                },
-            );
+            project
+                .github
+                .respond_once(
+                    "GET",
+                    &suffix,
+                    common::github::CannedResponse {
+                        status: 200,
+                        body: serde_json::json!({"total_count": 31, "check_runs": checks}),
+                        headers: Vec::new(),
+                    },
+                )
+                .unwrap();
         }
         sweep_clock += jiff::SignedDuration::from_mins(31);
         project.tick_at(&sweep_clock.to_string()).success();
@@ -748,7 +792,8 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
     project.repo.git(["checkout", "--quiet", "main"]);
     project
         .github
-        .set_branch(REPOSITORY, "integrate", &candidate);
+        .set_branch(REPOSITORY, "integrate", &candidate)
+        .unwrap();
     project.tick();
     assert_eq!(
         logged(&project, "runner.review_needed", &candidate),
@@ -797,7 +842,8 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
     );
     project
         .github
-        .set_branch(REPOSITORY, "integrate", &undecided);
+        .set_branch(REPOSITORY, "integrate", &undecided)
+        .unwrap();
     let started = project.rt.started_count();
     project.tick();
     project.tick();
@@ -867,10 +913,14 @@ fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_
         "origin",
         &format!("{c1}:refs/heads/integrate"),
     ]);
-    project.github.set_branch(REPOSITORY, "integrate", &c1);
     project
         .github
-        .set_status(REPOSITORY, &c1, "ci", StatusState::Success);
+        .set_branch(REPOSITORY, "integrate", &c1)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &c1, "ci", StatusState::Success)
+        .unwrap();
     project.tick();
 
     let events_of = |name: &str| -> Vec<serde_json::Value> {
@@ -975,10 +1025,14 @@ fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_
         .env
         .git(&fix_wt, ["push", "--quiet", "origin", "HEAD:integrate"]);
     project.repo.git(["fetch", "--quiet", "origin"]);
-    project.github.set_branch(REPOSITORY, "integrate", &c2);
     project
         .github
-        .set_status(REPOSITORY, &c2, "ci", StatusState::Success);
+        .set_branch(REPOSITORY, "integrate", &c2)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &c2, "ci", StatusState::Success)
+        .unwrap();
 
     // Record independent approval on c2 strictly after the revision.
     let later = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
@@ -1035,13 +1089,18 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     let mut project = finalized(true);
     project
         .github
-        .set_collaborator_permission(REPOSITORY, "owner1", "admin");
+        .set_collaborator_permission(REPOSITORY, "owner1", "admin")
+        .unwrap();
     let main_head = project.repo.git(["rev-parse", "main"]);
     let c1 = project.repo.git(["rev-parse", "origin/tidy-imports/work"]);
-    project.github.set_branch(REPOSITORY, "main", &main_head);
     project
         .github
-        .set_branch(REPOSITORY, "tidy-imports/work", &c1);
+        .set_branch(REPOSITORY, "main", &main_head)
+        .unwrap();
+    project
+        .github
+        .set_branch(REPOSITORY, "tidy-imports/work", &c1)
+        .unwrap();
 
     let db_path = project
         .env
@@ -1066,10 +1125,14 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
 
     // 1. Integrator pushes c1 to `integrate`, CI reports green, tick reflects PR and emits first `ci_completed`.
     push_candidate(&project, &c1);
-    project.github.set_branch(REPOSITORY, "integrate", &c1);
     project
         .github
-        .set_status(REPOSITORY, &c1, "ci", StatusState::Success);
+        .set_branch(REPOSITORY, "integrate", &c1)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &c1, "ci", StatusState::Success)
+        .unwrap();
     let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t1.to_string()).success();
     let pull_number: u64 = {
@@ -1089,13 +1152,16 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     project.rt.set_status(INTEGRATOR, "ended ok");
 
     // 2. Owner1 posts a COMMENTED review on the todo PR -> `candidate_held {owner_gate}`.
-    project.github.seed_review(
-        REPOSITORY,
-        pull_number,
-        "owner1",
-        "COMMENTED",
-        "Hold on, checking one import-order detail.",
-    );
+    project
+        .github
+        .seed_review(
+            REPOSITORY,
+            pull_number,
+            "owner1",
+            "COMMENTED",
+            "Hold on, checking one import-order detail.",
+        )
+        .unwrap();
     let t2 = t1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(&t2.to_string()).success();
     // Reflection inbound (`dispatch_project`) and `EventWake` run concurrently in
@@ -1119,13 +1185,16 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     let sends_before_release = project.rt.sent_count(INTEGRATOR);
 
     // 3. Owner1 posts an APPROVED review -> releases owner gate and re-wakes integrator with c1 success.
-    project.github.seed_review(
-        REPOSITORY,
-        pull_number,
-        "owner1",
-        "APPROVED",
-        "Looks good to ship.",
-    );
+    project
+        .github
+        .seed_review(
+            REPOSITORY,
+            pull_number,
+            "owner1",
+            "APPROVED",
+            "Looks good to ship.",
+        )
+        .unwrap();
     let t3 = t2b + jiff::SignedDuration::from_mins(31);
     project.tick_at(&t3.to_string()).success();
     let t3b = t3 + jiff::SignedDuration::from_mins(1);

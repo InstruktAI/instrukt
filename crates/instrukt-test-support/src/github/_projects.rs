@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::_fake::FakeGitHub;
 use super::_model::{State, actor};
 use super::_serve::Reply;
+use super::{FakeGitHub, FixtureError, Result};
 
 /// A GitHub project of an owner.
 pub(super) struct Project {
+    database_id: u64,
     id: String,
     pub(super) owner: String,
     pub(super) number: u64,
@@ -25,9 +26,10 @@ pub(super) struct Project {
 
 impl Project {
     /// A new project as GitHub creates it: private, empty.
-    fn new(id: String, owner: String, number: u64, title: String) -> Self {
+    fn new(database_id: u64, owner: String, number: u64, title: String) -> Self {
         Self {
-            id,
+            id: format!("PVT_{database_id}"),
+            database_id,
             owner,
             number,
             title,
@@ -41,7 +43,7 @@ impl Project {
 
     /// The built-in Updated field exists before custom fields are created.
     pub(super) fn updated_field_id(&self) -> u64 {
-        field_database_id(&self.id)
+        self.database_id
     }
 
     fn field_details(&self) -> Vec<Value> {
@@ -83,6 +85,7 @@ impl Project {
 /// A single-select field (other field types are seeded as fields without
 /// options and are never served as single-select).
 pub(super) struct ProjectField {
+    pub(super) database_id: u64,
     pub(super) id: String,
     name: String,
     single_select: bool,
@@ -113,7 +116,7 @@ impl FieldOption {
 impl ProjectField {
     fn json(&self) -> Value {
         if self.single_select {
-            json!({"id": self.id, "databaseId": field_database_id(&self.id), "name": self.name, "options": self.options.iter().map(FieldOption::json).collect::<Vec<_>>()})
+            json!({"id": self.id, "databaseId": self.database_id, "name": self.name, "options": self.options.iter().map(FieldOption::json).collect::<Vec<_>>()})
         } else {
             // Not a single-select field: the inline fragment selects nothing.
             json!({})
@@ -123,55 +126,60 @@ impl ProjectField {
 
 impl FakeGitHub {
     /// The project numbers visible on an account.
-    pub fn project_numbers(&self, owner: &str) -> Vec<u64> {
-        self.lock()
+    pub fn project_numbers(&self, owner: &str) -> Result<Vec<u64>> {
+        Ok(self
+            .lock()?
             .projects
             .iter()
             .filter(|project| project.owner == owner)
             .map(|project| project.number)
-            .collect()
+            .collect())
     }
 
     /// Sets account project-discovery availability at the API boundary.
-    pub fn set_project_discovery_available(&self, available: bool) {
-        self.lock().project_discovery_available = available;
+    pub fn set_project_discovery_available(&self, available: bool) -> Result<()> {
+        self.lock()?.project_discovery_available = available;
+        Ok(())
     }
 
     /// Adds the project `<owner>/<number>`.
-    pub fn add_project(&self, owner: &str, number: u64) -> &Self {
-        let mut state = self.lock();
-        let id = format!("PVT_{}", state.next_id());
+    pub fn add_project(&self, owner: &str, number: u64) -> Result<&Self> {
+        let mut state = self.lock()?;
+        let id = state.next_id();
         state
             .projects
             .push(Project::new(id, owner.to_owned(), number, String::new()));
-        self
+        Ok(self)
     }
 
     /// Whether project `<owner>/<number>` is public.
-    pub fn project_public(&self, owner: &str, number: u64) -> bool {
-        self.lock()
+    pub fn project_public(&self, owner: &str, number: u64) -> Result<bool> {
+        Ok(self
+            .lock()?
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .expect("project exists")
-            .public
+            .ok_or(FixtureError::Invalid("missing project"))?
+            .public)
     }
 
     /// Changes project `<owner>/<number>`'s visibility, as a maintainer
     /// does in the project's settings.
-    pub fn set_project_public(&self, owner: &str, number: u64, public: bool) {
-        self.lock()
+    pub fn set_project_public(&self, owner: &str, number: u64, public: bool) -> Result<()> {
+        self.lock()?
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .expect("project exists")
+            .ok_or(FixtureError::Invalid("missing project"))?
             .public = public;
+        Ok(())
     }
 
     /// Makes GitHub refuse this viewer's project visibility changes, as an
     /// organization that reserves them for its owners does.
-    pub fn set_project_visibility_refused(&self, refused: bool) {
-        self.lock().project_visibility_refused = refused;
+    pub fn set_project_visibility_refused(&self, refused: bool) -> Result<()> {
+        self.lock()?.project_visibility_refused = refused;
+        Ok(())
     }
 
     /// Adds a field to project `<owner>/<number>`: a single-select field
@@ -182,9 +190,9 @@ impl FakeGitHub {
         number: u64,
         name: &str,
         options: Option<&[&str]>,
-    ) {
-        let mut state = self.lock();
-        let field_id = format!("PVTF_{}", state.next_id());
+    ) -> Result<()> {
+        let mut state = self.lock()?;
+        let field_id = state.next_id();
         let mut made = Vec::new();
         for option in options.unwrap_or_default() {
             made.push(FieldOption {
@@ -198,34 +206,38 @@ impl FakeGitHub {
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap();
+            .ok_or(FixtureError::Invalid("missing project"))?;
         project.fields.push(ProjectField {
-            id: field_id,
+            id: format!("PVTF_{field_id}"),
+            database_id: field_id,
             name: name.to_owned(),
             single_select: options.is_some(),
             options: made,
         });
+        Ok(())
     }
 
-    pub fn remove_project_field(&self, owner: &str, number: u64, name: &str) {
-        let mut state = self.lock();
+    pub fn remove_project_field(&self, owner: &str, number: u64, name: &str) -> Result<()> {
+        let mut state = self.lock()?;
         state
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .fields
             .retain(|f| f.name != name);
+        Ok(())
     }
-    pub fn clear_project_items(&self, owner: &str, number: u64) {
-        let mut state = self.lock();
+    pub fn clear_project_items(&self, owner: &str, number: u64) -> Result<()> {
+        let mut state = self.lock()?;
         state
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .items
             .clear();
+        Ok(())
     }
     pub fn seed_project_view(
         &self,
@@ -235,20 +247,25 @@ impl FakeGitHub {
         layout: &str,
         filter: &str,
         columns: &[&str],
-    ) {
-        let mut state = self.lock();
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let id = state.next_id();
         let project = state
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap();
+            .ok_or(FixtureError::Invalid("missing project"))?;
         let fields = columns
             .iter()
             .map(|name| {
-                field_database_id(&project.fields.iter().find(|f| f.name == *name).unwrap().id)
+                Ok(project
+                    .fields
+                    .iter()
+                    .find(|f| f.name == *name)
+                    .ok_or(FixtureError::Invalid("missing column field"))?
+                    .database_id)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         project.add_view(
             id,
             json!(name),
@@ -257,60 +274,83 @@ impl FakeGitHub {
             json!(fields),
             json!([]),
         );
+        Ok(())
     }
-    pub fn edit_project_view(&self, owner: &str, number: u64, name: &str, patch: &Value) {
-        let mut state = self.lock();
+    pub fn edit_project_view(
+        &self,
+        owner: &str,
+        number: u64,
+        name: &str,
+        patch: &Value,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let view = state
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .views
             .iter_mut()
             .find(|v| v["name"] == name)
-            .unwrap();
-        for (key, value) in patch.as_object().unwrap() {
+            .ok_or(FixtureError::Invalid(
+                "edit_project_view: missing or invalid seed",
+            ))?;
+        for (key, value) in patch.as_object().ok_or(FixtureError::Invalid(
+            "edit_project_view: missing or invalid seed",
+        ))? {
             view[key] = value.clone();
         }
+        Ok(())
     }
-    pub fn remove_project_view(&self, owner: &str, number: u64, name: &str) {
-        self.lock()
+    pub fn remove_project_view(&self, owner: &str, number: u64, name: &str) -> Result<()> {
+        self.lock()?
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .views
             .retain(|v| v["name"] != name);
+        Ok(())
     }
-    pub fn project_views(&self, owner: &str, number: u64) -> Vec<Value> {
-        self.lock()
+    pub fn project_views(&self, owner: &str, number: u64) -> Result<Vec<Value>> {
+        Ok(self
+            .lock()?
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .views
-            .clone()
+            .clone())
     }
-    pub fn project_field_details(&self, owner: &str, number: u64) -> Vec<Value> {
-        self.lock()
+    pub fn project_field_details(&self, owner: &str, number: u64) -> Result<Vec<Value>> {
+        Ok(self
+            .lock()?
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
-            .field_details()
+            .ok_or(FixtureError::Invalid("missing project"))?
+            .field_details())
     }
-    pub fn drift_project_options(&self, owner: &str, number: u64, name: &str, extra: &str) {
-        let mut state = self.lock();
+    pub fn drift_project_options(
+        &self,
+        owner: &str,
+        number: u64,
+        name: &str,
+        extra: &str,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let extra_id = format!("OPT_{}", state.next_id());
         let field = state
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .fields
             .iter_mut()
             .find(|f| f.name == name)
-            .unwrap();
+            .ok_or(FixtureError::Invalid(
+                "drift_project_options: missing or invalid seed",
+            ))?;
         for option in &mut field.options {
             option.color = "BLUE".into();
             option.description = "drifted".into();
@@ -321,34 +361,37 @@ impl FakeGitHub {
             color: "BLUE".into(),
             description: String::new(),
         });
+        Ok(())
     }
-    pub fn seed_project_workflow(&self, owner: &str, number: u64, workflow: Value) {
-        self.lock()
+    pub fn seed_project_workflow(&self, owner: &str, number: u64, workflow: Value) -> Result<()> {
+        self.lock()?
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .workflows
             .push(workflow);
+        Ok(())
     }
-    pub fn project_workflows(&self, owner: &str, number: u64) -> Vec<Value> {
-        self.lock()
+    pub fn project_workflows(&self, owner: &str, number: u64) -> Result<Vec<Value>> {
+        Ok(self
+            .lock()?
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing project"))?
             .workflows
-            .clone()
+            .clone())
     }
     /// A project's fields, each with its option names, in order.
-    pub fn project_fields(&self, owner: &str, number: u64) -> Vec<(String, Vec<String>)> {
-        let state = self.lock();
+    pub fn project_fields(&self, owner: &str, number: u64) -> Result<Vec<(String, Vec<String>)>> {
+        let state = self.lock()?;
         let project = state
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap();
-        project
+            .ok_or(FixtureError::Invalid("missing project"))?;
+        Ok(project
             .fields
             .iter()
             .map(|f| {
@@ -357,39 +400,55 @@ impl FakeGitHub {
                     f.options.iter().map(|o| o.name.clone()).collect(),
                 )
             })
-            .collect()
+            .collect())
     }
 
     /// Moves the card of issue node `content` to `option` of `field`, as a
     /// person dragging it on the board does.
-    pub fn move_card(&self, owner: &str, number: u64, content: &str, field: &str, option: &str) {
-        let mut state = self.lock();
+    pub fn move_card(
+        &self,
+        owner: &str,
+        number: u64,
+        content: &str,
+        field: &str,
+        option: &str,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let project = state
             .projects
             .iter_mut()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap();
-        let field = project.fields.iter().find(|f| f.name == field).unwrap();
-        let option = field.options.iter().find(|o| o.name == option).unwrap();
+            .ok_or(FixtureError::Invalid("missing project"))?;
+        let field = project
+            .fields
+            .iter()
+            .find(|f| f.name == field)
+            .ok_or(FixtureError::Invalid("move_card: missing or invalid seed"))?;
+        let option = field
+            .options
+            .iter()
+            .find(|o| o.name == option)
+            .ok_or(FixtureError::Invalid("move_card: missing or invalid seed"))?;
         let (field, option) = (field.id.clone(), option.id.clone());
         let item = project
             .items
             .iter_mut()
             .find(|i| i.content == content)
-            .unwrap();
+            .ok_or(FixtureError::Invalid("move_card: missing or invalid seed"))?;
         item.values.insert(field, option);
+        Ok(())
     }
 
     /// A project's items: the issue node id each shows, and each set field
     /// as (field name, option name).
-    pub fn project_items(&self, owner: &str, number: u64) -> Vec<(String, Vec<(String, String)>)> {
-        let state = self.lock();
+    pub fn project_items(&self, owner: &str, number: u64) -> Result<Vec<super::ProjectCard>> {
+        let state = self.lock()?;
         let project = state
             .projects
             .iter()
             .find(|p| p.owner == owner && p.number == number)
-            .unwrap();
-        project
+            .ok_or(FixtureError::Invalid("missing project"))?;
+        Ok(project
             .items
             .iter()
             .map(|item| {
@@ -404,7 +463,7 @@ impl FakeGitHub {
                     .collect();
                 (item.content.clone(), values)
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -438,29 +497,31 @@ fn input_field(query: &str, mutation: &str, field: &str, vars: &Value) -> Option
 
 /// Serves the GraphQL documents the work record sends; any other document
 /// is an error.
-pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
+pub(super) fn graphql(state: &mut State, input: &Value) -> Result<Reply> {
     let query = input["query"].as_str().unwrap_or_default();
     let vars = &input["variables"];
     if query.contains("viewer { id login databaseId }") {
         let bot = actor(&state.login);
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data":{"viewer":{"id":bot["node_id"],"databaseId":bot["id"],"login":bot["login"]}}}),
-        );
+        ));
     }
     if query.contains("projectsV2(first:") {
         if !state.project_discovery_available {
-            return graphql_error("project discovery is unavailable");
+            return Ok(graphql_error("project discovery is unavailable"));
         }
-        let owner = vars["owner"].as_str().unwrap();
+        let owner = vars["owner"]
+            .as_str()
+            .ok_or(FixtureError::Invalid("missing project owner"))?;
         let nodes = state
             .projects
             .iter()
             .filter(|p| p.owner == owner)
             .map(|p| json!({"id":p.id,"number":p.number,"title":p.title}))
             .collect::<Vec<_>>();
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data":{"repositoryOwner":{"id":format!("OWNER_{owner}"),"projectsV2":{"nodes":nodes,"pageInfo":{"hasNextPage":false}}}}}),
-        );
+        ));
     }
     if query.contains("createProjectV2(input:") {
         let has_repo_access = state
@@ -469,11 +530,11 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .and_then(|t| state.tokens.get(t))
             .is_none_or(|(_, _, has_repo)| *has_repo);
         if query.contains("repositoryId") && !has_repo_access {
-            return graphql_error("Resource not accessible by integration");
+            return Ok(graphql_error("Resource not accessible by integration"));
         }
         let owner = vars["owner"]
             .as_str()
-            .unwrap()
+            .ok_or(FixtureError::Invalid("missing owner ID"))?
             .trim_start_matches("OWNER_")
             .to_owned();
         let number = state
@@ -484,61 +545,79 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .max()
             .unwrap_or(0)
             + 1;
-        let id = format!("PVT_{}", state.next_id());
+        let id = state.next_id();
         state.projects.push(Project::new(
-            id.clone(),
+            id,
             owner,
             number,
-            vars["title"].as_str().unwrap().into(),
+            vars["title"]
+                .as_str()
+                .ok_or(FixtureError::Invalid("missing project title"))?
+                .into(),
         ));
-        return Reply::ok(
-            json!({"data":{"createProjectV2":{"projectV2":{"id":id,"number":number}}}}),
-        );
+        return Ok(Reply::ok(
+            json!({"data":{"createProjectV2":{"projectV2":{"id":format!("PVT_{id}"),"number":number}}}}),
+        ));
     }
     if query.contains("updateProjectV2(input:") {
         let public = input_field(query, "updateProjectV2", "public", vars);
         if public.is_some() && state.project_visibility_refused {
             // What GitHub was observed to answer an App the organization's
             // visibility policy does not admit.
-            return Reply::ok(json!({"data": {"updateProjectV2": null}, "errors": [{
-                "type": "FORBIDDEN",
-                "path": ["updateProjectV2"],
-                "message": "Viewer not authorized to change project visibility",
-            }]}));
+            return Ok(Reply::ok(
+                json!({"data": {"updateProjectV2": null}, "errors": [{
+                    "type": "FORBIDDEN",
+                    "path": ["updateProjectV2"],
+                    "message": "Viewer not authorized to change project visibility",
+                }]}),
+            ));
         }
         let Some(project) = state
             .projects
             .iter_mut()
             .find(|p| vars["project"] == p.id.as_str())
         else {
-            return graphql_error("no such project");
+            return Ok(graphql_error("no such project"));
         };
         if let Some(public) = public.as_ref().and_then(Value::as_bool) {
             project.public = public;
         }
-        return Reply::ok(json!({"data": {"updateProjectV2": {"projectV2": {"id": project.id}}}}));
+        return Ok(Reply::ok(
+            json!({"data": {"updateProjectV2": {"projectV2": {"id": project.id}}}}),
+        ));
     }
     if query.contains("views(first:") {
         let project = state
             .projects
             .iter()
             .find(|p| {
-                p.owner == vars["owner"].as_str().unwrap()
+                Some(p.owner.as_str()) == vars["owner"].as_str()
                     && Some(p.number) == vars["number"].as_u64()
             })
-            .unwrap();
+            .ok_or(FixtureError::Invalid("missing project for views"))?;
         let offset = vars["after"]
             .as_str()
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(0);
-        let nodes=project.views.iter().skip(offset).take(100).map(|v| {
-            let fields=v["vertical_group_by"].as_array().unwrap().iter().filter_map(|id|project.fields.iter().find(|f|Some(field_database_id(&f.id))==id.as_u64())).map(|f|json!({"id":f.id})).collect::<Vec<_>>();
-            json!({"id":v["node_id"],"name":v["name"],"number":v["number"],"filter":v["filter"],"layout":match v["layout"].as_str().unwrap(){"board"=>"BOARD_LAYOUT","table"=>"TABLE_LAYOUT",_=>"ROADMAP_LAYOUT"},"verticalGroupByFields":{"nodes":fields}})
-        }).collect::<Vec<_>>();
+        let nodes = project.views.iter().skip(offset).take(100).map(|view| {
+            let columns = view["vertical_group_by"].as_array().ok_or(FixtureError::Invalid("missing view columns"))?;
+            let fields = columns.iter()
+                .filter_map(|id| project.fields.iter().find(|field| Some(field.database_id) == id.as_u64()))
+                .map(|field| json!({"id":field.id})).collect::<Vec<_>>();
+            let layout = match view["layout"].as_str().ok_or(FixtureError::Invalid("missing view layout"))? {
+                "board" => "BOARD_LAYOUT",
+                "table" => "TABLE_LAYOUT",
+                _ => "ROADMAP_LAYOUT",
+            };
+            Ok(json!({
+                "id":view["node_id"], "name":view["name"], "number":view["number"],
+                "filter":view["filter"], "layout":layout, "verticalGroupByFields":{"nodes":fields}
+            }))
+        }).collect::<Result<Vec<_>>>()?;
         let more = offset + 100 < project.views.len();
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data":{"repositoryOwner":{"projectV2":{"id":project.id,"views":{"nodes":nodes,"pageInfo":{"hasNextPage":more,"endCursor":(offset+100).to_string()}}}}}}),
-        );
+        ));
     }
     if query.contains("updateProjectV2View(") {
         let Some(view) = state
@@ -547,7 +626,7 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .flat_map(|p| &mut p.views)
             .find(|v| v["node_id"] == vars["view"])
         else {
-            return graphql_error("no such view");
+            return Ok(graphql_error("no such view"));
         };
         if let Some(layout) = vars.get("layout") {
             view["layout"] = if layout == "BOARD_LAYOUT" {
@@ -560,25 +639,25 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
         if let Some(filter) = vars.get("filter") {
             view["filter"] = filter.clone();
         }
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data":{"updateProjectV2View":{"projectV2View":{"id":view["node_id"]}}}}),
-        );
+        ));
     }
     if query.contains("deleteProjectV2View(") {
         for project in &mut state.projects {
             project.views.retain(|v| v["node_id"] != vars["view"]);
         }
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data":{"deleteProjectV2View":{"projectV2View":{"id":vars["view"]}}}}),
-        );
+        ));
     }
     if query.contains("deleteProjectV2Workflow(") {
         for project in &mut state.projects {
             project.workflows.retain(|v| v["id"] != vars["workflow"]);
         }
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data":{"deleteProjectV2Workflow":{"deletedWorkflowId":vars["workflow"]}}}),
-        );
+        ));
     }
     if query.contains("repositoryOwner") {
         let owner = vars["owner"].as_str().unwrap_or_default();
@@ -588,10 +667,12 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .iter()
             .find(|p| p.owner == owner && p.number == number)
             .map(|p| json!({"id": p.id, "fields": {"nodes": p.field_details()}}));
-        return Reply::ok(json!({"data": {"repositoryOwner": {"projectV2": project}}}));
+        return Ok(Reply::ok(
+            json!({"data": {"repositoryOwner": {"projectV2": project}}}),
+        ));
     }
     if query.contains("createProjectV2Field") {
-        let field_id = format!("PVTF_{}", state.next_id());
+        let field_id = state.next_id();
         let mut options = Vec::new();
         for option in vars["options"].as_array().cloned().unwrap_or_default() {
             options.push(FieldOption {
@@ -609,16 +690,19 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .iter_mut()
             .find(|p| vars["project"] == p.id.as_str())
         else {
-            return graphql_error("no such project");
+            return Ok(graphql_error("no such project"));
         };
         project.fields.push(ProjectField {
-            id: field_id,
+            id: format!("PVTF_{field_id}"),
+            database_id: field_id,
             name: vars["name"].as_str().unwrap_or_default().to_owned(),
             single_select: true,
             options,
         });
         let payload = project.fields.last().map(field_payload).unwrap_or_default();
-        return Reply::ok(json!({"data": {"createProjectV2Field": {"projectV2Field": payload}}}));
+        return Ok(Reply::ok(
+            json!({"data": {"createProjectV2Field": {"projectV2Field": payload}}}),
+        ));
     }
     if query.contains("updateProjectV2Field(") {
         let inputs = vars["options"].as_array().cloned().unwrap_or_default();
@@ -632,7 +716,7 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .flat_map(|p| p.fields.iter_mut())
             .find(|f| vars["field"] == f.id.as_str());
         let Some(field) = field else {
-            return graphql_error("no such field");
+            return Ok(graphql_error("no such field"));
         };
         // GitHub replaces the option set; an option sent with its id keeps
         // it.
@@ -650,7 +734,9 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             })
             .collect();
         let payload = field_payload(field);
-        return Reply::ok(json!({"data": {"updateProjectV2Field": {"projectV2Field": payload}}}));
+        return Ok(Reply::ok(
+            json!({"data": {"updateProjectV2Field": {"projectV2Field": payload}}}),
+        ));
     }
     if query.contains("addProjectV2ItemById") {
         let item_id = format!("PVTI_{}", state.next_id());
@@ -660,7 +746,7 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .iter_mut()
             .find(|p| vars["project"] == p.id.as_str())
         else {
-            return graphql_error("no such project");
+            return Ok(graphql_error("no such project"));
         };
         let id = match project.items.iter().find(|i| i.content == content) {
             Some(existing) => existing.id.clone(),
@@ -673,25 +759,31 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
                 item_id
             }
         };
-        return Reply::ok(json!({"data": {"addProjectV2ItemById": {"item": {"id": id}}}}));
+        return Ok(Reply::ok(
+            json!({"data": {"addProjectV2ItemById": {"item": {"id": id}}}}),
+        ));
     }
     if query.contains("clearProjectV2ItemFieldValue(") {
         let Some(item) = state
             .projects
             .iter_mut()
-            .find(|p| p.id == vars["project"].as_str().unwrap())
+            .find(|p| Some(p.id.as_str()) == vars["project"].as_str())
             .and_then(|p| {
                 p.items
                     .iter_mut()
-                    .find(|i| i.id == vars["item"].as_str().unwrap())
+                    .find(|i| Some(i.id.as_str()) == vars["item"].as_str())
             })
         else {
-            return graphql_error("no such item");
+            return Ok(graphql_error("no such item"));
         };
-        item.values.remove(vars["field"].as_str().unwrap());
-        return Reply::ok(
-            json!({"data":{"clearProjectV2ItemFieldValue":{"projectV2Item":{"id":item.id}}}}),
+        item.values.remove(
+            vars["field"]
+                .as_str()
+                .ok_or(FixtureError::Invalid("missing item field"))?,
         );
+        return Ok(Reply::ok(
+            json!({"data":{"clearProjectV2ItemFieldValue":{"projectV2Item":{"id":item.id}}}}),
+        ));
     }
     if query.contains("updateProjectV2ItemFieldValue") {
         let Some(project) = state
@@ -699,31 +791,33 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Reply {
             .iter_mut()
             .find(|p| vars["project"] == p.id.as_str())
         else {
-            return graphql_error("no such project");
+            return Ok(graphql_error("no such project"));
         };
         let Some(item) = project
             .items
             .iter_mut()
             .find(|i| vars["item"] == i.id.as_str())
         else {
-            return graphql_error("no such item");
+            return Ok(graphql_error("no such item"));
         };
         item.values.insert(
             vars["field"].as_str().unwrap_or_default().to_owned(),
             vars["option"].as_str().unwrap_or_default().to_owned(),
         );
         let id = item.id.clone();
-        return Reply::ok(
+        return Ok(Reply::ok(
             json!({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": id}}}}),
-        );
+        ));
     }
     if query.contains("userContentEdits") {
-        return user_content_edits_graphql(state, vars);
+        return Ok(user_content_edits_graphql(state, vars));
     }
     if query.contains("... on PullRequestReview") && query.contains("updatedAt") {
-        return pr_reviews_updated_at_graphql(state, vars);
+        return Ok(pr_reviews_updated_at_graphql(state, vars));
     }
-    graphql_error("the fake GitHub does not serve this document")
+    Ok(graphql_error(
+        "the fake GitHub does not serve this document",
+    ))
 }
 
 fn pr_reviews_updated_at_graphql(state: &State, vars: &Value) -> Reply {
@@ -866,8 +960,4 @@ fn user_content_edits_graphql(state: &State, vars: &Value) -> Reply {
             }
         }
     }))
-}
-
-pub(super) fn field_database_id(id: &str) -> u64 {
-    id.rsplit('_').next().unwrap().parse().unwrap()
 }

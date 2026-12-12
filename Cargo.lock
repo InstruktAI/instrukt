@@ -2163,6 +2163,7 @@ name = "instrukt-blueprint"
 version = "0.1.0"
 dependencies = [
  "instrukt-core",
+ "instrukt-test-support",
  "jiff 0.2.39",
  "proptest",
  "serde",
@@ -2198,6 +2199,7 @@ dependencies = [
  "instrukt-runtime",
  "instrukt-runtime-t3",
  "instrukt-screening",
+ "instrukt-test-support",
  "instrukt-todos",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
@@ -2441,6 +2443,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "instrukt-test-support"
+version = "0.1.0"
+dependencies = [
+ "instrukt-core",
+ "jiff 0.2.39",
+ "jsonwebtoken 9.3.1",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiny_http",
+]
+
+[[package]]
 name = "instrukt-todos"
 version = "0.1.0"
 dependencies = [
@@ -2452,8 +2468,8 @@ dependencies = [
  "instrukt-runner",
  "instrukt-runtime",
  "instrukt-screening",
+ "instrukt-test-support",
  "jiff 0.2.39",
- "jsonwebtoken 9.3.1",
  "octocrab",
  "pulldown-cmark",
  "serde",
@@ -2462,7 +2478,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
- "tiny_http",
  "tokio",
  "tracing",
  "url",

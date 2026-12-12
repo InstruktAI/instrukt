@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use serde_json::{Value, json};
 
-use super::_fake::{CannedResponse, CheckRun, RecordedRequest, StatusState};
 use super::_projects::Project;
+use super::{CannedResponse, CheckRun, FixtureError, RecordedRequest, StatusState};
 
 /// The login the fake attributes the client's own writes to.
 const DEFAULT_LOGIN: &str = "instrukt-test";
@@ -125,10 +125,10 @@ impl State {
         )
     }
 
-    pub(super) fn repo(&mut self, full_name: &str) -> &mut Repo {
+    pub(super) fn repo(&mut self, full_name: &str) -> super::Result<&mut Repo> {
         self.repos
             .get_mut(full_name)
-            .unwrap_or_else(|| panic!("fake GitHub has no repository {full_name}; add_repo it"))
+            .ok_or_else(|| FixtureError::MissingRepo(full_name.to_owned()))
     }
 
     pub(super) fn create_issue(
@@ -138,10 +138,10 @@ impl State {
         body: &str,
         labels: &[String],
         login: &str,
-    ) -> u64 {
+    ) -> super::Result<u64> {
         let id = self.next_id();
         let now = self.now();
-        let r = self.repo(repo);
+        let r = self.repo(repo)?;
         r.ensure_labels(labels, id);
         r.next_number += 1;
         let number = r.next_number;
@@ -168,7 +168,7 @@ impl State {
                 pull: None,
             },
         );
-        number
+        Ok(number)
     }
 
     pub(super) fn create_comment(
@@ -181,7 +181,7 @@ impl State {
     ) -> Option<u64> {
         let id = self.next_id();
         let now = self.now();
-        let r = self.repo(repo);
+        let r = self.repos.get_mut(repo)?;
         let issue = r.issues.get_mut(&number)?;
         issue.updated_at = now.clone();
         r.comments.insert(
@@ -209,7 +209,7 @@ impl State {
     ) -> Option<u64> {
         let id = self.next_id();
         let now = self.now();
-        let r = self.repo(repo);
+        let r = self.repos.get_mut(repo)?;
         if !r.issues.get(&pull).is_some_and(|i| i.pull.is_some()) {
             return None;
         }

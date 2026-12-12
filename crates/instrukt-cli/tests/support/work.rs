@@ -35,8 +35,12 @@ impl Project {
     /// A project on a machine whose runtime mapping hosts agent sessions
     /// identified by `session_env`.
     pub fn with_runtime(session_env: Option<&str>) -> Self {
-        let github = FakeGitHub::start();
-        github.add_repo(REPOSITORY).add_project("acme", 1);
+        let github = crate::common::github::start();
+        github
+            .add_repo(REPOSITORY)
+            .unwrap()
+            .add_project("acme", 1)
+            .unwrap();
         let (env, repo) = machine(&github, session_env);
         Self { env, github, repo }
     }
@@ -211,7 +215,7 @@ fn machine(github: &FakeGitHub, session_env: Option<&str>) -> (TestEnv, Repo) {
     let path = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, global).unwrap();
-    github.configure(&env);
+    env.configure_github(github);
     env.set_env("GITHUB_TOKEN", "test-token");
     let repo = env.git_repo("demo");
     repo.write(

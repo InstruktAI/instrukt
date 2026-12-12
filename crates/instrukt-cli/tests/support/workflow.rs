@@ -120,7 +120,7 @@ impl Crew {
             project.github.url()
         );
         std::fs::write(project.env.instrukt_home().join("instrukt.yaml"), global).unwrap();
-        project.github.configure(&project.env);
+        project.env.configure_github(&project.github);
         let flavor = Flavor::publish(&project.env);
         project.repo.write(
             "instrukt.yaml",

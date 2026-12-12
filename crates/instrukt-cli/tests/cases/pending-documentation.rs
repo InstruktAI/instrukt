@@ -123,9 +123,9 @@ fn published_demo(env: &TestEnv) -> Repo {
 /// test's duration.
 fn recorded_build_it(env: &TestEnv, demo: &Repo) -> (t3::FakeT3, common::github::FakeGitHub) {
     let runtime = t3::FakeT3::create(env);
-    let github = common::github::FakeGitHub::start();
-    github.add_repo("acme/demo");
-    github.configure(env);
+    let github = crate::common::github::start();
+    github.add_repo("acme/demo").unwrap();
+    env.configure_github(&github);
     let file = env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&file).unwrap();
     global.push_str("runner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n");

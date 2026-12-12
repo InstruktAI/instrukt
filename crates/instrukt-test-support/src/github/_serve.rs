@@ -7,10 +7,10 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use super::_apps::{app_login, auth_time, jwt_app};
-use super::_fake::RecordedRequest;
 use super::_front::{Front, lock_front};
 use super::_model::State;
 use super::_routes::route;
+use super::{FixtureError, RecordedRequest, Result, failure};
 
 enum ReplyBody {
     Json(Value),
@@ -77,7 +77,11 @@ impl Reply {
     }
 }
 
-pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front: &Mutex<Front>) {
+pub(super) fn serve(
+    mut request: tiny_http::Request,
+    state: &Mutex<State>,
+    front: &Mutex<Front>,
+) -> Result<()> {
     let method = request.method().as_str().to_owned();
     let url = request.url().to_owned();
     let (path, query) = match url.split_once('?') {
@@ -113,16 +117,19 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         })
         .collect();
     let mut body = String::new();
-    let _read = request.as_reader().read_to_string(&mut body);
+    let read = request.as_reader().read_to_string(&mut body);
     let peer = request.remote_addr().copied();
 
-    let mut guard = state.lock().unwrap();
+    let mut guard = state
+        .lock()
+        .map_err(|_| FixtureError::Invalid("request state lock poisoned"))?;
     // Only a request on a connection the fake still relays reaches its
     // state. One whose connection `stop` closed is dropped unanswered; the
     // answer the HTTP server then writes meets a closed connection.
     if !peer.is_some_and(|peer| lock_front(front).relays_from(peer)) {
-        return;
+        return Ok(());
     }
+    read.map_err(failure("read request body"))?;
     let canned = guard
         .canned
         .iter()
@@ -135,7 +142,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         .get("authorization")
         .map(String::as_str)
         .unwrap_or("");
-    let now = auth_time(&guard.auth_clock);
+    let now = auth_time(&guard.auth_clock)?;
     let jwt = jwt_app(authorization, now);
     let token = authorization.strip_prefix("Bearer ").and_then(|t| {
         guard
@@ -162,6 +169,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         && (path.starts_with("/downloads/")
             || (path.starts_with("/repos/")
                 && (path.ends_with("/releases") || path.contains("/releases/tags/"))));
+    let mut dispatch = || route(&mut guard, &method, &path, &query, &body);
     let mut reply = if let Some(given) = invalid_api_version {
         Reply::json(
             400,
@@ -182,7 +190,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         match canned {
             Some(canned) => {
                 if canned.apply_first {
-                    let _ = route(&mut guard, &method, &path, &query, &body);
+                    dispatch()?;
                 }
                 match canned.response {
                     Some(response) => Reply {
@@ -215,11 +223,11 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
                         drop(guard);
                         lock_front(front).close_relayed();
                         drop(request.into_writer());
-                        return;
+                        return Ok(());
                     }
                 }
             }
-            None => route(&mut guard, &method, &path, &query, &body),
+            None => dispatch()?,
         }
     };
     guard.active_token = previous_token;
@@ -281,7 +289,7 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
     } else if let Some((bytes, content_type)) = payload {
         tiny_http::Response::from_data(bytes)
             .with_status_code(status)
-            .with_header(header("Content-Type", content_type))
+            .with_header(header("Content-Type", content_type)?)
     } else {
         tiny_http::Response::from_data(Vec::new()).with_status_code(status)
     };
@@ -290,33 +298,37 @@ pub(super) fn serve(mut request: tiny_http::Request, state: &Mutex<State>, front
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("x-ratelimit-remaining"))
     {
-        response.add_header(header("X-RateLimit-Limit", "5000"));
-        response.add_header(header("X-RateLimit-Remaining", "4999"));
+        response.add_header(header("X-RateLimit-Limit", "5000")?);
+        response.add_header(header("X-RateLimit-Remaining", "4999")?);
     }
     for (name, value) in &reply.headers {
-        response.add_header(header(name, value));
+        response.add_header(header(name, value)?);
     }
     match pause {
         // A held response is answered from its own thread, so the fake
         // keeps serving every other request meanwhile, as GitHub does.
         Some(pause) => {
-            std::thread::spawn(move || {
-                if pause.reached.send(()).is_ok() {
-                    // The test owns the response boundary; disconnect
-                    // releases it even if an assertion in the test unwinds.
-                    let _released = pause.released.recv();
-                }
-                let _sent = request.respond(response);
-            });
+            std::thread::Builder::new()
+                .spawn(move || {
+                    if pause.reached.send(()).is_ok() {
+                        // The test owns the response boundary; disconnect
+                        // releases it even if an assertion in the test unwinds.
+                        let _released = pause.released.recv();
+                    }
+                    let _sent = request.respond(response);
+                })
+                .map_err(failure("start paused response"))?;
         }
         None => {
             let _sent = request.respond(response);
         }
     }
+    Ok(())
 }
 
-fn header(name: &str, value: &str) -> tiny_http::Header {
-    tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
+fn header(name: &str, value: &str) -> Result<tiny_http::Header> {
+    tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes())
+        .map_err(|_| FixtureError::Invalid("invalid HTTP header"))
 }
 
 fn etag_of(bytes: &[u8]) -> String {

@@ -3848,11 +3848,13 @@ fn knowledge_repository(
     let origin = c.env.bare_remote("company-acme-origin");
     git(&["remote", "add", "origin", origin.to_str().unwrap()]);
     git(&["push", "--quiet", "-u", "origin", "main"]);
-    github.set_branch(
-        KNOWLEDGE_REPOSITORY,
-        "main",
-        git(&["rev-parse", "HEAD"]).trim(),
-    );
+    github
+        .set_branch(
+            KNOWLEDGE_REPOSITORY,
+            "main",
+            git(&["rev-parse", "HEAD"]).trim(),
+        )
+        .unwrap();
     c.env.run(&home, ["sync"]).success();
     home
 }
@@ -3943,15 +3945,15 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
     let nats = env.nats_declaration();
-    let github = crate::common::github::FakeGitHub::start();
-    github.add_repo(KNOWLEDGE_REPOSITORY);
+    let github = crate::common::github::start();
+    github.add_repo(KNOWLEDGE_REPOSITORY).unwrap();
     let mut c = Company::on(env, ", history: false", &nats, "");
-    github.configure(&c.env);
+    c.env.configure_github(&github);
     c.env.set_env("GITHUB_TOKEN", "test-token");
     github.set_installation_permissions(
         REVIEWER_APP,
         serde_json::json!({"contents":"read","pull_requests":"write","statuses":"write","issues":"write","checks":"read"}),
-    );
+    ).unwrap();
     c.slack.set_admin("USTEVEN", true);
     c.slack.set_admin("UANNA", false);
     patch_company(
@@ -4069,23 +4071,27 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
                 &format!("{commit}:refs/heads/{branch}"),
             ],
         );
-        github.set_branch(KNOWLEDGE_REPOSITORY, branch, commit);
+        github
+            .set_branch(KNOWLEDGE_REPOSITORY, branch, commit)
+            .unwrap();
     };
     push(&c, "knowledge/pricing", &a1);
     push(&c, "knowledge/holidays", &b);
     push(&c, "knowledge/settings", &settings_head);
-    let person = github.seed_pull(
-        KNOWLEDGE_REPOSITORY,
-        crate::common::github::PullSeed {
-            title: "The holidays".into(),
-            head: "knowledge/holidays".into(),
-            base: "main".into(),
-            draft: false,
-            login: Some("instruktai-author[bot]".into()),
-            association: Some("NONE".into()),
-            fork: None,
-        },
-    );
+    let person = github
+        .seed_pull(
+            KNOWLEDGE_REPOSITORY,
+            crate::common::github::PullSeed {
+                title: "The holidays".into(),
+                head: "knowledge/holidays".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("instruktai-author[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
     let start = jiff::Timestamp::now();
     let tick = |c: &mut Company, minutes: i64| {
         c.env.set_env(
@@ -4133,6 +4139,7 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
     let pulls_at = |head: &str| -> Vec<serde_json::Value> {
         github
             .pulls(KNOWLEDGE_REPOSITORY)
+            .unwrap()
             .into_iter()
             .filter(|pull| pull["head"]["sha"] == head)
             .collect()
@@ -4144,6 +4151,7 @@ fn an_administrators_knowledge_change_reaches_review_and_integration_with_no_per
     tick(&mut c, 1);
     let opened: Vec<serde_json::Value> = github
         .pulls(KNOWLEDGE_REPOSITORY)
+        .unwrap()
         .into_iter()
         .filter(|pull| pull["number"] != person)
         .collect();

@@ -40,8 +40,8 @@ fn stderr(env: &TestEnv, assert: &Assert) -> String {
 #[test]
 fn public_app_configuration_does_not_resolve_private_keys() {
     let env = TestEnv::new();
-    let github = common::github::FakeGitHub::start();
-    github.configure(&env);
+    let github = crate::common::github::start();
+    env.configure_github(&github);
     let repo = env.git_repo("demo");
     let config = env
         .instrukt(repo.path())
@@ -51,7 +51,7 @@ fn public_app_configuration_does_not_resolve_private_keys() {
         .success();
     let public: serde_json::Value = serde_json::from_slice(&config.get_output().stdout).unwrap();
     insta::assert_json_snapshot!("public-app-configuration", public);
-    assert!(github.requests().is_empty());
+    assert!(github.requests().unwrap().is_empty());
 }
 
 const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";

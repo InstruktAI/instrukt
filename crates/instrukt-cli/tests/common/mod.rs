@@ -37,9 +37,25 @@
     reason = "test harness: a failed setup step fails the test"
 )]
 
-#[path = "../../../../tests/support/wait.rs"]
-mod polling;
-pub use polling::{DEFAULT_INTERVAL as DEFAULT_WAIT_INTERVAL, wait_until, wait_until_with_context};
+pub use instrukt_test_support::wait::DEFAULT_INTERVAL as DEFAULT_WAIT_INTERVAL;
+
+pub fn wait_until(what: &str, bound: std::time::Duration, condition: impl FnMut() -> bool) {
+    instrukt_test_support::wait::wait_until(what, bound, condition)
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+pub fn wait_until_with_context(
+    what: &str,
+    bound: std::time::Duration,
+    interval: std::time::Duration,
+    condition: impl FnMut() -> bool,
+    on_timeout: impl Fn() -> String,
+) {
+    instrukt_test_support::wait::wait_until_with_context(
+        what, bound, interval, condition, on_timeout,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+}
 
 pub mod clock;
 pub mod github;

@@ -738,18 +738,21 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let read = || finished_within(todo(&["artifacts", "read", "list-depth", "log"]), UNBLOCKED);
 
     // Record the first local change; it returns locally without contacting GitHub.
-    let requests_before = project.github.requests().len();
+    let requests_before = project.github.requests().unwrap().len();
     project.ok(["artifacts", "write", "list-depth", "log", FIRST]);
     assert_eq!(
-        project.github.requests().len(),
+        project.github.requests().unwrap().len(),
         requests_before,
         "artifacts write must not contact GitHub"
     );
 
     // The runner's reflection pass stops at its artifact upload, and again at
     // the issue fields once GitHub holds the artifact version.
-    let upload = project.github.pause_once("POST", "/issues/1/artifacts");
-    let fields = project.github.pause_once("PATCH", "/issues/1");
+    let upload = project
+        .github
+        .pause_once("POST", "/issues/1/artifacts")
+        .unwrap();
+    let fields = project.github.pause_once("PATCH", "/issues/1").unwrap();
     let first = project
         .tick_command()
         .stdout(Stdio::piped())
@@ -878,6 +881,7 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let on_github: Vec<String> = project
         .github
         .artifacts(support::REPOSITORY, 1)
+        .unwrap()
         .iter()
         .filter(|a| a["artifact"]["name"] == "log")
         .flat_map(|a| a["versions"].as_array().unwrap().clone())
