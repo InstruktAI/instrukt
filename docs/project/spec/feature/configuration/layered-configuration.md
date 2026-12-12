@@ -618,6 +618,7 @@ Configuration reads and documentation remain usable without a runtime.
 
 ### Agent preferences and availability
 
+<!-- planned-change:explicit-role-models -->
 Model selection is role-keyed configuration in `~/.instrukt/agents.yaml`,
 independent of these layers and of procedure content. A procedure's `role`
 selects a role mapping, falling back to `default`; per-task overrides win.
@@ -629,6 +630,18 @@ machine-global App inventory and fallback identity follow
 `project/instrukt/spec/feature/work/github-apps`; keys resolve only through the
 protected secrets file. Neither model preferences nor project configuration
 selects a bot actor.
+<!-- change:explicit-role-models -->
+Model selection is role-keyed configuration in `~/.instrukt/agents.yaml`,
+independent of these layers and of procedure content. A procedure's `role`
+selects the ordered candidates defined under
+`project/instrukt/spec/feature/configuration/agent-selection`. That same role map
+carries `class`, scoped `can` grants with named `bundles`, and `github_app` under
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`. The
+machine-global App inventory and fallback identity follow
+`project/instrukt/spec/feature/work/github-apps`; keys resolve only through the
+protected secrets file. Neither model preferences nor project configuration
+selects a bot actor.
+<!-- /planned-change:explicit-role-models -->
 
 ### Locating the layers
 

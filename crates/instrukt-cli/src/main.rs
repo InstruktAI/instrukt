@@ -166,6 +166,30 @@ fn run() -> ExitCode {
     if let Some(code) = unloadable_machine_layer(&matches) {
         return code;
     }
+    let opening = match authorization::opening(&matches) {
+        Ok(opening) => opening,
+        Err(error) => return report(&error),
+    };
+    if opening.older_documents() == instrukt_core::home::OlderDocuments::Refuse {
+        let home = match instrukt_core::home::Home::from_env() {
+            Ok(home) => home,
+            Err(error) => return report(&error.into()),
+        };
+        if let Err(error) = instrukt_core::config::Agents::check_current(&home) {
+            return report(&error.into());
+        }
+    } else if opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_)) {
+        let home = match instrukt_core::home::Home::from_env() {
+            Ok(home) => home,
+            Err(error) => return report(&error.into()),
+        };
+        match instrukt_core::config::Agents::inspection_notice(&home.opened(opening)) {
+            Ok(Some(notice)) => eprintln!("instrukt: {notice}"),
+            Ok(None) => {}
+            // Diagnostics must still run so validation can report unreadable documents.
+            Err(error) => tracing::debug!(event="inspection_notice_unavailable",%error),
+        }
+    }
     if let Command::Status(args) = &cli.command {
         return match Ctx::open(Opening::Diagnostic).and_then(|mut ctx| {
             let caller_error = match authorization::check(&ctx, &matches) {
@@ -214,10 +238,6 @@ fn run() -> ExitCode {
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
     let company_init = authorization::company_init(&matches);
-    let opening = match authorization::opening(&matches) {
-        Ok(opening) => opening,
-        Err(error) => return report(&error),
-    };
     let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),

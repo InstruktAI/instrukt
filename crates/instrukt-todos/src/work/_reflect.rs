@@ -1078,7 +1078,6 @@ mod tests {
                         group: None,
                         schedule: None,
                         catch_up: CatchUp::Once,
-                        agent: None,
                         branch: None,
                         delivery: None,
                         removal: None,

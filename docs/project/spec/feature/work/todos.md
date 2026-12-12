@@ -31,14 +31,18 @@ bug-report command. `--human-involved true|false` records audit attribution.
 <!-- planned-change:hold-records-who-it-waits-on -->
 `--after <slugs>` records prerequisites. `--hold --reason <text>` records a
 dispatch hold in the creation transaction. `--icebox` sets the initial status
-to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
-sets an optional agent preference.
+to iceboxed.
 <!-- change:hold-records-who-it-waits-on -->
 `--after <slugs>` records prerequisites. `--hold --reason <text> --needs-human <true|false>`
 records a dispatch hold in the creation transaction. `--icebox` sets the initial status
-to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
-sets an optional agent preference.
+to iceboxed.
 <!-- /planned-change:hold-records-who-it-waits-on -->
+
+<!-- planned-change:explicit-role-models -->
+For a task, `--agent <name> [--tier light|standard|strong|premium]`
+sets an optional agent preference.
+<!-- change:explicit-role-models -->
+<!-- /planned-change:explicit-role-models -->
 
 ### Kinds
 
@@ -115,8 +119,15 @@ ISO-8601 instant for `at` or `cron:<minute hour day month weekday>` for `cron`.
 Timing and firing decisions belong to the runner; work retains the schedule
 and task-firing stamps.
 
+<!-- planned-change:explicit-role-models -->
 A task record carries an optional agent/model preference. Dispatch consults
 that task preference before the role mapping in `~/.instrukt/agents.yaml`.
+<!-- change:explicit-role-models -->
+A task has no model preference. Creation and updates accept neither
+`--agent` nor `--tier`. The selection returned for a worker assignment
+is evidence of that assignment. New selections follow
+`project/instrukt/spec/feature/configuration/agent-selection`.
+<!-- /planned-change:explicit-role-models -->
 
 ### Reads and changes
 
@@ -158,12 +169,25 @@ supplied role, attempt number, stable semantic key and display title.
 Repository assignments capture the recorded worktree, branch and current
 clean head. Task child assignments omit Git coordinates.
 
+<!-- planned-change:explicit-role-models -->
 At most one workspace or child reservation is open per todo. An identical
 reservation retry returns its retained inputs. Unresolved dispatch suppresses
 another start until `--not-started --attempt <n> --reason <text>` records
 no-start evidence. The reply can include `prior_session`, the latest earlier
 session bound for the same role on that runtime, with the retained attempt
 number, dispatching session and selection when recorded.
+<!-- change:explicit-role-models -->
+At most one workspace or child reservation is open per todo. While a
+dispatch is unresolved, an identical reservation request returns the
+captured assignment and denies a second start. Recording
+`--not-started --attempt <n> --reason <text>` permits a fresh selection
+under `project/instrukt/spec/feature/runner/work-dispatch` on the same
+attempt and semantic key. If selection fails the reservation stays open
+with its no-start evidence. Success records the selection and consumes
+that permission together. The reply can include `prior_session`, the latest
+earlier session bound for the same role on that runtime, with the retained
+attempt number, dispatching session and selection when recorded.
+<!-- /planned-change:explicit-role-models -->
 
 `instrukt todo bind <slug> --role <role> --attempt <n> --session <runtime:id>
 [--worktree <path>] [--branch <branch>] [--base <sha>]` associates a native
@@ -190,8 +214,7 @@ retained failure. A refusal leaves the attempt open.
 <!-- planned-change:hold-records-who-it-waits-on -->
 `instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
 `--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
-`--hold --reason <text>`, `--release`, `--unclaim` and, for a task,
-`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
+`--hold --reason <text>`, `--release`, `--unclaim`. Relationship and hold
 semantics remain in the dependencies-and-holds spec. `--force` permits
 permanent orphan-artifact handling during a kind migration; it grants no
 general bypass of claims, holds or review.
@@ -201,14 +224,19 @@ above; the active set remains the default.
 `instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
 `--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
 `--hold --reason <text> --needs-human <true|false>`, `--needs-human <true|false>`
-alone on a held todo, `--release`, `--unclaim` and, for a task,
-`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
+alone on a held todo, `--release`, `--unclaim`. Relationship and hold
 semantics remain in the dependencies-and-holds spec. `--force` permits
 permanent orphan-artifact handling during a kind migration; it grants no
 general bypass of claims, holds or review.
 Listing selections expose the iceboxed, removed and delivered sets described
 above; the active set remains the default.
 <!-- /planned-change:hold-records-who-it-waits-on -->
+
+<!-- planned-change:explicit-role-models -->
+For a task, `instrukt todo update <slug>` also admits
+`--agent <name> [--tier light|standard|strong|premium]`.
+<!-- change:explicit-role-models -->
+<!-- /planned-change:explicit-role-models -->
 
 ### Parking, withdrawal and delivery
 

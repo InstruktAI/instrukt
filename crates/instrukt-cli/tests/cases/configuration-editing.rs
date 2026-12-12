@@ -445,11 +445,10 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
 // Smoke/wiring: `config get|patch --agents` reaches the real CLI in a bound
 // agent session without pre-patch entry convergence or caller-load migration.
 #[test]
-fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
+fn config_agents_reads_and_patches_a_full_copy_in_a_bound_session() {
     let yaml = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
     let handler = crate::fixtures::handler::Handler::activate(None, |_| {});
     let mut full = yaml(SHIPPED_AGENTS);
-    full["schema_version"] = Value::from(4_u64);
     let (other_role, reversed_order) = full["roles"]
         .as_mapping()
         .unwrap()
@@ -459,7 +458,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
             if matches!(role, "builder" | "plan-reviewer") {
                 return None;
             }
-            let order = entry.get("order")?.as_sequence()?;
+            let order = entry.get("candidates")?.as_sequence()?;
             if order.len() < 2 {
                 return None;
             }
@@ -468,7 +467,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
             Some((role.to_owned(), reversed))
         })
         .expect("shipped agents defines a multi-profile role besides builder and plan-reviewer");
-    full["roles"][other_role.as_str()]["order"] = Value::Sequence(reversed_order.clone());
+    full["roles"][other_role.as_str()]["candidates"] = Value::Sequence(reversed_order.clone());
     let agents_path = handler.computer.env.instrukt_home().join("agents.yaml");
     std::fs::write(&agents_path, serde_yaml_ng::to_string(&full).unwrap()).unwrap();
 
@@ -492,7 +491,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
             "--revision",
             agents_rev.trim(),
             "--yaml",
-            "roles: {builder: {order: [antigravity]}}\nprofiles: {codex: {standard: [{model: 'gpt-{project}', effort: high}]}}\n",
+            "roles: {builder: {candidates: [{profile: codex, model: 'gpt-{project}', effort: high}]}}\n",
         ])
         .assert()
         .success();
@@ -502,10 +501,10 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
     );
 
     let mut expected_stored = yaml(
-        "schema_version: 4\nroles: {builder: {order: [antigravity]}}\nprofiles: {codex: {standard: [{model: 'gpt-{project}', effort: high}]}}\n",
+        "schema_version: 5\nroles: {builder: {candidates: [{profile: codex, model: 'gpt-{project}', effort: high}]}}\n",
     );
     expected_stored["roles"][other_role.as_str()] = yaml("{}");
-    expected_stored["roles"][other_role.as_str()]["order"] = Value::Sequence(reversed_order);
+    expected_stored["roles"][other_role.as_str()]["candidates"] = Value::Sequence(reversed_order);
     assert_eq!(
         yaml(&std::fs::read_to_string(&agents_path).unwrap()),
         expected_stored
@@ -522,7 +521,7 @@ fn config_agents_cli_wiring_reads_and_patches_a_v3_copy_in_a_bound_session() {
     insta::assert_snapshot!(
         stdout(
             &handler
-                .call(&["config", "get", "--agents", "profiles.codex.standard.0.model"])
+                .call(&["config", "get", "--agents", "roles.builder.candidates.0.model"])
                 .assert()
                 .success(),
         ),

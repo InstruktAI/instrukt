@@ -1,14 +1,14 @@
 ---
-source_sha256: 6682715bcef2130e82204c7ee5d9362c75b21213690fab092f5db45faf388aa5
-model: claude-fable-5-2
+source_sha256: 9ccbc7588d33581398b6af1421f258e2b73ab085bc648e39cd8852f32bdc58e5
+model: gpt-6.3-astra
 ---
 ## Dispatch Rules
 - MUST classify change for reviewer selection only, never in brief: code, mixed code/docs, directive docs and other substantive changes -> stronger; docs changing what snippet establishes but directing no agent differently -> lighter (`general/policy/documentation-discipline`); reviewer sizes review from diff (`sdlc/procedure/lifecycle/review`).
-- MUST select via reviewer role mapping in `~/.instrukt/agents.yaml`, per-task agent/tier override first; shipped `strong`/`standard` = configurable heuristics, not procedure-level defaults.
+- MUST select via reviewer role mapping in `~/.instrukt/agents.yaml`.
 - MUST every delegated review (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `build-reviewer`, `commit-reviewer`) carry coordinates + optional widening source pointers only, never classifications, narrative summaries or asserted constraints (`sdlc/procedure/lifecycle/review`).
 - todo review coordinates = slug, review phase, target (`artifact@digest` | exact candidate `head` and `base` for builds), report artifact, on re-review/recovery prior findings digest and any missing obligation, optional widening pointers incl. `log` for orchestrator challenge; commit-review coordinates in `sdlc/procedure/lifecycle/work/review-commits`.
 - MAY producer briefs (e.g. `builder`, `planner`) carry orchestration direction.
-- intelligence owns preference order performance then cost; availability first; parent/orchestrator selects strongest available then next fallback; valid agent profiles, role mappings and typed selection chains from `~/.instrukt/agents.yaml`, independent of procedure.
+- role order = performance and cost weighed by person configuring it; parent/orchestrator MUST take first available role candidate in `~/.instrukt/agents.yaml`; assignment carries profile/model/effort/native options, procedure supplies role.
 - MAY fallback to next configured available entry after proven rejection before native session creation (`instrukt todo attempt --not-started`); ambiguous start retains identity for reconciliation, no duplicate.
 ## Review Quality Gate (Orchestrator-Owned)
 - workflow boundary refuses every preparation/build verdict unless phase-specific report exists and binds current digest + current reviewed target; orchestrator checks substance, not second code/artifact review.

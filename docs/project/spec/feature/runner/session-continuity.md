@@ -226,8 +226,25 @@ configured order; a runtime refusal at launch is handled as any refused start.
 Existing keyed sessions retain their captured selection without a new-start
 probe.
 
+<!-- planned-change:explicit-role-models -->
 Runner policy owns quota expiry, marking, and the ordered walk of configured
 profiles and tier chains:
+<!-- change:explicit-role-models -->
+The runner walks the effective candidates from configuration in order.
+A profile restriction covers every occurrence of the account. A model
+restriction covers every occurrence of that model on the profile regardless
+of effort or settings. The inventory for usage windows is the union of
+models referenced by the effective default and all role lists, including
+company-only entries, grouped by profile.
+
+A new start, a new generation and a fresh task firing select for the
+applicable role. Continuing a session or reconciling an uncertain native
+start preserves its captured identity and selection, even after an edit or
+upgrade. Recovery never interprets a former task preference as a candidate.
+If the role or home cannot be established, or configuration returns no
+matching choice for the home, report the cause and keep the work pending.
+An empty company selection never falls back to another account.
+<!-- /planned-change:explicit-role-models -->
 
 - Automatic starts skip unavailable and degraded marks until expiry at the
   command clock; an available mark clears the addressed restriction.

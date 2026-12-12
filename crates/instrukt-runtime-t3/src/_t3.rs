@@ -924,7 +924,7 @@ fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_runtime::{NativeLaunch, Profiles, WorktreeRequest};
+    use instrukt_runtime::{NativeLaunch, WorktreeRequest};
 
     fn new_worktree_request() -> RuntimeStart {
         RuntimeStart {
@@ -935,7 +935,6 @@ mod tests {
                 project_id: "project".into(),
                 existing_worktree: None,
             }),
-            preferences: Vec::new(),
             selection: None,
             selection_evidence: None,
             checkout: std::path::PathBuf::from("/checkout"),
@@ -947,7 +946,7 @@ mod tests {
                 base: "base".into(),
                 branch: "parser/work".into(),
             }),
-            profiles: Profiles::default(),
+            candidates: None,
         }
     }
 

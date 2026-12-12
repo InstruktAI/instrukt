@@ -75,7 +75,6 @@ impl Pickup for Work {
             .map(|record| PickupCandidate {
                 claimed_here: pending_here.contains(&record.id),
                 timing: timing(&record),
-                agent: record.agent.clone(),
                 kind: record.kind,
                 todo: record.slug,
             })
@@ -100,7 +99,6 @@ impl Pickup for Work {
                 id: record.id.as_str().to_owned(),
                 slug: record.slug.clone(),
                 kind: record.kind,
-                agent: record.agent.clone(),
                 claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
                 has_claim: record.claim.is_some(),
             });
@@ -1342,7 +1340,6 @@ pub(crate) fn to_evidence_with_gate(
         hold: record.hold,
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
-        agent: record.agent,
         owner_gate,
     }
 }

@@ -250,6 +250,7 @@ fn sessions_reports_refused_machine_admission_even_with_runtime_configured() {
     );
 }
 
+const QUOTA_CHOICES: &str = "default: {candidates: [{profile: claude, model: claude-opus-5-5, effort: high}, {profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-fable-5-2, company_only: true}, {profile: claude, model: claude-haiku-5-5, company_only: true}, {profile: claude, model: claude-sonnet-5-5, company_only: true}]}";
 fn selection_config(project: &Tracked, settings: &str) {
     common::agent_profiles(&project.env, settings);
 }
@@ -284,7 +285,7 @@ fn launched_session(project: &Tracked) -> serde_json::Value {
 #[test]
 fn an_expired_model_mark_lapses_before_dispatch() {
     let mut p = Tracked::without_nats(true);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     p.env.set_env("INSTRUKT_NOW", "2030-01-01T00:00:00Z");
     p.env
         .run(
@@ -311,17 +312,13 @@ fn an_expired_model_mark_lapses_before_dispatch() {
 }
 
 #[test]
-fn a_task_preference_and_tier_override_the_procedure_and_global_preferences() {
+fn a_fresh_firing_uses_the_task_runner_choices() {
     let mut p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {order: [claude], tier: light}\nroles: {task-runner: {class: agent, can: [read, worker, record, orchestrate], order: [codex], tier: standard}}\n",
+        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {task-runner: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
     );
-    p.authorized_task(
-        "selected-task",
-        "2030-01-06T09:00:00Z",
-        &["--agent", "antigravity", "--tier", "strong"],
-    );
+    p.authorized_task("selected-task", "2030-01-06T09:00:00Z", &[]);
     p.tick_at("2030-01-06T09:00:01Z");
     assert_eq!(p.rt.started_count(), 1);
     let session = launched_session(&p);
@@ -336,7 +333,10 @@ fn a_task_preference_and_tier_override_the_procedure_and_global_preferences() {
 #[test]
 fn runner_start_accepts_the_resolved_native_selection_and_placement() {
     let p = Tracked::without_nats(true);
-    selection_config(&p, "default: {order: [claude], tier: standard}\n");
+    selection_config(
+        &p,
+        "default: {candidates: [{profile: claude, model: claude-sonnet-5-5, effort: high}]}\n",
+    );
     create_change(&p);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
@@ -361,27 +361,11 @@ fn runner_start_accepts_the_resolved_native_selection_and_placement() {
 }
 
 #[test]
-fn a_global_tier_override_replaces_that_chain_and_retains_other_shipped_tiers() {
-    let env = TestEnv::new();
-    std::fs::create_dir_all(env.instrukt_home()).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("agents.yaml"),
-        "schema_version: 4\nprofiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: xhigh}]\n",
-    )
-    .unwrap();
-    let result = env.run(env.home(), ["config", "show", "agents"]).success();
-    insta::assert_snapshot!(
-        "chain-entry-override",
-        serde_json::to_string_pretty(&serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()["profiles"]["codex"]).unwrap()
-    );
-}
-
-#[test]
-fn the_procedure_role_selects_its_configured_profile_order_and_tier() {
+fn the_procedure_role_selects_its_configured_candidate() {
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {order: [claude], tier: light}\nroles: {todo-orchestrator: {class: agent, can: [read, worker, record, orchestrate], order: [antigravity], tier: strong}}\n",
+        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {todo-orchestrator: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
     );
     create_change(&p);
     p.tick();
@@ -398,7 +382,10 @@ fn the_procedure_role_selects_its_configured_profile_order_and_tier() {
 #[test]
 fn capacity_returning_after_total_exhaustion_starts_without_a_phantom_pending_request() {
     let p = Tracked::without_nats(true);
-    selection_config(&p, "default: {order: [codex], tier: strong}\n");
+    selection_config(
+        &p,
+        "default: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
+    );
     p.env
         .run(
             p.repo.path(),
@@ -428,7 +415,7 @@ fn a_captured_native_start_retries_the_same_selection_without_an_operator() {
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {order: [codex, claude], tier: strong}\nprofiles:\n  codex:\n    strong: [{model: gpt-6.2-astra, effort: high}, {model: gpt-6.1-sol, effort: high}]\n",
+        "default: {candidates: [{profile: codex, model: gpt-6.2-astra, effort: high}, {profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-opus-5-5}]}\n",
     );
     let fake = runtime::FakeT3::create(&p.env);
     fake.flag("start-failure", true);
@@ -452,6 +439,7 @@ fn a_captured_native_start_retries_the_same_selection_without_an_operator() {
             ],
         )
         .success();
+    selection_config(&p, QUOTA_CHOICES);
     fake.flag("start-failure", false);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
@@ -464,7 +452,7 @@ fn a_captured_native_start_retries_the_same_selection_without_an_operator() {
 #[test]
 fn an_unready_profile_is_skipped_before_any_thread_is_created() {
     let p = Tracked::without_nats(true);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
             if provider["instanceId"] == "claudeAgent" {
@@ -482,7 +470,7 @@ fn an_unready_profile_is_skipped_before_any_thread_is_created() {
 #[test]
 fn a_full_usage_window_marks_that_profiles_models_with_expiry() {
     let p = Tracked::without_nats(false);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
             if provider["instanceId"] == "claudeAgent" {
@@ -503,7 +491,7 @@ fn a_full_usage_window_marks_that_profiles_models_with_expiry() {
 #[test]
 fn a_full_window_scoped_to_one_model_marks_only_that_models_family() {
     let p = Tracked::without_nats(false);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     // Fable's seven-day window is full; the session window for every model
     // is not.
     common::t3_readiness::update(&p.env, |snapshot| {
@@ -540,7 +528,7 @@ fn a_full_window_scoped_to_one_model_marks_only_that_models_family() {
 #[test]
 fn automatic_quota_marks_follow_the_latest_snapshot() {
     let p = Tracked::without_nats(false);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     let windows = |windows: serde_json::Value| {
         common::t3_readiness::update(&p.env, |snapshot| {
             for provider in snapshot["providers"].as_array_mut().unwrap() {
@@ -681,7 +669,7 @@ fn two_starts_share_one_readiness_credential_and_fall_back_to_the_same_available
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {order: [claude, codex], tier: strong}\nprofiles:\n  claude:\n    strong: [{model: not-reported, effort: high}, {model: claude-opus-5-5, effort: high}]\n",
+        "default: {candidates: [{profile: claude, model: not-reported, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high}, {profile: codex, model: gpt-6.1-sol}]}\n",
     );
     create_change(&p);
     flavor::change(&p, "second-change");
@@ -713,7 +701,7 @@ fn native_auto_selection_does_not_require_a_reported_model_slug() {
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {order: [claude], tier: strong}\nprofiles:\n  claude:\n    strong: [{model: auto, effort: high}]\n",
+        "default: {candidates: [{profile: claude, model: auto, effort: high}]}\n",
     );
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
@@ -736,7 +724,7 @@ fn quota_without_a_reset_records_one_hour_and_preserves_a_manual_restriction() {
     std::fs::write(&clock, READ_STARTED).unwrap();
     p.env
         .set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     p.env
         .run(
             p.repo.path(),
@@ -843,7 +831,10 @@ fn a_failed_readiness_token_revocation_does_not_block_start() {
 #[test]
 fn a_successfully_probed_codex_custom_configuration_needs_no_openai_login() {
     let p = Tracked::without_nats(true);
-    selection_config(&p, "default: {order: [codex], tier: strong}\n");
+    selection_config(
+        &p,
+        "default: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
+    );
     common::t3_readiness::update(&p.env, |snapshot| {
         for provider in snapshot["providers"].as_array_mut().unwrap() {
             if provider["instanceId"] == "codex" {
@@ -879,7 +870,7 @@ fn an_unknown_native_descriptor_keeps_start_pending_until_supported() {
 #[test]
 fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
     let mut p = Tracked::new(true);
-    selection_config(&p, "default: {order: [claude, codex], tier: strong}\n");
+    selection_config(&p, QUOTA_CHOICES);
     // The operator's clock, replaced whole at each move.
     let clock = p.env.path("clock");
     let mut now: jiff::Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
@@ -896,10 +887,11 @@ fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
     let profile =
         |name: &str| &agents.profiles[&instrukt_core::ids::ProfileName::parse(name).unwrap()];
     // A manual restriction on a model of another profile stays as set.
-    let manual = profile("antigravity").strong[0]["model"]
-        .as_str()
+    let manual = agents
+        .select(Some("planner"), None)
         .unwrap()
-        .to_owned();
+        .remove(0)
+        .model;
     p.env
         .run(
             p.repo.path(),

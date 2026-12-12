@@ -17,6 +17,7 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
 
 ### Dispatch Rules
 
+<!-- planned-change:explicit-role-models -->
 - **Classify the change for reviewer selection, never inside the brief.** Code,
   mixed code and docs, directive documentation and other substantive changes
   select the stronger reviewer; documentation that changes what a snippet
@@ -39,7 +40,30 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
   coordinates live in `sdlc/procedure/lifecycle/work/review-commits`. Producer
   briefs (such as `builder` or `planner`) remain free to carry orchestration
   direction.
+<!-- change:explicit-role-models -->
+- **Classify the change for reviewer selection, never inside the brief.** Code,
+  mixed code and docs, directive documentation and other substantive changes
+  select the stronger reviewer; documentation that changes what a snippet
+  establishes and directs no agent differently selects the lighter one
+  (`general/policy/documentation-discipline`). The classification chooses who
+  reviews; the reviewer sizes its own review from the diff
+  (`sdlc/procedure/lifecycle/review`). Select through the reviewer's role
+  mapping in `~/.instrukt/agents.yaml`. Pass
+  coordinates and optional widening source pointers only in every delegated
+  review assignment (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`,
+  `build-reviewer`, and `commit-reviewer`) — never carry classifications,
+  narrative summaries, or asserted constraints into a review brief
+  (`sdlc/procedure/lifecycle/review`). For todo reviews, those coordinates are
+  the slug, review phase, target (`artifact@digest`, or exact candidate `head`
+  and `base` for builds), report artifact, on re-review or recovery the prior
+  findings digest and any missing obligation, and optional widening pointers
+  (including `log` when carrying an orchestrator challenge); commit-review
+  coordinates live in `sdlc/procedure/lifecycle/work/review-commits`. Producer
+  briefs (such as `builder` or `planner`) remain free to carry orchestration
+  direction.
+<!-- /planned-change:explicit-role-models -->
 
+<!-- planned-change:explicit-role-models -->
 Intelligence maintains the preference order for performance and then cost;
 availability is the first selection condition. The parent or orchestrator uses
 the strongest available entry, with the next as fallback. Valid agent profile
@@ -49,6 +73,16 @@ native session creation (`instrukt todo attempt --not-started`) permits fallback
 to the next available entry in the configured order; an ambiguous native start
 retains its attempt identity for reconciliation rather than starting a
 duplicate session.
+<!-- change:explicit-role-models -->
+The person configuring a role weighs performance and cost. The parent or
+orchestrator takes the first available candidate in the role's configured
+order in `~/.instrukt/agents.yaml`. The assignment carries the selected
+profile, model, effort and native options. Procedures supply the role. A proven rejection before
+native session creation (`instrukt todo attempt --not-started`) permits fallback
+to the next available entry in the configured order; an ambiguous native start
+retains its attempt identity for reconciliation rather than starting a
+duplicate session.
+<!-- /planned-change:explicit-role-models -->
 
 ### Review Quality Gate (Orchestrator-Owned)
 

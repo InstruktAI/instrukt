@@ -695,6 +695,9 @@ fn migrate_each(
             return Err(error);
         }
         completed.push(migrated_store(store, *found, *known));
+        if store.file == home.state_db_file() && *found < 57 && *known >= 57 {
+            completed.push("Task model preferences retired. New starts and later firings use the role even when task text names a provider. Existing sessions keep their selection.".into());
+        }
     }
     if !pending.legacy_review.is_empty() {
         completed.push(_legacy_review::consolidate(home, &pending.legacy_review)?);
@@ -842,7 +845,11 @@ fn back_up(
     let stamp = now.strftime("%Y%m%dT%H%M%SZ").to_string();
     let backup_dir = allocate_backup_dir(&backups_root, &stamp)?;
 
-    let mut documents = vec![home.global_config()];
+    let mut documents = vec![
+        home.global_config(),
+        home.agents_file(),
+        home.agents_deployment_file(),
+    ];
     documents.extend(
         pending
             .configuration

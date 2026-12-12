@@ -331,7 +331,6 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             group: None,
             schedule: None,
             catch_up: None,
-            agent: None,
             human_involved: args.human_involved,
             hold: None,
         },

@@ -936,7 +936,6 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     let state = RunnerState::new(&home);
     let mut db = StateDb::open(&home).unwrap();
     let start_req = serde_json::to_string(&RuntimeStart {
-        preferences: Vec::new(),
         selection: None,
         selection_evidence: None,
         checkout: std::path::PathBuf::from("/tmp/acme"),
@@ -951,7 +950,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             command_id: "cmd-open".into(),
             existing_worktree: None,
         }),
-        profiles: Default::default(),
+        candidates: None,
     })
     .unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
@@ -1545,6 +1544,31 @@ mod turn_file_flow {
                 session_attribution: None,
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_company_without_matching_choices_keeps_the_opening_pending() {
+        let mut f = Fixture::new(false).await;
+        let dir = f.home.company_dir(&f.binding.company);
+        instrukt_core::fsx::write(dir.join(COMPANY_DOCUMENT),format!(
+            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nprofiles: [claude]\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"
+        )).unwrap();
+        instrukt_core::git::run(
+            &dir,
+            ["commit", "--quiet", "-am", "Route the company account"],
+        )
+        .unwrap();
+        instrukt_core::fsx::write(f.home.agents_file(),"schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: ordinary}]}}\n").unwrap();
+        f.admitted = Admitted::load(&f.home).unwrap().generation;
+        let result = start_conversation_session(&f.delivery_ctx());
+        assert!(matches!(
+            result,
+            Err(super::super::ConversationError::Sessions(
+                instrukt_runner::sessions::SessionsError::OrderExhausted { .. }
+            ))
+        ));
+        let waiting = reread(&f.state, &f.binding).unwrap().unwrap();
+        assert!(waiting.request.is_none() && waiting.session.is_none());
     }
 
     #[tokio::test]

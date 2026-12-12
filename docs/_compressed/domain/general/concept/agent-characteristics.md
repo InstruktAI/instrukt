@@ -1,8 +1,8 @@
 ---
-source_sha256: 53b72dc74ea99e2c6dd9bb3c4609f2d3c442fef26c11576438f1a18452620d9e
-model: claude-fable-5-2
+source_sha256: a8d16db343ec2056391306858e531a382768bb245725904b893240147ddf1dd4
+model: gpt-6.3-astra
 ---
-- role mapping = model choice by role with default for unlisted roles, independent of procedures; profiles identify existing runtime provider instances and typed per-tier model chains; startable profiles distinct from CLIs receiving deployed instructions.
+- role mapping = model choice by role with default for unlisted roles, independent of procedures; profiles identify existing runtime provider instances; each role orders candidates with profile, model, effort and applicable native options; startable profiles distinct from CLIs receiving deployed instructions.
 - MUST select by availability -> performance for work -> cost; API-billed CLIs after suitable subscription-backed ones; strongest available parent/orchestrator, next fallback -- weak results cost work, API costs marginal.
 - PREFER Claude parent/orchestrator, Codex other frontier and fallback; shipped authors prefer Claude, reviewers Codex; defaults cover every T3 built-in harness including capable inexpensive/open-model routes; orders = user-owned heuristics, no special DeepSeek fallback.
 - MUST automate first available in declared order mechanically; availability = configuration and runner concern; composing/maintaining order = judgment from profiles, not scoring algorithm.
@@ -19,13 +19,10 @@ model: claude-fable-5-2
 - Pi = strengths/weaknesses unknown (provider models/extensions/skills not cognitive profile); API-costing for preference order, provider login does not establish subscription; compare configured route with other profiles, no personal fallback defines defaults.
 - DeepSeek Harness = strengths/weaknesses unknown, API-billed; no special default position, user configures order by actual access and capability.
 - Other configured agent CLIs = open extension category, each characterized as evidence grows; strengths/weaknesses/cost unknown, establish subscription/API per CLI authentication and models; after characterized pair pending evidence, billing/capability determine placement.
-- tier = ordered model chain within profile; provider-native effort = separate chain-entry setting; role mappings supply tier, procedures declare only role; shipped chains high effort throughout.
-- strong = costly hard-to-see error: novel design, analysis, planning, root-cause diagnosis, all reviews except documentation-only scope directing no agent differently.
-- standard = settled-plan implementation, fixes, refactoring; review documentation-only scope directing no agent differently.
-- light = mechanical/clerical work checked at a glance.
-- premium = higher-cost chain ending in strong fallback, selected explicitly by configuration | task override.
+- MUST match capability and reasoning effort to error cost and detectability; novel design, diagnosis and substantive review warrant more scrutiny than mechanical work checked at a glance.
+- MUST keep fallback useful under scarcity -- changing effort on the same exhausted account and model gives no new capacity.
 ## Collaboration selection
 1. MUST select complementary cognitive profile covering own blind spots for discovery/sparring.
-2. MUST resolve collaborator role mapping; strong shipped heuristic for substantial collaboration, configuration owns tier.
+2. MUST use collaborator's configured role candidates in order.
 - PREFER Claude -> Codex (coherence + thoroughness/alternative views); Codex -> Claude (meticulous analysis + system reasoning); Gemini -> Claude for architecture | Codex for implementation-heavy work.
 - MUST read domain/profile and pick complement, not rigid pairs; frontend-heavy -> Gemini when available whoever initiates.

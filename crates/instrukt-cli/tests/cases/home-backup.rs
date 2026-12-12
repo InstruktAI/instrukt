@@ -236,7 +236,11 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "excluded supporting file\n",
     )
     .unwrap();
-    std::fs::write(home.join("agents.yaml"), "profiles: {}\n").unwrap();
+    std::fs::write(
+        home.join("agents.yaml"),
+        "schema_version: 5\nprofiles: {}\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(home.join("state/eval-fingerprint")).unwrap();
     std::fs::write(home.join("state/eval-fingerprint/p.json"), "{}\n").unwrap();
     std::fs::write(home.join("state/agents-deployment.json"), "{}\n").unwrap();
@@ -914,6 +918,7 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     insta::assert_snapshot!(notices, @"
     notice: pre-migration backup written to [BACKUP]
     notice: migrated the state database ([HOME]/state/instrukt.db) from schema version 45 to [CURRENT]
+    notice: Task model preferences retired. New starts and later firings use the role even when task text names a provider. Existing sessions keep their selection.
     ");
     let conn = Connection::open(&db).unwrap();
     let row: String = conn

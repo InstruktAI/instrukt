@@ -810,7 +810,6 @@ fn todo_only_reflection_pass_prunes_and_retires_coreview_state_with_automatic_re
             group: None,
             schedule: None,
             catch_up: None,
-            agent: None,
             human_involved: None,
             hold: None,
         },
