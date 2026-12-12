@@ -186,7 +186,7 @@ impl Drop for StopOnDrop {
 }
 
 async fn list_from_stub<T>(
-    handler: impl Fn(&str) -> serde_json::Value + Send + 'static,
+    handler: impl Fn(&str) -> Option<serde_json::Value> + Send + 'static,
     list: impl AsyncFnOnce(Box<dyn Connector>) -> Result<T, ConnectorError>,
 ) -> Result<T, Box<dyn Error>> {
     let server = Arc::new(Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?);
@@ -195,15 +195,20 @@ async fn list_from_stub<T>(
         .map_err(|()| "invalid Slack fixture content type")?;
     let stop = StopOnDrop(Arc::clone(&server));
     let worker = tokio::task::spawn_blocking(move || {
+        let mut outcome = Ok(());
         for req in server.incoming_requests() {
             let path = req.url().to_owned();
-            let body = handler(&path);
+            let body = handler(&path).unwrap_or_else(|| {
+                // A request spends allowance even if the connector ignores its response.
+                outcome = Err(format!("unexpected Slack request: {path}"));
+                json!({"ok": false, "error": "unexpected_request"})
+            });
             let response =
                 Response::from_string(body.to_string()).with_header(content_type.clone());
             req.respond(response)
                 .map_err(|err| format!("writing Slack response for {path}: {err}"))?;
         }
-        Ok::<_, String>(())
+        outcome
     });
     let result = list(connector).await;
     drop(stop);
@@ -213,9 +218,8 @@ async fn list_from_stub<T>(
 
 #[tokio::test]
 async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> TestResult {
-    // Rejects any call outside auth.test and users.list (including users.conversations).
     let handler = |path: &str| {
-        if path.starts_with("/api/auth.test") {
+        let body = if path.starts_with("/api/auth.test") {
             json!({"ok": true, "user_id": "UBOT", "team_id": "T1"})
         } else if path.starts_with("/api/users.list") && !path.contains("cursor=p2") {
             json!({
@@ -315,8 +319,9 @@ async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> Te
                 "response_metadata": {"next_cursor": ""}
             })
         } else {
-            json!({"ok": false, "error": format!("unexpected path for list_members: {path}")})
-        }
+            return None;
+        };
+        Some(body)
     };
     let members = list_from_stub(handler, async |connector| connector.list_members().await).await?;
     assert_eq!(
@@ -347,9 +352,8 @@ async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> Te
 
 #[tokio::test]
 async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestResult {
-    // Rejects any call outside users.conversations (including auth.test and users.list).
     let handler = |path: &str| {
-        if path.starts_with("/api/users.conversations") && !path.contains("cursor=c2") {
+        let body = if path.starts_with("/api/users.conversations") && !path.contains("cursor=c2") {
             json!({
                 "ok": true,
                 "channels": [
@@ -367,8 +371,9 @@ async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestR
                 "response_metadata": {"next_cursor": ""}
             })
         } else {
-            json!({"ok": false, "error": format!("unexpected path for list_channels: {path}")})
-        }
+            return None;
+        };
+        Some(body)
     };
     let channels =
         list_from_stub(handler, async |connector| connector.list_channels().await).await?;
