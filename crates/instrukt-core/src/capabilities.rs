@@ -6,6 +6,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use self::{
+    Action::{ArtifactRead, ArtifactWrite, Stamp},
+    TargetAddress as Target,
+};
 use crate::{
     config::{Agents, ConfigError, Configuration, REVIEW_ROLE},
     git,
@@ -338,8 +342,6 @@ impl Facts {
     }
 
     fn owned(&self, assignment: &Assignment, action: Action, target: TargetAddress<'_>) -> bool {
-        use Action::{ArtifactRead, ArtifactWrite, Stamp};
-        use TargetAddress as Target;
         let in_project = self.in_project(assignment);
         let own_todo = assignment.todo.is_some() && assignment.todo == self.todo;
         let reviewer =
