@@ -14,6 +14,7 @@ thread, where the runtime shows that input is needed.
 
 ### Routing contract
 
+<!-- planned-change:runner-cli-decisions -->
 | Situation | Surface |
 | --- | --- |
 | An agent needs approval or new intent | The agent asks in its thread; the runtime exposes `needs-input`. |
@@ -26,19 +27,62 @@ thread, where the runtime shows that input is needed.
 | A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A standing procedure agent (`sdlc-coordinator`, `integrator`, `installation-inspector`, or another bound standing procedure session) parks waiting on a human-only operator decision or action — explicitly via `instrukt events alert --episode <key> --summary <text>` or observed in runtime `needs-input` | `runner.operator_attention_needed` on the local event spine, delivered once per distinct waiting episode through the retained `operator-alert` NATS consumer to the configured `runner.notify` route with session reference, concise summary, and deep link when available. |
 | An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
+<!-- change:runner-cli-decisions -->
+| Situation | Surface |
+| --- | --- |
+| An agent needs approval or new intent | The agent asks in its thread; the runtime exposes `needs-input`. |
+| A failed task waits in no thread | An anomaly eligible for runner notification. |
+| The dispatch agent order is exhausted | An anomaly eligible for runner notification. |
+| Main is red and the integrator cannot repair it, with no waiting thread | An anomaly eligible for runner notification. |
+| A home backup fails or becomes stale | An anomaly eligible for runner notification (failure notified directly by backup run; staleness notified on runner wakes and surfaced on local inspection). |
+| A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
+| An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The configured route receives an alert through the retained local operator notification consumer. |
+| An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
+<!-- /planned-change:runner-cli-decisions -->
 
+<!-- planned-change:runner-cli-decisions -->
 Notification is for unattended anomalies and explicit or runtime-blocked
 standing-agent human waits (`runner.operator_attention_needed`). It does not
 duplicate ordinary interactive conversation turns or supply a separate approval
 channel — the operator acts in the referenced session thread.
+<!-- change:runner-cli-decisions -->
+### Explicit operator attention
+
+`instrukt events alert --episode <key> --summary <text>` records a request
+for operator attention. A caller can signal from a todo, a company
+conversation, a standing procedure, an unassigned session or directly
+from the command line. Focused grants follow
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+
+On one computer a repeated episode from the same session produces one
+alert. Calls without a session share a separate episode space on that
+computer. The notification identifies the real session when present and
+otherwise references the computer. Only a real session can supply a link.
+The caller supplies a printable, whitespace-free episode key and a concise
+single-line summary within the command's limits.
+
+Automatic observation covers bound standing procedures waiting for input.
+An explicit alert in the same session and run suppresses the automatic
+repeat. An alert grants no approval. The underlying decision stays in
+the conversation (`project/instrukt/spec/domain/runner`).
+<!-- /planned-change:runner-cli-decisions -->
 
 ### Configuration ownership
 
+<!-- planned-change:runner-cli-decisions -->
 A notification carries only a reference to the session holding the anomaly,
 preferably a deep link that opens it. The anomaly content stays in that session;
 nothing is copied into logs, status output or the notification. The command
 receives the session reference and a deep link when the runtime adapter supplies
 one.
+<!-- change:runner-cli-decisions -->
+For an unattended anomaly the notification carries a reference and an
+available session link. The anomaly content stays in its session. An
+explicit alert carries the caller's summary to a connector under the
+delivery rules below.
+<!-- /planned-change:runner-cli-decisions -->
 
 `runner.notify` is a global-only setting accepting `'off'` (disabled), a shell
 command string, or a company-connector destination mapping
@@ -49,6 +93,7 @@ notification the runtime adapter declares supported, including mobile
 notification where that capability is available. Both command and connector
 forms report `notification_configured: true` in `instrukt events status`.
 
+<!-- planned-change:runner-cli-decisions -->
 When `runner.notify` targets a company connector, delivery executes directly
 through the company context's connector boundary (`CompanyPorts::send_operator_alert`),
 resolving `target` (`<email>`, `#<channel>`, or raw conversation id) under that
@@ -65,6 +110,25 @@ and never passes free-text summaries into a shell. Connector delivery sends a
 concise bounded message carrying only the reference, standing role and home and
 sanitized one-line summary (for standing-agent alerts), and optional deep link —
 never secrets or raw untrusted payloads (`sdlc/policy/security-awareness`).
+<!-- change:runner-cli-decisions -->
+When `runner.notify` targets a company connector, delivery executes directly
+through the company context's connector boundary (`CompanyPorts::send_operator_alert`),
+resolving `target` (`<email>`, `#<channel>`, or raw conversation id) under that
+company's existing connector credentials (`secrets.env`). Direct-message targets
+(`TargetKind::Direct { recipient }`) post through `Connector::direct_message`
+using the resolved provider recipient identity (direct-message privacy and
+company-conversation context exclusion are governed by
+`project/instrukt/spec/feature/company/slack-connector`); channel targets
+(`TargetKind::Channel`) split to the connector's declared `message_chars` limit
+and post through `Connector::answer`. For session-referenced alerts, the runner
+resolves an optional deep link via `RuntimeAdapter::thread_link` on a best-effort
+basis. Shell-command delivery keeps its reference-and-deep-link operand contract
+and never passes free-text summaries into a shell. Connector delivery sends a
+concise bounded message with the reference and any available link. Operator
+attention includes the sanitized summary and only the recorded role and home
+when known. Secrets and raw untrusted payloads stay out of notifications
+(`sdlc/policy/security-awareness`).
+<!-- /planned-change:runner-cli-decisions -->
 
 The adapter's optional `notify` capability
 (`project/instrukt/spec/feature/runtime/adapter`) declares support; the runner
@@ -156,6 +220,7 @@ and the repair or manual upgrade door, and lists the active condition in
   And status reports that operator notifications are configured
 ```
 
+<!-- planned-change:runner-cli-decisions -->
 ### UC-AN3: Receive one alert when a standing agent signals a human-only wait
 
 ```gherkin
@@ -166,6 +231,16 @@ and the repair or manual upgrade door, and lists the active condition in
   But when an agent outside a standing session or an unassigned caller attempts to signal a standing wait
   Then the attempt is refused and no alert is sent
 ```
+<!-- change:runner-cli-decisions -->
+### UC-AN3: Receive one alert for an explicit request for operator attention
+
+```gherkin
+  Given an operator has configured a connector for operator notifications
+  When someone requests the operator's attention for an episode with a concise summary
+  Then the operator receives one alert with that summary and the session reference and available link, or a computer reference when there is no session
+  And repeating the request from the same source for that episode sends no duplicate alert
+```
+<!-- /planned-change:runner-cli-decisions -->
 
 ### UC-AN4: Receive one alert when a standing session pauses waiting for input
 

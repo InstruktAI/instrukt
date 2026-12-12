@@ -92,6 +92,7 @@ raised condition above.
 
 ### Raised conditions
 
+<!-- planned-change:runner-cli-decisions -->
 A condition that only an agent's judgment can establish is raised by that agent
 through `instrukt events raise <todo>... --obligation <text>`
 (`general/principle/intelligence-boundaries`). A raise names the todos it
@@ -116,6 +117,25 @@ working in the project it concerns.
 That boundary binds every caller alike, whatever its role's class. Which roles
 hold the raise, and what a role without it does, are a separate matter and
 follow `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+<!-- change:runner-cli-decisions -->
+A caller raises a condition through
+`instrukt events raise <todo>... --obligation <text>`. The event carries the
+obligation in the caller's own words and identifies the calling session
+when there is one (`general/principle/intelligence-boundaries`).
+
+The current checkout selects the project, even when the caller's assignment
+belongs elsewhere. Outside a project the recorded assignment's project
+supplies the target. A focused caller limited to its own project always
+addresses the assignment's project
+(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+
+Every named todo must be active in that one project. The first is the
+subject and the others are related references
+(`project/instrukt/spec/feature/runner/event-envelope`). If no project
+can be identified or any named todo is outside its active work, the command
+explains how to select a project or name active work and records and
+publishes nothing. It never searches other projects for a matching slug.
+<!-- /planned-change:runner-cli-decisions -->
 
 ### What an attention event carries
 

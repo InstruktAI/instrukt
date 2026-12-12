@@ -67,6 +67,7 @@ write forms can map to different actions. New command paths declare their
 mapping; a missing mapping is a defect, never an unclassified bypass.
 
 
+<!-- planned-change:runner-cli-decisions -->
 | Family | Actions | Objects and current instrukt surface |
 | --- | --- | --- |
 | Documentation | `docs-read`, `docs-write` | Snippets and documentation workspace: `docs index|get|schema|validate`; `docs fold` mutates the target workspace. |
@@ -84,6 +85,25 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
+<!-- change:runner-cli-decisions -->
+| Family | Actions | Objects and current instrukt surface |
+| --- | --- | --- |
+| Documentation | `docs-read`, `docs-write` | Snippets and documentation workspace: `docs index|get|schema|validate`; `docs fold` mutates the target workspace. |
+| Work records | `todo-read`, `todo-write`, `bug-report` | Todos and bugs: `todo-read` is `todo list|show`, `bugs list` and `bugs suppressions`; `todo-write` is create, update, freeze, unfreeze, remove, reactivate and known-issue suppression writes, and creation addresses the containing project; `bug-report` is `bugs report`, with or without `--approved`, and addresses the project the report names (`project/instrukt/spec/feature/work/todos`); at `own` that is the assignment's project. |
+| Evidence | `artifact-read`, `artifact-write`, `stamp` | Todo artifacts and stamps: `todo artifacts list|read|diff`, `write`, and `todo stamp`; flag-specific phase/attempt checks remain with work. |
+| Orchestration | `todo-orchestration`, `assignment-write`, `integration` | `todo work`; `todo attempt|bind` and attempt failure/no-start resolution; confirmed delivery via `todo deliver`. Native delegation is outside this catalog. |
+| Session observation and binding | `session-observe`, `history-read`, `standing-bind` | `sessions list`, extracted history search/read, `events bind` reservation/binding/no-start resolution. These do not add a general session messaging API. |
+| Agent availability | `agents-read`, `agents-write` | Runtime/profile/model availability: `agents list|availability`, `agents status`. |
+| Configuration | `config-read`, `config-write`, `secrets-write` | `config get|show|validate|schema`, `config init|patch`, protected `secrets set|generate`; agents-file role/bundle edits are configuration writes. Secrets are never exposed by read grants. |
+| Repository | `repository-read`, `repository-write`, `code-commit` | `hooks status`; `init`, `hooks install|remove`; `repo commit` in the assigned authoring workspace. Raw git is outside this catalog. |
+| Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
+| Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
+| Events | `events-read`, `attention-raise`, `operator-alert` | `events list\|schema\|status` inspect events. `events raise` addresses a project and `events alert` signals an operator wait. Subscription declarations retain their documentation and configuration write boundary. |
+| Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
+| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
+| Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
+<!-- /planned-change:runner-cli-decisions -->
 
 
 Review evidence and pull-request co-review belong to the Evidence family:
@@ -218,6 +238,7 @@ owner-only GitHub-mention turn and cited-comment admission invariants
 (`project/instrukt/spec/feature/work/approvals`,
 `project/instrukt/spec/feature/work/github-record`).
 
+<!-- planned-change:runner-cli-decisions -->
 `instrukt events alert --episode <key> --summary <text>` belongs to the Events
 family as `operator-alert` (`Action::OperatorAlert`), carried by the shipped
 `alert` bundle (`scope: own`) on standing operator-facing roles
@@ -226,6 +247,18 @@ in `all`. Focused workers, todo orchestrators, company conversation sessions,
 and unassigned callers are refused by the command boundary itself before any
 event is recorded or published
 (`project/instrukt/spec/feature/runner/anomaly-notification`).
+<!-- change:runner-cli-decisions -->
+Only a `focused` caller needs an effective grant for either signal
+(`project/instrukt/policy/standing-agent-freedom`). For `operator-alert`,
+`own` covers the caller's own standing procedure session. For
+`attention-raise`, `own` covers the assignment's project. The respective
+`any` grants remove those scope limits. An absent grant or an unmet focused
+scope stops the command before it records or publishes a signal.
+
+The signal and its target follow
+`project/instrukt/spec/feature/runner/anomaly-notification` and
+`project/instrukt/spec/feature/runner/fleet-attention`.
+<!-- /planned-change:runner-cli-decisions -->
 
 ### Caller and object resolution
 
@@ -323,11 +356,17 @@ answer a condition; and `orchestrate`, reaching that project's sessions.
 `report` files a defect of the system it works through into the project that
 owns the defect, as it does for a company's agent.
 
+<!-- planned-change:runner-cli-decisions -->
 A raise is `attention-raise`, carried by `orchestrate`, so every orchestrating
 and standing role that orchestrates holds it. A shipped focused worker or
 reviewer holds no `attention-raise`: its raise is refused, and it returns the
 condition to the orchestrator that dispatched it in its own output, which
 raises it when it cannot resolve it.
+<!-- change:runner-cli-decisions -->
+The shipped bundles in the agents file declare which roles receive
+`attention-raise` and `operator-alert`. The usual command surface those
+grants describe for a standing or general agent is guidance.
+<!-- /planned-change:runner-cli-decisions -->
 
 A subscribed procedure with no explicit `role` receives `event-handler` at
 entry and in its resolved publication metadata. The author can declare a role
