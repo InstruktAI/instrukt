@@ -1,6 +1,22 @@
 //! Resolve role grants against the objects retained by an assignment.
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::PathBuf};
+
+use self::{
+    Action::{ArtifactRead, ArtifactWrite, Stamp},
+    TargetAddress as Target,
+};
+use crate::{
+    config::{Agents, ConfigError, Configuration, REVIEW_ROLE},
+    git,
+    home::{Home, Opening},
+    ids::{CommitSha, ProjectSlug, SnippetId},
+    workspace,
+};
 
 macro_rules! actions {
     ($($variant:ident => $name:literal),+ $(,)?) => {
@@ -97,10 +113,9 @@ impl Capabilities {
             })
         })
     }
-    pub fn admits(&self, action: Action, owned: bool) -> bool {
-        self.class != RoleClass::Focused
-            || matches!(self.scope(action), Some(Scope::Any))
-            || (owned && self.scope(action) == Some(Scope::Own))
+    /// Unrestricted roles see the entire catalog, including ungranted actions.
+    pub fn visible(&self, action: Action) -> bool {
+        self.class != RoleClass::Focused || self.scope(action).is_some()
     }
     pub fn refusal(&self, action: Action, object: &str) -> String {
         format!(
@@ -129,9 +144,350 @@ pub struct Assignment {
     pub dispatcher: Option<crate::ids::SessionRef>,
 }
 
+/// The address selected by a command, before resolving any object identities.
+#[derive(Clone, Copy)]
+pub enum TargetAddress<'a> {
+    Workspace(&'a workspace::Scope),
+    CompanyInit,
+    Backup,
+    Checkout,
+    RepositoryLocal,
+    Reclaim,
+    Review,
+    Todo(&'a str, TodoOperation<'a>),
+    Report(Option<&'a ProjectSlug>),
+    Mcp(Option<&'a str>),
+    Bind(BindingRequest<'a>),
+}
+
+/// Evidence forms carry the parsed facts separately from grant selection.
+#[derive(Clone, Copy)]
+pub enum TodoOperation<'a> {
+    Create,
+    Existing,
+    Stamp {
+        build_review: bool,
+        commit: Option<&'a CommitSha>,
+    },
+    ArtifactWrite {
+        review_findings: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct BindingRequest<'a> {
+    pub procedure: &'a SnippetId,
+    pub reservation: Option<&'a str>,
+    pub company: Option<&'a ProjectSlug>,
+}
+
+/// The exact home resolved by the standing reservation owner.
+pub enum BindingHome {
+    Project(ProjectSlug),
+    Platform,
+    Company(ProjectSlug),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    RoleScope,
+    ObjectClaim,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    Granted,
+    Refused { reason: Refusal, reclaim_door: bool },
+}
+
+type TargetIdentity<'a, E> = dyn Fn(&ProjectSlug, &str) -> Result<Option<String>, E> + 'a;
+
+/// Invocation-local queries. The caller supplies the checkout layer reader
+/// and the work and runner queries so their original errors reach dispatch.
+pub struct Admission<'a, E> {
+    pub home: &'a Home,
+    pub cwd: &'a Path,
+    pub root_project: &'a dyn Fn() -> Result<Option<ProjectSlug>, E>,
+    pub target_identity: &'a TargetIdentity<'a, E>,
+    pub binding_home: &'a dyn Fn(&Configuration, BindingRequest<'_>) -> Result<BindingHome, E>,
+}
+
+impl<E: From<ConfigError>> Admission<'_, E> {
+    /// Resolve only facts applicable to this address. Inspection failures
+    /// remain distinct from grant refusals, even for an unrestricted scope.
+    pub fn admit(
+        &self,
+        assignment: &Assignment,
+        grants: &Capabilities,
+        action: Action,
+        target: &TargetAddress<'_>,
+    ) -> Result<Decision, E> {
+        if grants.class != RoleClass::Focused {
+            return Ok(Decision::Granted);
+        }
+        let mut facts = Facts::default();
+        if !target.machine_wide(action)
+            && !matches!(target, TargetAddress::Workspace(_) | TargetAddress::Reclaim)
+        {
+            let config = match target {
+                TargetAddress::RepositoryLocal => None,
+                _ => Some(Configuration::load_at(self.home, self.cwd)?),
+            };
+            facts.project = match &config {
+                Some(config) => config.project()?,
+                None => (self.root_project)()?,
+            };
+            if let TargetAddress::Todo(address, _) = target
+                && (action.takes_todo_address()
+                    || matches!(action, Action::Stamp | Action::ArtifactWrite))
+                && let Some(project) = &facts.project
+            {
+                facts.todo = (self.target_identity)(project, address)?;
+            }
+            facts.workspace = assignment
+                .workspace
+                .as_ref()
+                .is_some_and(|path| self.in_workspace(path));
+            if facts.in_project(assignment) {
+                let agents = Agents::load(&self.home.opened(Opening::Diagnostic))?;
+                let app = |role: &str| agents.roles.get(role)?.github_app.clone();
+                facts.reviewer_app = app(REVIEW_ROLE);
+                facts.caller_app = app(assignment.role.as_str());
+            }
+            if let (Action::StandingBind, TargetAddress::Bind(request), Some(config)) =
+                (action, target, &config)
+                && assignment.procedure.as_ref() == Some(request.procedure)
+            {
+                facts.binding = Some((self.binding_home)(config, *request)?);
+            }
+        }
+        Ok(facts.decide(assignment, grants, action, target))
+    }
+
+    fn in_workspace(&self, workspace: &Path) -> bool {
+        // An unavailable path or Git root cannot establish a workspace match.
+        workspace
+            .canonicalize()
+            .ok()
+            .zip(
+                git::run(self.cwd, ["rev-parse", "--show-toplevel"])
+                    .ok()
+                    .and_then(|root| Path::new(root.trim()).canonicalize().ok()),
+            )
+            .is_some_and(|(workspace, root)| workspace == root)
+    }
+}
+
+impl TargetAddress<'_> {
+    fn machine_wide(&self, action: Action) -> bool {
+        matches!(self, Self::CompanyInit | Self::Backup)
+            || matches!(
+                action,
+                Action::ConfigRead | Action::SafetyCheck | Action::InstallationRead
+            )
+    }
+}
+
+impl Action {
+    fn takes_todo_address(self) -> bool {
+        matches!(
+            self,
+            Self::TodoRead
+                | Self::TodoWrite
+                | Self::ArtifactRead
+                | Self::AssignmentWrite
+                | Self::Integration
+                | Self::TodoOrchestration
+        )
+    }
+}
+
+#[derive(Default)]
+struct Facts {
+    project: Option<ProjectSlug>,
+    todo: Option<String>,
+    workspace: bool,
+    reviewer_app: Option<String>,
+    caller_app: Option<String>,
+    binding: Option<BindingHome>,
+}
+
+impl Facts {
+    fn in_project(&self, assignment: &Assignment) -> bool {
+        assignment.project.is_some() && self.project == assignment.project
+    }
+
+    fn decide(
+        &self,
+        assignment: &Assignment,
+        grants: &Capabilities,
+        action: Action,
+        target: &TargetAddress<'_>,
+    ) -> Decision {
+        let reason = match grants.scope(action) {
+            Some(Scope::Any) => return Decision::Granted,
+            Some(Scope::Own) if !target.machine_wide(action) => {
+                if self.owned(assignment, action, *target) {
+                    return Decision::Granted;
+                }
+                Refusal::ObjectClaim
+            }
+            _ => Refusal::RoleScope,
+        };
+        Decision::Refused {
+            reason,
+            reclaim_door: matches!(target, TargetAddress::Reclaim)
+                && (assignment.todo.is_none() || assignment.workspace.is_none()),
+        }
+    }
+
+    fn owned(&self, assignment: &Assignment, action: Action, target: TargetAddress<'_>) -> bool {
+        let in_project = self.in_project(assignment);
+        let own_todo = assignment.todo.is_some() && assignment.todo == self.todo;
+        let reviewer =
+            in_project && self.reviewer_app.is_some() && self.caller_app == self.reviewer_app;
+        match (action, target) {
+            (
+                Action::WorkspaceRead | Action::WorkspaceWrite,
+                Target::Workspace(workspace::Scope::Project(project)),
+            ) => assignment.project.as_ref() == Some(project),
+            (ArtifactRead | Stamp, Target::Review)
+            | (Action::TodoWrite, Target::Todo(_, TodoOperation::Create))
+            | (Action::Publication, Target::Checkout) => in_project,
+            (
+                Stamp,
+                Target::Todo(
+                    _,
+                    TodoOperation::Stamp {
+                        build_review,
+                        commit,
+                    },
+                ),
+            ) => own_todo || (reviewer && build_review && commit.is_some()),
+            (ArtifactWrite, Target::Todo(_, TodoOperation::ArtifactWrite { review_findings })) => {
+                own_todo || (reviewer && review_findings)
+            }
+            (action, Target::Todo(_, TodoOperation::Existing)) if action.takes_todo_address() => {
+                own_todo
+            }
+            (Action::BugReport, Target::Report(named)) => {
+                assignment.project.is_some()
+                    && assignment.project.as_ref() == named.or(self.project.as_ref())
+            }
+            (Action::CodeCommit, Target::Reclaim) => assignment.workspace.is_some(),
+            (
+                Action::CodeCommit | Action::DocsWrite | Action::RepositoryWrite,
+                Target::Checkout | Target::RepositoryLocal,
+            ) => self.workspace,
+            (Action::SessionObserve, Target::Checkout) => true,
+            (Action::CompanyReply, Target::Checkout) => assignment.company.is_some(),
+            (Action::AttentionRaise, Target::Checkout) => assignment.project.is_some(),
+            (Action::OperatorAlert, Target::Checkout) => {
+                assignment.procedure.is_some() && assignment.todo.is_none()
+            }
+            (Action::EvalRead, Target::Checkout) => assignment.company.is_some() || in_project,
+            (Action::McpAccess, Target::Mcp(asked)) => assignment
+                .company
+                .as_ref()
+                .is_some_and(|company| asked.is_none_or(|name| name == company.as_str())),
+            (Action::StandingBind, Target::Bind(_)) => match &self.binding {
+                Some(BindingHome::Project(project)) => assignment.project.as_ref() == Some(project),
+                Some(BindingHome::Platform) => assignment.platform,
+                Some(BindingHome::Company(company)) => assignment.company.as_ref() == Some(company),
+                None => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Assignment;
+    use super::{
+        Action, Assignment, Capabilities, Decision, Facts, Grant, Refusal, RoleClass, Scope,
+        TargetAddress, TodoOperation,
+    };
+    use crate::ids::CommitSha;
+
+    fn own_decision(action: Action, target: TargetAddress<'_>, caller_app: &str) -> Decision {
+        let mut caller: Assignment = serde_json::from_value(assignment()).unwrap();
+        caller.todo = Some("assigned".into());
+        let grants = Capabilities {
+            role: caller.role.to_string(),
+            class: RoleClass::Focused,
+            grants: [Grant {
+                action,
+                scope: Scope::Own,
+            }]
+            .into(),
+        };
+        let facts = Facts {
+            project: caller.project.clone(),
+            todo: Some("other".into()),
+            reviewer_app: Some("review".into()),
+            caller_app: Some(caller_app.into()),
+            ..Facts::default()
+        };
+        facts.decide(&caller, &grants, action, &target)
+    }
+
+    #[test]
+    fn reviewer_can_revise_another_todos_build_verdict_for_a_commit() {
+        let commit = CommitSha::parse(&"a".repeat(40)).unwrap();
+        let stamp = TodoOperation::Stamp {
+            build_review: true,
+            commit: Some(&commit),
+        };
+        assert_eq!(
+            own_decision(Action::Stamp, TargetAddress::Todo("other", stamp), "review"),
+            Decision::Granted
+        );
+    }
+
+    #[test]
+    fn reviewer_cannot_stamp_another_todos_build_without_a_commit() {
+        let stamp = TodoOperation::Stamp {
+            build_review: true,
+            commit: None,
+        };
+        assert_eq!(
+            own_decision(Action::Stamp, TargetAddress::Todo("other", stamp), "review"),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false
+            }
+        );
+    }
+
+    #[test]
+    fn another_app_cannot_write_findings_for_a_different_todo() {
+        let write = TodoOperation::ArtifactWrite {
+            review_findings: true,
+        };
+        assert_eq!(
+            own_decision(
+                Action::ArtifactWrite,
+                TargetAddress::Todo("other", write),
+                "author"
+            ),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false
+            }
+        );
+    }
+
+    #[test]
+    fn own_only_machine_read_is_a_role_scope_refusal() {
+        assert_eq!(
+            own_decision(Action::ConfigRead, TargetAddress::Checkout, "author"),
+            Decision::Refused {
+                reason: Refusal::RoleScope,
+                reclaim_door: false
+            }
+        );
+    }
+
     fn assignment() -> serde_json::Value {
         serde_json::json!({"worker":true,"role":"builder","project":"demo","procedure":"sdlc/procedure/build","todo":null,"workspace":null,"key":"assignment","platform":false,"dispatcher":null})
     }

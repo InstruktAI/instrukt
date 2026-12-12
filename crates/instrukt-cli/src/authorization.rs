@@ -5,15 +5,25 @@ pub use _activity::{
     classify_error, governed_classification, is_version_refusal, resolve_entry_scope,
 };
 
-use crate::{context::Ctx, wiring};
+use anyhow::Context as _;
 use clap::{ArgMatches, Command};
-use instrukt_core::home::Opening;
+
 use instrukt_core::{
-    capabilities::{Action, Assignment, Capabilities, RoleClass, Scope},
+    capabilities::{
+        Action, Admission, Assignment, BindingHome, BindingRequest, Capabilities, Decision,
+        Refusal, Scope, TargetAddress, TodoOperation,
+    },
     config::{Agents, Configuration},
+    home::Opening,
     ids::{ProjectSlug, SessionRef},
 };
-use instrukt_todos::activity::{GovernedAction, OutcomeCode};
+use instrukt_runner::standing;
+use instrukt_todos::{
+    activity::{GovernedAction, OutcomeCode},
+    evidence::artifact_names::REVIEW_FINDINGS,
+};
+
+use crate::{commands::todo::PhaseArg, context::Ctx, wiring};
 
 #[derive(Debug)]
 pub struct PermissionRefused {
@@ -348,207 +358,57 @@ pub fn check_with_caller(
             path.join(" ")
         )
     })?;
-    let Some((assignment, grants)) = recorded else {
-        return Ok(());
-    };
-    if company_init(matches) {
-        // Adding a company addresses a machine-wide object that no assignment
-        // owns, so a focused role must hold `repository-write: any`.
-        if grants.class == RoleClass::Focused && !grants.admits(action, false) {
-            return Err(PermissionRefused::new(
-                OutcomeCode::RoleScopeRefused,
-                grants.refusal(action, "init --company"),
-            )
-            .into());
-        }
-        return Ok(());
-    }
-    if path.first() == Some(&"backup") {
-        // Home backup addresses the machine-wide home, so a focused role must
-        // hold the action's `any` scope.
-        if grants.class == RoleClass::Focused && !grants.admits(action, false) {
-            return Err(PermissionRefused::new(
-                OutcomeCode::RoleScopeRefused,
-                grants.refusal(action, &path.join(" ")),
-            )
-            .into());
-        }
-        return Ok(());
-    }
-    if grants.class != RoleClass::Focused {
-        return Ok(());
-    }
-    // A machine-wide read is owned by no project, so no project layer can
-    // change its admission: it is decided before one is read, and a project
-    // layer that cannot be read never admits it.
-    if matches!(
-        action,
-        Action::ConfigRead | Action::SafetyCheck | Action::InstallationRead
-    ) {
-        if !grants.admits(action, false) {
-            return Err(PermissionRefused::new(
-                OutcomeCode::RoleScopeRefused,
-                grants.refusal(action, &path.join(" ")),
-            )
-            .into());
-        }
-        return Ok(());
-    }
-    // Reclaiming acts on the worktree the assignment records, wherever the
-    // caller stands: nothing of the caller's directory is read for it.
-    let reclaim = path == ["repo", "reclaim"];
-    let config = if repository_local(matches) || reclaim {
-        None
-    } else {
-        Some(Configuration::load_at(&ctx.home, &ctx.cwd)?)
-    };
-    let project = match &config {
-        Some(config) => config.project()?,
-        None if reclaim => None,
-        None => root_project(ctx)?,
-    };
-    let in_project = assignment.project.is_some() && assignment.project == project;
-    // Clap's parsed identifiers retain their types; raw values are used only as target addresses.
     let raw = |name: &str| {
         leaf.try_get_raw(name)
             .ok()
             .flatten()
-            .and_then(|mut v| v.next())
+            .and_then(|mut values| values.next())
             .and_then(|v| v.to_str())
     };
-    let target = raw("todo").or_else(|| raw("slug"));
-    let todo_action = matches!(
-        action,
-        Action::TodoRead
-            | Action::TodoWrite
-            | Action::ArtifactRead
-            | Action::ArtifactWrite
-            | Action::Stamp
-            | Action::AssignmentWrite
-            | Action::Integration
-            | Action::TodoOrchestration
-    );
-    let own_todo = match (target.filter(|_| todo_action), project.as_ref()) {
-        (Some(target), Some(project)) => {
-            instrukt_todos::work::target_identity(&ctx.home, project.as_str(), target)?.as_ref()
-                == assignment.todo.as_ref()
-                && assignment.todo.is_some()
+    let address = raw("todo").or_else(|| raw("slug"));
+    let target = match (path.as_slice(), address) {
+        (["init"], _) if company_init(matches) => TargetAddress::CompanyInit,
+        (["backup", ..], _) => TargetAddress::Backup,
+        (["repo", "reclaim"], _) => TargetAddress::Reclaim,
+        (["review", ..], _) => TargetAddress::Review,
+        (["bugs", "report"], _) => TargetAddress::Report(leaf.get_one("project")),
+        (["mcp", ..], _) => TargetAddress::Mcp(raw("company")),
+        (["events", "bind"], _) => TargetAddress::Bind(BindingRequest {
+            procedure: leaf
+                .get_one("procedure")
+                .context("missing binding procedure")?,
+            reservation: raw("reservation"),
+            company: leaf.get_one("company"),
+        }),
+        (["todo", ..], Some(address)) => {
+            let operation = match path.as_slice() {
+                ["todo", "create"] => TodoOperation::Create,
+                ["todo", "stamp"] => TodoOperation::Stamp {
+                    build_review: matches!(leaf.get_one("phase"), Some(PhaseArg::BuildReview)),
+                    commit: leaf.get_one("commit"),
+                },
+                ["todo", "artifacts", "write"] => TodoOperation::ArtifactWrite {
+                    review_findings: raw("name") == Some(REVIEW_FINDINGS),
+                },
+                _ => TodoOperation::Existing,
+            };
+            TargetAddress::Todo(address, operation)
         }
-        _ => false,
+        _ if repository_local(matches) => TargetAddress::RepositoryLocal,
+        _ => TargetAddress::Checkout,
     };
-    let workspace = if reclaim {
-        assignment.workspace.is_some()
-    } else {
-        recorded_workspace_is_cwd(ctx, assignment)
-    };
-    use Action::*;
-    let reviewer_post_attempt = in_project
-        && is_reviewer_role(&ctx.home, assignment.role.as_str())?
-        && ((path == ["todo", "stamp"]
-            && raw("phase") == Some("build_review")
-            && raw("commit").is_some())
-            || (path == ["todo", "artifacts", "write"]
-                && raw("name") == Some(instrukt_todos::evidence::artifact_names::REVIEW_FINDINGS)));
-    let owned = match action {
-        // Review evidence addresses the project the caller stands in.
-        ArtifactRead | Stamp if path.first() == Some(&"review") => in_project,
-        ArtifactWrite | Stamp if reviewer_post_attempt => true,
-        ArtifactRead | ArtifactWrite | Stamp | AssignmentWrite | Integration
-        | TodoOrchestration => own_todo,
-        TodoRead | TodoWrite => {
-            if path == ["todo", "create"] {
-                in_project
-            } else {
-                own_todo
-            }
-        }
-        // A report addresses the project it names, or the one the caller
-        // stands in; at `own` that is the assignment's project.
-        BugReport => {
-            let named = raw("project")
-                .map(instrukt_core::ids::ProjectSlug::parse)
-                .transpose()?;
-            assignment.project.is_some() && assignment.project == named.or_else(|| project.clone())
-        }
-        CodeCommit | DocsWrite | RepositoryWrite => workspace,
-        Publication => in_project,
-        SessionObserve => true,
-        CompanyReply => assignment.company.is_some(),
-        // A raise belongs to the project the assignment works in; the
-        // command itself refuses every other project.
-        AttentionRaise => assignment.project.is_some(),
-        // Operator alerts belong exclusively to standing sessions bound to a
-        // procedure (not todo workers, todo orchestrators, or conversations).
-        OperatorAlert => assignment.procedure.is_some() && assignment.todo.is_none(),
-        // `own` reaches the servers of the assignment's own company, which
-        // are all that company's sessions see; a machine-wide server that
-        // carries a login is a machine-wide object no assignment owns.
-        McpAccess => {
-            assignment.company.is_some()
-                && raw("company").is_none_or(|asked| {
-                    assignment.company.as_ref().map(|own| own.as_str()) == Some(asked)
-                })
-        }
-        StandingBind => {
-            if let Some(procedure) = assignment
-                .procedure
-                .as_ref()
-                .filter(|id| Some(id.as_str()) == raw("procedure"))
-                && let Some(config) = &config
-            {
-                match instrukt_runner::standing::binding_home(
-                    &ctx.home,
-                    config,
-                    procedure,
-                    raw("reservation"),
-                    raw("company")
-                        .map(instrukt_core::ids::ProjectSlug::parse)
-                        .transpose()?
-                        .as_ref(),
-                )? {
-                    instrukt_runner::standing::BindingHome::Project(project) => {
-                        assignment.project.as_ref() == Some(&project)
-                    }
-                    instrukt_runner::standing::BindingHome::Platform => assignment.platform,
-                    instrukt_runner::standing::BindingHome::Company(company) => {
-                        assignment.company.as_ref() == Some(&company)
-                    }
-                }
-            } else {
-                false
-            }
-        }
-        EvalRead => assignment.company.is_some() || in_project,
-        _ => false,
-    };
-    if !grants.admits(action, owned) {
-        let mut refusal = grants.refusal(
-            action,
-            &format!(
-                "{}{}",
-                path.join(" "),
-                target.map(|s| format!(" ({s})")).unwrap_or_default()
-            ),
-        );
-        if reclaim && (assignment.todo.is_none() || assignment.workspace.is_none()) {
-            refusal.push_str(&format!(
-                "; reclaiming acts on the todo worktree an assignment records, and this session's assignment records none: {}",
-                crate::commands::repository::reclaim_door(Some(assignment))
-            ));
-        }
-        let code = if grants.scope(action) == Some(Scope::Own) && !owned {
-            OutcomeCode::ObjectClaimRefused
-        } else {
-            OutcomeCode::RoleScopeRefused
-        };
-        return Err(PermissionRefused::new(code, refusal).into());
-    }
-    Ok(())
+    check_target(ctx, recorded, action, target, || match target {
+        TargetAddress::CompanyInit => "init --company".into(),
+        _ => match address {
+            Some(name) => format!("{} ({name})", path.join(" ")),
+            None => path.join(" "),
+        },
+    })
 }
 
 /// Workspace admission consumes the exact address execution will use.
 pub fn check_workspace_with_caller(
-    _ctx: &Ctx,
+    ctx: &Ctx,
     matches: &ArgMatches,
     scope: &instrukt_core::workspace::Scope,
     recorded: Option<&Recorded>,
@@ -556,55 +416,70 @@ pub fn check_workspace_with_caller(
     let (path, _) = command_path(matches);
     let action =
         action(&path).ok_or_else(|| anyhow::anyhow!("workspace command has no action mapping"))?;
+    check_target(
+        ctx,
+        recorded,
+        action,
+        TargetAddress::Workspace(scope),
+        || format!("{} ({scope})", path.join(" ")),
+    )
+}
+
+fn check_target(
+    ctx: &Ctx,
+    recorded: Option<&Recorded>,
+    action: Action,
+    target: TargetAddress<'_>,
+    label: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
     let Some((assignment, grants)) = recorded else {
         return Ok(());
     };
-    let owned = matches!(scope, instrukt_core::workspace::Scope::Project(project) if assignment.project.as_ref() == Some(project));
-    if !grants.admits(action, owned) {
-        let code = if grants.scope(action) == Some(Scope::Own) && !owned {
-            OutcomeCode::ObjectClaimRefused
-        } else {
-            OutcomeCode::RoleScopeRefused
-        };
-        return Err(PermissionRefused::new(
-            code,
-            grants.refusal(action, &format!("{} ({scope})", path.join(" "))),
-        )
-        .into());
+    let admission = Admission {
+        home: &ctx.home,
+        cwd: &ctx.cwd,
+        root_project: &|| root_project(ctx),
+        target_identity: &|project, address| {
+            Ok(instrukt_todos::work::target_identity(
+                &ctx.home,
+                project.as_str(),
+                address,
+            )?)
+        },
+        binding_home: &|config, request| {
+            let home = standing::binding_home(
+                &ctx.home,
+                config,
+                request.procedure,
+                request.reservation,
+                request.company,
+            )?;
+            Ok(match home {
+                standing::BindingHome::Project(project) => BindingHome::Project(project),
+                standing::BindingHome::Platform => BindingHome::Platform,
+                standing::BindingHome::Company(company) => BindingHome::Company(company),
+            })
+        },
+    };
+    let Decision::Refused {
+        reason,
+        reclaim_door,
+    } = admission.admit(assignment, grants, action, &target)?
+    else {
+        return Ok(());
+    };
+    let code = match reason {
+        Refusal::RoleScope => OutcomeCode::RoleScopeRefused,
+        Refusal::ObjectClaim => OutcomeCode::ObjectClaimRefused,
+    };
+    let mut refusal = grants.refusal(action, &label());
+    if reclaim_door {
+        refusal.push_str(&format!(
+            "; reclaiming acts on the todo worktree an assignment records, and this session's assignment records none: {}",
+            crate::commands::repository::reclaim_door(Some(assignment))
+        ));
     }
-    Ok(())
-}
-
-/// Whether `role` selects the configured reviewer GitHub App in `agents.yaml`
-/// (e.g. `build-reviewer`, `commit-reviewer`).
-fn is_reviewer_role(home: &instrukt_core::home::Home, role: &str) -> anyhow::Result<bool> {
-    let inspection = home.opened(Opening::Diagnostic);
-    let agents = Agents::load(&inspection)?;
-    let reviewer_app = agents
-        .roles
-        .get(instrukt_core::config::REVIEW_ROLE)
-        .and_then(|entry| entry.github_app.as_deref());
-    let caller_app = agents
-        .roles
-        .get(role)
-        .and_then(|entry| entry.github_app.as_deref());
-    Ok(reviewer_app.is_some() && caller_app == reviewer_app)
-}
-
-/// Whether the caller stands in the workspace its assignment records: the
-/// repository root of its working directory is that workspace.
-fn recorded_workspace_is_cwd(ctx: &Ctx, assignment: &Assignment) -> bool {
-    assignment.workspace.as_ref().is_some_and(|workspace| {
-        workspace
-            .canonicalize()
-            .ok()
-            .zip(
-                instrukt_core::git::run(&ctx.cwd, ["rev-parse", "--show-toplevel"])
-                    .ok()
-                    .and_then(|root| std::path::Path::new(root.trim()).canonicalize().ok()),
-            )
-            .is_some_and(|(workspace, root)| root == workspace)
-    })
+    Err(PermissionRefused::new(code, refusal).into())
 }
 
 pub fn help(mut command: Command, path: &mut Vec<String>, caps: &Capabilities) -> Command {
@@ -618,7 +493,7 @@ pub fn help(mut command: Command, path: &mut Vec<String>, caps: &Capabilities) -
     }
     if let Some(action) = action(&path.iter().map(String::as_str).collect::<Vec<_>>()) {
         let scope = caps.scope(action);
-        if caps.class == RoleClass::Focused && scope.is_none() {
+        if !caps.visible(action) {
             command = command
                 .hide(true)
                 .override_help(caps.refusal(action, &path.join(" ")));
