@@ -33,20 +33,16 @@ assigned role and those identities intact.
 
 For ordinary starts, read candidates in list order, skipping company-only
 entries. A profile can recur after another profile. The model, effort and
-settings travel together at every position. An unavailable account excludes
-all its entries. A restriction on a profile and model applies across effort
-and option variants. Identical repetitions supply no additional fallback.
+settings travel together at every position.
 
 ### Company accounts
 
 A home with an explicit account order under
 `project/instrukt/spec/feature/configuration/company-homes` uses only those
 profiles, in the home's order, taking each profile once and preserving the
-role's order of choices for it. This includes company-only choices. A named
-account without a candidate for the effective role supplies no model. If
-none match, report the missing selection for that home and role and leave
-the work pending. Exhaustion never opens access to a machine account outside
-the list. A home without an account order uses ordinary selection.
+role's order of choices for it. This includes company-only choices.
+If none match, the candidate list for that home and role is empty.
+A home without an account order uses ordinary selection.
 
 ### Shipped defaults and upgrades
 
@@ -93,13 +89,12 @@ references. `instrukt agents list` shows profiles and effective choices.
 Inspection exposes no credentials. ACP discovery and account setup follow
 `project/instrukt/spec/feature/configuration/configuration-skill`.
 
-### Readiness, skips and quota
+### Selection consumers
 
-The runner applies readiness and capacity under
-`project/instrukt/spec/feature/runner/session-continuity`. The runtime adapter
-translates effort and settings under `project/instrukt/spec/feature/runtime/adapter`.
-An edit governs new selections. It leaves an existing conversation and a
-captured start awaiting reconciliation on their recorded selection.
+For eligibility and session continuity see
+`project/instrukt/spec/feature/runner/session-continuity`, for dispatch
+outcomes `project/instrukt/spec/feature/runner/work-dispatch` and for
+provider translation `project/instrukt/spec/feature/runtime/adapter`.
 
 ## Use cases
 
@@ -136,24 +131,10 @@ And the second starts with its shipped choice
 
 ### UC-AS5: Check a harness before creating a thread and contain quota marking (retired)
 
-## Known caveats
-
-- `t3 thread start` has no effort/options flag. Until upstream supports it,
-  an agent-driven host-CLI start receives effort only from the T3 project
-  default. instrukt's own starts use T3's native launch and native delegation,
-  which both carry the resolved effort/options; instrukt builds no workaround
-  for the host CLI. The upstream request is
-  [pingdotgg/t3code#29863](https://github.com/pingdotgg/t3code/issues/29863).
-- Editor model suggestions are manually maintained and neither tested nor
-  used to reject unknown names. Readiness reporting and actual provider
-  acceptance remain separate from configuration shape validation.
-
 ## See Also
 
 - [project/instrukt/spec/domain/configuration](../../domain/configuration.md)
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](roles-and-capabilities.md)
 - [project/instrukt/spec/feature/configuration/owned-files](owned-files.md)
 - [project/instrukt/spec/feature/configuration/configuration-skill](configuration-skill.md)
-- [project/instrukt/spec/feature/runner/session-continuity](../runner/session-continuity.md)
-- [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runtime/t3](../runtime/t3.md)
