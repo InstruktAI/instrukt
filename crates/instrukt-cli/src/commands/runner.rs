@@ -45,14 +45,15 @@ pub struct TickArgs {
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
 pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    if wiring::execute_runner(
-        ctx,
-        Command::Tick {
-            activity_capture: args.activity_capture,
-            retention_maintenance: args.retention_maintenance,
-        },
-    )? == TickOutcome::Busy
-    {
+    // The hidden switches may be combined. Capture takes precedence.
+    let command = if args.activity_capture {
+        Command::CaptureActivity
+    } else if args.retention_maintenance {
+        Command::MaintainRetention
+    } else {
+        Command::Tick
+    };
+    if wiring::execute_runner(ctx, command)? == TickOutcome::Busy {
         ctx.out
             .line("the runner is busy; this wake-up was skipped")?;
     }

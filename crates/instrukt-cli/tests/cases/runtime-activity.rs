@@ -273,8 +273,14 @@ fn stale_revision_defers_purge_and_deleted_fork_ancestor_unblocks_purge() {
         .join("\n");
     insta::assert_snapshot!("stale-revision-deferral-tick-log", redacted_log);
 
-    // Re-capture updates examined_revisions to the new revision; purge now succeeds.
-    env.run(&root, ["tick", "--activity-capture"]).success();
+    // With both switches, capture updates the stale revision and leaves
+    // deletion to the next retention pass.
+    env.run(
+        &root,
+        ["tick", "--retention-maintenance", "--activity-capture"],
+    )
+    .success();
+    assert!(t3.listed(&root).contains(&stale_thread));
     env.run(&root, ["tick", "--retention-maintenance"])
         .success();
     assert!(

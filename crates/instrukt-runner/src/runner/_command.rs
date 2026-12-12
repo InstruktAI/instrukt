@@ -15,13 +15,10 @@ use instrukt_core::{
 use jiff::{Timestamp, tz::TimeZone};
 
 pub enum Command {
-    Run {
-        service: bool,
-    },
-    Tick {
-        activity_capture: bool,
-        retention_maintenance: bool,
-    },
+    Run { service: bool },
+    Tick,
+    CaptureActivity,
+    MaintainRetention,
 }
 
 pub enum Maintenance {
@@ -47,18 +44,13 @@ impl Invocation<'_> {
     ) -> Result<TickOutcome, E> {
         let demand = match command {
             Command::Run { .. } => CommandDemand::Run,
-            Command::Tick {
-                activity_capture: false,
-                retention_maintenance: false,
-            } => CommandDemand::Tick,
-            Command::Tick {
-                activity_capture, ..
-            } => {
+            Command::Tick => CommandDemand::Tick,
+            Command::CaptureActivity | Command::MaintainRetention => {
                 let admitted = Admitted::load(self.home)
                     .map_err(RunnerError::from)?
                     .generation;
                 let (env, wiring) = prepare()?;
-                if activity_capture {
+                if matches!(command, Command::CaptureActivity) {
                     super::run_activity_capture(self.home, &env, &admitted, &wiring);
                 } else if let Some(pass) =
                     thread_retention::Pass::prepare(self.home, &env, &admitted, &wiring)
