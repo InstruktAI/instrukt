@@ -3,11 +3,13 @@
 //! durable source, the Slack stand-in at the network line, and the real
 //! long-lived `instrukt run`.
 #![allow(dead_code, clippy::unwrap_used, reason = "shared test setup")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
 use instrukt_company::conversations::envelopes::{self, Span};
 use instrukt_company::conversations::{ConnectorStatus, ConversationStatus};
-use instrukt_core::ids::ProjectSlug;
+use instrukt_core::home::{Home, Opening};
+use instrukt_core::ids::{ProjectSlug, SessionRef};
 
 use crate::common::{self, TestEnv};
 use crate::fixtures::conversing_evidence;
@@ -15,6 +17,8 @@ use crate::fixtures::documented;
 use crate::fixtures::history::T3Store;
 use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, FakeSlack};
 use crate::fixtures::t3::FakeT3;
+
+const CONVERSATION_WAIT: Duration = Duration::from_secs(45);
 
 /// The company the scenarios address.
 pub const COMPANY: &str = "acme";
@@ -119,7 +123,7 @@ pub struct Company {
 /// did not come. A wait that runs out fails with what the fixtures on this
 /// thread show of how far their runner got.
 pub fn wait(what: &str, condition: impl FnMut() -> bool) {
-    wait_until(what, Duration::from_secs(45), condition);
+    wait_until(what, CONVERSATION_WAIT, condition);
 }
 
 /// Waits up to `bound` at the default polling interval, failing with what the
@@ -150,21 +154,25 @@ pub fn wait_until_with_interval(
 /// its start is done and the turn under way. The assignment itself answers
 /// from the binding made before the start.
 pub fn wait_for_binding(env: &TestEnv, session: &str) {
-    let db_path = env.instrukt_home().join("state/instrukt.db");
-    let session_ref = format!("t3:{session}");
-    wait("the recorded binding", || {
-        instrukt_core::state_db::rusqlite::Connection::open(&db_path)
-            .ok()
-            .and_then(|db| {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE session=?1)",
-                    [&session_ref],
-                    |row| row.get::<_, bool>(0),
-                )
-                .ok()
-            })
-            .unwrap_or(false)
-    });
+    let deadline = Instant::now() + CONVERSATION_WAIT;
+    let caller = format!("t3:{session}")
+        .parse::<SessionRef>()
+        .with_context(|| format!("parse binding session {session}"))
+        .unwrap();
+    let home = Home::at_user_home(env.home().to_owned()).opened(Opening::Read);
+    wait_until(
+        &format!("the recorded binding for {caller}"),
+        deadline.saturating_duration_since(Instant::now()),
+        || {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let binding = instrukt_company::conversations::conversation_binding(&home, &caller)
+                .with_context(|| format!("read binding for {caller}"))
+                .unwrap();
+            binding.is_some() && Instant::now() < deadline
+        },
+    );
 }
 
 /// The paths of the files process `pid` holds open, as the operating system
@@ -432,7 +440,6 @@ impl Company {
         use instrukt_core::config::{
             COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, SecretSource, set_secret_in,
         };
-        use instrukt_core::home::Home;
         use instrukt_core::index::GlobalIndex;
 
         let mut company = Self::with_fakes(env);
