@@ -4414,6 +4414,115 @@ fn changed_machine_redirect_cancels_the_prior_approval() {
 }
 
 #[test]
+fn operator_sign_out_during_renewal_fences_the_rotated_grant() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth.hold_next_exchange();
+    let env = &op.computer.env;
+    std::thread::scope(|s| {
+        let renew = s.spawn(|| mcp(env, "waiting", &["list-tools", "files"]).failure());
+        op.oauth.wait_for_exchange_held();
+        mcp(env, "operator", &["sign-out", "files"]).success();
+        op.oauth.release_exchange();
+        renew.join().unwrap();
+    });
+    assert_eq!(op.login_count(), 0);
+    assert!(!op.oauth.revocations().is_empty());
+    op.sign_in();
+}
+
+#[test]
+fn platform_sign_out_clears_an_unreadable_login_by_name_after_removing_the_declaration() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let env = &op.computer.env;
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    doc["mcp"]["other"] = doc["mcp"]["files"].clone();
+    std::fs::write(&config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let other = prompt_url(&mcp(env, "other", &["list-tools", "other", "--json"]).failure());
+    op.approve(&other);
+    mcp(env, "other", &["list-tools", "other"]).success();
+
+    let secrets = env.instrukt_home().join("secrets.env");
+    let saved = std::fs::read_to_string(&secrets).unwrap();
+    let key = format!("{}=", instrukt_core::state_db::STATE_KEY_SECRET);
+    let remaining = saved
+        .lines()
+        .filter(|l| !l.starts_with(&key))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&secrets, remaining).unwrap();
+    op.list().failure();
+    assert_eq!(op.login_count(), 1);
+    let with_files = serde_yaml_ng::to_string(&doc).unwrap();
+    doc["mcp"].as_mapping_mut().unwrap().remove("files");
+    std::fs::write(&config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    mcp(env, "operator", &["sign-out"]).failure();
+    mcp(
+        env,
+        "operator",
+        &["sign-out", "files", "--email", "someone@example.com"],
+    )
+    .failure();
+    mcp(env, "operator", &["sign-out", "files"]).success();
+    assert_eq!(op.login_count(), 0);
+    assert!(op.oauth.revocations().is_empty());
+    std::fs::write(&secrets, saved).unwrap();
+    std::fs::write(&config, with_files).unwrap();
+    mcp(env, "other", &["list-tools", "other"]).success();
+    op.sign_in();
+    assert_eq!(op.login_count(), 1);
+}
+
+#[test]
+fn operator_sign_out_during_exchange_prevents_login_resurrection() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let link = prompt_url(&op.list().failure());
+    op.approve(&link);
+    op.oauth.hold_next_exchange();
+    std::thread::scope(|s| {
+        let resume = s.spawn(|| mcp(env, "waiting", &["list-tools", "files"]).failure());
+        op.oauth.wait_for_exchange_held();
+        let in_progress = mcp(env, "another", &["list-tools", "files"]).failure();
+        insta::assert_snapshot!(stdout(&in_progress), @"Sign-in is in progress. Repeat shortly.");
+        env.run(env.home(), ["mcp", "sign-out", "files"]).success();
+        op.oauth.release_exchange();
+        resume.join().unwrap();
+    });
+    assert_eq!(op.login_count(), 0);
+    assert_eq!(op.oauth.revocations().len(), 1);
+    let fresh = prompt_url(&op.list().failure());
+    assert_ne!(fresh, link);
+}
+
+#[test]
+fn company_session_without_a_speaker_cannot_sign_out_the_operator() {
+    let company = Unattended::new(&[COMPANY]);
+    let thread = company.work_for(COMPANY);
+    let refused = mcp(&company.computer.env, &thread, &["sign-out", "files"]).failure();
+    insta::assert_snapshot!(stderr(&refused), @"instrukt: sign-out is refused in a session with no speaker");
+}
+
+#[test]
+fn changed_host_client_prevents_sending_revocation_credentials() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let env = &op.computer.env;
+    env.instrukt(env.home())
+        .args(["secrets", "set", "FILES_SECRET"])
+        .write_stdin("changed")
+        .assert()
+        .success();
+    env.run(env.home(), ["mcp", "sign-out", "files"]).success();
+    assert_eq!(op.login_count(), 0);
+    assert!(op.oauth.revocations().is_empty());
+}
+
+#[test]
 fn proactive_renewal_consumes_the_only_refresh_attempt() {
     let op = Operator::new(false);
     op.oauth.set_expires_in(1);

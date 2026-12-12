@@ -268,24 +268,44 @@ pub fn check_ingress(home: &Home) -> Result<IngressCheckReport, McpError> {
     }
 }
 
-/// Remove a speaker's signed-in login(s) and cancel open/exchanging sign-ins
-/// for one server (or all servers of `company`), raising `mcp_generations` in
-/// one transaction, followed by best-effort OAuth token revocation.
+/// A machine login is always removed by name. Bulk removal belongs to a company speaker.
+pub enum SignOut<'a> {
+    Operator(&'a ProjectSlug),
+    Speaker {
+        company: &'a ProjectSlug,
+        email: &'a str,
+        server: Option<&'a ProjectSlug>,
+    },
+}
+
+/// Cancel local access first, then attempt revocation outside the writer.
 pub fn sign_out(
     home: &Home,
-    company: &ProjectSlug,
-    email: &str,
-    server: Option<&ProjectSlug>,
+    target: SignOut<'_>,
     now: Timestamp,
     meter: Option<&instrukt_outside::CallMeter>,
 ) -> Result<usize, McpError> {
-    let person = email.trim().to_lowercase();
-    if person.is_empty() {
-        return Err(McpError::Server {
-            server: company.to_string(),
-            cause: "an email address is required to sign out".into(),
-        });
-    }
+    let (company, person, server) = match target {
+        SignOut::Operator(name) => (None, String::new(), Some(name)),
+        SignOut::Speaker {
+            company,
+            email,
+            server,
+        } => {
+            let person = email.trim().to_lowercase();
+            if person.is_empty() {
+                return Err(McpError::Server {
+                    server: company.to_string(),
+                    cause: "an email address is required to sign out".into(),
+                });
+            }
+            (Some(company), person, server)
+        }
+    };
+    let owner = match company {
+        Some(company) => (company.as_str(), person.as_str()),
+        None => OPERATOR,
+    };
     let (affected, to_revoke) = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
@@ -300,7 +320,7 @@ pub fn sign_out(
                     ] {
                         let mut stmt = tx.prepare(sql).map_err(StateDbError::sqlite(&path))?;
                         let rows = stmt
-                            .query_map(params![company.as_str(), person], |r| r.get::<_, String>(0))
+                            .query_map(params![owner.0, owner.1], |r| r.get::<_, String>(0))
                             .map_err(StateDbError::sqlite(&path))?;
                         for row in rows {
                             set.insert(row.map_err(StateDbError::sqlite(&path))?);
@@ -313,10 +333,11 @@ pub fn sign_out(
             let mut revoke_list: Vec<(String, RawStoredLogin)> = Vec::new();
             let mut affected = 0usize;
             for srv in &servers {
-                if let Some(login) = LoginKey::new(company, &person, srv).query_raw_login(tx, &path)? {
+                let login_key = LoginKey { company: owner.0, person: owner.1, server: srv };
+                if let Some(login) = login_key.query_raw_login(tx, &path)? {
                     revoke_list.push((srv.clone(), login));
                 }
-                affected += LoginKey::new(company,&person,srv).clear(tx,&path,now)?;
+                affected += login_key.clear(tx, &path, now)?;
             }
             Ok((affected, revoke_list))
         })
@@ -327,12 +348,15 @@ pub fn sign_out(
         match StateCredentialKey::load(home) {
             Ok(key) => {
                 for (server_name, raw_item) in to_revoke {
-                    match LoginKey::new(company, &person, &server_name)
-                        .decrypt_login(raw_item, &key)
-                    {
+                    let login_key = LoginKey {
+                        company: owner.0,
+                        person: owner.1,
+                        server: &server_name,
+                    };
+                    match login_key.decrypt_login(raw_item, &key) {
                         Ok(item) => best_effort_revoke_token(RevokeTokenRequest {
                             home,
-                            company: Some(company),
+                            company,
                             server_name: &server_name,
                             caller: "mcp.sign-out",
                             resource: &item.resource,
@@ -344,7 +368,7 @@ pub fn sign_out(
                         Err(error) => {
                             tracing::warn!(
                                 event = "mcp_sign_out_revocation_skipped",
-                                company = %company,
+                                company = owner.0,
                                 server = %server_name,
                                 reason = %error,
                                 "skipping best-effort OAuth revocation for undecryptable login"
@@ -356,7 +380,7 @@ pub fn sign_out(
             Err(error) => {
                 tracing::warn!(
                     event = "mcp_sign_out_revocation_skipped",
-                    company = %company,
+                    company = owner.0,
                     reason = %error,
                     "skipping best-effort OAuth revocation because INSTRUKT_STATE_KEY could not be loaded"
                 );
@@ -400,11 +424,12 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
         issuer: String,
         client_id: String,
         dcr_secret: Option<String>,
+        secret_digest: Option<String>,
     }
     let reg_row = read
         .conn()
         .query_row(
-            "SELECT host_client, server, issuer, client_id, client_secret
+            "SELECT host_client, server, issuer, client_id, client_secret, secret_digest
              FROM mcp_registrations WHERE return_id = ?1",
             [return_id],
             |r| {
@@ -414,6 +439,7 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
                     issuer: r.get(2)?,
                     client_id: r.get(3)?,
                     dcr_secret: r.get(4)?,
+                    secret_digest: r.get(5)?,
                 })
             },
         )
@@ -427,6 +453,7 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
         issuer: pinned_issuer,
         client_id,
         dcr_secret,
+        secret_digest,
     }) = reg_row
     else {
         return;
@@ -439,16 +466,25 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
     }
 
     let client_secret = if let Some(ref host_name) = host_client {
-        ProjectSlug::parse(host_name).ok().and_then(|slug| {
-            Configuration::load_global(&inspection)
-                .ok()?
-                .mcp_clients()
-                .ok()?
-                .get(&slug)?
-                .secret
-                .as_deref()
-                .and_then(|r| resolve_secret_from(&inspection, &SecretSource::Machine, r).ok())
-        })
+        let Ok(slug) = ProjectSlug::parse(host_name) else {
+            return;
+        };
+        let Ok(clients) = Configuration::load_global(home).and_then(|cfg| cfg.mcp_clients()) else {
+            return;
+        };
+        let Some(client) = clients.get(&slug) else {
+            return;
+        };
+        if client.issuer != pinned_issuer || pinned_issuer != auth.issuer {
+            return;
+        }
+        let Ok((id, secret)) = super::_registrations::host_credentials(home, client) else {
+            return;
+        };
+        if id != client_id || secret.as_deref().map(|s| sha256_hex(s.as_bytes())) != secret_digest {
+            return;
+        }
+        secret
     } else {
         let Some(company) = company else { return };
         let declared = reg_server.as_deref().and_then(|srv_name| {

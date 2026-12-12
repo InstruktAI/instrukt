@@ -70,9 +70,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remove a speaker's signed-in login(s) and cancel open sign-ins.
+    /// Clear a named machine login or a company speaker's logins and cancel pending sign-in.
     SignOut {
-        /// Server name; omit to sign out of every server of the company.
+        /// Required in machine scope. Omit only to sign out of all company servers.
         name: Option<String>,
         /// Local operator only (outside any session): email address to sign out.
         #[arg(long)]
@@ -199,51 +199,47 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         Command::SignOut { name, email } => {
             let server = name.as_deref().map(ProjectSlug::parse).transpose()?;
-            if caller.session.is_some() {
-                if email.is_some() {
-                    anyhow::bail!(
-                        "`--email` is for the local operator outside any session; a session signs out only its active speaker"
-                    );
-                }
-                let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
-                speak(ctx, &caller, &mut view)?;
-                let company = view.company.ok_or_else(|| {
-                    anyhow::anyhow!("sign-out is refused in a session with no company")
-                })?;
-                let speaker = view.speaker.ok_or_else(|| {
-                    anyhow::anyhow!("sign-out is refused in a session with no speaker")
-                })?;
-                let addr = speaker.email.ok_or_else(|| {
-                    anyhow::anyhow!("speaker has no recorded email address to sign out")
-                })?;
-                mcp::sign_out(
-                    &ctx.home,
-                    &company,
-                    &addr,
-                    server.as_ref(),
-                    Timestamp::now(),
-                    Some(&ctx.meter),
-                )?;
-            } else {
-                let company = asked.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "`instrukt mcp sign-out` outside a session requires `--company <name>` and `--email <address>`"
-                    )
-                })?;
-                let addr = email.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "`instrukt mcp sign-out` outside a session requires `--email <address>`"
-                    )
-                })?;
-                mcp::sign_out(
-                    &ctx.home,
-                    &company,
-                    &addr,
-                    server.as_ref(),
-                    Timestamp::now(),
-                    Some(&ctx.meter),
-                )?;
+            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
+            if caller.session.is_some() && email.is_some() {
+                anyhow::bail!("only the local operator outside a session can use --email");
             }
+            speak(ctx, &caller, &mut view)?;
+            let target = match &view.company {
+                None => {
+                    if email.is_some() {
+                        anyhow::bail!("machine sign-out does not take --email");
+                    }
+                    mcp::SignOut::Operator(server.as_ref().ok_or_else(|| {
+                        anyhow::anyhow!("machine sign-out requires a server name")
+                    })?)
+                }
+                Some(company) => {
+                    let email = if caller.session.is_some() {
+                        view.speaker
+                            .as_ref()
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("sign-out is refused in a session with no speaker")
+                            })?
+                            .email
+                            .as_deref()
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("speaker has no recorded email address to sign out")
+                            })?
+                    } else {
+                        email.as_deref().ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "company sign-out outside a session requires --email <address>"
+                            )
+                        })?
+                    };
+                    mcp::SignOut::Speaker {
+                        company,
+                        email,
+                        server: server.as_ref(),
+                    }
+                }
+            };
+            mcp::sign_out(&ctx.home, target, Timestamp::now(), Some(&ctx.meter))?;
             ctx.out.line("Signed out.")?;
             Ok(ExitCode::SUCCESS)
         }

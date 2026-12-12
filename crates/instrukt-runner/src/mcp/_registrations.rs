@@ -255,6 +255,19 @@ pub fn list_company_clients(
     Ok(out)
 }
 
+pub(super) fn host_credentials(
+    home: &Home,
+    client: &McpClient,
+) -> Result<(String, Option<String>), McpError> {
+    let id = resolve_secret_from(home, &SecretSource::Machine, &client.id)?;
+    let secret = client
+        .secret
+        .as_deref()
+        .map(|reference| resolve_secret_from(home, &SecretSource::Machine, reference))
+        .transpose()?;
+    Ok((id, secret))
+}
+
 /// Ensure a single stable host-scoped registration row exists for `mcp_clients.<name>`.
 pub(crate) fn ensure_host_client_registration(
     home: &Home,
@@ -263,14 +276,8 @@ pub(crate) fn ensure_host_client_registration(
     ingress_url: Option<&str>,
     now: Timestamp,
 ) -> Result<Registration, McpError> {
-    let client_id = resolve_secret_from(home, &SecretSource::Machine, &client.id)?;
-    let secret_digest = client
-        .secret
-        .as_deref()
-        .map(|r| {
-            resolve_secret_from(home, &SecretSource::Machine, r).map(|v| sha256_hex(v.as_bytes()))
-        })
-        .transpose()?;
+    let (client_id, secret) = host_credentials(home, client)?;
+    let secret_digest = secret.as_deref().map(|v| sha256_hex(v.as_bytes()));
 
     if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
         && let Some(row) = query_host_row(read.conn(), read.path(), name.as_str())?

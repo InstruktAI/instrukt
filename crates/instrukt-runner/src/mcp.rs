@@ -30,7 +30,7 @@ use serde_json::Value;
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
 pub use _logins::StoredLogins;
-pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
+pub use _oauth::{IngressCheckReport, SignOut, check_ingress, sign_out};
 pub use _obo::{OboContext, SignInMode, authorize_obo};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
