@@ -117,6 +117,7 @@ which events it receives. Standing T3 threads stay visible and unsettled
 under automation regardless of attendance. Work an unattended agent dispatches
 has its own attendance; it does not inherit unattended status.
 
+<!-- planned-change:explicit-role-models -->
 Manual agent entry first records `instrukt events bind <procedure> --reserve`.
 This record-only command takes the responsibility guard, resolves the procedure's
 declared home (the caller's project, the platform, or the company named with
@@ -125,6 +126,19 @@ only when no standing generation or unresolved reservation exists. It returns a
 reservation token, exact title/key and initialized assignment brief. An existing
 generation refuses naming its session, before any native call. A repeated caller
 reservation returns the same facts without permitting another native start.
+<!-- change:explicit-role-models -->
+Manual agent entry first records `instrukt events bind <procedure> --reserve`.
+This record-only command takes the responsibility guard, resolves the procedure's
+declared home (the caller's project, the platform, or the company named with
+`--company <name>`), and reserves an attended home-identity generation
+only when no standing generation or unresolved reservation exists. The JSON
+reply carries the reservation token, exact title and key, initialized brief,
+checkout, `start_allowed` and the resolved `selection` for native entry.
+The reply omits preference lists and historical routing data. An existing
+generation refuses naming its session, before any native call. A repeated
+reservation by the same caller returns the captured facts with
+`start_allowed` false while the outcome is unresolved.
+<!-- /planned-change:explicit-role-models -->
 
 The agent uses `@config: runtime.start_thread`, then records `instrukt events bind <procedure> --reservation <token>
 --session <runtime:id> --evidence <file|->`. The agent supplies the native
@@ -135,6 +149,7 @@ different native ID refuses before inspecting that thread and names the recorded
 ID and the status command. Reserving and binding start no thread. An interrupted
 native result retains the reservation for native inspection and binding.
 
+<!-- planned-change:explicit-role-models -->
 `events bind <procedure> --reservation <token> --not-started --reason <text>`
 permits retry of the same assignment when the native listing finds no thread
 for the key. A previously observed thread also needs confirmation of absence
@@ -143,6 +158,20 @@ observed ID can settle the reservation when the listing is unavailable.
 Any remaining same-key thread found by either check blocks retry. Instrukt retains its identity until the existing reservation is bound or its
 no-start requirements are satisfied. Automatic activation waits for the reservation's
 resolution before it can start a generation.
+<!-- change:explicit-role-models -->
+`events bind <procedure> --reservation <token> --not-started --reason <text>`
+permits retry of the same assignment when the native listing finds no thread
+for the key. A previously observed thread also needs confirmation of absence
+by its exact ID. With `--stopped <id>`, confirmed absence of the previously
+observed ID can settle the reservation when the listing is unavailable.
+Any remaining same-key thread found by either check blocks retry. Instrukt
+retains its identity until the existing reservation is bound or its
+no-start requirements are satisfied. On an authorized retry the reservation
+keeps its token and assignment. It records a fresh selection and consumes
+retry permission together, leaving permission intact if selection fails.
+Automatic activation waits for the reservation's resolution before it can
+start a generation.
+<!-- /planned-change:explicit-role-models -->
 
 Runner-started standing agents use automatic native receipt replay and
 terminal succession from `project/instrukt/spec/feature/runner/session-continuity`.
