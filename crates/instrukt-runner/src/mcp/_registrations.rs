@@ -626,7 +626,7 @@ pub(crate) struct DynamicRegistrationRequest<'a> {
     pub(crate) now: Timestamp,
 }
 
-/// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
+/// Return the active dynamic registration and the ID retired by this write, if any.
 ///
 /// When an active confidential registration's `client_secret` cannot be read
 /// under `INSTRUKT_STATE_KEY`: fails closed when `has_cached_login` is true;
@@ -643,7 +643,7 @@ pub(crate) struct DynamicRegistrationRequest<'a> {
 /// `implicit` directly so the server's grant is verified and persisted.
 pub(crate) fn ensure_dynamic_registration(
     req: DynamicRegistrationRequest<'_>,
-) -> Result<Registration, McpError> {
+) -> Result<(Registration, Option<String>), McpError> {
     let DynamicRegistrationRequest {
         home,
         company,
@@ -680,6 +680,7 @@ pub(crate) fn ensure_dynamic_registration(
         None
     };
 
+    let observed = existing.as_ref().map(|reg| reg.return_id.clone());
     if let Some(mut reg) = existing {
         let expected_addr = return_address_for(Some(ingress_url), &reg.return_id);
         let signed_return_ready = !ask_signed_return || reg.signed_return.is_some();
@@ -696,7 +697,7 @@ pub(crate) fn ensure_dynamic_registration(
                 match decrypted {
                     Ok(secret) => {
                         reg.client_secret = Some(secret);
-                        return Ok(reg);
+                        return Ok((reg, None));
                     }
                     Err(err) if has_cached_login => return Err(err.into()),
                     Err(err) => {
@@ -715,7 +716,7 @@ pub(crate) fn ensure_dynamic_registration(
                     }
                 }
             } else {
-                return Ok(reg);
+                return Ok((reg, None));
             }
         }
     }
@@ -775,7 +776,7 @@ pub(crate) fn ensure_dynamic_registration(
     let mut db = StateDb::open(home)?;
     let path = db.path().to_path_buf();
     db.write::<_, StateDbError>(|tx| {
-        if let Some(old_id) = tx
+        let current = tx
             .query_row(
                 "SELECT return_id FROM mcp_registrations
                  WHERE company = ?1 AND server = ?2 AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
@@ -784,9 +785,12 @@ pub(crate) fn ensure_dynamic_registration(
                 |r| r.get::<_, String>(0),
             )
             .optional()
-            .map_err(StateDbError::sqlite(&path))?
-        {
-            retire_registration(tx, &path, &old_id, now)?;
+            .map_err(StateDbError::sqlite(&path))?;
+        if current != observed {
+            return Err(StateDbError::invalid(&path, "dynamic registration changed during sign-in"));
+        }
+        if let Some(old_id) = &current {
+            retire_registration(tx, &path, old_id, now)?;
         }
         tx.execute(
             "INSERT INTO mcp_registrations
@@ -805,14 +809,14 @@ pub(crate) fn ensure_dynamic_registration(
             ],
         )
         .map_err(StateDbError::sqlite(&path))?;
-        Ok(Registration {
+        Ok((Registration {
             return_id,
             issuer: auth.issuer.clone(),
             client_id,
             client_secret,
             return_address,
             signed_return,
-        })
+        }, current))
     })
     .map_err(McpError::State)
 }

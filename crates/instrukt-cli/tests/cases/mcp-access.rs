@@ -3185,6 +3185,25 @@ fn operator_clears_company_logins_after_the_home_is_removed() {
 }
 
 #[test]
+fn company_reauthorizes_on_the_first_call_after_a_redirect_change() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    oauth.set_expires_in(1);
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    let global = company.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    let machine = doc["ingress"]["computer"].as_str().unwrap().to_owned();
+    doc.as_mapping_mut().unwrap().remove("ingress");
+    std::fs::write(&global, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let _next_receiver = Receiver::start_for_env(&company.env, &machine, true);
+    oauth.set_expires_in(3600);
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    assert_eq!(oauth.auth_code_exchanges(), 2);
+    assert_eq!(oauth.dcr_calls(), 2);
+    company.kill_runner();
+}
+
+#[test]
 fn signed_return_rejects_query_delivery_with_zero_exchanges() {
     let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_query");
     let dm_skip = c.slack.posts().len();

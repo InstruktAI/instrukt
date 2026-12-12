@@ -975,6 +975,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     }
 
     // Never transmit a client secret to an unpinned issuer.
+    let mut retired_id = None;
     let (registration, client_secret) = if let Some(ref client_ref) = sign_in_cfg.client_ref {
         let slug = ProjectSlug::parse(client_ref).map_err(|e| McpError::Server {
             server: server.name.to_string(),
@@ -1056,7 +1057,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             cause: "global `ingress.url` must be configured for MCP sign-in".into(),
         })?;
         let ask_signed_return = matches!(pre_plan, PreRegistrationPlan::AskDynamicSignedReturn(_));
-        let reg = ensure_dynamic_registration(DynamicRegistrationRequest {
+        let (reg, retired) = ensure_dynamic_registration(DynamicRegistrationRequest {
             home,
             company: require_company()?,
             server: &server.name,
@@ -1066,6 +1067,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             has_cached_login: cached.is_some(),
             now,
         })?;
+        retired_id = retired;
         let secret = reg.client_secret.clone();
         (reg, secret)
     };
@@ -1073,31 +1075,36 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     // Refresh before opening the interactive return path.
     if let Some(ref row) = cached {
         if row.resource != server.url || row.return_id != registration.return_id {
-            let mut db = StateDb::open(home)?;
-            let path = db.path().to_path_buf();
-            db.write::<_, StateDbError>(|tx| {
-                let deleted = tx.execute(
-                    "DELETE FROM mcp_logins WHERE company = ?1 AND person = ?2 AND server = ?3 AND resource = ?4 AND access_token=?5 AND return_id=?6",
-                    params![login_key.company, person, server.name.as_str(), row.resource, row.raw_access_token, row.return_id],
-                )
-                .map_err(StateDbError::sqlite(&path))?;
-                if deleted == 0 {
-                    return Err(StateDbError::invalid(&path, "login changed during removal"));
-                }
-                Ok(())
-            })?;
-            drop(db);
-            best_effort_revoke_token(RevokeTokenRequest {
-                home,
-                company,
-                server_name: server.name.as_str(),
-                caller,
-                resource: &row.resource,
-                return_id: &row.return_id,
-                refresh_token: row.refresh_token.as_deref(),
-                access_token: &row.access_token,
-                meter,
-            });
+            // Retiring a dynamic registration already deletes all its logins.
+            let retired_here = retired_id.as_deref() == Some(row.return_id.as_str());
+            if !retired_here {
+                let mut db = StateDb::open(home)?;
+                let path = db.path().to_path_buf();
+                db.write::<_, StateDbError>(|tx| {
+                    let deleted = tx.execute(
+                        "DELETE FROM mcp_logins WHERE company = ?1 AND person = ?2 AND server = ?3 AND resource = ?4 AND access_token=?5 AND return_id=?6",
+                        params![login_key.company, person, server.name.as_str(), row.resource, row.raw_access_token, row.return_id],
+                    )
+                    .map_err(StateDbError::sqlite(&path))?;
+                    if deleted == 0 {
+                        return Err(StateDbError::invalid(&path, "login changed during removal"));
+                    }
+                    Ok(())
+                })?;
+            }
+            if row.resource != server.url || !retired_here {
+                best_effort_revoke_token(RevokeTokenRequest {
+                    home,
+                    company,
+                    server_name: server.name.as_str(),
+                    caller,
+                    resource: &row.resource,
+                    return_id: &row.return_id,
+                    refresh_token: row.refresh_token.as_deref(),
+                    access_token: &row.access_token,
+                    meter,
+                });
+            }
         } else {
             let renewal = Renewal {
                 key: login_key,
@@ -1201,7 +1208,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             if generation != current_gen || !registration.active(tx, &path)? {
                 return Ok(Err("login or registration changed during sign-in".into()));
             }
-            if login_key.is_operator() && login_key.query_raw_login(tx, &path)?.is_some() {
+            if (login_key.is_operator() || retired_id.is_some()) && login_key.query_raw_login(tx, &path)?.is_some() {
                 return Ok(Err("another caller completed sign-in. Repeat the command".into()));
             }
             login_key.expire(tx, &path, Timestamp::now())?;
