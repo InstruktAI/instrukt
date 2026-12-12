@@ -278,17 +278,16 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
     write_global(&env, MACHINE);
     let repo = documented::project(&env, "demo", &[]);
     documented::sync(&env, &repo);
-    let declare = |entry: &str| {
+    let declare = |declaration: &str| {
         repo.write(
             "instrukt.yaml",
             &format!(
-                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\nregenerable: [{entry}]\n"
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n{declaration}\n"
             ),
         );
         repo.commit("declare regenerable");
     };
-    // The installation findings that name the declaration.
-    let reclamation_findings = || {
+    let installation_findings = || {
         let checked = env.run(env.home(), ["install", "--check", "--json"]);
         let report: serde_json::Value =
             serde_json::from_slice(&checked.get_output().stdout).unwrap();
@@ -297,18 +296,28 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
             .unwrap()
             .iter()
             .map(|finding| env.normalized_text(finding.as_str().unwrap()))
-            .filter(|finding| finding.contains("`regenerable`"))
             .collect::<Vec<_>>()
     };
 
-    declare("build/output");
+    // Capture unrelated machine prerequisites before declaring any output.
+    declare("");
+    let baseline = installation_findings();
+    declare("regenerable: [build/output]");
     env.run(repo.path(), ["config", "validate"]).success();
-    assert!(reclamation_findings().is_empty());
+    assert_eq!(installation_findings(), baseline);
 
-    declare("../elsewhere");
+    declare("regenerable: [../elsewhere]");
     let validated = env.run(repo.path(), ["config", "validate"]).failure();
     insta::assert_snapshot!(env.normalized_stdout(&validated), @"[TMP]/demo/instrukt.yaml: regenerable: the entry `../elsewhere` steps to a parent directory; an entry names a location inside the checkout");
-    insta::assert_json_snapshot!(reclamation_findings(), @r#"
+    let mut findings = installation_findings();
+    for existing in baseline {
+        let index = findings
+            .iter()
+            .position(|finding| *finding == existing)
+            .unwrap();
+        findings.remove(index);
+    }
+    insta::assert_json_snapshot!(findings, @r#"
     [
       "[TMP]/demo/instrukt.yaml `regenerable`: the entry `../elsewhere` steps to a parent directory; an entry names a location inside the checkout; reclaiming the declared output of this project's idle worktrees is withheld on this computer, and a delivered todo's worktree is still released"
     ]
