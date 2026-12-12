@@ -350,6 +350,12 @@ impl View {
             // A call that has a speaker never carries the machine's login;
             // a speaker is only ever seen in a company's view, which offers
             // no machine-wide server that carries one.
+            (Origin::Machine, ..) if server.sign_in.is_some() => {
+                return Err(McpError::Server {
+                    server: server.name.to_string(),
+                    cause: "machine sign-in requires OAuth login resolution".into(),
+                });
+            }
             (Origin::Machine, _, None, None) => match &server.login {
                 Some(reference) => Need::Machine { reference },
                 None => return Ok(None),
