@@ -21,12 +21,59 @@ const MAX_EPISODE_CHARS: usize = 128;
 /// that did not emit an explicit alert during its current turn.
 const WAITING_SUMMARY: &str = "Standing session is waiting for operator input.";
 
+struct StandingAlertCaller {
+    session: instrukt_core::ids::SessionRef,
+    role: instrukt_core::ids::RoleName,
+    procedure: String,
+    home: super::BindingHome,
+}
+
+fn standing_alert_caller(
+    session: Option<instrukt_core::ids::SessionRef>,
+    assignment: Option<&instrukt_core::capabilities::Assignment>,
+) -> Result<StandingAlertCaller, &'static str> {
+    let Some(session) = session else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; this caller has no active runtime session",
+        );
+    };
+    let Some(assignment) = assignment else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; this session has no recorded standing assignment",
+        );
+    };
+    if assignment.todo.is_some() {
+        return Err(
+            "todo sessions cannot run `instrukt events alert`; escalate through `instrukt events raise` or return to your dispatcher",
+        );
+    }
+    let Some(procedure) = &assignment.procedure else {
+        return Err(
+            "only a bound standing session may run `instrukt events alert`; company conversations reply through `instrukt company reply` instead of alerting the operator directly",
+        );
+    };
+    let home = if assignment.platform {
+        super::BindingHome::Platform
+    } else if let Some(project) = &assignment.project {
+        super::BindingHome::Project(project.clone())
+    } else if let Some(company) = &assignment.company {
+        super::BindingHome::Company(company.clone())
+    } else {
+        return Err(
+            "this standing session's assignment records no execution home; recover its standing key before alerting the operator",
+        );
+    };
+    Ok(StandingAlertCaller {
+        session,
+        role: assignment.role.clone(),
+        procedure: procedure.to_string(),
+        home,
+    })
+}
+
 /// Caller identity and raw arguments for an explicit standing operator alert.
 pub struct StandingAlertRequest<'a> {
-    pub session: SessionRef,
-    pub role: RoleName,
-    pub procedure: String,
-    pub home: super::BindingHome,
+    pub caller: crate::events::SignalCaller<'a>,
     pub episode: &'a str,
     pub summary: &'a str,
 }
@@ -101,23 +148,28 @@ pub fn alert(
     request: StandingAlertRequest<'_>,
     now: Timestamp,
 ) -> Result<(String, AppendOutcome), SessionsError> {
+    let caller = standing_alert_caller(
+        request.caller.session.cloned(),
+        request.caller.recorded.map(|(a, _)| a),
+    )
+    .map_err(|why| SessionsError::Refused(why.into()))?;
     let episode =
         validate_episode(request.episode).map_err(|msg| SessionsError::Refused(msg.into()))?;
     let summary =
         validate_summary(request.summary).map_err(|msg| SessionsError::Refused(msg.into()))?;
-    let (deep_link, run_id) = match runtimes.adapter(request.session.runtime.as_str(), env) {
+    let (deep_link, run_id) = match runtimes.adapter(caller.session.runtime.as_str(), env) {
         Ok(adapter) => {
             let deep_link =
-                crate::anomaly::best_effort_thread_link(adapter.as_ref(), &request.session);
+                crate::anomaly::best_effort_thread_link(adapter.as_ref(), &caller.session);
             // Proceeding without run_id: operator alert delivery must not be
             // blocked when runtime state cannot be read to populate same-run
             // suppression metadata.
-            let run_id = match adapter.read_state(&request.session) {
+            let run_id = match adapter.read_state(&caller.session) {
                 Ok(thread) => thread.run_id.filter(|id| !id.trim().is_empty()),
                 Err(error) => {
                     tracing::warn!(
                         event = "operator_alert_run_id_lookup_failed",
-                        session = %request.session,
+                        session = %caller.session,
                         error = %error,
                         "continuing operator alert without runtime run_id"
                     );
@@ -129,7 +181,7 @@ pub fn alert(
         Err(error) => {
             tracing::warn!(
                 event = "operator_alert_run_id_lookup_failed",
-                session = %request.session,
+                session = %caller.session,
                 error = %error,
                 "runtime adapter unavailable while enriching operator alert"
             );
@@ -139,25 +191,29 @@ pub fn alert(
     let source = instrukt_core::machine::machine_id(home)
         .map_err(|error| SessionsError::Refused(error.to_string()))?
         .to_string();
-    let caller_session = Some(request.session.to_string());
+    let caller_session = Some(caller.session.to_string());
     let fact = OperatorAttentionNeeded {
-        session: request.session,
-        role: request.role,
-        procedure: Some(request.procedure),
-        home: request.home,
+        session: caller.session,
+        role: caller.role,
+        procedure: Some(caller.procedure),
+        home: caller.home,
         episode,
         summary,
         run_id,
         deep_link,
     };
-    record_attention_fact(
+    let result = record_attention_fact(
         &RunnerState::new(home),
         source,
         now,
         caller_session,
         fact,
         false,
-    )
+    )?;
+    if result.1 == AppendOutcome::Appended {
+        crate::transport::announce(home, now);
+    }
+    Ok(result)
 }
 
 struct BoundStanding {
@@ -313,6 +369,10 @@ fn observe_waiting_with_adapter(
 #[cfg(test)]
 mod tests {
     use super::{validate_episode, validate_summary, waiting_episode};
+    use instrukt_core::{
+        capabilities::Assignment,
+        ids::{ProjectSlug, RoleName, SessionRef, SnippetId},
+    };
 
     #[test]
     fn waiting_episode_uses_run_id_when_present() {
@@ -368,5 +428,94 @@ mod tests {
     #[test]
     fn validate_summary_rejects_over_max_chars() {
         assert!(validate_summary(&"x".repeat(241)).is_err());
+    }
+    fn assigned(project: Option<&str>) -> anyhow::Result<Assignment> {
+        Ok(Assignment {
+            worker: false,
+            role: RoleName::parse("sdlc-coordinator")?,
+            project: project.map(ProjectSlug::parse).transpose()?,
+            procedure: None,
+            todo: None,
+            workspace: None,
+            key: "standing".into(),
+            platform: false,
+            company: None,
+            dispatcher: None,
+        })
+    }
+
+    #[test]
+    fn alert_caller_admits_platform_standing_session() -> anyhow::Result<()> {
+        let mut assignment = assigned(None)?;
+        assignment.platform = true;
+        assignment.procedure = Some(SnippetId::parse("project/instrukt/procedure/host-upgrade")?);
+        let caller =
+            super::standing_alert_caller(Some(SessionRef::parse("t3:s1")?), Some(&assignment))
+                .map_err(anyhow::Error::msg)?;
+        assert_eq!(caller.home, crate::standing::BindingHome::Platform);
+        Ok(())
+    }
+
+    #[test]
+    fn alert_caller_admits_project_standing_session() -> anyhow::Result<()> {
+        let mut assignment = assigned(Some("demo"))?;
+        assignment.procedure = Some(SnippetId::parse("project/instrukt/procedure/host-upgrade")?);
+        let caller =
+            super::standing_alert_caller(Some(SessionRef::parse("t3:s1")?), Some(&assignment))
+                .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            caller.home,
+            crate::standing::BindingHome::Project(ProjectSlug::parse("demo")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn alert_caller_admits_company_standing_session() -> anyhow::Result<()> {
+        let mut assignment = assigned(None)?;
+        assignment.company = Some(ProjectSlug::parse("acme")?);
+        assignment.procedure = Some(SnippetId::parse("project/instrukt/procedure/host-upgrade")?);
+        let caller =
+            super::standing_alert_caller(Some(SessionRef::parse("t3:s1")?), Some(&assignment))
+                .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            caller.home,
+            crate::standing::BindingHome::Company(ProjectSlug::parse("acme")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn alert_caller_refuses_todo_session() -> anyhow::Result<()> {
+        let mut assignment = assigned(Some("demo"))?;
+        assignment.todo = Some("a".repeat(32));
+        assert!(
+            super::standing_alert_caller(Some(SessionRef::parse("t3:s1")?), Some(&assignment))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn alert_caller_refuses_company_conversation_without_procedure() -> anyhow::Result<()> {
+        let mut assignment = assigned(None)?;
+        assignment.company = Some(ProjectSlug::parse("acme")?);
+        assert!(
+            super::standing_alert_caller(Some(SessionRef::parse("t3:s1")?), Some(&assignment))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn alert_caller_refuses_session_without_assignment() -> anyhow::Result<()> {
+        assert!(super::standing_alert_caller(Some(SessionRef::parse("t3:s1")?), None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn alert_caller_refuses_caller_without_session() -> anyhow::Result<()> {
+        assert!(super::standing_alert_caller(None, None).is_err());
+        Ok(())
     }
 }

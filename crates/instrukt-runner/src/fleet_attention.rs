@@ -207,6 +207,10 @@ fn open_episode_of(conn: &Connection, project: &ProjectSlug) -> Result<Option<St
 /// A raise was refused, or could not be recorded.
 #[derive(Debug, thiserror::Error)]
 pub enum RaiseError {
+    #[error("{0}")]
+    Project(&'static str),
+    #[error(transparent)]
+    Configuration(#[from] instrukt_core::config::ConfigError),
     /// The raise named no todo.
     #[error("a raise names the todos it concerns; name at least one active todo of the project")]
     NoTodo,
@@ -230,12 +234,59 @@ impl From<StateError> for RaiseError {
     }
 }
 
+/// The project a raise belongs to: a recorded assignment's project, never
+/// the directory's, or for a caller with no assignment the project it
+/// stands in. A caller neither places in a project is refused with its
+/// door.
+fn raise_project(
+    assignment: Option<&instrukt_core::capabilities::Assignment>,
+    standing_in: Option<ProjectSlug>,
+) -> Result<ProjectSlug, &'static str> {
+    match assignment {
+        Some(assignment) => assignment.project.clone().ok_or(
+            "a raise comes from a session working in the project it concerns; this session's assignment is not in a project. Return the condition to the session that dispatched you, or raise it from a session working in that project",
+        ),
+        None => standing_in.ok_or(
+            "a raise comes from a session working in the project it concerns; this directory is in no project. Run the raise from that project's checkout",
+        ),
+    }
+}
+
+pub fn signal(
+    home: &Home,
+    cwd: &std::path::Path,
+    fleet: &dyn FleetRecord,
+    caller: crate::events::SignalCaller<'_>,
+    todos: &[TodoSlug],
+    obligation: &str,
+    clock: impl Fn() -> Timestamp,
+) -> Result<String, RaiseError> {
+    let checkout = if caller.recorded.is_none() {
+        instrukt_core::config::Configuration::load_at(home, cwd)?.project()?
+    } else {
+        None
+    };
+    let project = raise_project(caller.recorded.map(|(assignment, _)| assignment), checkout)
+        .map_err(RaiseError::Project)?;
+    let identity = raise(
+        home,
+        fleet,
+        &project,
+        caller.session,
+        todos,
+        obligation,
+        clock(),
+    )?;
+    crate::transport::announce(home, clock());
+    Ok(identity)
+}
+
 /// Raises a condition about `todos` of `project` with the obligation at
 /// stake, carried as written, from `caller_session` at `now`
 /// (`fleet-attention`, "Raised conditions"). Every named todo must be
 /// active work of `project`; the first is the event's subject and the rest
 /// are related. Returns the raise's identity.
-pub fn raise(
+fn raise(
     home: &Home,
     fleet: &dyn FleetRecord,
     project: &ProjectSlug,
@@ -346,10 +397,53 @@ pub(crate) fn context(
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test: failed setup fails the test")]
 
+    use instrukt_core::capabilities::Assignment;
     use instrukt_core::state_db::StateDb;
 
     use super::*;
     use crate::state::RunnerState;
+
+    fn slug(name: &str) -> ProjectSlug {
+        ProjectSlug::parse(name).unwrap()
+    }
+
+    fn assigned(project: Option<&str>) -> Assignment {
+        Assignment {
+            worker: false,
+            role: RoleName::parse("sdlc-coordinator").unwrap(),
+            project: project.map(slug),
+            procedure: None,
+            todo: None,
+            workspace: None,
+            key: "standing".into(),
+            platform: false,
+            company: None,
+            dispatcher: None,
+        }
+    }
+
+    #[test]
+    fn an_assigned_session_raises_in_its_assignments_project_wherever_it_stands() {
+        assert_eq!(
+            raise_project(Some(&assigned(Some("demo"))), Some(slug("other"))),
+            Ok(slug("demo"))
+        );
+    }
+
+    #[test]
+    fn an_assignment_outside_a_project_is_refused_without_falling_back_to_the_directory() {
+        assert!(raise_project(Some(&assigned(None)), Some(slug("demo"))).is_err());
+    }
+
+    #[test]
+    fn a_session_without_an_assignment_raises_in_the_project_it_stands_in() {
+        assert_eq!(raise_project(None, Some(slug("demo"))), Ok(slug("demo")));
+    }
+
+    #[test]
+    fn a_session_without_an_assignment_outside_any_project_is_refused() {
+        assert!(raise_project(None, None).is_err());
+    }
 
     fn home() -> (tempfile::TempDir, Home) {
         let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();

@@ -411,7 +411,14 @@ fn run() -> ExitCode {
         Command::Todo(args) => todo::run(args, &mut ctx),
         Command::Eval(args) => eval::run(args, &mut ctx),
         Command::Review(args) => review::run(args, &mut ctx),
-        Command::Events(args) => events::run(args, &mut ctx),
+        Command::Events(args) => events::run(
+            args,
+            &mut ctx,
+            instrukt_runner::events::SignalCaller {
+                session: caller_session.as_ref(),
+                recorded: caller_recorded.as_ref(),
+            },
+        ),
         Command::History(args) => history::run(args, &mut ctx),
         Command::Webhooks(args) => webhooks::run(args, &mut ctx),
         Command::Run(args) => runner::run_run(args, &mut ctx),

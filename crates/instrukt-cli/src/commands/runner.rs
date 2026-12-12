@@ -9,7 +9,7 @@ use instrukt_runner::{
     runner::{Command, TickOutcome},
 };
 
-pub use crate::wiring::with_installation;
+use crate::wiring::with_installation;
 
 use crate::context::Ctx;
 use crate::wiring;

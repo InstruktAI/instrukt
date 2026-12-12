@@ -872,31 +872,107 @@ pub struct ManualEvidence {
     pub title: String,
     pub assignment: String,
 }
-pub struct ManualEntry<'a> {
-    pub now: Timestamp,
-    pub config: &'a Configuration,
-    pub env: &'a instrukt_core::config::Env,
-    pub runtimes: &'a crate::runtime::RuntimeRegistry,
-    pub entry: &'a IndexEntry,
-    /// The company home a company-home procedure is entered in.
+pub struct ManualRequest<'a> {
+    pub home: &'a instrukt_core::home::Home,
+    pub cwd: &'a std::path::Path,
+    pub procedure: &'a instrukt_core::ids::SnippetId,
     pub company: Option<&'a ProjectSlug>,
-    pub args: Option<&'a str>,
-    pub brief: Option<&'a str>,
 }
-pub fn reserve_manual(
+
+pub enum ManualAction<'a> {
+    Reserve {
+        args: Option<&'a str>,
+        brief: Option<String>,
+    },
+    Resolve {
+        token: &'a str,
+        evidence: Option<ManualEvidence>,
+        stopped: Option<&'a SessionRef>,
+        reason: Option<&'a str>,
+    },
+}
+
+/// The admission gate is released before either operation takes the standing key.
+pub fn manual(
+    request: ManualRequest<'_>,
+    env: &instrukt_core::config::Env,
+    runtimes: &crate::runtime::RuntimeRegistry,
+    clock: impl Fn() -> Timestamp,
+    action: ManualAction<'_>,
+) -> Result<Option<ManualReservation>, SessionsError> {
+    let ManualRequest {
+        home,
+        cwd,
+        procedure,
+        company,
+    } = request;
+    let config = if company.is_some() {
+        Configuration::load_global(home)?
+    } else {
+        Configuration::load_at(home, cwd)?
+    };
+    let invocation = RuntimeInvocation::acquire(home, std::time::Duration::from_secs(120))?;
+    let context = ManualContext {
+        config: &config,
+        env,
+        runtimes,
+        now: clock(),
+    };
+    match action {
+        ManualAction::Reserve { args, brief } => {
+            let entry = crate::launch::procedure(home, procedure)
+                .map_err(|error| SessionsError::Refused(error.to_string()))?;
+            reserve_manual(
+                &invocation,
+                context,
+                &entry,
+                company,
+                args,
+                brief.as_deref(),
+            )
+            .map(Some)
+        }
+        ManualAction::Resolve {
+            token,
+            evidence,
+            stopped,
+            reason,
+        } => {
+            bind_manual(
+                &invocation,
+                context,
+                procedure.as_str(),
+                token,
+                evidence.as_ref(),
+                reason,
+                stopped,
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+struct ManualContext<'a> {
+    now: Timestamp,
+    config: &'a Configuration,
+    env: &'a instrukt_core::config::Env,
+    runtimes: &'a crate::runtime::RuntimeRegistry,
+}
+
+fn reserve_manual(
     invocation: &RuntimeInvocation,
-    request: &ManualEntry<'_>,
+    context: ManualContext<'_>,
+    entry: &IndexEntry,
+    company: Option<&ProjectSlug>,
+    args: Option<&str>,
+    brief: Option<&str>,
 ) -> Result<ManualReservation, SessionsError> {
-    let ManualEntry {
+    let ManualContext {
         now,
         config,
         env,
         runtimes,
-        entry,
-        company,
-        args,
-        brief,
-    } = *request;
+    } = context;
     let runtime = config.runner_runtime()?;
     let caller = config.caller(env)?.ok_or(SessionsError::NoActiveRuntime)?;
     if entry.subscriptions.is_empty()
@@ -1010,32 +1086,21 @@ fn manual_start(request: &ManualReservation, adapter: &dyn RuntimeAdapter) -> Ru
     }
 }
 
-pub struct ManualBinding<'a> {
-    pub config: &'a Configuration,
-    pub env: &'a instrukt_core::config::Env,
-    pub runtimes: &'a crate::runtime::RuntimeRegistry,
-    pub procedure: &'a str,
-    pub token: &'a str,
-    pub evidence: Option<&'a ManualEvidence>,
-    pub reason: Option<&'a str>,
-    pub stopped: Option<&'a SessionRef>,
-    pub now: Timestamp,
-}
-pub fn bind_manual(
+fn bind_manual(
     invocation: &RuntimeInvocation,
-    request: &ManualBinding<'_>,
+    context: ManualContext<'_>,
+    procedure: &str,
+    token: &str,
+    evidence: Option<&ManualEvidence>,
+    reason: Option<&str>,
+    stopped: Option<&SessionRef>,
 ) -> Result<(), SessionsError> {
-    let ManualBinding {
+    let ManualContext {
+        now,
         config,
         env,
         runtimes,
-        procedure,
-        token,
-        evidence,
-        reason,
-        stopped,
-        now,
-    } = *request;
+    } = context;
     let runtime = config.runner_runtime()?;
     let caller = config.caller(env)?.ok_or(SessionsError::NoActiveRuntime)?;
     let state = RunnerState::new(invocation.home());
