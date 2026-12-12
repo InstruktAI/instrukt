@@ -1915,6 +1915,8 @@ mod tests {
             }
         }
 
+        // A fresh generation consults execution capacity for the configured runtime.
+        crate::history::install_test_runtime();
         let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(root.path().to_path_buf());
         let checkout = home.company_dir(&instrukt_core::ids::ProjectSlug::parse("acme").unwrap());
