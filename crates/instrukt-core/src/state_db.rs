@@ -27,6 +27,7 @@ mod _backup;
 mod _crypto;
 mod _schema;
 mod _snapshot;
+mod _upgrade;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,7 @@ pub use _crypto::{
     inspect_stored_credentials,
 };
 pub use _schema::{Migration, Schema};
+pub use _upgrade::StateUpgrade;
 pub use rusqlite;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
