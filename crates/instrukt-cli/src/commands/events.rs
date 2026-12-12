@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use instrukt_runner::{
     events::{EventCatalog, SignalCaller},
+    fleet_attention::RaiseTarget,
     standing::{self, ManualAction, ManualRequest},
 };
 
@@ -217,11 +218,10 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx, caller: SignalCaller<'_>) -> anyhow:
             }
         }
         EventsCommand::Raise { todos, obligation } => {
-            let identity = instrukt_runner::fleet_attention::signal(
-                &ctx.home,
-                &ctx.cwd,
+            let target = RaiseTarget::resolve(&ctx.home, &ctx.cwd, caller)?;
+            ctx.activity_project = Some(target.project().clone());
+            let identity = target.signal(
                 crate::wiring::fleet_record(ctx)?.as_ref(),
-                caller,
                 &todos,
                 &obligation,
                 || ctx.clock.now(),

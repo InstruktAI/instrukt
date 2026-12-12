@@ -255,29 +255,53 @@ fn raise_project(
     ))
 }
 
-pub fn signal(
-    home: &Home,
-    cwd: &std::path::Path,
-    fleet: &dyn FleetRecord,
-    caller: crate::events::SignalCaller<'_>,
-    todos: &[TodoSlug],
-    obligation: &str,
-    clock: impl Fn() -> Timestamp,
-) -> Result<String, RaiseError> {
-    let project = raise_project(caller.recorded, || {
-        instrukt_core::config::Configuration::load_at(home, cwd)?.project()
-    })?;
-    let identity = raise(
-        home,
-        fleet,
-        &project,
-        caller.session,
-        todos,
-        obligation,
-        clock(),
-    )?;
-    crate::transport::announce(home, clock());
-    Ok(identity)
+/// A raise and its governed entry concern the same project even if the
+/// work record rejects a named todo.
+pub struct RaiseTarget<'a> {
+    home: &'a Home,
+    project: ProjectSlug,
+    session: Option<&'a SessionRef>,
+}
+
+impl<'a> RaiseTarget<'a> {
+    pub fn resolve(
+        home: &'a Home,
+        cwd: &std::path::Path,
+        caller: crate::events::SignalCaller<'a>,
+    ) -> Result<Self, RaiseError> {
+        let project = raise_project(caller.recorded, || {
+            instrukt_core::config::Configuration::load_at(home, cwd)?.project()
+        })?;
+        Ok(Self {
+            home,
+            project,
+            session: caller.session,
+        })
+    }
+
+    pub fn project(&self) -> &ProjectSlug {
+        &self.project
+    }
+
+    pub fn signal(
+        self,
+        fleet: &dyn FleetRecord,
+        todos: &[TodoSlug],
+        obligation: &str,
+        clock: impl Fn() -> Timestamp,
+    ) -> Result<String, RaiseError> {
+        let identity = raise(
+            self.home,
+            fleet,
+            &self.project,
+            self.session,
+            todos,
+            obligation,
+            clock(),
+        )?;
+        crate::transport::announce(self.home, clock());
+        Ok(identity)
+    }
 }
 
 /// Raises a condition about `todos` of `project` with the obligation at

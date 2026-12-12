@@ -301,6 +301,9 @@ pub fn resolve_entry_scope(
     workspace_scope: Option<&WorkspaceScope>,
     recorded: Option<&Recorded>,
 ) -> EntryScope {
+    if let Some(project) = &ctx.activity_project {
+        return EntryScope::Project(project.clone());
+    }
     if let Some((assignment, _)) = recorded
         && let Some(company) = &assignment.company
     {
