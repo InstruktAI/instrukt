@@ -533,7 +533,6 @@ the same release share one version. Everything set up afterwards goes through
 the CLI into the configuration layers, never into the skill
 (`project/instrukt/spec/domain/distribution`).
 
-<!-- planned:upgrade-participant -->
 The CLI wires one set of migration participants for installation and live
 restore. Runner inspects the home at the point of use, after the swap for a
 live restore. Each owner supplies its findings, backup targets and conversion
@@ -548,7 +547,6 @@ Work decides which company inputs its state migration needs and how to
 protect credentials in copies. A failure stops the sequence and preserves
 the record of completed steps. Cleanup that depends on successful migration
 runs last.
-<!-- /planned:upgrade-participant -->
 
 ### Publish
 
