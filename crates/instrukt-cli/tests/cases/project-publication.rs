@@ -357,7 +357,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     repo.commit("retired");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
     sync(&env, &repo).success();
-    assert!(repo.read("AGENTS.md").starts_with(GENERATED_LINE));
+    assert_eq!(repo.read("AGENTS.md").lines().next(), Some(GENERATED_LINE));
     let kept_instructions = repo.read("AGENTS.md");
     let global_file = env.home().join(".claude/CLAUDE.md");
     let global_text = std::fs::read(&global_file).unwrap();

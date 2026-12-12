@@ -580,8 +580,26 @@ fn global_backup_configuration_validates_redacts_and_withholds_only_backup() {
         )
         .success();
     let text = String::from_utf8_lossy(&got.get_output().stdout);
-    assert!(!text.contains("SUPER_SECRET_RAW"), "secret leaked: {text}");
-    assert!(!text.contains("AKIA_VALID"), "access key leaked: {text}");
+    let safe_backup = |text: &str| {
+        env.normalized_text(
+            &text
+                .replace("SUPER_SECRET_RAW", "[EXPOSED SECRET]")
+                .replace("AKIA_VALID", "[EXPOSED ACCESS KEY]")
+                .replace("LITERAL_ACCESS_KEY", "[EXPOSED LITERAL ID]")
+                .replace("LITERAL_SECRET_KEY", "[EXPOSED LITERAL SECRET]")
+                .replace(&recipient, "[RECIPIENT]"),
+        )
+    };
+    insta::assert_snapshot!(safe_backup(&text), @r#"
+        {
+          "endpoint": "https://s3.example.test",
+          "region": "auto",
+          "bucket": "machine-backups",
+          "access_key_id": "${BACKUP_KEY}",
+          "secret_access_key": "${BACKUP_SECRET}",
+          "age_recipient": "[RECIPIENT]"
+        }
+        "#);
     let val: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(val["bucket"], "machine-backups");
     assert_eq!(val["access_key_id"], "${BACKUP_KEY}");
@@ -623,22 +641,37 @@ fn global_backup_configuration_validates_redacts_and_withholds_only_backup() {
     let invalid = env
         .run(env.home(), ["config", "validate", "--global"])
         .failure();
-    let val_out = format!(
-        "{}{}",
-        String::from_utf8_lossy(&invalid.get_output().stdout),
-        String::from_utf8_lossy(&invalid.get_output().stderr)
-    );
-    assert!(val_out.contains("backup.endpoint"), "{val_out}");
-    assert!(val_out.contains("backup.access_key_id"), "{val_out}");
-    assert!(val_out.contains("backup.age_recipient"), "{val_out}");
-    assert!(!val_out.contains("LITERAL_SECRET_KEY"), "{val_out}");
+    insta::assert_snapshot!(format!(
+            "stdout\n{}\nstderr\n{}",
+            safe_backup(&String::from_utf8_lossy(&invalid.get_output().stdout)),
+            safe_backup(&String::from_utf8_lossy(&invalid.get_output().stderr))
+        ), @r#"
+        stdout
+        [TMP]/home/.instrukt/instrukt.yaml: backup.endpoint: expected an absolute https URL (or loopback http URL) without embedded credentials, query or fragment
+        [TMP]/home/.instrukt/instrukt.yaml: backup.access_key_id: credentials must be an exact `${NAME}` secret reference into `~/.instrukt/secrets.env`; store the value with `instrukt secrets set <NAME>`
+        [TMP]/home/.instrukt/instrukt.yaml: backup.secret_access_key: credentials must be an exact `${NAME}` secret reference into `~/.instrukt/secrets.env`; store the value with `instrukt secrets set <NAME>`
+        [TMP]/home/.instrukt/instrukt.yaml: backup.age_recipient: expected a valid public age recipient (`age1...`), never a private key
+        [TMP]/home/.instrukt/instrukt.yaml: backup.keep: expected a positive integer generation retention count
+        [TMP]/home/.instrukt/instrukt.yaml: backup.time: expected a 24-hour local time in HH:MM form (00:00 to 23:59)
+        [TMP]/home/.instrukt/agents.yaml: roles with no installed procedure: architect, architecture-reviewer, bug-hunter, build-reviewer, builder, commit-reviewer, config-assessor, deferrer, diagnoser, diagnosis-driver, drift-analyzer, finalizer, installation-inspector, intaker, integrator, knowledge-author, plan-reviewer, planner, prd-reviewer, project-analyst, sdlc-coordinator, task-preparer, task-runner, technical-coordinator, todo-orchestrator, upstream-watcher, verifier
+
+        stderr
+        "#);
 
     let got_bad = env
         .run(env.home(), ["config", "get", "--global", "backup"])
         .success();
     let bad_text = String::from_utf8_lossy(&got_bad.get_output().stdout);
-    assert!(!bad_text.contains("LITERAL_ACCESS_KEY"), "{bad_text}");
-    assert!(!bad_text.contains("LITERAL_SECRET_KEY"), "{bad_text}");
+    insta::assert_snapshot!(safe_backup(&bad_text), @r#"
+        endpoint: http://remote.example.test
+        region: auto
+        bucket: machine-backups
+        access_key_id: <protected-file reference>
+        secret_access_key: <protected-file reference>
+        age_recipient: not-a-recipient
+        keep: 0
+        time: 25:99
+        "#);
 
     let runtime = env
         .run(env.home(), ["config", "get", "--global", "runner.runtime"])

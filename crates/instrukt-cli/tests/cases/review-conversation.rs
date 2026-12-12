@@ -1077,18 +1077,18 @@ fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
         .filter(|r| {
             r.app_login == Some("instruktai[bot]")
                 && r.method == "GET"
-                && (r.path.contains(&format!("/pulls/{pr1}/comments"))
-                    || r.path.contains(&format!("/issues/{pr1}/comments"))
-                    || r.path.contains(&format!("/pulls/{pr1}/reviews")))
+                && (r.path == format!("/repos/{REPOSITORY}/pulls/{pr1}/comments")
+                    || r.path == format!("/repos/{REPOSITORY}/issues/{pr1}/comments")
+                    || r.path == format!("/repos/{REPOSITORY}/pulls/{pr1}/reviews"))
         })
         .collect();
     let pr2_coreview_reads: Vec<_> = new_reqs
         .iter()
         .filter(|r| {
             r.method == "GET"
-                && (r.path.contains(&format!("/pulls/{pr2}/comments"))
-                    || r.path.contains(&format!("/issues/{pr2}/comments"))
-                    || r.path.contains(&format!("/pulls/{pr2}/reviews")))
+                && (r.path == format!("/repos/{REPOSITORY}/pulls/{pr2}/comments")
+                    || r.path == format!("/repos/{REPOSITORY}/issues/{pr2}/comments")
+                    || r.path == format!("/repos/{REPOSITORY}/pulls/{pr2}/reviews"))
         })
         .collect();
     assert_eq!(
@@ -1105,10 +1105,16 @@ fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
             .iter()
             .filter(|r| r.app_login == Some("instruktai[bot]") && r.status != 304)
             .filter(|r| {
-                r.path.contains(&format!("/pulls/{pr1}/"))
-                    || r.path.contains(&format!("/issues/{pr1}/"))
-                    || r.path.contains("/collaborators/")
-                    || (r.path == "/graphql" && !r.body.contains("viewer { id login"))
+                r.repository_path(REPOSITORY)
+                    .is_some_and(|path| match path.as_slice() {
+                        ["pulls" | "issues", number, ..] => number.parse::<u64>() == Ok(pr1),
+                        ["collaborators", _, "permission"] => true,
+                        _ => false,
+                    })
+                    || (r.path == "/graphql"
+                        && r.json()["variables"]
+                            .as_object()
+                            .is_some_and(|vars| !vars.is_empty()))
             })
             .count(),
     )?;

@@ -147,24 +147,58 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
             serde_json::from_slice(&std::fs::read(schema_of(&repo, file)).unwrap()).unwrap();
         assert_eq!(actual, expected, "{file}");
     }
-    for (name, bytes) in schemas(&repo) {
-        insta::assert_snapshot!(name, String::from_utf8(bytes).unwrap());
-    }
     let home = env.home().display().to_string();
+    let portable = |text: String| text.replace(&home, "[EXPOSED FIXTURE HOME]");
+    for (name, bytes) in schemas(&repo) {
+        insta::assert_snapshot!(name, portable(String::from_utf8(bytes).unwrap()));
+    }
+    let mut files = Vec::new();
     for entry in walkdir::WalkDir::new(repo.path())
         .into_iter()
         .filter_entry(|entry| entry.file_name() != ".git")
     {
         let entry = entry.unwrap();
         if entry.file_type().is_file() {
-            let bytes = std::fs::read(entry.path()).unwrap();
-            assert!(
-                !String::from_utf8_lossy(&bytes).contains(&home),
-                "{} names a path in the developer's home",
-                entry.path().display()
-            );
+            let path = entry.path().strip_prefix(repo.path()).unwrap();
+            if path.parent() == Some(std::path::Path::new(".instrukt/schemas"))
+                && SCHEMAS
+                    .iter()
+                    .any(|schema| path.file_name() == Some(std::ffi::OsStr::new(schema)))
+            {
+                continue;
+            }
+            let text = portable(std::fs::read_to_string(entry.path()).unwrap());
+            files.push(format!("== {}\n{text}", path.display()));
         }
     }
+    files.sort();
+    insta::assert_snapshot!(files.join("\n"), @r#"
+        == .gitignore
+        .instrukt/
+
+        == docs/domain/sdlc/index.yaml
+        # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
+        description: How code is built.
+
+        == docs/domain/sdlc/schema.yaml
+        # yaml-language-server: $schema=../../../.instrukt/schemas/snippet-schema.schema.json
+        spec/feature:
+          required: [Use cases]
+
+        == docs/project/index.yaml
+        # yaml-language-server: $schema=../../.instrukt/schemas/project-index.schema.json
+        expanded: []
+        listed: []
+
+        == docs/system/index.yaml
+        # yaml-language-server: $schema=../../.instrukt/schemas/system-index.schema.json
+        expanded: []
+
+        == instrukt.yaml
+        # yaml-language-server: $schema=.instrukt/schemas/instrukt.schema.json
+        schema_version: 9
+        project: demo
+        "#);
     // A project index cannot declare the system index's agents key.
     let file = "docs/project/index.yaml";
     let schema: serde_json::Value =

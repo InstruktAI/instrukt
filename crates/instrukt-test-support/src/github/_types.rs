@@ -20,6 +20,40 @@ pub struct RecordedRequest {
 }
 
 impl RecordedRequest {
+    /// The repository-relative path components, without matching other repositories.
+    pub fn repository_path(&self, repository: &str) -> Option<Vec<&str>> {
+        let path = self
+            .path
+            .strip_prefix("/repos/")?
+            .strip_prefix(repository)?
+            .strip_prefix('/')?;
+        Some(path.split('/').collect())
+    }
+
+    pub fn issues_token(&self) -> bool {
+        self.method == "POST"
+            && matches!(self.path.split('/').collect::<Vec<_>>().as_slice(),
+            ["", "app", "installations", id, "access_tokens"] if id.parse::<u64>().is_ok())
+    }
+
+    /// The board mutations carry a resource identifier or create an owner's board.
+    pub fn project_mutation(&self) -> bool {
+        let body = self.json();
+        let vars = &body["variables"];
+        self.method == "POST"
+            && self.path == "/graphql"
+            && (["project", "field", "view", "workflow"]
+                .iter()
+                .any(|key| vars.get(*key).is_some())
+                || (vars.get("owner").is_some() && vars.get("title").is_some()))
+    }
+
+    pub fn project_operation(&self) -> bool {
+        self.method == "POST"
+            && self.path == "/graphql"
+            && (self.json()["variables"].get("owner").is_some() || self.project_mutation())
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .get(&name.to_ascii_lowercase())

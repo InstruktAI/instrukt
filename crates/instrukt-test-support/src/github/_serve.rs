@@ -152,12 +152,6 @@ pub(super) fn serve(
             .map(|(id, _, _)| (*id, t.to_owned()))
     });
     let app_id = jwt.or(token.as_ref().map(|(id, _)| *id));
-    let previous_login = guard.login.clone();
-    let previous_token = guard.active_token.clone();
-    guard.active_token = token.as_ref().map(|(_, token)| token.clone());
-    if let Some(id) = app_id {
-        guard.login = app_login(id).into();
-    }
     let jwt_endpoint = path == "/app"
         || path.starts_with("/app/installations/")
         || path.ends_with("/installation");
@@ -169,7 +163,20 @@ pub(super) fn serve(
         && (path.starts_with("/downloads/")
             || (path.starts_with("/repos/")
                 && (path.ends_with("/releases") || path.contains("/releases/tags/"))));
-    let mut dispatch = || route(&mut guard, &method, &path, &query, &body);
+    let mut dispatch = || {
+        let previous_token = std::mem::replace(
+            &mut guard.active_token,
+            token.as_ref().map(|(_, token)| token.clone()),
+        );
+        let previous_login =
+            app_id.map(|id| std::mem::replace(&mut guard.login, app_login(id).into()));
+        let result = route(&mut guard, &method, &path, &query, &body);
+        guard.active_token = previous_token;
+        if let Some(login) = previous_login {
+            guard.login = login;
+        }
+        result
+    };
     let mut reply = if let Some(given) = invalid_api_version {
         Reply::json(
             400,
@@ -199,8 +206,6 @@ pub(super) fn serve(
                         headers: response.headers,
                     },
                     None => {
-                        guard.active_token = previous_token;
-                        guard.login = previous_login;
                         guard.requests.push(RecordedRequest {
                             app_login: app_id.map(app_login),
                             method,
@@ -230,8 +235,7 @@ pub(super) fn serve(
             None => dispatch()?,
         }
     };
-    guard.active_token = previous_token;
-    guard.login = previous_login;
+
     if let Some(seconds) = guard.poll_interval {
         reply
             .headers

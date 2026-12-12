@@ -391,7 +391,10 @@ fn sync_refusals(env: &common::TestEnv, repo: &common::Repo) -> String {
     std::fs::read_to_string(env.log_dir().join("tick.log"))
         .unwrap()
         .lines()
-        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
+        .filter(|line| {
+            line.split_whitespace()
+                .any(|field| field == "event=canonical_checkout_sync_failed")
+        })
         .map(|l| {
             l.split_once(' ')
                 .unwrap()
@@ -531,33 +534,34 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
         .rate_limit_next(1, until.as_second().try_into().unwrap())
         .unwrap();
     project.tick_at("2030-01-01T00:00:00Z").success();
-    assert_eq!(
-        project.github.requests_to("GET", "/status").unwrap().len(),
-        0
-    );
-    assert_eq!(
+    let observations = |project: &Tracked| {
         project
             .github
-            .requests_to("GET", "/check-runs")
+            .requests()
             .unwrap()
-            .len(),
-        0
-    );
+            .into_iter()
+            .filter(|req| {
+                req.method == "GET"
+                    && matches!(
+                        req.path.split('/').collect::<Vec<_>>().as_slice(),
+                        ["", "repos", _, _, "commits", _, "status" | "check-runs"]
+                    )
+            })
+            .map(|req| req.path)
+            .collect::<Vec<_>>()
+    };
+    assert!(observations(&project).is_empty());
     project.github.clear_requests().unwrap();
     project.tick_at("2030-01-01T00:01:00Z").success();
     assert!(project.github.requests().unwrap().is_empty());
     project.tick_at("2030-01-01T00:05:01Z").success();
+    let head = project.repo.head();
+    let mut reads = observations(&project);
+    reads.sort();
     assert_eq!(
-        project.github.requests_to("GET", "/status").unwrap().len(),
-        1
-    );
-    assert_eq!(
-        project
-            .github
-            .requests_to("GET", "/check-runs")
-            .unwrap()
-            .len(),
-        1
+        reads,
+        ["check-runs", "status"]
+            .map(|endpoint| format!("/repos/{REPOSITORY}/commits/{head}/{endpoint}"))
     );
 }
 

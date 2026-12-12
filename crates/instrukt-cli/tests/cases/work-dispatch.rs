@@ -1404,12 +1404,8 @@ fn master_autostart_disabled_stops_both_prep_and_work_pickup() {
         project.rt.calls()
     );
     assert!(
-        !project
-            .rt
-            .calls()
-            .iter()
-            .any(|call| call.starts_with("thread ")),
-        "expected no thread start or send calls: {:?}",
+        project.rt.thread_calls().is_empty(),
+        "unexpected thread operations: {:?}",
         project.rt.calls()
     );
     let listing = project.todo(["list"]);

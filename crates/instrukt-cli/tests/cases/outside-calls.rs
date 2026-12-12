@@ -133,7 +133,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     let first_app_issuances = u64::try_from(
         first_requests
             .iter()
-            .filter(|req| req.path.ends_with("/access_tokens"))
+            .filter(|req| req.issues_token())
             .count(),
     )?;
     let first_app_requests = u64::try_from(
@@ -141,9 +141,9 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
             .iter()
             .filter(|req| {
                 req.path == "/app"
-                    || req.path.ends_with("/installation")
-                    || req.path.ends_with("/access_tokens")
-                    || req.path.starts_with("/installation/repositories")
+                    || req.path == format!("/repos/{REPOSITORY}/installation")
+                    || req.issues_token()
+                    || req.path == "/installation/repositories"
                     || req.path == "/graphql"
             })
             .count(),
@@ -445,7 +445,12 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
         .unwrap()
         .into_iter()
         .skip(requests_before)
-        .filter(|req| req.path.contains("/commits/"))
+        .filter(|req| {
+            matches!(
+                req.path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "repos", _, _, "commits", _, ..]
+            )
+        })
         .collect();
     assert_eq!(
         new_requests.len(),
@@ -453,7 +458,10 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
         "per-change notice must read only the named commit (1 combined status + 1 check-run page): {new_requests:?}"
     );
     assert!(
-        new_requests.iter().all(|req| req.path.contains(&candidate)),
+        ["status", "check-runs"]
+            .into_iter()
+            .all(|route| new_requests.iter().any(|req| req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/commits/{candidate}/{route}"))),
         "per-change CI requests must target only the noticed candidate commit: {new_requests:?}"
     );
     assert_eq!(

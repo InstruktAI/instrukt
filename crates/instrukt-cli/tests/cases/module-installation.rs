@@ -1988,17 +1988,7 @@ fn background_maintenance_installs_only_its_dependencies() {
     };
     assert!(tick.is_file());
     if cfg!(target_os = "macos") {
-        let output = env
-            .command(&common::tool_executable("python3"), env.home())
-            .args([
-                "-c",
-                "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
-            ])
-            .arg(&tick)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let definition: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let definition = read_plist(&env, &tick);
         assert_eq!(
             definition["ProgramArguments"],
             json!([
@@ -3655,6 +3645,51 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     );
 }
 
+// The platform fixture uses plistlib to decode the installed launchd job.
+fn read_plist(env: &TestEnv, path: &std::path::Path) -> serde_json::Value {
+    let output = env
+        .command(&common::tool_executable("python3"), env.home())
+        .args([
+            "-c",
+            "import json,plistlib,sys;print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn backup_schedule(env: &TestEnv, paths: &[String]) -> String {
+    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"))
+        .canonicalize()
+        .unwrap();
+    let mut fields = Vec::new();
+    for path in paths {
+        let path = std::path::Path::new(path);
+        if cfg!(target_os = "macos") {
+            let job = read_plist(env, path);
+            fields.push(format!(
+                "{} {}",
+                job["ProgramArguments"], job["StartCalendarInterval"]
+            ));
+        } else {
+            let unit = std::fs::read_to_string(path).unwrap();
+            fields.extend(
+                unit.lines()
+                    .filter(|line| {
+                        matches!(line.split_once('='), Some(("ExecStart" | "OnCalendar", _)))
+                    })
+                    .map(str::to_owned),
+            );
+        }
+    }
+    fields.sort();
+    fields
+        .join("\n")
+        .replace(executable.to_str().unwrap(), "[CLI]")
+}
+
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI16
 #[test]
 fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer() {
@@ -3709,15 +3744,7 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
     assert!(!paths.is_empty());
-    let joined_contents: String = paths
-        .iter()
-        .map(|p| std::fs::read_to_string(p).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(joined_contents.contains("backup"));
-    assert!(joined_contents.contains("run"));
-    assert!(joined_contents.contains("15"));
-
+    let first = backup_schedule(&env, &paths);
     let checked = json(&env, &["install", "--check", "--json"]);
     let checked_res = checked["resources"]
         .as_array()
@@ -3737,12 +3764,20 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
         .find(|r| r["name"] == "backup timer")
         .unwrap();
     assert_eq!(rep_res["disposition"], "repaired", "{repaired}");
-    let repaired_contents: String = paths
-        .iter()
-        .map(|p| std::fs::read_to_string(p).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(repaired_contents.contains("45"));
+    let schedules = format!("{first}\n{}", backup_schedule(&env, &paths));
+    if cfg!(target_os = "macos") {
+        insta::assert_snapshot!(schedules, @r#"
+        ["[CLI]","backup","run"] {"Hour":4,"Minute":15}
+        ["[CLI]","backup","run"] {"Hour":5,"Minute":45}
+        "#);
+    } else {
+        insta::assert_snapshot!(schedules, @r#"
+        ExecStart="[CLI]" backup run
+        OnCalendar=*-*-* 04:15:00
+        ExecStart="[CLI]" backup run
+        OnCalendar=*-*-* 05:45:00
+        "#);
+    }
 
     write_backup_cfg("05:45", false);
     let withheld_out = env.run(env.home(), ["install", "--json"]).failure();
@@ -3834,18 +3869,17 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let dir = env.instrukt_home().join("state/nats");
     let conf = std::fs::read_to_string(dir.join("nats.conf")).unwrap();
     let other = env.path("other-nats.conf");
-    let (_, rest) = conf.split_once('\n').unwrap();
+    let (identity, rest) = conf.split_once('\n').unwrap();
+    let owned_name = identity.split_once(':').unwrap().1.trim().trim_matches('"');
+    assert!(!owned_name.is_empty());
     std::fs::write(&other, format!("server_name: \"someone-else\"\n{rest}")).unwrap();
     let foreign = common::nats::NatsServer::from_config(&other, port);
     let refused = env.run(env.home(), ["install", "--json"]).failure();
     let report: serde_json::Value = serde_json::from_slice(&refused.get_output().stdout).unwrap();
-    assert!(
-        report["findings"][0]
-            .as_str()
-            .unwrap()
-            .contains("another NATS server answers"),
-        "{report}"
-    );
+    let conflict = masked(&env, report["findings"][0].as_str().unwrap())
+        .replace(&format!("127.0.0.1:{port}"), "127.0.0.1:[PORT]")
+        .replace(owned_name, "[OWNED]");
+    insta::assert_snapshot!(conflict, @"nats: another NATS server answers at nats://127.0.0.1:[PORT], named `someone-else` rather than this home's `[OWNED]`; stop the server holding that port, or remove `nats.local.url` to have installation choose another, then run `instrukt install`");
     drop(foreign);
     let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
     env.run(env.home(), ["install"]).success();

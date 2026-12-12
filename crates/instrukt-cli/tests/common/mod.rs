@@ -89,6 +89,17 @@ pub fn mask_published_commits(text: &str) -> String {
     out
 }
 
+/// Select the procedure component regardless of the standing home or subject.
+pub fn standing_procedure(key: &str, procedure: &str) -> bool {
+    key.split_once('@').is_some_and(|(issued, _)| {
+        issued
+            == format!(
+                "instrukt:standing:{}",
+                instrukt_runner::keyed::encode(procedure)
+            )
+    })
+}
+
 pub fn stdout(assert: &Assert) -> String {
     std::str::from_utf8(&assert.get_output().stdout)
         .unwrap()

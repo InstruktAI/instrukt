@@ -367,8 +367,26 @@ fn fast_track_bug_reaches_finalize_ready_without_plan_setup_or_finalizer_and_enf
         .create(slug, "change", "Fix off-by-one in small parser helper.");
     // Enter single <slug>/work worktree directly: no implementation-plan, no setup, no quality-checklist!
     let ledger_out = crew.next("work", slug);
-    assert!(ledger_out.contains("interference lock: free"));
-    assert!(ledger_out.contains("prd approval: not required"));
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&ledger_out)), @r#"
+        pickup: claimed by this session
+        todo: quick-fix (demo) [change · active]
+        claim: held by t3:lead-1
+        workspace:
+          branch: quick-fix/work
+          worktree: [TMP]/team-quick-fix-work (clean)
+          worktree head: <commit 1>
+          branch head: <commit 1>
+        active attempts:
+          todo-lead/1 (Driver): t3:lead-1
+        artifacts:
+          input (v1): <digest 1>
+        reviews:
+          none
+        gates:
+          interference lock: free
+          prd approval: not required
+          handoff gate: blocked (workspace, local and published heads differ; no independent build_review approve stamp; no verification disposition recorded (a pass, tier_0_skip or hotfix_deferred is owed at this commit))
+        "#);
 
     // Dispatch builder directly in <slug>/work.
     let builder_assignment = crew.worker(slug, "builder", Some("crew/procedure/build"));
@@ -397,10 +415,7 @@ fn fast_track_bug_reaches_finalize_ready_without_plan_setup_or_finalizer_and_enf
         .assert()
         .failure();
     let concurrent_err = String::from_utf8_lossy(&concurrent.get_output().stderr);
-    assert!(
-        concurrent_err.contains("outstanding role attempt blocks"),
-        "expected interference lock refusal, got: {concurrent_err}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&concurrent_err)), @"instrukt: an outstanding role attempt blocks changed inputs or another workspace role");
 
     // Commit fix, push, and complete builder atomically.
     std::fs::write(
@@ -436,11 +451,7 @@ fn fast_track_bug_reaches_finalize_ready_without_plan_setup_or_finalizer_and_enf
         .assert()
         .failure();
     let unreviewed_err = String::from_utf8_lossy(&unreviewed.get_output().stderr);
-    assert!(
-        unreviewed_err
-            .contains("independent reviewer's APPROVE stamp bound to this exact commit SHA"),
-        "expected exact-SHA independent review refusal, got: {unreviewed_err}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&unreviewed_err)), @"instrukt: readiness requires an independent reviewer's APPROVE stamp bound to this exact commit SHA and current review-findings");
 
     // Independent build-reviewer approves exact HEAD.
     let reviewer_assignment =
@@ -666,10 +677,7 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
         .assert()
         .failure();
     let finalize_err = String::from_utf8_lossy(&finalize_refused.get_output().stderr);
-    assert!(
-        finalize_err.contains("PRD approval is required"),
-        "expected PRD approval refusal on --finalize-ready, got: {finalize_err}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&finalize_err)), @"instrukt: PRD approval is required before implementation or finalization; record it with `instrukt todo stamp gated-feature --prd-approved --by human`");
 
     // Once human PRD approval is stamped, the builder reservation succeeds
     // and the PRD gate is satisfied.
@@ -697,10 +705,7 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
         .args(["todo", "stamp", change_slug, "--finalize-ready"])
         .assert()
         .failure();
-    assert!(
-        String::from_utf8_lossy(&change_refused.get_output().stderr)
-            .contains("PRD approval is required")
-    );
+    insta::assert_snapshot!(support::redact(&crew2.project.env.normalized_stderr(&change_refused)), @"instrukt: PRD approval is required before implementation or finalization; record it with `instrukt todo stamp change-with-prd --prd-approved --by human`");
 }
 
 #[test]
@@ -718,7 +723,22 @@ fn task_preparer_child_attempt_completes_without_worktree_and_task_firing_requir
         .assert()
         .success();
     let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-    assert!(stdout.contains("task approval: pending human approval"));
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&stdout)), @r#"
+        pickup: claimed by this session
+        todo: daily-check (demo) [task · active]
+        claim: held by t3:lead-1
+        workspace:
+          worktree: none
+        artifacts:
+          input (v1): <digest 1>
+        reviews:
+          none
+        gates:
+          interference lock: free
+          prd approval: not required
+          task approval: pending human approval (no artifact yet)
+          handoff gate: blocked (worktree not present; workspace, local and published heads differ; no independent build_review approve stamp)
+        "#);
 
     // Reserve and bind a worktree-less task-preparer child attempt.
     let reserved = crew
@@ -797,10 +817,7 @@ fn task_preparer_child_attempt_completes_without_worktree_and_task_firing_requir
         .assert()
         .failure();
     let err = String::from_utf8_lossy(&unapproved_firing.get_output().stderr);
-    assert!(
-        err.contains("task approval is required"),
-        "expected task approval refusal, got: {err}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&err)), @"instrukt: task approval is required before starting a task firing; record it with `instrukt todo stamp daily-check --task-approved --by human`");
 }
 
 #[test]

@@ -627,10 +627,7 @@ fn unattended_requirements_admit_workspace_capabilities_and_refuse_missing_opera
         )
         .failure();
     let cause = String::from_utf8_lossy(&_refused.get_output().stderr);
-    assert!(
-        cause.contains("requires notify") && cause.contains("runtime `t3` lacks"),
-        "{cause}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&cause)), @"instrukt: refused; nothing was written: [TMP]/demo/instrukt.yaml: modules.todos: [TMP]/home/.instrukt/docs/crew/workflow/workflow.yaml requires notify; runtime `t3` lacks this capability");
     assert_eq!(
         std::fs::read(crew.root().join("instrukt.yaml")).unwrap(),
         before
@@ -1390,9 +1387,8 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     assert_ne!(own, ancestor);
     assert_eq!(c.runtime.project_id(&session), own);
     c.finish_turn(&session, 0, "The report is ready.");
-    wait("the answer", || {
-        c.slack.posts_beginning("The report is ready.") == 1
-    });
+    wait("the answer", || c.answer_bodies().len() == 1);
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The report is ready.");
     // The bound thread belongs to the ancestor project, as bindings recorded
     // under it do, and is idle: new work reaches a successor in the
     // checkout's own project and none of it the old thread.
@@ -1421,9 +1417,9 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     assert_eq!(c.runtime.message_count(&session), delivered);
     c.finish_turn(&successor, 1, "Ada signs it off.");
     wait("the second answer", || {
-        c.slack.posts_beginning("Ada signs it off.") == 1
-            && c.conversations().conversations.is_empty()
+        c.answer_bodies().len() == 2 && c.conversations().conversations.is_empty()
     });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs it off.");
     // A running bound thread in the ancestor project keeps the work pending
     // and receives none of it; the runner reports the thread and the
     // checkout, and that it rolls over once idle.

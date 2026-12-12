@@ -234,6 +234,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
         .write_stdin("machine-only")
         .assert()
         .success();
+    let original_secrets = std::fs::read(normal.join("secrets.env")).unwrap();
     let machine_config = std::fs::read(normal.join("instrukt.yaml")).unwrap();
     for root in [repo.path(), two.as_path()] {
         env.command(&root.join("scripts/dev-instrukt"), root)
@@ -337,9 +338,8 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     assert!(normal.join("secrets.env").exists());
     assert!(private_a.join("secrets.env").exists());
     assert!(
-        !std::fs::read_to_string(normal.join("secrets.env"))
-            .unwrap()
-            .contains("GENERATED")
+        std::fs::read(normal.join("secrets.env")).unwrap() == original_secrets,
+        "machine secrets changed"
     );
     assert!(!private_b.join("secrets.env").exists());
 }

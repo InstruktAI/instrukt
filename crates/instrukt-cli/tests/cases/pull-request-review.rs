@@ -364,11 +364,11 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
         rt.fake()
             .threads()
             .into_iter()
-            .filter(|thread| rt.fake().key(thread).contains(procedure))
+            .filter(|thread| crate::common::standing_procedure(&rt.fake().key(thread), procedure))
             .collect()
     };
     let handed_over = || -> Vec<String> {
-        threads_of("integrate")
+        threads_of("sdlc/procedure/lifecycle/integrate")
             .iter()
             .flat_map(|thread| delivered_heads(&rt.input_log(thread), "runner.proposal_approved"))
             .collect()
@@ -386,7 +386,7 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
 
     // Tick 1: commit-reviewer wakes for PRs 1, 2, and 3 (not draft PR 4); integrator is idle.
     tick_at(&mut env, 1);
-    let reviewers = threads_of("review-commits");
+    let reviewers = threads_of("sdlc/procedure/lifecycle/work/review-commits");
     assert_eq!(
         reviewers.len(),
         3,
@@ -999,7 +999,7 @@ fn sweep_reads_open_listing_and_eligible_coreview_conditionally_with_zero_charge
         .any(|r| r.method == "GET" && r.path == format!("/repos/{REPOSITORY}/pulls"));
     let coreview_hit = new_reqs
         .iter()
-        .any(|r| r.method == "GET" && r.path.contains("/pulls/1/reviews"));
+        .any(|r| r.method == "GET" && r.path == format!("/repos/{REPOSITORY}/pulls/1/reviews"));
 
     assert!(
         listing_hit,

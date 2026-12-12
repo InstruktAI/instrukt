@@ -153,13 +153,17 @@ pub fn wait_until_with_interval(
 /// Waits until the runner has recorded `session` as its conversation's:
 /// its start is done and the turn under way. The assignment itself answers
 /// from the binding made before the start.
-pub fn wait_for_binding(env: &TestEnv, session: &str) {
+pub fn wait_for_binding(
+    env: &TestEnv,
+    session: &str,
+) -> instrukt_company::conversations::ConversationBinding {
     let deadline = Instant::now() + CONVERSATION_WAIT;
     let caller = format!("t3:{session}")
         .parse::<SessionRef>()
         .with_context(|| format!("parse binding session {session}"))
         .unwrap();
     let home = Home::at_user_home(env.home().to_owned()).opened(Opening::Read);
+    let mut binding = None;
     wait_until(
         &format!("the recorded binding for {caller}"),
         deadline.saturating_duration_since(Instant::now()),
@@ -167,12 +171,13 @@ pub fn wait_for_binding(env: &TestEnv, session: &str) {
             if Instant::now() >= deadline {
                 return false;
             }
-            let binding = instrukt_company::conversations::conversation_binding(&home, &caller)
+            binding = instrukt_company::conversations::conversation_binding(&home, &caller)
                 .with_context(|| format!("read binding for {caller}"))
                 .unwrap();
             binding.is_some() && Instant::now() < deadline
         },
     );
+    binding.unwrap()
 }
 
 /// The paths of the files process `pid` holds open, as the operating system
@@ -794,10 +799,28 @@ impl Company {
         }
     }
 
+    /// Member-visible answers in posting order, excluding availability notices.
+    pub fn answer_bodies(&self) -> Vec<String> {
+        self.slack
+            .posts()
+            .into_iter()
+            .filter_map(|post| post.markdown.or(post.text))
+            .filter(|text| {
+                !text
+                    .split_once(' ')
+                    .is_some_and(|(_, body)| body == instrukt_connector_slack::NOTICE)
+            })
+            .collect()
+    }
+
     /// The session's first input whole, with the delivery's boundary token
     /// as a placeholder: what the session opens with.
     pub fn opening(&self, session: &str) -> String {
-        let input = self.runtime.message(session, 0);
+        self.delivered_input(session, 0)
+    }
+
+    pub fn delivered_input(&self, session: &str, n: usize) -> String {
+        let input = self.runtime.message(session, n);
         let boundary = envelopes::segment(&input)
             .iter()
             .find_map(|span| match span {
@@ -812,16 +835,9 @@ impl Company {
     /// conversation context on, with the delivery's boundary token as a
     /// placeholder: what a snapshot of a delivered conversation records.
     pub fn input(&self, session: &str, n: usize) -> String {
-        let input = self.runtime.message(session, n);
-        let boundary = envelopes::segment(&input)
-            .iter()
-            .find_map(|span| match span {
-                Span::Member { boundary, .. } => Some((*boundary).to_owned()),
-                _ => None,
-            })
-            .unwrap();
+        let input = self.delivered_input(session, n);
         let start = input.find("[Instrukt Conversation Context").unwrap();
-        input[start..].replace(&boundary, "[BOUNDARY]")
+        input[start..].to_owned()
     }
 
     /// Whether the session's `n`th input arrived while a turn was running,

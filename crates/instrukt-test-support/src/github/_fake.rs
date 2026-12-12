@@ -852,13 +852,14 @@ impl FakeGitHub {
         Ok(self.lock()?.requests.clone())
     }
 
-    /// The requests received so far whose method is `method` and whose
-    /// path ends with `path_suffix`.
-    pub fn requests_to(&self, method: &str, path_suffix: &str) -> Result<Vec<RecordedRequest>> {
+    /// All exchanges at the exact method and path, ignoring query parameters.
+    pub fn requests_to(&self, method: &str, path: &str) -> Result<Vec<RecordedRequest>> {
         Ok(self
-            .requests()?
-            .into_iter()
-            .filter(|r| r.method == method && r.path.ends_with(path_suffix))
+            .lock()?
+            .requests
+            .iter()
+            .filter(|r| r.method == method && r.path == path)
+            .cloned()
             .collect())
     }
 

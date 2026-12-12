@@ -250,7 +250,8 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
     assert_eq!(std::fs::read(&target_bin)?, sentinel);
     assert!(
         fake.requests().unwrap().iter().any(|req| {
-            req.path.ends_with("/releases")
+            req.method == "GET"
+                && req.path == format!("/repos/{RELEASE_REPOSITORY}/releases")
                 && req.header("if-none-match").is_some()
                 && req.status == 304
         }),

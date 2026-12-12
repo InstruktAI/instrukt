@@ -838,15 +838,14 @@ fn github_view(project: &Project) -> String {
             }
         }
     }
-    let reviews = project
-        .github
-        .requests_to("POST", "/reviews")
-        .unwrap()
-        .into_iter()
-        .map(|r| r.json()["body"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    for review in reviews {
-        out.push_str(&format!("review: {review}\n"));
+    for request in project.github.requests().unwrap() {
+        if request.method == "POST"
+            && request.repository_path(REPOSITORY).is_some_and(|parts|
+                matches!(parts.as_slice(), ["pulls",number,"reviews"] if number.parse::<u64>().is_ok()))
+        {
+            let review = request.json();
+            out.push_str(&format!("review: {}\n",review["body"].as_str().unwrap()));
+        }
     }
     out
 }
@@ -1214,7 +1213,10 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
     assert!(
         project
             .github
-            .requests_to("GET", "/collaborators/instruktai[bot]/permission")
+            .requests_to(
+                "GET",
+                &format!("/repos/{REPOSITORY}/collaborators/instruktai[bot]/permission")
+            )
             .unwrap()
             .is_empty(),
         "configured bot events must be ignored before collaborator permission checks"
@@ -1357,7 +1359,7 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "waiting",
     ]);
     project.tick_sweep();
-    let holder_path = format!("/issues/{holder_issue}");
+    let holder_path = format!("/repos/{REPOSITORY}/issues/{holder_issue}");
     let holder_patches_after_conversion = project
         .github
         .requests_to("PATCH", &holder_path)
@@ -1422,21 +1424,9 @@ impl Gr8Fixture {
         // Configure `listed_approver` in `github.approvers`; `admin_user` is NOT listed (repo admin).
         let cfg_path = project.repo.path().join("instrukt.yaml");
         let orig_cfg = std::fs::read_to_string(&cfg_path).unwrap();
-        let cfg = if orig_cfg.contains("github:\n") {
-            orig_cfg.replace("github:\n", "github:\n  approvers: [listed_approver]\n")
-        } else {
-            orig_cfg.replace(
-                &format!("repository: {}", flavor::REPOSITORY),
-                &format!(
-                    "repository: {}, approvers: [listed_approver]",
-                    flavor::REPOSITORY
-                ),
-            )
-        };
-        assert!(
-            cfg.contains("listed_approver"),
-            "failed to inject github.approvers into instrukt.yaml: {orig_cfg}"
-        );
+        let mut layer: serde_yaml_ng::Value = serde_yaml_ng::from_str(&orig_cfg).unwrap();
+        layer["github"]["approvers"] = serde_yaml_ng::to_value(["listed_approver"]).unwrap();
+        let cfg = serde_yaml_ng::to_string(&layer).unwrap();
         std::fs::write(&cfg_path, cfg).unwrap();
         project
             .env
@@ -1549,6 +1539,8 @@ impl Gr8Fixture {
         comment_key: &str,
         max_ticks: usize,
     ) {
+        let expected =
+            instrukt_runner::github_mention::input_id(&self.todo_id("gr8-todo"), comment_key);
         let is_active = || -> bool {
             let active_cmd = {
                 let t: Value = serde_json::from_slice(
@@ -1584,9 +1576,7 @@ impl Gr8Fixture {
                     |r| r.get(0),
                 )
                 .ok();
-            input_id
-                .as_deref()
-                .is_some_and(|id| id.ends_with(comment_key))
+            input_id.as_deref() == Some(expected.as_str())
         };
 
         self.project.rt.consume(consume_key);
@@ -2599,7 +2589,13 @@ fn board_calls_of_a_tick(project: &Project) -> Vec<String> {
         .unwrap()
         .split_off(before)
         .into_iter()
-        .filter(|r| r.body.contains("rojectV2") || r.body.contains("organization_projects"))
+        .filter(|r| {
+            r.project_operation()
+                || (r.issues_token()
+                    && r.json()["permissions"]
+                        .get("organization_projects")
+                        .is_some())
+        })
         .map(|r| format!("{} {} {}", r.method, r.path, r.body))
         .collect()
 }
@@ -3027,22 +3023,48 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
         redact(&project.ok(["show", "reflected-cockpit"]))
     );
     // A todo that owed no card carries no setup failure.
-    assert!(
-        project
-            .ok(["show", "settled-cockpit"])
-            .contains("reflection: reflected to GitHub")
-    );
+    insta::assert_snapshot!(redact(&project.ok(["show", "settled-cockpit"])), @r#"
+        settled-cockpit · bug · active
+        identity: <id 1>
+        record status: active
+        created: <time> by Test Developer
+        revision: 1
+        intent:
+          Owe the board nothing.
+        reflection: reflected to GitHub
+        issue: #2
+        claim: not held
+        hold: none
+        artifacts:
+          input (1 version)
+            <digest 1> by Test Developer at <time>
+        stamps:
+          none
+        "#);
     let snapshot = project.github.comments(REPOSITORY, 1).unwrap();
     project.tick();
     assert_eq!(project.github.comments(REPOSITORY, 1).unwrap(), snapshot);
     assert_eq!(project.github.project_views("acme", 1).unwrap().len(), 2);
     // The kept failure was retried once the board answered, and cleared;
     // the card that owed nothing was left as it was moved by hand.
-    assert!(
-        project
-            .ok(["show", "reflected-cockpit"])
-            .contains("reflection: reflected to GitHub")
-    );
+    insta::assert_snapshot!(redact(&project.ok(["show", "reflected-cockpit"])), @r#"
+        reflected-cockpit · bug · active
+        identity: <id 1>
+        record status: held
+        created: <time> by Test Developer
+        revision: 2
+        intent:
+          Keep cockpit failures visible.
+        reflection: reflected to GitHub
+        issue: #1
+        claim: not held
+        hold: waiting (manual, by Test Developer, <time>)
+        artifacts:
+          input (1 version)
+            <digest 1> by Test Developer at <time>
+        stamps:
+          none
+        "#);
     assert_eq!(
         record_status_on_board(&project.github, "acme", 1, &settled),
         "iceboxed"

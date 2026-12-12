@@ -192,7 +192,10 @@ fn one_multi_item_reflection_reuses_authenticated_actor_facts_and_operation_cred
         github
             .requests()?
             .iter()
-            .filter(|r| r.path.starts_with("/apps/"))
+            .filter(|r| matches!(
+                r.path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "apps", _]
+            ))
             .count(),
         0
     );
@@ -361,7 +364,9 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
             .and_then(|v| v.content.as_deref()),
         Some(FIRST)
     );
-    let attempts = github.requests_to("POST", "/issues/1/artifacts")?.len();
+    let attempts = github
+        .requests_to("POST", "/repos/fixture/project/issues/1/artifacts")?
+        .len();
 
     work.update(
         &fixture.project,
@@ -374,7 +379,9 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
     )?;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     assert_eq!(
-        github.requests_to("POST", "/issues/1/artifacts")?.len(),
+        github
+            .requests_to("POST", "/repos/fixture/project/issues/1/artifacts")?
+            .len(),
         attempts
     );
     let issue = github.issue(REPO, 1)?.ok_or("missing reflected issue")?;
@@ -389,7 +396,9 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
     assert_ne!(write(FIRST)?.value.sequence, first.sequence);
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     assert_eq!(
-        github.requests_to("POST", "/issues/1/artifacts")?.len(),
+        github
+            .requests_to("POST", "/repos/fixture/project/issues/1/artifacts")?
+            .len(),
         attempts
     );
     assert_eq!(show()?.reflection, refused.reflection);
@@ -403,7 +412,7 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
         .artifact("prd")
         .and_then(|a| a.address)
         .ok_or("missing reflected artifact")?;
-    let endpoint = format!("/issues/1/artifacts/{number}");
+    let endpoint = format!("/repos/{REPO}/issues/1/artifacts/{number}");
     refuse("PATCH", &endpoint, None)?;
     write(LATER)?;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
@@ -424,9 +433,10 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
             github
                 .requests()?
                 .iter()
-                .filter(|r| r
-                    .path
-                    .starts_with("/repos/fixture/project/issues/1/artifacts"))
+                .filter(|r| r.repository_path(REPO).is_some_and(|path| matches!(
+                    path.as_slice(),
+                    ["issues", "1", "artifacts", ..]
+                )))
                 .filter(|r| serde_json::from_str::<Value>(&r.body)
                     .is_ok_and(|body| body["body"].as_str() == Some(content)))
                 .count(),
@@ -476,15 +486,14 @@ fn scoped_notice_reads_only_named_todo_never_siblings() -> Result<(), Box<dyn st
 
     let new_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
-        new_reqs
-            .iter()
-            .any(|r| r.method == "GET" && r.path.contains(&format!("/issues/{alpha_issue}"))),
+        new_reqs.iter().any(|r| r.method == "GET"
+            && r.path == format!("/repos/fixture/project/issues/{alpha_issue}")),
         "named todo issue must be read on notice: {new_reqs:?}"
     );
     assert!(
         new_reqs
             .iter()
-            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+            .all(|r| !r.repository_path("fixture/project").is_some_and(|path| matches!(path.as_slice(), ["issues", id, ..] if id.parse::<u64>() == Ok(beta_issue)))),
         "sibling todo issue {beta_issue} must NOT be read on notice for {alpha_issue}: {new_reqs:?}"
     );
     let shown = work.show(
@@ -661,15 +670,14 @@ fn local_todo_edit_reflects_outbound_with_empty_notice_scope()
 
     let new_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
-        new_reqs
-            .iter()
-            .any(|r| r.method == "PATCH" && r.path.ends_with(&format!("/issues/{alpha_issue}"))),
+        new_reqs.iter().any(|r| r.method == "PATCH"
+            && r.path == format!("/repos/fixture/project/issues/{alpha_issue}")),
         "local todo edit must still reflect outbound without waiting for sweep: {new_reqs:?}"
     );
     assert!(
         new_reqs
             .iter()
-            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+            .all(|r| !r.repository_path("fixture/project").is_some_and(|path| matches!(path.as_slice(), ["issues", id, ..] if id.parse::<u64>() == Ok(beta_issue)))),
         "unchanged sibling todo must not be touched during outbound flush: {new_reqs:?}"
     );
     Ok(())
@@ -1112,15 +1120,15 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
     )?;
     let retry_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
-        retry_reqs
-            .iter()
-            .any(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews"))),
+        retry_reqs.iter().any(|r| r.method == "GET"
+            && r.path == format!("/repos/fixture/project/pulls/{pull}/reviews")),
         "retry after post-send EOF must GET reviews conditionally: {retry_reqs:?}"
     );
     assert_eq!(
         retry_reqs
             .iter()
-            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .filter(|r| r.method == "POST"
+                && r.path == format!("/repos/fixture/project/pulls/{pull}/reviews"))
             .count(),
         0,
         "retry must recognise accepted review and POST zero duplicates: {retry_reqs:?}"

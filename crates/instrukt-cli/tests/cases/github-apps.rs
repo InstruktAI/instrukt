@@ -99,7 +99,12 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
     let requests = project.github.requests().unwrap();
     let issue_writes: Vec<_> = requests
         .iter()
-        .filter(|request| request.method != "GET" && request.path.contains("/issues"))
+        .filter(|request| {
+            request.method != "GET"
+                && request
+                    .repository_path(REPOSITORY)
+                    .is_some_and(|path| path.first() == Some(&"issues"))
+        })
         .collect();
     assert!(!issue_writes.is_empty());
     assert!(
@@ -110,9 +115,7 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
     let board_writes: Vec<_> = requests
         .iter()
         .filter(|request| {
-            request.path == "/graphql"
-                && request.body.contains("mutation")
-                && request.body.contains("ProjectV2")
+            request.path == "/graphql" && request.method == "POST" && request.project_mutation()
         })
         .collect();
     assert!(!board_writes.is_empty());
@@ -162,20 +165,20 @@ fn an_automatic_review_verdict_reaches_the_pull_request_and_its_exact_commit() {
     project.tick_at(sweep_2);
     let unchanged_requests = &project.github.requests().unwrap()[before_unchanged..];
     assert!(
-        unchanged_requests
-            .iter()
-            .any(|req| req.method == "GET" && req.path.ends_with("/pulls") && req.status == 304),
+        unchanged_requests.iter().any(|req| req.method == "GET"
+            && req.path == format!("/repos/{REPOSITORY}/pulls")
+            && req.status == 304),
         "unchanged PR listing reuses ETag (304): {unchanged_requests:?}"
     );
     assert!(
         unchanged_requests.iter().any(|req| req.method == "GET"
-            && req.path.ends_with(&format!("/commits/{head}/statuses"))
+            && req.path == format!("/repos/{REPOSITORY}/commits/{head}/statuses")
             && req.status == 304),
         "unchanged commit statuses read reuses ETag (304): {unchanged_requests:?}"
     );
     assert!(
         unchanged_requests.iter().any(|req| req.method == "GET"
-            && req.path.ends_with(&format!("/pulls/{pull}/reviews"))
+            && req.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews")
             && req.status == 304),
         "unchanged PR reviews read reuses ETag (304): {unchanged_requests:?}"
     );
@@ -245,14 +248,16 @@ fn unrecorded_destination_reads_conditionally_before_writing() {
     let reqs = &project.github.requests().unwrap()[before..];
     assert_eq!(
         reqs.iter()
-            .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .filter(|r| r.method == "GET"
+                && r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"))
             .count(),
         1,
         "unrecorded pull-review destination must perform 1 conditional GET before POST: {reqs:?}"
     );
     assert_eq!(
         reqs.iter()
-            .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/commits/{head}/statuses")))
+            .filter(|r| r.method == "GET"
+                && r.path == format!("/repos/{REPOSITORY}/commits/{head}/statuses"))
             .count(),
         1,
         "unrecorded status destination must perform 1 conditional GET before POST: {reqs:?}"
@@ -298,8 +303,8 @@ fn revised_verdict_publishes_directly_without_reading_statuses_or_reviews_first(
         rev_reqs
             .iter()
             .filter(|r| r.method == "GET"
-                && (r.path.ends_with(&format!("/commits/{head}/statuses"))
-                    || r.path.ends_with(&format!("/pulls/{pull}/reviews"))))
+                && (r.path == format!("/repos/{REPOSITORY}/commits/{head}/statuses")
+                    || r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews")))
             .count(),
         0,
         "revised verdict must write new review and status without reading first: {rev_reqs:?}"
@@ -357,7 +362,8 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
     assert!(
         derive_reqs
             .iter()
-            .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{candidate}"))),
+            .any(|r| r.method == "POST"
+                && r.path == format!("/repos/{REPOSITORY}/statuses/{candidate}")),
         "derived approval must POST candidate status: {derive_reqs:?}"
     );
 
@@ -370,8 +376,8 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
         settled_reqs
             .iter()
             .filter(
-                |r| r.path.ends_with(&format!("/commits/{candidate}/statuses"))
-                    || r.path.ends_with(&format!("/statuses/{candidate}"))
+                |r| r.path == format!("/repos/{REPOSITORY}/commits/{candidate}/statuses")
+                    || r.path == format!("/repos/{REPOSITORY}/statuses/{candidate}")
             )
             .count(),
         0,
@@ -391,7 +397,7 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
         hold_reqs
             .iter()
             .filter(|r| r.method == "GET"
-                && r.path.ends_with(&format!("/commits/{candidate}/statuses")))
+                && r.path == format!("/repos/{REPOSITORY}/commits/{candidate}/statuses"))
             .count(),
         0,
         "candidate gate-hold status must POST without reading /statuses first: {hold_reqs:?}"
@@ -399,7 +405,8 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
     assert!(
         hold_reqs
             .iter()
-            .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{candidate}"))),
+            .any(|r| r.method == "POST"
+                && r.path == format!("/repos/{REPOSITORY}/statuses/{candidate}")),
         "candidate gate-hold status must POST failure status: {hold_reqs:?}"
     );
 
@@ -412,8 +419,8 @@ fn candidate_derived_approval_and_gate_hold_status_use_review_publications_witho
         hold_idle_reqs
             .iter()
             .filter(
-                |r| r.path.ends_with(&format!("/commits/{candidate}/statuses"))
-                    || r.path.ends_with(&format!("/statuses/{candidate}"))
+                |r| r.path == format!("/repos/{REPOSITORY}/commits/{candidate}/statuses")
+                    || r.path == format!("/repos/{REPOSITORY}/statuses/{candidate}")
             )
             .count(),
         0,
@@ -462,7 +469,7 @@ fn foreign_status_drift_republishes_on_sweep_including_review_url_drift() {
     assert!(
         sweep_reqs
             .iter()
-            .any(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{head}"))),
+            .any(|r| r.method == "POST" && r.path == format!("/repos/{REPOSITORY}/statuses/{head}")),
         "sweep must detect drifted status and republish: {sweep_reqs:?}"
     );
     let newest = &project.github.statuses(REPOSITORY, &head).unwrap()[0];
@@ -475,7 +482,7 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
 
     let mut project = Reviewed::opted_in();
     let head = project.push("feature", "one.txt");
-    let _pull = project.open("feature", false);
+    let pull = project.open("feature", false);
     let t0: jiff::Timestamp = "2030-04-05T12:00:00Z".parse().unwrap();
 
     // First, publish a real bot-authored approving verdict on GitHub so the PR
@@ -533,8 +540,8 @@ fn cold_computer_recognises_bot_published_verdict_on_sweep() {
     let sweep_reqs = &project.github.requests().unwrap()[reqs_before_sweep..];
     assert!(
         sweep_reqs.iter().any(|r| r.method == "GET"
-            && (r.path.ends_with(&format!("/commits/{head}/statuses"))
-                || r.path.contains("/reviews"))),
+            && (r.path == format!("/repos/{REPOSITORY}/commits/{head}/statuses")
+                || r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"))),
         "initial cold sweep must read GitHub status/reviews to recognise bot verdict: {sweep_reqs:?}"
     );
     assert_eq!(
@@ -611,13 +618,15 @@ fn unknown_outcome_accepted_review_revision_reuses_accepted_write_without_duplic
     assert!(
         retry_reqs
             .iter()
-            .any(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews"))),
+            .any(|r| r.method == "GET"
+                && r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews")),
         "retry after unknown-outcome review write must GET reviews conditionally: {retry_reqs:?}"
     );
     assert_eq!(
         retry_reqs
             .iter()
-            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .filter(|r| r.method == "POST"
+                && r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"))
             .count(),
         0,
         "retry must recognise accepted review and POST zero duplicates: {retry_reqs:?}"
@@ -682,15 +691,16 @@ fn unknown_outcome_accepted_status_revision_reuses_accepted_write_without_duplic
     project.tick_at(t0 + jiff::SignedDuration::from_mins(6));
     let retry_reqs = &project.github.requests().unwrap()[reqs_before..];
     assert!(
-        retry_reqs
-            .iter()
-            .any(|r| r.method == "GET" && r.path.ends_with(&format!("/commits/{head}/statuses"))),
+        retry_reqs.iter().any(|r| r.method == "GET"
+            && r.path == format!("/repos/{REPOSITORY}/commits/{head}/statuses")),
         "retry after unknown-outcome status write must GET statuses conditionally: {retry_reqs:?}"
     );
     assert_eq!(
         retry_reqs
             .iter()
-            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/statuses/{head}")))
+            .filter(
+                |r| r.method == "POST" && r.path == format!("/repos/{REPOSITORY}/statuses/{head}")
+            )
             .count(),
         0,
         "retry must recognise accepted status and POST zero duplicates: {retry_reqs:?}"
@@ -749,7 +759,8 @@ fn known_refused_review_revision_preserves_record_and_retries_without_reading() 
     assert_eq!(
         retry_reqs
             .iter()
-            .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .filter(|r| r.method == "GET"
+                && r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"))
             .count(),
         0,
         "known-refused 401 must keep prior row and retry without reading reviews: {retry_reqs:?}"
@@ -757,7 +768,8 @@ fn known_refused_review_revision_preserves_record_and_retries_without_reading() 
     assert_eq!(
         retry_reqs
             .iter()
-            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .filter(|r| r.method == "POST"
+                && r.path == format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"))
             .count(),
         1,
         "retry after known-refused 401 must POST revised review directly: {retry_reqs:?}"

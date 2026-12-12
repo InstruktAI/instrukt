@@ -369,7 +369,7 @@ fn writes(github: &common::github::FakeGitHub) -> Vec<String> {
         .requests()
         .unwrap()
         .into_iter()
-        .filter(|request| request.method != "GET" && !request.path.ends_with("/access_tokens"))
+        .filter(|request| request.method != "GET" && !request.issues_token())
         .filter(|request| request.path != "/graphql")
         .map(|request| format!("{} {}", request.method, request.path))
         .collect()
@@ -394,8 +394,7 @@ fn scrubbed(env: &TestEnv, text: &str) -> String {
     let base = env.path("");
     let base = base.to_str().unwrap().trim_end_matches('/');
     let resolved = std::fs::canonicalize(base).unwrap();
-    text.replace(resolved.to_str().unwrap(), "[TMP]")
-        .replace(base, "[TMP]")
+    env.normalized_text(&text.replace(resolved.to_str().unwrap(), "[TMP]"))
 }
 
 // spec: project/instrukt/spec/feature/configuration/company-homes UC-CH5

@@ -1380,7 +1380,7 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     tracked.tick();
     let patches = tracked
         .github
-        .requests_to("PATCH", &format!("/issues/{issue_num}"))
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{issue_num}"))
         .unwrap();
     assert!(
         patches.is_empty(),

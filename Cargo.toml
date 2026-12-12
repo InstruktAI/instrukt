@@ -96,7 +96,7 @@ tracing = "0.1"
 walkdir = "2"
 
 # test-only
-instrukt-test-support = { path = "crates/instrukt-test-support" }
+instrukt-test-support = { path = "crates/instrukt-test-support", version = "0.1.0" }
 assert_cmd = "2"
 insta = { version = "1", features = ["yaml", "json", "filters"] }
 multer = "3"
