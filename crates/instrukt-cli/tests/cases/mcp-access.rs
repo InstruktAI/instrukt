@@ -4545,8 +4545,16 @@ fn platform_sign_out_clears_an_unreadable_login_by_name_after_removing_the_decla
         .filter(|l| !l.starts_with(&key))
         .collect::<Vec<_>>()
         .join("\n");
+    env.instrukt(env.home())
+        .args(["secrets", "set", instrukt_core::state_db::STATE_KEY_SECRET])
+        .write_stdin("ff".repeat(32))
+        .assert()
+        .success();
+    let replaced = stderr(&op.call("other-session").failure());
     std::fs::write(&secrets, remaining).unwrap();
-    op.list().failure();
+    let missing = stderr(&op.list().failure());
+    insta::assert_snapshot!(missing, @"instrukt: Cannot read the machine login for `files`. Restore the matching INSTRUKT_STATE_KEY or run `instrukt mcp sign-out files` to clear it.");
+    assert_eq!(replaced, missing);
     assert_eq!(op.login_count(), 1);
     let with_files = serde_yaml_ng::to_string(&doc).unwrap();
     doc["mcp"].as_mapping_mut().unwrap().remove("files");

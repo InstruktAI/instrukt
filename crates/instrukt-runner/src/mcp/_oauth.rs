@@ -17,7 +17,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
 use instrukt_core::state_db::{
-    CredentialAad, StateCredentialKey, StateDb, StateDbError, StateRead,
+    CredentialAad, STATE_KEY_SECRET, StateCredentialKey, StateDb, StateDbError, StateRead,
 };
 use jiff::Timestamp;
 use rmcp::transport::auth::{
@@ -690,6 +690,19 @@ impl<'a> LoginKey<'a> {
         }
     }
 
+    fn credential_error(self, error: StateDbError) -> StateDbError {
+        match error {
+            StateDbError::Invalid { path, .. } if self.is_operator() => StateDbError::Invalid {
+                path,
+                message: format!(
+                    "Cannot read the machine login for `{0}`. Restore the matching {STATE_KEY_SECRET} or run `instrukt mcp sign-out {0}` to clear it.",
+                    self.server
+                ),
+            },
+            other => other,
+        }
+    }
+
     fn ready(
         self,
         generation: i64,
@@ -886,8 +899,10 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         .and_then(|v| v.strip_prefix("Bearer "));
     let cached = match raw_cached {
         Some(raw) => {
-            let key = StateCredentialKey::load(&inspection)?;
-            Some(login_key.decrypt_login(raw, &key)?)
+            let login = StateCredentialKey::load(&inspection)
+                .and_then(|key| login_key.decrypt_login(raw, &key))
+                .map_err(|error| login_key.credential_error(error))?;
+            Some(login)
         }
         None => None,
     };
@@ -1194,7 +1209,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
 
     // Provision/load INSTRUKT_STATE_KEY and encrypt PKCE code_verifier outside state/writer.lock.
     let state_key = if login_key.has_pending(home)? {
-        StateCredentialKey::load(home)?
+        StateCredentialKey::load(home).map_err(|error| login_key.credential_error(error))?
     } else {
         StateCredentialKey::ensure(home)?
     };
@@ -1224,7 +1239,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                 login_key.person,
                 login_key.server,
                 &state_key,
-            )? {
+            ).map_err(|error| login_key.credential_error(error))? {
                 Some(Ok(existing)) if login_key.is_operator() && (
                     existing.generation != generation || existing.resource != server.url ||
                     existing.return_id != registration.return_id || existing.pin != pin
@@ -2153,7 +2168,9 @@ impl Renewal<'_> {
                 .query_raw_login(db.conn(), db.path())?
                 .ok_or_else(|| self.stale())?;
             drop(db);
-            let mut row = key.decrypt_login(raw, cipher)?;
+            let mut row = key
+                .decrypt_login(raw, cipher)
+                .map_err(|error| key.credential_error(error))?;
             if row.return_id != self.registration.return_id || row.resource != self.server.url {
                 return Err(self.stale());
             }
@@ -2250,7 +2267,8 @@ impl Renewal<'_> {
     }
 
     fn try_refresh_login(self) -> Result<RenewalResult, McpError> {
-        let cipher = StateCredentialKey::load(self.home)?;
+        let cipher = StateCredentialKey::load(self.home)
+            .map_err(|error| self.key.credential_error(error))?;
         let mut row = self.claim(&cipher)?;
         let key = self.key;
         let ready = |access, renewed| {
