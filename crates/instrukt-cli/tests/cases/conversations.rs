@@ -2698,6 +2698,38 @@ fn uninstalled(c: &Company, profile: &str) {
     });
 }
 
+#[test]
+fn a_company_without_matching_choices_keeps_the_opening_pending() {
+    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    std::fs::write(
+        c.env.instrukt_home().join("agents.yaml"),
+        "schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
+    ).unwrap();
+    patch_company(&c.env, COMPANY, "profiles: [claude]");
+    c.run();
+    c.slack.direct("D30", "USTEVEN", "When do we ship?");
+    wait("the pending opening has a delivery failure", || {
+        retained_conversations(&c)
+            .conversations
+            .iter()
+            .any(|row| !row.failures.is_empty())
+    });
+    let pending = c.conversations().conversations;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].pending_messages, 1);
+    insta::assert_snapshot!(pending[0].failures[0], @"no model candidate for this role matches the company's allowed profiles. Check the role in agents.yaml and the profiles in company.yaml");
+    assert!(c.sessions().is_empty());
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let waiting: bool = db.query_row(
+        "SELECT request IS NULL AND session IS NULL FROM connected_conversations WHERE conversation=?1",
+        ["D30"], |row| row.get(0)
+    ).unwrap();
+    assert!(waiting);
+}
+
 // Native start selection must use the retained observation (or configured
 // order before any observation), even when the runner refresh fails.
 #[test]

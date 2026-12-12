@@ -3,11 +3,13 @@
 use std::{fs, io::Read, sync::Barrier, thread};
 
 use instrukt_core::config::{
-    CONFIG_FILE_NAME, ConfigError, GLOBAL_SCHEMA_VERSION, Layer, PROJECT_SCHEMA_VERSION,
-    parse_patch, patch, revision,
+    Agents, CONFIG_FILE_NAME, ConfigError, Effort, GLOBAL_SCHEMA_VERSION, Layer,
+    PROJECT_SCHEMA_VERSION, agents_revision, machine_migration, parse_patch, patch, patch_agents,
+    revision,
 };
-use instrukt_core::{fsx, home::Home};
+use instrukt_core::{fsx, home::Home, ids::ProfileName};
 use serde_yaml_ng::Value;
+use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -76,5 +78,94 @@ fn global_patch_persists_yaml_11_boolean_words_as_strings() -> Result<()> {
     schema_version: 16
     ticks: 'off'
     ");
+    Ok(())
+}
+
+#[test]
+fn upgrading_partial_choices_keeps_company_accounts_separate_and_inheritance_live() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let old = r#"schema_version: 4
+default: {order: [claude, claude], tier: light}
+roles:
+  inherited: {github_app: author}
+  named: {tier: premium}
+  ordered: {order: [codex]}
+profiles:
+  codex: {light: [{model: custom, effort: medium}]}
+  work:
+    kind: codex
+    instance: another
+    light: [{model: light}]
+    standard: [{model: ordinary}]
+    strong: [{model: stronger}]
+    premium: [{model: best, effort: low}, {model: best, effort: low}, {model: best, effort: high}]
+"#;
+    fsx::create_dir_all(home.root())?;
+    fsx::write(home.agents_file(), old)?;
+    let pending = machine_migration(&home)?;
+    assert!(Agents::check_current(&home).is_err());
+    assert_eq!(fs::read_to_string(home.agents_file())?, old);
+    pending.apply(&home, |_| {})?;
+    let agents = Agents::load(&home)?;
+    let work = ProfileName::parse("work")?;
+    let company = [work.clone(), ProfileName::parse("claude")?, work.clone()];
+    let ordinary = agents.select(Some("named"), None)?;
+    let routed = agents.select(Some("named"), Some(&company))?;
+    assert_eq!(&routed[2..], ordinary);
+    assert!(ordinary.iter().all(|c| c.profile != work));
+    assert_eq!(routed[0].profile, work);
+    assert_eq!(routed[1].profile, work);
+    assert_eq!(routed[0].effort, Some(Effort::Low));
+    assert_eq!(routed[1].effort, Some(Effort::High));
+    let ordered = agents.select(Some("ordered"), None)?;
+    assert_eq!(ordered.len(), 1);
+    assert_eq!(ordered[0].effort, Some(Effort::Medium));
+    let revision = agents_revision(&home)?;
+    patch_agents(
+        &home,
+        &revision,
+        &parse_patch("default: {candidates: [{profile: codex, model: changed}]}")?,
+    )?;
+    let edited = Agents::load(&home)?;
+    assert_eq!(
+        edited.select(Some("inherited"), None)?,
+        edited.select(None, None)?
+    );
+    assert_eq!(edited.select(Some("named"), None)?, ordinary);
+    assert!(edited.select(Some("inherited"), Some(&[work]))?.is_empty());
+    assert!(machine_migration(&home)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_unused_invalid_chain_or_a_changed_source_never_gets_replaced() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+    fsx::write(home.agents_file(), "schema_version: 4\n")?;
+    let pending = machine_migration(&home)?;
+    let invalid = "schema_version: 4\nprofiles: {codex: {light: [{model: x, effort: bad}]}}";
+    fsx::write(home.agents_file(), invalid)?;
+    assert!(pending.apply(&home, |_| {}).is_err());
+    assert!(machine_migration(&home).is_err());
+    assert_eq!(fs::read_to_string(home.agents_file())?, invalid);
+    Ok(())
+}
+
+#[test]
+fn a_recognized_pending_copy_is_removed_only_on_upgrade() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.state_dir())?;
+    let old = "schema_version: 4\nroles: {planner: {tier: light}}";
+    fsx::write(home.agents_file(), old)?;
+    let deployment = serde_json::json!({"schema_version":1,"digest":"earlier","pending":hex::encode(Sha256::digest(old.as_bytes()))});
+    fsx::write(home.agents_deployment_file(), deployment.to_string())?;
+    let migration = machine_migration(&home)?;
+    assert!(Agents::converge_file(&home).is_err());
+    assert!(home.agents_file().exists() && home.agents_deployment_file().exists());
+    migration.apply(&home, |_| {})?;
+    assert!(!home.agents_file().exists() && !home.agents_deployment_file().exists());
     Ok(())
 }

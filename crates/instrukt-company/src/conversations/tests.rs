@@ -1547,31 +1547,6 @@ mod turn_file_flow {
     }
 
     #[tokio::test]
-    async fn a_company_without_matching_choices_keeps_the_opening_pending() {
-        let mut f = Fixture::new(false).await;
-        let dir = f.home.company_dir(&f.binding.company);
-        instrukt_core::fsx::write(dir.join(COMPANY_DOCUMENT),format!(
-            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nprofiles: [claude]\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"
-        )).unwrap();
-        instrukt_core::git::run(
-            &dir,
-            ["commit", "--quiet", "-am", "Route the company account"],
-        )
-        .unwrap();
-        instrukt_core::fsx::write(f.home.agents_file(),"schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: ordinary}]}}\n").unwrap();
-        f.admitted = Admitted::load(&f.home).unwrap().generation;
-        let result = start_conversation_session(&f.delivery_ctx());
-        assert!(matches!(
-            result,
-            Err(super::super::ConversationError::Sessions(
-                instrukt_runner::sessions::SessionsError::OrderExhausted { .. }
-            ))
-        ));
-        let waiting = reread(&f.state, &f.binding).unwrap().unwrap();
-        assert!(waiting.request.is_none() && waiting.session.is_none());
-    }
-
-    #[tokio::test]
     async fn opening_retry_reuses_turn_files_without_second_fetch() {
         let f = Fixture::new(true).await;
         assert_eq!(f.connector.fetches.load(Ordering::SeqCst), 1);
