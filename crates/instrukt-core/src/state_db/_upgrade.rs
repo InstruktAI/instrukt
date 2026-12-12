@@ -14,6 +14,7 @@ use super::{
 pub struct StateUpgrade {
     read_back: bool,
     credentials: bool,
+    retires_task_preferences: bool,
 }
 
 impl StateUpgrade {
@@ -25,6 +26,7 @@ impl StateUpgrade {
         Self {
             read_back: crosses(51),
             credentials: crosses(Self::CREDENTIAL_SCHEMA),
+            retires_task_preferences: crosses(57),
         }
     }
 
@@ -35,6 +37,13 @@ impl StateUpgrade {
 
     pub fn needs_credentials(self) -> bool {
         self.credentials
+    }
+
+    /// Operator guidance for steps that actually committed, including on partial failure.
+    pub fn completion_notice(self) -> Option<&'static str> {
+        self.retires_task_preferences.then_some(
+            "Task model preferences retired. New starts and later firings use the role even when task text names a provider. Existing sessions keep their selection.",
+        )
     }
 
     /// Resolve the machine key before backup and writer acquisition. An

@@ -19,7 +19,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug}
 use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{self, StateDb, StateDbError, StateRead};
-use instrukt_runner::interfaces::{AgentPreference, CatchUp, TaskSchedule, Tier, TodoKind};
+use instrukt_runner::interfaces::{CatchUp, TaskSchedule, TodoKind};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1549,10 +1549,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
     let r = &item.record;
     let id = r.id.as_str();
     let sql = StateDbError::sqlite(path);
-    let (agent, tier) = match &r.agent {
-        Some(pref) => (Some(pref.agent.as_str()), pref.tier.as_ref().map(text_of)),
-        None => (None, None),
-    };
     let removal = r
         .removal
         .as_ref()
@@ -1565,17 +1561,17 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .transpose()?;
     tx.execute(
         "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by,
-            human_involved, revision, group_id, group_slug, schedule, catch_up, agent, tier,
+            human_involved, revision, group_id, group_slug, schedule, catch_up,
             claim_machine, claim_session, claim_at, branch, delivered_commit, delivered_at,
             delivered_by, removed_at, removed_from, removal, sequence)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT (id) DO UPDATE SET project = excluded.project, slug = excluded.slug,
             kind = excluded.kind, status = excluded.status, created_at = excluded.created_at,
             created_by = excluded.created_by, human_involved = excluded.human_involved,
             revision = excluded.revision, group_id = excluded.group_id,
             group_slug = excluded.group_slug, schedule = excluded.schedule,
-            catch_up = excluded.catch_up, agent = excluded.agent, tier = excluded.tier,
+            catch_up = excluded.catch_up,
             claim_machine = excluded.claim_machine, claim_session = excluded.claim_session,
             claim_at = excluded.claim_at, branch = excluded.branch,
             delivered_commit = excluded.delivered_commit, delivered_at = excluded.delivered_at,
@@ -1596,8 +1592,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             r.group.as_ref().map(|g| g.slug.as_str()),
             r.schedule.as_ref().map(schedule_text),
             text_of(&r.catch_up),
-            agent,
-            tier,
             r.claim.as_ref().map(|c| c.machine.to_string()),
             r.claim
                 .as_ref()
@@ -1860,7 +1854,7 @@ fn load_rows(
     let mut statement = conn
         .prepare_cached(&format!(
             "SELECT id, project, slug, kind, status, created_at, created_by, human_involved,
-                revision, group_id, group_slug, schedule, catch_up, agent, tier,
+                revision, group_id, group_slug, schedule, catch_up,
                 claim_machine, claim_session, claim_at, branch, delivered_commit, delivered_at,
                 delivered_by, removed_at, removed_from, removal, sequence
              FROM todos WHERE {filter} ORDER BY id"
@@ -1882,19 +1876,17 @@ fn load_rows(
                 group_slug: row.get(10)?,
                 schedule: row.get(11)?,
                 catch_up: row.get(12)?,
-                agent: row.get(13)?,
-                tier: row.get(14)?,
-                claim_machine: row.get(15)?,
-                claim_session: row.get(16)?,
-                claim_at: row.get(17)?,
-                branch: row.get(18)?,
-                delivered_commit: row.get(19)?,
-                delivered_at: row.get(20)?,
-                delivered_by: row.get(21)?,
-                removed_at: row.get(22)?,
-                removed_from: row.get(23)?,
-                removal: row.get(24)?,
-                sequence: row.get(25)?,
+                claim_machine: row.get(13)?,
+                claim_session: row.get(14)?,
+                claim_at: row.get(15)?,
+                branch: row.get(16)?,
+                delivered_commit: row.get(17)?,
+                delivered_at: row.get(18)?,
+                delivered_by: row.get(19)?,
+                removed_at: row.get(20)?,
+                removed_from: row.get(21)?,
+                removal: row.get(22)?,
+                sequence: row.get(23)?,
             })
         })
         .map_err(&sql)?
@@ -1919,8 +1911,6 @@ struct TodoRow {
     group_slug: Option<String>,
     schedule: Option<String>,
     catch_up: String,
-    agent: Option<String>,
-    tier: Option<String>,
     claim_machine: Option<String>,
     claim_session: Option<String>,
     claim_at: Option<String>,
@@ -1985,16 +1975,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
         }
         _ => None,
     };
-    let agent = row
-        .agent
-        .map(|agent| {
-            Ok::<_, WorkError>(AgentPreference {
-                agent: instrukt_core::ids::ProfileName::parse(&agent)
-                    .map_err(|e| WorkError::refused(e.to_string()))?,
-                tier: row.tier.map(|t| value_of::<Tier>(path, &t)).transpose()?,
-            })
-        })
-        .transpose()?;
     let after = query(
         conn,
         path,
@@ -2056,7 +2036,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             .map(|s| TaskSchedule::parse(&s).map_err(|e| invalid(path, e.to_string())))
             .transpose()?,
         catch_up: value_of::<CatchUp>(path, &row.catch_up)?,
-        agent,
         branch: row.branch,
         delivery,
         removal,
@@ -2485,7 +2464,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: CatchUp::Once,
-                agent: None,
                 branch: None,
                 delivery: None,
                 removal: None,
@@ -2858,7 +2836,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: CatchUp::Skip,
-                agent: None,
                 branch: None,
                 delivery: None,
                 removal: None,

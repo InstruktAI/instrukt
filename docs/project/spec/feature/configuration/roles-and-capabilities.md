@@ -21,10 +21,10 @@ to the object's claim, phase and writer invariants
 | --- | --- |
 | `roles.<role>.class` | Exactly `focused`, `standing` or `agent`. Class supplies no implicit action grants. |
 | `roles.<role>.can` | List of named bundles and explicit scoped grants `{action: <name>, scope: own|any}`; effective grants are their union. |
-| `roles.<role>.order`, `roles.<role>.tier` | Model preferences owned by `project/instrukt/spec/feature/configuration/agent-selection`. |
+| `roles.<role>.candidates` | Ordered choices owned by `project/instrukt/spec/feature/configuration/agent-selection`. |
 | `roles.<role>.github_app` | Optional configured App reference under `project/instrukt/spec/feature/work/github-apps`; omission uses the project identity. |
 | `bundles.<name>` | Named list of explicit scoped grants. Bundles contain grants, not other bundles; composition has no ordering or deny semantics. |
-| `default` | Fallback class, grants and model selection: shipped class `agent`, `can: [all]`, model order and tier. An unknown named role uses this entry; its unmapped App identity is the project identity. |
+| `default` | Fallback class, grants and model selection: see the shipped role map. An unknown named role uses this entry; its unmapped App identity is the project identity. |
 
 The file contains the existing provider `profiles` beside these fields; there
 is one `roles` map, not a parallel capabilities or GitHub role map. Missing
@@ -41,11 +41,17 @@ may declare a different `role` in its company home's `company.yaml`, which is
 recorded on the session's `connected_conversations` binding and returned by
 caller assignment lookup.
 
-The standing project coordinator's role is `sdlc-coordinator`. The agents
-file overrides everything it names
-(`project/instrukt/spec/feature/configuration/agent-selection`). A file that
-holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
-its source intact, naming both, until one is removed.
+Only `sdlc-coordinator` identifies the standing project coordinator.
+In agents schema 5, `coordinator` is an independent custom role. Both keys may occur
+in the same file. Each retains its own role name, class, grants and App
+reference under the ordinary inheritance rules above. Editing one entry
+leaves the other intact.
+
+The schema 4 conflict applies to the source overrides before overlay.
+If the source explicitly names both `roles.coordinator` and
+`roles.sdlc-coordinator`, conversion refuses it, names both keys and
+leaves the source intact until one is removed. A role supplied by the
+shipped defaults does not count as a second source entry.
 
 The standing breaking-release maintenance role is `installation-inspector`
 (`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
@@ -286,12 +292,12 @@ refuses with the `instrukt install` door, whatever its grants.
 
 `crates/instrukt-core/src/config/shipped/agents.yaml` is the single source of
 truth for the shipped named bundles, role entries, classes, grant compositions,
-GitHub App references, and model `order`/`tier` defaults (editable in
+GitHub App references, and model candidates (editable in
 `~/.instrukt/agents.yaml` and inspectable via `instrukt agents list`). Its
 entries cover every role declared by instrukt's shipped procedures, the
 `company-agent` role the runner gives a conversation session
 (`project/instrukt/spec/feature/company/conversations`), and the reserved
-`default` and `event-handler` fallbacks. Model `order` and `tier` defaults
+`default` and `event-handler` fallbacks. Model choices
 follow `project/instrukt/spec/feature/configuration/agent-selection`; `github_app`
 names only the GitHub identity reference, never model selection.
 

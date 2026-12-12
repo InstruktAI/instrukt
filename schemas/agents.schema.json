@@ -9,18 +9,10 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 4
+      "const": 5
     },
     "default": {
-      "$ref": "#/$defs/role",
-      "properties": {
-        "order": {
-          "type": "array"
-        },
-        "tier": {
-          "type": "string"
-        }
-      }
+      "$ref": "#/$defs/role"
     },
     "roles": {
       "type": [
@@ -58,25 +50,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "order": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "minItems": 1,
-          "items": {
-            "type": "string"
-          }
-        },
-        "tier": {
-          "enum": [
-            "light",
-            "standard",
-            "strong",
-            "premium",
-            null
-          ]
-        },
         "class": {
           "enum": [
             "focused",
@@ -103,743 +76,50 @@
             "string",
             "null"
           ]
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/candidate"
+          },
+          "contains": {
+            "not": {
+              "required": [
+                "company_only"
+              ],
+              "properties": {
+                "company_only": {
+                  "const": true
+                }
+              }
+            }
+          }
         }
       }
     },
     "profile": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "codex"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/codex-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/codex-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/codex-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/codex-chain"
-            }
-          }
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instance": {
+          "type": "string",
+          "minLength": 1
         },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "claude"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/claude-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/claude-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/claude-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/claude-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "antigravity"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/antigravity-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/antigravity-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/antigravity-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/antigravity-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "grok"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/grok-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/grok-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/grok-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/grok-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "kiro"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/kiro-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/kiro-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/kiro-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/kiro-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "pi"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/pi-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/pi-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/pi-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/pi-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "muse"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/muse-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/muse-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/muse-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/muse-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "opencode"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/opencode-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/opencode-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/opencode-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/opencode-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "fx"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/fx-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/fx-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/fx-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/fx-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "cursor"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/cursor-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/cursor-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/cursor-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/cursor-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "const": "acpRegistry"
-            },
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/acpRegistry-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/acpRegistry-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/acpRegistry-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/acpRegistry-chain"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "not": {
-            "required": [
-              "kind"
-            ]
-          },
-          "properties": {
-            "instance": {
-              "type": "string",
-              "minLength": 1
-            },
-            "light": {
-              "$ref": "#/$defs/inherited-kind-chain"
-            },
-            "standard": {
-              "$ref": "#/$defs/inherited-kind-chain"
-            },
-            "strong": {
-              "$ref": "#/$defs/inherited-kind-chain"
-            },
-            "premium": {
-              "$ref": "#/$defs/inherited-kind-chain"
-            }
-          }
-        }
-      ]
-    },
-    "inherited-kind-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      }
-    },
-    "codex-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1,
-            "anyOf": [
-              {
-                "enum": [
-                  "gpt-6-luna",
-                  "gpt-6.1-terra",
-                  "gpt-6.1-sol",
-                  "gpt-6.2-astra"
-                ]
-              },
-              {
-                "type": "string"
-              }
-            ]
-          },
-          "serviceTier": {
-            "enum": [
-              "default",
-              "priority",
-              "flex"
-            ]
-          },
-          "effort": {
-            "enum": [
-              "none",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "ultra"
-            ]
-          }
-        }
-      }
-    },
-    "claude-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1,
-            "anyOf": [
-              {
-                "enum": [
-                  "claude-haiku-5-5",
-                  "claude-sonnet-5-5",
-                  "claude-opus-5-5",
-                  "claude-fable-5-2"
-                ]
-              },
-              {
-                "type": "string"
-              }
-            ]
-          },
-          "effort": {
-            "enum": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "ultrathink"
-            ]
-          },
-          "fastMode": {
-            "type": "boolean"
-          },
-          "thinking": {
-            "type": "boolean"
-          },
-          "contextWindow": {
-            "enum": [
-              "200k",
-              "1m"
-            ]
-          }
-        }
-      }
-    },
-    "antigravity-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1,
-            "anyOf": [
-              {
-                "enum": [
-                  "gemini-4-hydrogen",
-                  "gemini-4-neon"
-                ]
-              },
-              {
-                "type": "string"
-              }
-            ]
-          },
-          "effort": {
-            "enum": [
-              "low",
-              "medium",
-              "high",
-              "xhigh"
-            ]
-          }
-        }
-      }
-    },
-    "grok-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "effort": {
-            "enum": [
-              "none",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          }
-        }
-      }
-    },
-    "kiro-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "effort": {
-            "enum": [
-              "none",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          }
-        }
-      }
-    },
-    "pi-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "effort": {
-            "enum": [
-              "off",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          }
-        }
-      }
-    },
-    "muse-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "effort": {
-            "enum": [
-              "none",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "ultra"
-            ]
-          }
-        }
-      }
-    },
-    "opencode-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "agent": {
-            "type": "string"
-          },
-          "effort": {
-            "enum": [
-              "low",
-              "medium",
-              "high",
-              "xhigh"
-            ]
-          }
-        }
-      }
-    },
-    "fx-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "effort": {
-            "enum": [
-              "auto",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          }
-        }
-      }
-    },
-    "cursor-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "effort": {
-            "enum": [
-              "none",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ]
-          },
-          "contextWindow": {
-            "type": "string"
-          },
-          "fastMode": {
-            "type": "boolean"
-          },
-          "thinking": {
-            "type": "boolean"
-          }
-        }
-      }
-    },
-    "acpRegistry-chain": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "model"
-        ],
-        "properties": {
-          "model": {
-            "type": "string",
-            "minLength": 1
-          },
-          "options": {
-            "type": "object",
-            "additionalProperties": {
-              "type": [
-                "string",
-                "number",
-                "boolean"
-              ]
-            }
-          },
-          "effort": {
-            "enum": [
-              "none",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "ultra",
-              "ultrathink",
-              "off",
-              "auto"
-            ]
-          }
+        "kind": {
+          "enum": [
+            "codex",
+            "claude",
+            "antigravity",
+            "grok",
+            "kiro",
+            "pi",
+            "muse",
+            "opencode",
+            "fx",
+            "cursor",
+            "acpRegistry"
+          ]
         }
       }
     },
@@ -896,6 +176,90 @@
           "enum": [
             "own",
             "any"
+          ]
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "model"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "company_only": {
+          "type": "boolean"
+        },
+        "serviceTier": {
+          "enum": [
+            "default",
+            "priority",
+            "flex"
+          ]
+        },
+        "fastMode": {
+          "type": "boolean"
+        },
+        "thinking": {
+          "type": "boolean"
+        },
+        "contextWindow": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "model": {
+          "type": "string",
+          "pattern": "\\S",
+          "anyOf": [
+            {
+              "enum": [
+                "claude-fable-5-2",
+                "claude-haiku-5-5",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "gemini-4-hydrogen",
+                "gemini-4-neon",
+                "gpt-6-luna",
+                "gpt-6.1-sol",
+                "gpt-6.1-terra",
+                "gpt-6.2-astra"
+              ]
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "effort": {
+          "enum": [
+            "auto",
+            "high",
+            "low",
+            "max",
+            "medium",
+            "minimal",
+            "none",
+            "off",
+            "ultra",
+            "ultrathink",
+            "xhigh"
           ]
         }
       }

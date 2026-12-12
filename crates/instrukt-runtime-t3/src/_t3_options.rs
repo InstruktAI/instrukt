@@ -71,7 +71,7 @@ pub(crate) fn admit(provider: &Value, selection: &AgentSelection) -> Result<(), 
         return Ok(());
     }
     Err(RuntimeError::Refused(format!(
-        "T3 model `{model}` of provider instance `{}` does not accept the options of profile `{}`: {}; change that profile's effort or options in agents.yaml",
+        "T3 model `{model}` of provider instance `{}` does not accept the options of profile `{}`: {}; change the role candidate's effort or options in agents.yaml",
         selection.instance,
         selection.profile,
         problems.join("; ")

@@ -205,11 +205,19 @@ impl MigrationParticipant for Stores<'_> {
                     .map(drop)
                     .map_err(MigrationError::from)
             };
+            let record_progress = |completed: &mut Vec<String>, reached| {
+                completed.push(migrated_store(store, *found, reached));
+                if store.file == self.primary.file
+                    && let Some(notice) = StateUpgrade::new(*found, reached).completion_notice()
+                {
+                    completed.push(notice.into());
+                }
+            };
             if let Err(error) = migrated {
                 // Each migration commits on its own: report the ones that did.
                 match store.stored_schema() {
                     Ok(Some(reached)) if reached > *found => {
-                        completed.push(migrated_store(store, *found, reached));
+                        record_progress(completed, reached);
                     }
                     Ok(_) => {}
                     Err(unread) => completed.push(format!(
@@ -220,7 +228,7 @@ impl MigrationParticipant for Stores<'_> {
                 }
                 return Err(error);
             }
-            completed.push(migrated_store(store, *found, *known));
+            record_progress(completed, *known);
         }
 
         Ok(())

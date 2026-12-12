@@ -60,7 +60,7 @@ Guide the human's request from the observed state:
   validate, then run `instrukt install`, `instrukt install --check` and
   relevant `ticks status` or `events status` for runner modules.
 - **Reconfigure:** read current settings and revision, patch the owning layer,
-  and validate. For model profiles, role orders/classes/capabilities and GitHub
+  and validate. For account profiles, role candidates, classes, capabilities and GitHub
   Apps, read the configuration skill of this release at
   `https://raw.githubusercontent.com/InstruktAI/instrukt/v<version>/skills/instrukt-configure/SKILL.md`.
   It discovers existing ACP instances and guides provider login. Keep agent
@@ -79,13 +79,14 @@ Guide the human's request from the observed state:
   once platform setup stands.
 
 Ask for human-owned choices: runtime, which documentation repository to adopt
-when none publishes, agent preferences and git authors, modules, and required
+when none publishes, role model choices and git authors, modules, and required
 module values. Obtain discoverable machine facts through status and help.
 After every configuration or secret write, run `instrukt config validate` (for
 the written layer) and ask again about what is still needed.
-Configuration remains in its owning files and is changed through its CLI;
-model profiles and role orders follow the configuration skill's agents.yaml
-contract. Keep this skill stateless and unchanged during setup.
+Use the CLI to edit each configuration file. Read `instrukt config get --agents --json` to confirm the installed schema
+and `instrukt config show agents` for effective choices. On schema 5 use the
+configuration skill's complete role candidate lists and `instrukt config patch
+--agents --revision <rev>`. Keep model choices off todos. Keep this skill stateless and unchanged during setup.
 
 Finish by reading `instrukt status` and report the result and any unmet
 prerequisites. To install this cockpit for the computer's agent CLIs:

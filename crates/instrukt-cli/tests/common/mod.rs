@@ -1249,8 +1249,7 @@ pub fn agent_profiles(env: &TestEnv, patch: &str) {
         for (field, source) in [
             ("class", capabilities),
             ("can", capabilities),
-            ("order", &default),
-            ("tier", &default),
+            ("candidates", &default),
         ] {
             if !entry.contains_key(field) {
                 entry.insert(field.into(), source[field].clone());
@@ -1274,7 +1273,8 @@ pub fn agent_profiles(env: &TestEnv, patch: &str) {
     };
     t3_readiness::update(env, |snapshot| {
         let providers = snapshot["providers"].as_array_mut().unwrap();
-        for profile in profiles.profiles.values() {
+        for (name, models) in profiles.inventory() {
+            let profile = &profiles.profiles[name];
             if providers
                 .iter()
                 .any(|provider| provider["instanceId"] == profile.instance.as_str())
@@ -1288,16 +1288,6 @@ pub fn agent_profiles(env: &TestEnv, patch: &str) {
                 kind.as_str().unwrap()
             };
             let mut provider = t3_readiness::provider(profile.instance.as_str(), driver, true);
-            let models = [
-                &profile.light,
-                &profile.standard,
-                &profile.strong,
-                &profile.premium,
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry["model"].as_str())
-            .collect::<std::collections::BTreeSet<_>>();
             provider["models"] = serde_json::json!(
                 models
                     .into_iter()
