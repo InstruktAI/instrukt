@@ -2703,6 +2703,9 @@ fn uninstalled(c: &Company, profile: &str) {
 #[test]
 fn a_failing_t3_cli_does_not_refuse_a_start() {
     let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    // The company reverses the account priority, including a routed-only choice.
+    std::fs::write(c.env.instrukt_home().join("agents.yaml"),
+        "schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high, company_only: true}]}}").unwrap();
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     // Every snapshot T3 gives reports the first profile not installed: a
     // start that knows a snapshot takes the second; one that knows none takes
@@ -2990,7 +2993,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
     let agents_path = home.root().join("agents.yaml");
     let agents_text = instrukt_core::config::SHIPPED_AGENTS.replace(
         "roles:\n",
-        "roles:\n  specialist: {github_app: project, class: standing, can: [read, tools], order: [claude, codex, antigravity], tier: strong}\n",
+        "roles:\n  specialist: {github_app: project, class: standing, can: [read, tools], candidates: [{profile: claude, model: claude-opus-5-5, effort: high}, {profile: codex, model: gpt-6.1-sol}, {profile: antigravity, model: gemini-4-neon}]}\n",
     );
     std::fs::write(&agents_path, agents_text).unwrap();
 
@@ -4398,7 +4401,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 55, older than the 56 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 56, older than the 57 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }

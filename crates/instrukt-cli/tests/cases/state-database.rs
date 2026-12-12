@@ -351,7 +351,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 56);
+    assert_eq!(current, 57);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -408,6 +408,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          ALTER TABLE stamps ADD COLUMN source_comment INTEGER;
          ALTER TABLE stamps DROP COLUMN source_comment_key;
          CREATE UNIQUE INDEX stamps_decision_source ON stamps(todo_id, source_comment) WHERE source_comment IS NOT NULL;
+         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
          PRAGMA user_version=48;",
     )
     .unwrap();
@@ -420,7 +422,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     assert_eq!(
         db.query_row(
@@ -558,6 +560,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          INSERT INTO conversation_answers(company, connector, conversation, turn, piece, source_message, posted_at, provider_post_id) VALUES ('acme', 'settled-conn', 'D1', 't1', 0, 'm1', '2026-11-18T00:01:00Z', 'p1');
          INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, failed_turns)
          VALUES ('acme', 'unsettled-conn', 'D2', 'm2', 'USTEVEN', 'Steven', 'steven@example.com', 0, 1, 1699999500000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'pending', 'Still waiting', 1);
+         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
          PRAGMA user_version=50;",
     )
     .unwrap();
@@ -595,7 +599,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     for retired in [
         "conversation_messages",
@@ -1303,7 +1307,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 56; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 57; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
@@ -1341,7 +1345,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         live_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     let retained_count: i64 = live_conn
         .query_row(
@@ -1553,7 +1557,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         restored_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     let (restored_access, restored_refresh): (String, String) = restored_conn
         .query_row(

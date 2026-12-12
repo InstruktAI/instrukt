@@ -2365,6 +2365,54 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_preserves_the_original_assignment_and_retires_preferences_in_every_capture() {
+        let mut db = at_version_55();
+        db.execute_batch("PRAGMA user_version=56;
+            INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,agent,tier,schedule,sequence)
+            VALUES('t','demo','daily','task','active','2030-01-01T00:00:00Z','human',4,'once','work','strong','cron:0 10 * * *',1);
+            INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,request) VALUES('t3','k','task','k','t3:s','/p',0,'{}');
+            INSERT INTO runtime_generations(runtime,semantic_key,generation,accepted) VALUES('t3','k',1,1);
+            INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request) VALUES('p','example','platform',1,'k','/p','{}','{}');
+            INSERT INTO procedure_generations VALUES('p',1,'k','t3:s','{}','{}','gone');
+            INSERT INTO manual_standing_reservations(responsibility,token,caller,home,declaration,request,retry_allowed) VALUES('p','token','t3:c','platform','{}','{}',1);
+            INSERT INTO connected_conversations(company,connector,conversation,semantic_key) VALUES('demo','chat','c','k');").unwrap();
+        let mut capture = serde_json::json!({"preferences":[{"agent":"work","tier":"strong"}],"selection":{"model":"old","options":{"fastMode":true}},"observed_session":"t3:s","native_launch":{"command_id":"key"}});
+        let tables = [
+            "runtime_bindings",
+            "runtime_generations",
+            "procedure_responsibilities",
+            "procedure_generations",
+            "manual_standing_reservations",
+            "connected_conversations",
+        ];
+        for table in tables {
+            db.execute(
+                &format!("UPDATE {table} SET request=?1"),
+                [capture.to_string()],
+            )
+            .unwrap();
+        }
+        migrate(&mut db, Path::new(":memory:")).unwrap();
+        let retired = capture
+            .as_object_mut()
+            .unwrap()
+            .remove("preferences")
+            .unwrap();
+        capture["retired_preferences"] = retired;
+        for table in tables {
+            let raw: String = db
+                .query_row(&format!("SELECT request FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&raw).unwrap(),
+                capture
+            );
+        }
+        let retained:bool=db.query_row("SELECT retired_agent='work' AND retired_tier='strong' AND schedule='cron:0 10 * * *' AND revision=4 FROM todos WHERE id='t'",[],|r|r.get(0)).unwrap();
+        assert!(retained);
+    }
+
+    #[test]
     fn version_56_encrypts_credentials_skips_empty_db_preserves_valid_envelopes_and_fails_closed_on_missing_or_foreign_key()
      {
         let key = StateCredentialKey::try_from_hex(&hex::encode([0x55; 32])).unwrap();
@@ -2373,7 +2421,10 @@ mod tests {
         // 1. Empty credential tables advance to v56 without requiring state_key.
         let mut empty = at_version_55();
         migrate(&mut empty, Path::new(":memory:")).unwrap();
-        assert_eq!(user_version(&empty, Path::new(":memory:")).unwrap(), 56);
+        assert_eq!(
+            user_version(&empty, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
 
         // 2. Non-empty plaintext credentials fail closed without state_key, then
         //    succeed with state_key encrypting all four columns with valid AAD.
@@ -2401,7 +2452,10 @@ mod tests {
             ..Default::default()
         };
         migrate_with(&mut plain, Path::new(":memory:"), &ctx).unwrap();
-        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 56);
+        assert_eq!(
+            user_version(&plain, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
         let (enc_access, enc_refresh): (String, String) = plain
             .query_row(
                 "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
@@ -2470,6 +2524,12 @@ mod tests {
 
         // 3. Restored encrypted v55 DB preserves existing valid envelopes with zero
         //    double-encryption under matching key, and fails closed under foreign key.
+        plain
+            .execute_batch(
+                "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;",
+            )
+            .unwrap();
         plain.pragma_update(None, "user_version", 55).unwrap();
         let foreign_ctx = StateMigrationContext {
             state_key: Some(&foreign_key),
@@ -2484,7 +2544,10 @@ mod tests {
         assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 55);
 
         migrate_with(&mut plain, Path::new(":memory:"), &ctx).unwrap();
-        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 56);
+        assert_eq!(
+            user_version(&plain, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
         let after_access: String = plain
             .query_row(
                 "SELECT access_token FROM mcp_logins WHERE company='acme'",

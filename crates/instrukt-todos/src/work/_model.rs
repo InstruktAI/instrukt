@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub use instrukt_core::ids::TodoId;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_runner::interfaces::{AgentPreference, CatchUp, TaskSchedule, TodoKind};
+use instrukt_runner::interfaces::{CatchUp, TaskSchedule, TodoKind};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -146,8 +146,6 @@ pub struct TodoRecord {
     pub schedule: Option<TaskSchedule>,
     #[serde(default)]
     pub catch_up: CatchUp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<AgentPreference>,
     /// The work branch recorded at build start, for the linked pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,

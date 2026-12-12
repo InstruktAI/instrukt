@@ -262,7 +262,21 @@ fn persist_in(
         .ok_or_else(|| SessionsError::Refused("missing native launch identity".into()))?;
     let encoded =
         serde_json::to_string(request).map_err(|e| SessionsError::Refused(e.to_string()))?;
-    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,display_title,project_id,checkout,worktree,branch,base_head,accepted,request,generation,start_key,replaced_session) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14,?15) ON CONFLICT(runtime,semantic_key) DO UPDATE SET session=excluded.session,request=excluded.request,project_id=excluded.project_id,start_key=excluded.start_key",params![guard.runtime,request.key,kind(&request.key),project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
+    // Retirements delete the live row before a new generation is inserted.
+    // On replay retain storage-only fields alongside this generation's capture.
+    tx.execute(
+        "INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,display_title,
+            project_id,checkout,worktree,branch,base_head,accepted,request,generation,start_key,replaced_session)
+         VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14,?15)
+         ON CONFLICT(runtime,semantic_key) DO UPDATE SET session=excluded.session,
+            request=CASE WHEN runtime_bindings.request IS NULL THEN excluded.request ELSE
+              json_set(runtime_bindings.request,
+                '$.native_launch',json_extract(excluded.request,'$.native_launch'),
+                '$.launch_modes',json_extract(excluded.request,'$.launch_modes'),
+                '$.selection',json_extract(excluded.request,'$.selection'),
+                '$.selection_evidence',json_extract(excluded.request,'$.selection_evidence')) END,
+            project_id=excluded.project_id,start_key=excluded.start_key",
+        params![guard.runtime,request.key,kind(&request.key),project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
     Ok(())
 }
 
@@ -299,10 +313,18 @@ pub(crate) fn retire_in(
     Ok(())
 }
 
+/// The accepted thread and the choice captured for its generation.
+/// Adopted sessions can lack historical selection evidence.
+#[derive(Debug)]
+pub struct Launch {
+    pub thread: Thread,
+    pub selection: Option<instrukt_core::config::AgentSelection>,
+}
+
 pub fn start(
     adapter: &dyn RuntimeAdapter,
     assignment: &RuntimeAssignment<'_>,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let guard = KeyGuard::claim(
         assignment.invocation,
         adapter,
@@ -324,7 +346,7 @@ pub(crate) fn start_owned(
     adapter: &dyn RuntimeAdapter,
     assignment: &RuntimeAssignment<'_>,
     guard: &KeyGuard,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     start_with_work(adapter, assignment, guard, assignment.bindings)
 }
 fn start_with_work(
@@ -332,7 +354,7 @@ fn start_with_work(
     assignment: &RuntimeAssignment<'_>,
     guard: &KeyGuard,
     work: Option<&dyn crate::interfaces::SessionBindings>,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let recorded = record(&guard.state, &guard.runtime, &assignment.request.key)?;
     if recorded.accepted {
         let session = recorded
@@ -351,7 +373,10 @@ fn start_with_work(
         }
         verify_recorded_project(&guard.state, &assignment.request.key, &thread)?;
         adapter.verify_placement(input, &thread)?;
-        return Ok(thread);
+        return Ok(Launch {
+            thread,
+            selection: recorded.request.and_then(|r| r.selection),
+        });
     }
     if let (Some(session), Some(input)) = (&recorded.bound, &recorded.request)
         && input.native_launch.is_none()
@@ -370,7 +395,10 @@ fn start_with_work(
             }
             verify_recorded_project(&guard.state, &input.key, &thread)?;
             accept_thread(guard, adapter, assignment, input, &thread, &recorded, work)?;
-            return Ok(thread);
+            return Ok(Launch {
+                thread,
+                selection: recorded.request.and_then(|r| r.selection),
+            });
         } else {
             return succeed_claimed(
                 assignment.invocation,
@@ -378,7 +406,7 @@ fn start_with_work(
                 assignment.now,
                 work,
                 guard,
-                Some((assignment.request, assignment.existing_worktree)),
+                assignment.request,
                 false,
             );
         }
@@ -409,28 +437,28 @@ fn start_with_work(
                 assignment.now,
                 work,
                 guard,
-                None,
+                assignment.request,
                 false,
             );
         }
     }
-    let mut input = match &recorded.request {
-        Some(request) => request.clone(),
-        None => crate::agents::prepare_start(
-            assignment.invocation.home(),
-            adapter,
-            assignment.request,
-            assignment.now,
-        )?,
+    let mut input = match recorded.request.as_ref() {
+        Some(captured) if captured.native_launch.is_some() => captured.clone(),
+        captured => {
+            let mut opening = captured.unwrap_or(assignment.request).clone();
+            if opening.selection.is_none() {
+                opening.candidates = assignment.request.candidates.clone();
+            } else {
+                opening.candidates = None;
+            }
+            crate::agents::prepare_start(
+                assignment.invocation.home(),
+                adapter,
+                &opening,
+                assignment.now,
+            )?
+        }
     };
-    if input.native_launch.is_none() {
-        input = crate::agents::prepare_start(
-            assignment.invocation.home(),
-            adapter,
-            &input,
-            assignment.now,
-        )?;
-    }
     let generation = if recorded.generation == 0 {
         guard
             .state
@@ -464,7 +492,10 @@ fn start_with_work(
     let session = adapter.create_thread(&input, assignment.turn_files)?;
     let thread = observe_launch(adapter, guard, &input, &session)?;
     accept_thread(guard, adapter, assignment, &input, &thread, &recorded, work)?;
-    Ok(thread)
+    Ok(Launch {
+        thread,
+        selection: input.selection,
+    })
 }
 /// How long a launched thread is observed while its runtime still prepares
 /// its placement.
@@ -573,12 +604,18 @@ fn capture_legacy(
         .native_launch
         .as_ref()
         .map(|launch| launch.project_id.clone());
-    realized.native_launch = input.native_launch.clone();
-    let request =
-        serde_json::to_string(&realized).map_err(|e| SessionsError::Refused(e.to_string()))?;
     let modes = serde_json::to_string(&realized.launch_modes)
         .map_err(|e| SessionsError::Refused(e.to_string()))?;
-    guard.state.write::<_,StateError>(|tx|{tx.execute("UPDATE runtime_bindings SET request=CASE WHEN request IS NULL THEN NULL ELSE ?3 END,project_id=?4,legacy_modes=CASE WHEN request IS NULL THEN ?5 ELSE NULL END WHERE runtime=?1 AND semantic_key=?2",params![guard.runtime,guard.key,request,project,modes]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
+    guard.state.write::<_, StateError>(|tx| {
+        tx.execute(
+            "UPDATE runtime_bindings SET request=json_set(request,'$.launch_modes',json(?3)),
+                project_id=?4, legacy_modes=CASE WHEN request IS NULL THEN ?3 ELSE NULL END
+             WHERE runtime=?1 AND semantic_key=?2",
+            params![guard.runtime, guard.key, modes, project],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -655,7 +692,7 @@ pub(crate) fn recover_binding(
 pub fn succeed(
     adapter: &dyn RuntimeAdapter,
     assignment: &crate::runtime::FollowupAssignment<'_>,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let invocation = assignment.invocation;
     let key = &assignment.request.key;
     let now = assignment.now;
@@ -706,7 +743,7 @@ pub fn succeed(
         now,
         assignment.bindings,
         &guard,
-        Some((assignment.request, assignment.worktree_path)),
+        assignment.request,
         assignment.replace_brief,
     );
     note(
@@ -727,7 +764,7 @@ pub fn succeed(
 pub fn rollover_present_idle(
     adapter: &dyn RuntimeAdapter,
     assignment: &crate::runtime::FollowupAssignment<'_>,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let invocation = assignment.invocation;
     let key = &assignment.request.key;
     let now = assignment.now;
@@ -748,7 +785,7 @@ fn rollover_present_idle_claimed(
     adapter: &dyn RuntimeAdapter,
     assignment: &crate::runtime::FollowupAssignment<'_>,
     guard: &KeyGuard,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let key = guard.key.as_str();
     let recorded = record(&guard.state, &guard.runtime, key)?;
     let session = recorded
@@ -840,28 +877,25 @@ fn succeed_claimed(
     now: Timestamp,
     work: Option<&dyn crate::interfaces::SessionBindings>,
     guard: &KeyGuard,
-    replacement: Option<(&RuntimeStart, Option<&Path>)>,
+    replacement: &RuntimeStart,
     replace_brief: bool,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let key = guard.key.as_str();
-    let replacement_request = replacement.map(|(request, _)| request);
     let recorded = record(&guard.state, &guard.runtime, key)?;
     let session = recorded
         .bound
         .as_ref()
         .ok_or_else(|| SessionsError::Refused(format!("`{key}` has no bound native ID")))?;
-    if let Some(request) = replacement_request {
-        let checkout = guard.state.read(|conn, path| {
-            conn.query_row(
-                "SELECT checkout FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
-                params![guard.runtime, key],
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(state::sql(path))
-        })?;
-        if request.key != key || checkout.as_deref() != request.checkout.to_str() {
-            return Err(SessionsError::ChangedRequest(key.into()));
-        }
+    let checkout = guard.state.read(|conn, path| {
+        conn.query_row(
+            "SELECT checkout FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
+            params![guard.runtime, key],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    if replacement.key != key || checkout.as_deref() != replacement.checkout.to_str() {
+        return Err(SessionsError::ChangedRequest(key.into()));
     }
     let thread = adapter.read_state(session)?;
     let created = if session.id.as_str().starts_with("instrukt:unstarted:") {
@@ -879,17 +913,9 @@ fn succeed_claimed(
     };
     // Besides terminal presence, an idle thread confirmed in another runtime
     // project than its checkout's own is succeeded.
-    let checkout = recorded
-        .request
-        .as_ref()
-        .or(replacement_request)
-        .map(|request| request.checkout.clone());
     let misplaced = thread.presence() == Presence::Present
         && created
-        && match &checkout {
-            Some(checkout) => idle_misplaced(adapter, checkout, &thread, Some(key))?,
-            None => false,
-        };
+        && idle_misplaced(adapter, &replacement.checkout, &thread, Some(key))?;
     if (thread.presence() == Presence::Present && !misplaced) || !created {
         return start_with_work(
             adapter,
@@ -912,16 +938,14 @@ fn succeed_claimed(
     if kind(key) == "standing" {
         return crate::standing::replace_deleted(guard, invocation, adapter, key, session, now);
     }
-    let mut request = recorded
-        .request
-        .clone()
-        .or_else(|| replacement_request.cloned())
-        .ok_or_else(|| {
-            SessionsError::Refused(
-                "missing retained request; its work owner must supply the successor assignment"
-                    .into(),
-            )
-        })?;
+    let mut request = recorded.request.as_ref().unwrap_or(replacement).clone();
+    request.candidates = replacement.candidates.clone();
+    if request.candidates.is_none() {
+        return Err(SessionsError::Refused(
+            "successor needs the current choices from its owning role and home".into(),
+        ));
+    }
+    request.selection = None;
     let todo = matches!(kind(key), "todo" | "task");
     let original = if recorded.accepted {
         session
@@ -940,17 +964,13 @@ fn succeed_claimed(
     }
     if kind(key) == "conversation" {
         if replace_brief {
-            if let Some(replacement) = replacement_request {
-                request.brief = replacement.brief.clone();
-            }
+            request.brief = replacement.brief.clone();
         } else {
             request.brief = conversation_assignment_prefix(&request.brief)
                 .ok_or_else(|| SessionsError::Refused("missing conversation assignment".into()))?;
         }
     }
-    if let Some(replacement) = replacement_request {
-        request.title = replacement.title.clone();
-    }
+    request.title = replacement.title.clone();
     request.launch_modes = None;
     let generation = recorded
         .generation
@@ -1422,7 +1442,7 @@ pub fn retry(
     adapter: &dyn RuntimeAdapter,
     key: &str,
     now: Timestamp,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let recorded = record(
         &RunnerState::new(invocation.home()),
         adapter.runtime_name(),
@@ -1447,7 +1467,7 @@ pub fn retry(
 pub fn followup(
     adapter: &dyn RuntimeAdapter,
     assignment: &crate::runtime::FollowupAssignment<'_>,
-) -> Result<Thread, SessionsError> {
+) -> Result<Launch, SessionsError> {
     let guard = KeyGuard::claim(
         assignment.invocation,
         adapter,
@@ -1521,7 +1541,10 @@ pub fn followup(
             content: &assignment.request.brief,
         },
     )?;
-    Ok(thread)
+    Ok(Launch {
+        thread,
+        selection: recorded.request.and_then(|r| r.selection),
+    })
 }
 /// An occurrence chosen before an interrupted dispatch wins over a new due time.
 pub fn pending_task(
@@ -1915,12 +1938,11 @@ mod tests {
             worktree: None,
             brief: "old turn_output brief".into(),
             title: "Old".into(),
-            preferences: Vec::new(),
             selection: Some(selection.clone()),
             selection_evidence: None,
             launch_modes: None,
             native_launch: None,
-            profiles: crate::runtime::Profiles::default(),
+            candidates: None,
         };
         db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
             tx.execute(
@@ -1945,12 +1967,11 @@ mod tests {
             worktree: None,
             brief: "fresh explicit-frontstage opening brief".into(),
             title: "Fresh".into(),
-            preferences: Vec::new(),
             selection: Some(selection.clone()),
             selection_evidence: None,
             launch_modes: None,
             native_launch: None,
-            profiles: crate::runtime::Profiles::default(),
+            candidates: Some(vec![selection.clone()]),
         };
 
         let invocation = super::RuntimeInvocation::acquire(&home, Duration::from_secs(5)).unwrap();
@@ -2001,7 +2022,7 @@ mod tests {
         //    and launches gen 2 with the fresh opening brief verbatim and no turn files.
         *busy_adapter.state.lock().unwrap() = (Presence::Present, SessionState::InputReady, None);
         let successor = super::rollover_present_idle(&busy_adapter, &assignment).unwrap();
-        assert_ne!(successor.session, old_session);
+        assert_ne!(successor.thread.session, old_session);
         let created = busy_adapter.created.lock().unwrap();
         assert_eq!(created.len(), 1);
         assert_eq!(
@@ -2020,7 +2041,7 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(active_session, successor.session.to_string());
+        assert_eq!(active_session, successor.thread.session.to_string());
         assert_eq!(active_gen, 2);
         assert_eq!(replaced.as_deref(), Some("t3:old-gen-1"));
 
@@ -2051,12 +2072,11 @@ mod tests {
             worktree: None,
             brief: "instrukt conversation assignment\nProcedure: company/procedure/assistance\nLoad `instrukt docs get company/procedure/assistance --closure` before handling the member's message.\n\n[Member (Alice · tok)]\nopening with attachment\n[/Member (tok)]".into(),
             title: "Attachment Start".into(),
-            preferences: Vec::new(),
-            selection: Some(selection),
+            selection: None,
             selection_evidence: None,
             launch_modes: None,
             native_launch: None,
-            profiles: crate::runtime::Profiles::default(),
+            candidates: Some(vec![selection]),
         };
         let start_adapter = StubRolloverAdapter {
             state: Mutex::new((Presence::Present, SessionState::Running, None)),
@@ -2110,7 +2130,7 @@ mod tests {
             invocation: &invocation,
             bindings: None,
             original_request: None,
-            session: &started.session,
+            session: &started.thread.session,
             request: &start_request,
             project: None,
             worktree_path: None,
@@ -2118,7 +2138,7 @@ mod tests {
             now,
         };
         let succeeded = super::succeed(&start_adapter, &succeed_assignment).unwrap();
-        assert_ne!(succeeded.session, started.session);
+        assert_ne!(succeeded.thread.session, started.thread.session);
         {
             let calls = start_adapter.created.lock().unwrap();
             assert_eq!(calls.len(), 3);
@@ -2131,7 +2151,7 @@ mod tests {
             .conn()
             .query_row(
                 "SELECT request FROM runtime_generations WHERE runtime='t3' AND semantic_key=?1 AND session=?2",
-                params![file_key, started.session.to_string()],
+                params![file_key, started.thread.session.to_string()],
                 |r| r.get(0),
             )
             .unwrap();

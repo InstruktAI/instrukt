@@ -1,6 +1,5 @@
 //! Role-keyed model choices, validated independently of provider model catalogs.
-use super::_agents_file::read_existing;
-use super::{ConfigError, Tier};
+use super::ConfigError;
 use crate::{
     home::Home,
     ids::{ProfileName, ProviderInstanceId},
@@ -10,17 +9,7 @@ use serde_yaml_ng::Value;
 use std::collections::BTreeMap;
 
 pub const SHIPPED_AGENTS: &str = include_str!("shipped/agents.yaml");
-pub(super) const VERSION: u64 = 4;
-
-/// Neutral agent/tier preference serialized inside persisted runtime-start
-/// requests and manual standing reservations (`agent` + optional `tier`).
-/// Omits `deny_unknown_fields` to remain wire-compatible with persisted rows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentPreference {
-    pub agent: ProfileName,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<Tier>,
-}
+pub(super) const VERSION: u64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSelection {
@@ -61,8 +50,7 @@ pub enum HarnessKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleSelection {
-    pub order: Option<Vec<ProfileName>>,
-    pub tier: Option<Tier>,
+    pub candidates: Vec<RoleCandidate>,
     pub class: crate::capabilities::RoleClass,
     pub can: Vec<crate::capabilities::Allowance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,20 +62,15 @@ pub struct RoleSelection {
 pub struct Profile {
     pub instance: ProviderInstanceId,
     pub kind: HarnessKind,
-    pub light: Vec<serde_json::Value>,
-    pub standard: Vec<serde_json::Value>,
-    pub strong: Vec<serde_json::Value>,
-    pub premium: Vec<serde_json::Value>,
 }
-impl Profile {
-    fn chain(&self, tier: Tier) -> &[serde_json::Value] {
-        match tier {
-            Tier::Light => &self.light,
-            Tier::Standard => &self.standard,
-            Tier::Strong => &self.strong,
-            Tier::Premium => &self.premium,
-        }
-    }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleCandidate {
+    pub profile: ProfileName,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub company_only: bool,
+    #[serde(flatten)]
+    entry: ModelEntry,
 }
 
 /// The role the runner gives a conversation session.
@@ -128,7 +111,7 @@ pub struct Agents {
     pub bundles: BTreeMap<String, Vec<crate::capabilities::Grant>>,
 }
 
-fn invalid(message: impl Into<String>) -> ConfigError {
+pub(super) fn invalid(message: impl Into<String>) -> ConfigError {
     ConfigError::InvalidValue {
         key: "agents.yaml".into(),
         message: message.into(),
@@ -160,8 +143,11 @@ fn without_empty_keyed_maps(file: &mut Value) {
 /// one and a field it leaves out is inherited, and any other value (a list
 /// included) replaces whole. One of [`KEYED_MAPS`] that the file gives no
 /// entries names nothing, so a bare `roles:` keeps every shipped role.
-fn effective(mut file: Value) -> Result<Value, ConfigError> {
-    let mut merged = shipped()?;
+fn effective(file: Value) -> Result<Value, ConfigError> {
+    Ok(overlay(shipped()?, file, &["class", "can", "candidates"]))
+}
+
+pub(super) fn overlay(mut merged: Value, mut file: Value, inherit: &[&str]) -> Value {
     without_empty_keyed_maps(&mut file);
     // A role with no shipped entry takes its omitted class and grants from
     // the effective `default`; a shipped role takes them from its own entry
@@ -179,7 +165,7 @@ fn effective(mut file: Value) -> Result<Value, ConfigError> {
     if let Some(roles) = merged.get_mut("roles").and_then(Value::as_mapping_mut) {
         for name in &unshipped {
             if let Some(fields) = roles.get_mut(name).and_then(Value::as_mapping_mut) {
-                for field in ["class", "can"] {
+                for &field in inherit {
                     if !fields.contains_key(field)
                         && let Some(inherited) = default.get(field)
                     {
@@ -189,7 +175,7 @@ fn effective(mut file: Value) -> Result<Value, ConfigError> {
             }
         }
     }
-    Ok(merged)
+    merged
 }
 
 /// `file` reduced to the entries that differ from the shipped defaults,
@@ -257,6 +243,11 @@ impl Agents {
                 }
             }
         }
+        Self::check_role_names(&value)?;
+        effective(value)
+    }
+
+    pub(super) fn check_role_names(value: &Value) -> Result<(), ConfigError> {
         // Both names of one role leave no single entry to take; the file is
         // refused as it is, whatever its version.
         if value
@@ -272,7 +263,7 @@ impl Agents {
                 current: SDLC_COORDINATOR_ROLE,
             });
         }
-        effective(value)
+        Ok(())
     }
 
     /// Validates an already-merged effective selection `document`.
@@ -284,31 +275,17 @@ impl Agents {
                 "unsupported agents schema_version; upgrade instrukt",
             ));
         }
-        if result.default.order.is_none() || result.default.tier.is_none() {
-            return Err(invalid("default requires order and tier"));
-        }
         for entry in std::iter::once(&result.default).chain(result.roles.values()) {
-            if let Some(order) = &entry.order
-                && (order.is_empty() || order.iter().any(|p| !result.profiles.contains_key(p)))
-            {
-                return Err(invalid(
-                    "orders must be nonempty and reference declared profiles",
-                ));
+            if !entry.candidates.iter().any(|choice| !choice.company_only) {
+                return Err(invalid("candidates must include an ordinary choice"));
+            }
+            for choice in &entry.candidates {
+                result.resolve(choice)?;
             }
         }
         result.capabilities("default")?;
         for role in result.roles.keys() {
             result.capabilities(role)?;
-        }
-        for (name, profile) in &result.profiles {
-            for tier in [Tier::Light, Tier::Standard, Tier::Strong, Tier::Premium] {
-                if profile.chain(tier).is_empty() {
-                    return Err(invalid(format!("{name}.{} chain is empty", tier.as_str())));
-                }
-                for entry in profile.chain(tier) {
-                    resolve_entry(name, profile, entry)?;
-                }
-            }
         }
         Ok(result)
     }
@@ -350,21 +327,17 @@ impl Agents {
         if let Some(admitted) = super::_admitted::served(home) {
             return Ok(admitted.agents().clone());
         }
-        if home.opening() != crate::home::Opening::Write {
-            let existing = read_existing(&home.agents_file())?;
-            return Self::from_documents(existing);
+        if home.opening() == crate::home::Opening::Write {
+            Self::converge_file(home)?;
         }
-        Self::converge_file(home)?;
-        let existing = read_existing(&home.agents_file())?;
-        Self::from_documents(existing)
+        Self::read_file(home)
     }
 
     /// Read `agents.yaml` merged over the shipped defaults without consulting
     /// `instrukt.yaml` (used when an active company session continues under the
     /// runner's admitted generation while `instrukt.yaml` is temporarily broken).
     pub fn load_agents_only(home: &Home) -> Result<Self, ConfigError> {
-        let existing = read_existing(&home.agents_file())?;
-        Self::from_documents(existing)
+        Self::read_file(home)
     }
 
     /// The selection document text from `agents.yaml`'s bytes (`None` when
@@ -381,7 +354,10 @@ impl Agents {
     /// is no file), without reading or writing anything: the file merged over
     /// the shipped defaults, or the shipped defaults alone when there is none.
     pub(crate) fn from_documents(agents: Option<Vec<u8>>) -> Result<Self, ConfigError> {
-        Self::parse(&Self::selection_text(agents)?)
+        match agents {
+            None => Self::validated(shipped()?),
+            Some(bytes) => Self::parse(&Self::selection_text(Some(bytes))?),
+        }
     }
 
     pub fn undeclared_roles<'a>(&'a self, installed: &[&str]) -> Vec<&'a str> {
@@ -397,71 +373,62 @@ impl Agents {
             .collect()
     }
 
-    /// The profiles a selection walks, each with its tier: a task override
-    /// first, then `home_order` when the session's home names one (a
-    /// company home's `profiles`), else the role mapping's order. The tier
-    /// comes from the task, then the role mapping, then `default`.
-    pub fn order(
-        &self,
-        role: Option<&str>,
-        task_profile: Option<&ProfileName>,
-        task_tier: Option<Tier>,
-        home_order: Option<&[ProfileName]>,
-    ) -> Result<Vec<(ProfileName, Tier)>, ConfigError> {
-        let entry = role
-            .and_then(|r| self.roles.get(r))
-            .unwrap_or(&self.default);
-        let order = match home_order {
-            Some(order) => order,
-            None => entry
-                .order
-                .as_deref()
-                .or(self.default.order.as_deref())
-                .ok_or_else(|| invalid("missing default order"))?,
-        };
-        let tier = task_tier
-            .or(entry.tier)
-            .or(self.default.tier)
-            .ok_or_else(|| invalid("missing default tier"))?;
-        let mut names = Vec::new();
-        for name in task_profile.into_iter().chain(order.iter()) {
-            if !self.profiles.contains_key(name) {
-                return Err(invalid(format!("unknown profile `{name}`")));
-            }
-            if !names.iter().any(|(n, _)| n == name) {
-                names.push((name.clone(), tier));
-            }
-        }
-        Ok(names)
+    fn resolve(&self, choice: &RoleCandidate) -> Result<AgentSelection, ConfigError> {
+        let profile = self
+            .profiles
+            .get(&choice.profile)
+            .ok_or_else(|| invalid(format!("unknown profile {}", choice.profile)))?;
+        resolve_entry(&choice.profile, profile, &choice.entry)
     }
 
+    /// Ordinary selections retain interleaving. An explicit home order is
+    /// authoritative even when none of its accounts have choices.
     pub fn select(
         &self,
         role: Option<&str>,
-        task_profile: Option<&ProfileName>,
-        task_tier: Option<Tier>,
         home_order: Option<&[ProfileName]>,
     ) -> Result<Vec<AgentSelection>, ConfigError> {
-        self.order(role, task_profile, task_tier, home_order)?
-            .into_iter()
-            .map(|(name, tier)| self.model_chain(&name, tier))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|chains| chains.into_iter().flatten().collect())
+        let choices = &role
+            .and_then(|r| self.roles.get(current_role(r)))
+            .unwrap_or(&self.default)
+            .candidates;
+        let Some(order) = home_order else {
+            return choices
+                .iter()
+                .filter(|c| !c.company_only)
+                .map(|c| self.resolve(c))
+                .collect();
+        };
+        let mut selected = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for name in order.iter().filter(|name| seen.insert(*name)) {
+            if !self.profiles.contains_key(name) {
+                return Err(invalid(format!("unknown profile {name}")));
+            }
+            for choice in choices.iter().filter(|c| c.profile == *name) {
+                selected.push(self.resolve(choice)?);
+            }
+        }
+        Ok(selected)
     }
-    pub fn model_chain(
-        &self,
-        name: &ProfileName,
-        tier: Tier,
-    ) -> Result<Vec<AgentSelection>, ConfigError> {
-        let profile = self
+
+    /// Include routed-only models and accounts with no models, so a new
+    /// usage snapshot can also clear marks for removed choices.
+    pub fn inventory(&self) -> BTreeMap<&ProfileName, std::collections::BTreeSet<&str>> {
+        let mut models: BTreeMap<_, std::collections::BTreeSet<_>> = self
             .profiles
-            .get(name)
-            .ok_or_else(|| invalid(format!("unknown profile `{name}`")))?;
-        profile
-            .chain(tier)
-            .iter()
-            .map(|entry| resolve_entry(name, profile, entry))
-            .collect()
+            .keys()
+            .map(|name| (name, Default::default()))
+            .collect();
+        for role in std::iter::once(&self.default).chain(self.roles.values()) {
+            for c in &role.candidates {
+                models
+                    .entry(&c.profile)
+                    .or_default()
+                    .insert(c.entry.model.as_str());
+            }
+        }
+        models
     }
 }
 
@@ -537,9 +504,18 @@ impl Effort {
         }
     }
 }
-#[derive(Deserialize)]
-struct ModelEntry {
+fn present_effort<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Effort>, D::Error> {
+    Effort::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ModelEntry {
     model: String,
+    #[serde(
+        default,
+        deserialize_with = "present_effort",
+        skip_serializing_if = "Option::is_none"
+    )]
     effort: Option<Effort>,
     #[serde(flatten)]
     settings: BTreeMap<String, serde_json::Value>,
@@ -610,19 +586,14 @@ fn settings<T: serde::de::DeserializeOwned + Serialize>(
     let value = serde_json::to_value(parsed).map_err(|e| invalid(e.to_string()))?;
     serde_json::from_value(value).map_err(|e| invalid(e.to_string()))
 }
-fn resolve_entry(
+pub(super) fn resolve_entry(
     name: &ProfileName,
     profile: &Profile,
-    raw: &serde_json::Value,
+    entry: &ModelEntry,
 ) -> Result<AgentSelection, ConfigError> {
-    if raw
-        .as_object()
-        .is_some_and(|fields| fields.values().any(serde_json::Value::is_null))
-    {
+    if entry.settings.values().any(serde_json::Value::is_null) {
         return Err(invalid("model fields cannot be null"));
     }
-    let entry: ModelEntry =
-        serde_json::from_value(raw.clone()).map_err(|e| invalid(e.to_string()))?;
     if entry.model.trim().is_empty() {
         return Err(invalid("model name must be nonempty"));
     }
@@ -632,7 +603,7 @@ fn resolve_entry(
     {
         return Err(invalid("invalid harness effort value"));
     }
-    let mut options = entry.settings;
+    let mut options = entry.settings.clone();
     match profile.kind {
         HarnessKind::Codex => {
             options = settings::<CodexSettings>(&options)?;
@@ -671,7 +642,7 @@ fn resolve_entry(
         profile: name.clone(),
         kind: profile.kind,
         instance: profile.instance.clone(),
-        model: entry.model,
+        model: entry.model.clone(),
         effort: entry.effort,
         options,
     })
@@ -696,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_file_naming_both_coordinator_roles_is_refused() {
-        let both = "schema_version: 4\nroles:\n  coordinator: {tier: light}\n  sdlc-coordinator: {tier: premium}\n";
+        let both = "schema_version: 5\nroles:\n  coordinator: {candidates: [{profile: codex, model: test}]}\n  sdlc-coordinator: {class: standing}\n";
         assert!(matches!(
             Agents::parse(both),
             Err(ConfigError::AgentsRoleConflict {
@@ -718,7 +689,10 @@ mod tests {
     #[test]
     fn a_file_naming_neither_coordinator_role_resolves_the_shipped_sdlc_coordinator() {
         let shipped = Agents::parse(SHIPPED_AGENTS).unwrap();
-        let kept = Agents::parse("schema_version: 4\nroles: {builder: {tier: light}}\n").unwrap();
+        let kept = Agents::parse(
+            "schema_version: 5\nroles: {builder: {candidates: [{profile: codex, model: test}]}}\n",
+        )
+        .unwrap();
         let role = super::SDLC_COORDINATOR_ROLE;
         let (kept_grants, shipped_grants) = (
             kept.capabilities(role).unwrap(),
@@ -729,8 +703,8 @@ mod tests {
             (shipped_grants.class, shipped_grants.grants)
         );
         assert_eq!(
-            (&kept.roles[role].order, kept.roles[role].tier),
-            (&shipped.roles[role].order, shipped.roles[role].tier)
+            kept.select(Some(role), None).unwrap(),
+            shipped.select(Some(role), None).unwrap()
         );
     }
 
@@ -822,7 +796,7 @@ mod tests {
         edited["default"]["can"] =
             serde_yaml_ng::from_str("[{action: docs-read, scope: own}]").unwrap();
         edited["roles"]["custom"] =
-            serde_yaml_ng::from_str("{order: [codex], tier: light}").unwrap();
+            serde_yaml_ng::from_str("{candidates: [{profile: codex, model: test}]}").unwrap();
         let resolved = Agents::parse(&serde_yaml_ng::to_string(&edited).unwrap()).unwrap();
         let role = resolved.capabilities("custom").unwrap();
         assert_eq!(role.class, RoleClass::Focused);
@@ -883,10 +857,15 @@ mod tests {
     #[test]
     fn a_file_naming_one_field_of_a_shipped_role_inherits_its_other_fields() {
         let shipped = Agents::parse(SHIPPED_AGENTS).unwrap();
-        let edited = Agents::parse("schema_version: 4\nroles: {builder: {tier: light}}\n").unwrap();
+        let edited = Agents::parse(
+            "schema_version: 5\nroles: {builder: {candidates: [{profile: codex, model: test}]}}\n",
+        )
+        .unwrap();
         let (before, after) = (&shipped.roles["builder"], &edited.roles["builder"]);
-        assert_eq!(after.tier, Some(super::Tier::Light));
-        assert_eq!(after.order, before.order);
+        assert_ne!(
+            edited.select(Some("builder"), None).unwrap(),
+            shipped.select(Some("builder"), None).unwrap()
+        );
         assert_eq!(after.class, before.class);
         assert_eq!(after.github_app, before.github_app);
         assert_eq!(
@@ -897,21 +876,14 @@ mod tests {
 
     #[test]
     fn a_list_the_file_sets_replaces_the_shipped_list_whole() {
-        let edited =
-            Agents::parse("schema_version: 4\nroles: {builder: {order: [antigravity]}}\n").unwrap();
-        let order: Vec<&str> = edited.roles["builder"]
-            .order
-            .iter()
-            .flatten()
-            .map(|profile| profile.as_str())
-            .collect();
-        assert_eq!(order, ["antigravity"]);
+        let edited = Agents::parse("schema_version: 5\nroles: {builder: {candidates: [{profile: antigravity, model: other}]}}\n").unwrap();
+        assert_eq!(edited.select(Some("builder"), None).unwrap().len(), 1);
     }
 
     #[test]
     fn a_roles_key_with_no_entries_keeps_every_shipped_role() {
         let shipped = Agents::parse(SHIPPED_AGENTS).unwrap();
-        let bare = Agents::parse("schema_version: 4\nroles:\n").unwrap();
+        let bare = Agents::parse("schema_version: 5\nroles:\n").unwrap();
         assert_eq!(
             bare.roles.keys().collect::<Vec<_>>(),
             shipped.roles.keys().collect::<Vec<_>>()
@@ -928,20 +900,16 @@ mod tests {
     #[test]
     fn a_file_stating_no_schema_version_is_refused() {
         assert!(matches!(
-            Agents::parse("roles: {builder: {tier: light}}\n"),
+            Agents::parse("roles: {builder: {candidates: [{profile: codex, model: test}]}}\n"),
             Err(ConfigError::UnknownSchema { .. })
         ));
     }
 
     #[test]
     fn an_antigravity_effort_outside_its_vocabulary_is_refused() {
-        let edited = SHIPPED_AGENTS.replacen(
-            "standard: [{model: gemini-4-hydrogen, effort: high}]",
-            "standard: [{model: gemini-4-hydrogen, effort: max}]",
-            1,
-        );
+        let edited = "schema_version: 5\ndefault: {candidates: [{profile: antigravity, model: custom, effort: max}]}";
         assert!(matches!(
-            Agents::parse(&edited),
+            Agents::parse(edited),
             Err(ConfigError::InvalidValue { .. })
         ));
     }
@@ -949,12 +917,12 @@ mod tests {
     #[test]
     fn a_full_copy_of_the_shipped_defaults_with_one_change_reduces_to_that_change() {
         let mut copy: serde_yaml_ng::Value = serde_yaml_ng::from_str(SHIPPED_AGENTS).unwrap();
-        let mut reversed = copy["roles"]["builder"]["order"]
+        let mut reversed = copy["roles"]["builder"]["candidates"]
             .as_sequence()
             .unwrap()
             .clone();
         reversed.reverse();
-        copy["roles"]["builder"]["order"] = serde_yaml_ng::Value::Sequence(reversed.clone());
+        copy["roles"]["builder"]["candidates"] = serde_yaml_ng::Value::Sequence(reversed.clone());
 
         let reduced = super::overrides_only(copy).unwrap();
         let mut expected: serde_yaml_ng::Value = serde_yaml_ng::from_str(&format!(
@@ -962,21 +930,21 @@ mod tests {
             super::VERSION
         ))
         .unwrap();
-        expected["roles"]["builder"]["order"] = serde_yaml_ng::Value::Sequence(reversed);
+        expected["roles"]["builder"]["candidates"] = serde_yaml_ng::Value::Sequence(reversed);
         assert_eq!(reduced, expected);
     }
 
     #[test]
     fn reducing_a_file_to_its_overrides_leaves_its_effective_selection_unchanged() {
         let mut edited: serde_yaml_ng::Value = serde_yaml_ng::from_str(SHIPPED_AGENTS).unwrap();
-        let mut reversed = edited["roles"]["builder"]["order"]
+        let mut reversed = edited["roles"]["builder"]["candidates"]
             .as_sequence()
             .unwrap()
             .clone();
         reversed.reverse();
-        edited["roles"]["builder"]["order"] = serde_yaml_ng::Value::Sequence(reversed);
+        edited["roles"]["builder"]["candidates"] = serde_yaml_ng::Value::Sequence(reversed);
         edited["roles"]["custom-role"] =
-            serde_yaml_ng::from_str("{order: [codex], tier: light}").unwrap();
+            serde_yaml_ng::from_str("{candidates: [{profile: codex, model: test}]}").unwrap();
         edited["bundles"]["extra"] =
             serde_yaml_ng::from_str("[{action: docs-read, scope: any}]").unwrap();
 

@@ -2,75 +2,59 @@
 
 use crate::common;
 use common::TestEnv;
-use instrukt_core::config::{Agents, Tier};
+use instrukt_core::config::Agents;
 
 const CONFIG: &str = r#"
-schema_version: 4
-default: {class: agent, can: [], order: [personal, work], tier: standard}
+schema_version: 5
+default: {candidates: [{profile: personal, model: ordinary, effort: high}]}
 roles:
-  builder: {class: focused, can: [read], github_app: author, order: [work, personal], tier: strong}
-bundles: {read: [{action: docs-read, scope: any}]}
+  inherited: {}
+  builder:
+    candidates:
+      - {profile: work, model: first, effort: high, serviceTier: priority}
+      - {profile: personal, model: second, effort: medium}
+      - {profile: work, model: third, effort: low}
 profiles:
-  personal:
-    instance: codex-personal
-    kind: codex
-    light: [{model: new-light, effort: high}]
-    standard: [{model: new-standard, effort: high}]
-    strong: [{model: new-strong, effort: high}]
-    premium: [{model: new-premium, effort: high}, {model: new-strong, effort: high}]
-  work:
-    instance: codex-work
-    kind: codex
-    light: [{model: work-light, effort: high}]
-    standard: [{model: work-standard, effort: high}]
-    strong: [{model: work-strong, effort: high}]
-    premium: [{model: work-premium, effort: high}, {model: work-strong, effort: high}]
+  personal: {instance: codex-personal, kind: codex}
+  work: {instance: codex-work, kind: codex}
 "#;
 
 // spec: project/instrukt/spec/feature/configuration/agent-selection UC-AS1
 #[test]
-fn role_mapping_falls_back_and_task_inputs_override_independently() {
+fn role_choices_interleave_accounts_and_inherit_default() {
+    let env = TestEnv::new();
+    env.run(env.home(), ["config", "init", "--global"])
+        .success();
+    std::fs::write(env.instrukt_home().join("agents.yaml"), CONFIG).unwrap();
+    let inspect = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_slice(&env.run(env.home(), args).success().get_output().stdout).unwrap()
+    };
+    let shown = inspect(&["config", "show", "agents"]);
+    let listed = inspect(&["agents", "list"]);
+    let source: serde_json::Value = serde_yaml_ng::from_str(CONFIG).unwrap();
+    let expected = &source["roles"]["builder"]["candidates"];
+    assert_eq!(&shown["roles"]["builder"]["candidates"], expected);
+    assert_eq!(&listed["roles"]["builder"]["candidates"], expected);
+    assert_eq!(
+        listed["roles"]["inherited"]["candidates"],
+        source["default"]["candidates"]
+    );
     let agents = Agents::parse(CONFIG).unwrap();
-    let selected = agents.select(Some("builder"), None, None, None).unwrap();
-    assert_eq!(selected[0].profile.as_str(), "work");
-    assert_eq!(selected[0].instance.as_str(), "codex-work");
-    assert_eq!(selected[0].model, "work-strong");
+    let picks = agents.select(Some("builder"), None).unwrap();
+    assert_eq!(picks.len(), 3);
+    for (pick, choice) in picks.iter().zip(expected.as_array().unwrap()) {
+        assert_eq!(choice["profile"], pick.profile.as_str());
+        assert_eq!(choice["model"], pick.model);
+        assert_eq!(choice["effort"], serde_json::to_value(pick.effort).unwrap());
+    }
     assert_eq!(
-        agents.select(Some("unknown"), None, None, None).unwrap()[0].model,
-        "new-standard"
+        agents.select(Some("unknown"), None).unwrap()[0].model,
+        source["default"]["candidates"][0]["model"]
     );
-    assert_eq!(
-        agents
-            .select(
-                Some("builder"),
-                Some(&instrukt_core::ids::ProfileName::parse("personal").unwrap()),
-                Some(Tier::Light),
-                None
-            )
-            .unwrap()[0]
-            .model,
-        "new-light"
-    );
-    // A session in a company home that names `profiles` walks that list in
-    // place of its role's order; the tier is still the role's, and a task
-    // override still comes first.
-    let name = |name: &str| instrukt_core::ids::ProfileName::parse(name).unwrap();
-    let company = [name("personal")];
-    assert_eq!(
-        agents
-            .order(Some("builder"), None, None, Some(&company))
-            .unwrap(),
-        [(name("personal"), Tier::Strong)]
-    );
-    assert_eq!(
-        agents
-            .order(Some("builder"), Some(&name("work")), None, Some(&company))
-            .unwrap(),
-        [
-            (name("work"), Tier::Strong),
-            (name("personal"), Tier::Strong)
-        ]
-    );
+}
+
+#[test]
+fn company_routes_require_a_readable_catalogue_and_declared_accounts() {
     // The machine's agents.yaml declares every profile a company names, and
     // a company that names `profiles` names at least one.
     let env = TestEnv::new();
@@ -131,6 +115,8 @@ fn role_mapping_falls_back_and_task_inputs_override_independently() {
 #[test]
 fn open_models_accept_native_options_but_reject_malformed_shapes() {
     assert!(Agents::parse(CONFIG).is_ok());
+    assert!(Agents::parse(&CONFIG.replace("effort: high", "effort: null")).is_err());
+    assert!(Agents::parse(&CONFIG.replace("profile: work", "profile: absent")).is_err());
     assert!(Agents::parse(&CONFIG.replace("effort: high", "effort: invalid")).is_err());
     assert!(Agents::parse(&CONFIG.replace("effort: high", "reasoningEffort: high")).is_err());
     assert!(Agents::parse(&CONFIG.replace("kind: codex", "kind: unknown")).is_err());
@@ -150,7 +136,7 @@ fn open_models_accept_native_options_but_reject_malformed_shapes() {
         .success();
     common::agent_profiles(
         &env,
-        "profiles:\n  codex:\n    light: [{model: gpt-6.1-sol, effort: high, serviceTier: imaginary}]\n",
+        "default:\n  candidates: [{profile: codex, model: gpt-6.1-sol, effort: high, serviceTier: imaginary}]\n",
     );
     let result = env
         .run(env.home(), ["config", "validate", "--global"])
@@ -166,7 +152,7 @@ fn open_models_accept_native_options_but_reject_malformed_shapes() {
 
 // spec: project/instrukt/spec/feature/configuration/agent-selection UC-AS4
 #[test]
-fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_selection() {
+fn a_file_overriding_one_roles_candidates_leaves_every_other_role_on_its_shipped_selection() {
     use crate::common::nats::NatsServer;
     use crate::fixtures::{documented, event_transport::Computer, runtime::FakeT3};
     use instrukt_core::config::SHIPPED_AGENTS;
@@ -176,7 +162,7 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     computer.config(&nats, None);
     std::fs::write(
         computer.env.instrukt_home().join("agents.yaml"),
-        "schema_version: 4\nroles:\n  plan-reviewer: {order: [codex]}\n",
+        "schema_version: 5\nroles:\n  plan-reviewer: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
     )
     .unwrap();
     // Work for each role: a procedure of that role answering its own fact.
@@ -200,14 +186,14 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     documented::sync(&computer.env, &computer.project);
     computer.tick();
     let shipped = Agents::parse(SHIPPED_AGENTS).unwrap();
-    let selected = |role: &str, first: Option<&str>| {
-        let (profile, tier) = shipped.order(Some(role), None, None, None).unwrap()[0].clone();
-        let profile = first.map_or(profile, |name| {
-            instrukt_core::ids::ProfileName::parse(name).unwrap()
-        });
-        let model = shipped.model_chain(&profile, tier).unwrap().remove(0);
+    let selected = |agents: &Agents, role: &str| {
+        let model = agents.select(Some(role), None).unwrap().remove(0);
         (model.instance.to_string(), model.model)
     };
+    let edited = Agents::parse(
+        &std::fs::read_to_string(computer.env.instrukt_home().join("agents.yaml")).unwrap(),
+    )
+    .unwrap();
     // One fact at a time: the thread it starts belongs to the role answering
     // that fact, recognised by arriving after the threads already running.
     let answer = |fact: &str, running: &[String]| {
@@ -226,16 +212,16 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
         assert_eq!(started.len(), 1);
         started[0].clone()
     };
-    // A thread starts on its profile's whole tier entry: shipped effort is
+    // A thread starts on its whole candidate: shipped effort is
     // `high`, sent as the harness's native option.
     assert_ne!(
-        selected("plan-reviewer", Some("codex")),
-        selected("plan-reviewer", None)
+        selected(&edited, "plan-reviewer"),
+        selected(&shipped, "plan-reviewer")
     );
     let own = answer("example.overridden", &[]);
     assert_eq!(
         (runtime.provider(&own).to_string(), runtime.model(&own)),
-        selected("plan-reviewer", Some("codex"))
+        selected(&edited, "plan-reviewer")
     );
     assert_eq!(
         runtime.options(&own),
@@ -244,7 +230,7 @@ fn a_file_overriding_one_roles_order_leaves_every_other_role_on_its_shipped_sele
     let kept = answer("example.shipped", std::slice::from_ref(&own));
     assert_eq!(
         (runtime.provider(&kept).to_string(), runtime.model(&kept)),
-        selected("planner", None)
+        selected(&shipped, "planner")
     );
     assert_eq!(
         runtime.options(&kept),

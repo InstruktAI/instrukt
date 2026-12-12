@@ -987,7 +987,6 @@ pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -
         worktree: None,
         brief: launch_text.into(),
         title: "Contract Turn Files Launch".into(),
-        preferences: Vec::new(),
         selection: Some(instrukt_core::config::AgentSelection {
             profile: instrukt_core::ids::ProfileName::parse("default")?,
             kind: instrukt_core::config::HarnessKind::Codex,
@@ -1008,7 +1007,7 @@ pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -
             command_id: "contract-turn-files-launch-cmd".into(),
             existing_worktree: Some(root.join("project")),
         }),
-        profiles: Default::default(),
+        candidates: None,
     };
     for _ in 0..2 {
         let created = adapter.create_thread(&ok_launch_req, &launch_files)?;
@@ -1167,7 +1166,6 @@ pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -
         worktree: None,
         brief: "should refuse launch".into(),
         title: "Over Limit Launch".into(),
-        preferences: Vec::new(),
         selection: Some(instrukt_core::config::AgentSelection {
             profile: instrukt_core::ids::ProfileName::parse("default")?,
             kind: instrukt_core::config::HarnessKind::Codex,
@@ -1188,7 +1186,7 @@ pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -
             command_id: launch_cmd.into(),
             existing_worktree: None,
         }),
-        profiles: Default::default(),
+        candidates: None,
     };
     let launch_err = adapter
         .create_thread(&launch_req, &over_limit)
@@ -1875,7 +1873,6 @@ pub fn project_boundary(adapter: &T3, root: &Path, project: &Path) -> Result<Val
             project_id: String::new(),
             existing_worktree: None,
         }),
-        preferences: Vec::new(),
         selection: None,
         selection_evidence: None,
         checkout: nested.clone(),
@@ -1883,7 +1880,7 @@ pub fn project_boundary(adapter: &T3, root: &Path, project: &Path) -> Result<Val
         title: "Ancestor-only contract launch".into(),
         brief: "Never started.".into(),
         worktree: None,
-        profiles: Default::default(),
+        candidates: None,
     };
     // Mode resolution needs a provider selection the contract does not
     // make; the project is resolved before it, so a refusal after

@@ -1189,12 +1189,12 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
             "config: declare company profiles",
         ],
     );
-    // The company role's tier is not the machine default's.
+    // Only the company may use the routed choice.
     std::fs::write(
         r.computer.env.instrukt_home().join("agents.yaml"),
         instrukt_core::config::SHIPPED_AGENTS.replacen(
             "roles:\n",
-            "roles:\n  company-responder: {class: agent, can: [all], order: [claude, codex], tier: strong}\n",
+            "roles:\n  company-responder: {class: agent, can: [all], candidates: [{profile: claude, model: claude-opus-5-5}, {profile: antigravity, model: gemini-4-neon, effort: high, company_only: true}]}\n",
             1,
         ),
     )
@@ -1271,8 +1271,7 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
             (event == "project").then(|| fork.clone())
         );
     }
-    // The company agent starts on the company's profile with its role's
-    // tier; the project agent on the machine's order for its role.
+    // Only the company session follows the home account order.
     let home = instrukt_core::home::Home::at_user_home(r.computer.env.home().into());
     let agents = instrukt_core::config::Agents::load(&home).unwrap();
     let adapter = instrukt_runtime_t3::T3::default();
@@ -1280,25 +1279,17 @@ fn each_agent_works_in_the_home_its_event_names_and_only_the_company_agent_has_c
         ("company", "company-responder", Some(vec![profile.clone()])),
         ("project", "responder", None),
     ] {
-        let (agent, tier) = agents
-            .order(Some(role), None, None, order.as_deref())
+        let expected = agents
+            .select(Some(role), order.as_deref())
             .unwrap()
             .remove(0);
         let session = r.delivered_to(event);
         let started =
             instrukt_runner::keyed::request(&home, &adapter, &r.runtime.key(session.id.as_str()))
                 .unwrap();
-        assert_eq!(
-            started.preferences.first(),
-            Some(&instrukt_runner::agents::AgentChoice {
-                agent,
-                tier: Some(tier)
-            })
-        );
-        assert_eq!(
-            r.runtime.provider(session.id.as_str()),
-            agents.profiles[&started.preferences[0].agent].instance
-        );
+        assert_eq!(started.selection.as_ref(), Some(&expected));
+        assert_eq!(r.runtime.provider(session.id.as_str()), expected.instance);
+        assert_eq!(r.runtime.model(session.id.as_str()), expected.model);
     }
 }
 
@@ -1426,7 +1417,7 @@ fn a_standing_agent_starts_with_its_procedures_resolved_model_instead_of_project
     let r = Responsibility::new("");
     common::agent_profiles(
         &r.computer.env,
-        "default: {order: [antigravity, codex], tier: strong}",
+        "default: {candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}, {profile: codex, model: gpt-6.1-sol}]}",
     );
     r.append("explicit-selection");
     r.tick();
@@ -2276,4 +2267,86 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         messages_before_hold_tick,
         "queued pending mention must never wake or direct a held todo even with a live claimant"
     );
+}
+
+#[test]
+fn migrated_manual_reservation_reselects_only_on_an_admitted_retry() {
+    let r = Responsibility::new("subscription_attendance: unattended\n");
+    let root = r.computer.project.path();
+    let env = &r.computer.env;
+    let reserve = || {
+        env.instrukt(root)
+            .env("T3CODE_THREAD_ID", "manual-parent")
+            .args([
+                "events",
+                "bind",
+                "reactions/procedure/respond",
+                "--reserve",
+                "--json",
+            ])
+            .assert()
+    };
+    let before = r.runtime.threads();
+    let first: serde_json::Value =
+        serde_json::from_slice(&reserve().success().get_output().stdout).unwrap();
+    let path = env.instrukt_home().join("state/instrukt.db");
+    let db = instrukt_core::state_db::rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(r#"ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
+        UPDATE manual_standing_reservations SET request=json_set(request,'$.preferences',json('[{"agent":"claude","tier":"strong"}]'));
+        PRAGMA user_version=56;"#).unwrap();
+    drop(db);
+    env.upgrade().success();
+    common::agent_profiles(
+        env,
+        "default: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: medium}]}",
+    );
+    let replay: serde_json::Value =
+        serde_json::from_slice(&reserve().success().get_output().stdout).unwrap();
+    assert_eq!(replay["selection"], first["selection"]);
+    assert_eq!(replay["start_allowed"].as_bool(), Some(false));
+    assert!(replay.get("preferences").is_none() && replay.get("retired_preferences").is_none());
+    env.instrukt(root)
+        .env("T3CODE_THREAD_ID", "manual-parent")
+        .args([
+            "events",
+            "bind",
+            "reactions/procedure/respond",
+            "--reservation",
+            first["reservation"].as_str().unwrap(),
+            "--not-started",
+            "--reason",
+            "Rejected before creation.",
+        ])
+        .assert()
+        .success();
+    env.run(
+        root,
+        [
+            "agents",
+            "status",
+            "codex",
+            "unavailable",
+            "--reason",
+            "capacity",
+        ],
+    )
+    .success();
+    reserve().failure();
+    env.run(root, ["agents", "status", "codex", "available"])
+        .success();
+    let retry: serde_json::Value =
+        serde_json::from_slice(&reserve().success().get_output().stdout).unwrap();
+    assert_eq!(retry["reservation"], first["reservation"]);
+    assert_eq!(retry["start_allowed"].as_bool(), Some(true));
+    assert!(retry.get("preferences").is_none() && retry.get("retired_preferences").is_none());
+    insta::assert_json_snapshot!(retry["selection"]["options"], @r#"
+    {
+      "reasoningEffort": "medium"
+    }
+    "#);
+    let db = instrukt_core::state_db::rusqlite::Connection::open(path).unwrap();
+    let kept:bool=db.query_row("SELECT retry_allowed=0 AND json_extract(request,'$.retired_preferences[0].agent')='claude' AND json_type(request,'$.preferences') IS NULL FROM manual_standing_reservations",[],|row|row.get(0)).unwrap();
+    assert!(kept);
+    assert_eq!(r.runtime.threads(), before);
 }
