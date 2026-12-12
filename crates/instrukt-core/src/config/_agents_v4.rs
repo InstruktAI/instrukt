@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 
-use super::_agents::{self, ModelEntry, invalid, resolve_entry};
+use super::_agents::{self, ModelEntry, SDLC_COORDINATOR_ROLE, invalid, resolve_entry};
 use super::{Agents, ConfigError, Profile};
 use crate::ids::ProfileName;
 
 pub(super) const VERSION: u64 = 4;
+const LEGACY_COORDINATOR_ROLE: &str = "coordinator";
 const BASE: &str = include_str!("shipped/agents-v4.yaml");
 
 #[derive(Deserialize, Clone, Copy)]
@@ -95,7 +96,20 @@ fn candidates(
 }
 
 pub(super) fn convert(mut file: Value) -> Result<Value, ConfigError> {
-    Agents::check_role_names(&file)?;
+    // Only explicit source keys conflict. Overlay can supply the standing
+    // role alongside a custom coordinator, and both may need stored choices.
+    if file
+        .get("roles")
+        .and_then(Value::as_mapping)
+        .is_some_and(|roles| {
+            roles.contains_key(LEGACY_COORDINATOR_ROLE) && roles.contains_key(SDLC_COORDINATOR_ROLE)
+        })
+    {
+        return Err(ConfigError::AgentsRoleConflict {
+            retired: LEGACY_COORDINATOR_ROLE,
+            current: SDLC_COORDINATOR_ROLE,
+        });
+    }
     let base: Value = serde_yaml_ng::from_str(BASE).map_err(|e| invalid(e.to_string()))?;
     let merged = _agents::overlay(base.clone(), file.clone(), &["class", "can"]);
     let mut profiles = BTreeMap::new();

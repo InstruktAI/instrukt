@@ -79,9 +79,6 @@ pub const COMPANY_AGENT_ROLE: &str = "company-agent";
 /// The standing role that attends to a project's fleet of active todos.
 pub const SDLC_COORDINATOR_ROLE: &str = "sdlc-coordinator";
 
-/// The name a version-three file gives [`SDLC_COORDINATOR_ROLE`].
-pub const RETIRED_COORDINATOR_ROLE: &str = "coordinator";
-
 /// The role that drives a todo through preparation and work.
 pub const TODO_ORCHESTRATOR_ROLE: &str = "todo-orchestrator";
 
@@ -212,8 +209,7 @@ impl Agents {
         Self::validated(Self::effective_document(text)?)
     }
 
-    /// `text` parsed, checked for schema version and coordinator-role conflict,
-    /// and merged over the shipped defaults.
+    /// Parse `text`, check its version and merge over the shipped defaults.
     pub(super) fn effective_document(text: &str) -> Result<Value, ConfigError> {
         let value: Value = serde_yaml_ng::from_str(text).map_err(|e| invalid(e.to_string()))?;
         match value.get("schema_version") {
@@ -243,27 +239,7 @@ impl Agents {
                 }
             }
         }
-        Self::check_role_names(&value)?;
         effective(value)
-    }
-
-    pub(super) fn check_role_names(value: &Value) -> Result<(), ConfigError> {
-        // Both names of one role leave no single entry to take; the file is
-        // refused as it is, whatever its version.
-        if value
-            .get("roles")
-            .and_then(Value::as_mapping)
-            .is_some_and(|roles| {
-                roles.contains_key(RETIRED_COORDINATOR_ROLE)
-                    && roles.contains_key(SDLC_COORDINATOR_ROLE)
-            })
-        {
-            return Err(ConfigError::AgentsRoleConflict {
-                retired: RETIRED_COORDINATOR_ROLE,
-                current: SDLC_COORDINATOR_ROLE,
-            });
-        }
-        Ok(())
     }
 
     /// Validates an already-merged effective selection `document`.
@@ -662,18 +638,6 @@ mod tests {
             Agents::parse(&newer),
             Err(ConfigError::NewerSchema { found, current, .. })
                 if found == super::VERSION + 1 && current == super::VERSION
-        ));
-    }
-
-    #[test]
-    fn a_file_naming_both_coordinator_roles_is_refused() {
-        let both = "schema_version: 5\nroles:\n  coordinator: {candidates: [{profile: codex, model: test}]}\n  sdlc-coordinator: {class: standing}\n";
-        assert!(matches!(
-            Agents::parse(both),
-            Err(ConfigError::AgentsRoleConflict {
-                retired: super::RETIRED_COORDINATOR_ROLE,
-                current: super::SDLC_COORDINATOR_ROLE,
-            })
         ));
     }
 

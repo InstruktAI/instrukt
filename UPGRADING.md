@@ -31,6 +31,15 @@ documented deprecation window and reserve removal for a major release.
    keeps accounts outside that order available only to explicitly routed
    companies. Unused catalogue entries remain recoverable in the backup.
    Recognized unedited copies and empty overrides can disappear.
+
+   If a schema 4 file explicitly names both `roles.coordinator` and
+   `roles.sdlc-coordinator`, resolve the conflict before retrying installation.
+   A single custom `coordinator` entry can legitimately produce both keys
+   in schema 5 when a profile edit also changes the standing coordinator's
+   models. Keep both entries in that case. Deleting either can discard its
+   model choices or change its permissions. Only `sdlc-coordinator` serves
+   as the standing project coordinator.
+
    Database version 57 preserves old pins and request preferences as
    inactive evidence. Existing sessions and unresolved launches keep their
    captured selections. Only an authorized fresh retry selects again.
@@ -1218,8 +1227,11 @@ The project's coordinator is now `sdlc-coordinator`, a standing role woken by
 `runner.attention.*` events, and agents can raise a condition about their
 project's active todos with `instrukt events raise`.
 
-An agents file holding both `roles.coordinator` and `roles.sdlc-coordinator`
-is refused, and left as it is, until one of them is removed.
+The two-name conflict applies only to explicit schema 4 overrides. If that
+source names both `roles.coordinator` and `roles.sdlc-coordinator`, the
+upgrade leaves it intact until one is removed. Schema 5 treats the custom
+role and the standing role independently, each with its own choices, grants
+and GitHub App reference.
 
 The shipped `technical-coordinator` role now selects at `tier: strong`. A kept
 agents file that sets its own tier for that role keeps it.
