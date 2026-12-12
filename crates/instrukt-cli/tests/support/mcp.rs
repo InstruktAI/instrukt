@@ -373,6 +373,7 @@ struct OAuthState {
     dcr_client_secret: Option<String>,
     dcr_issued_clients: std::collections::BTreeMap<String, String>,
     total_token_requests: usize,
+    rejected_bearers: usize,
     refresh_delay_ms: u64,
     expires_in: i64,
     omit_refresh_token: bool,
@@ -440,6 +441,7 @@ impl FakeOAuthMcp {
             dcr_client_secret: None,
             dcr_issued_clients: std::collections::BTreeMap::new(),
             total_token_requests: 0,
+            rejected_bearers: 0,
             refresh_delay_ms: 0,
             expires_in: 3600,
             omit_refresh_token: false,
@@ -463,6 +465,48 @@ impl FakeOAuthMcp {
             std::thread::spawn(move || {
                 let hdr =
                     |name: &str, value: &str| tiny_http::Header::from_bytes(name, value).unwrap();
+                let respond_token =
+                    |request: tiny_http::Request,
+                     response: tiny_http::Response<std::io::Cursor<Vec<u8>>>| {
+                        let hold = {
+                            let mut g = exchange_gate.state.lock().unwrap();
+                            if g.hold_next {
+                                g.hold_next = false;
+                                g.held = true;
+                                exchange_gate.cond.notify_all();
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if hold {
+                            let gate = Arc::clone(&exchange_gate);
+                            let handle = std::thread::spawn(move || {
+                                let mut g = gate.state.lock().unwrap();
+                                let deadline = Instant::now() + Duration::from_secs(30);
+                                while !g.released {
+                                    let Some(remaining) =
+                                        deadline.checked_duration_since(Instant::now())
+                                    else {
+                                        break;
+                                    };
+                                    let (guard, timeout) =
+                                        gate.cond.wait_timeout(g, remaining).unwrap();
+                                    g = guard;
+                                    if timeout.timed_out() {
+                                        break;
+                                    }
+                                }
+                                drop(g);
+                                drop(request.respond(response));
+                            });
+                            if let Some(prev) = held_responder.lock().unwrap().replace(handle) {
+                                drop(prev.join());
+                            }
+                        } else {
+                            request.respond(response).unwrap();
+                        }
+                    };
                 while !stop.load(Ordering::Acquire) {
                     let Ok(Some(mut request)) = http.recv_timeout(Duration::from_millis(50)) else {
                         continue;
@@ -777,12 +821,11 @@ impl FakeOAuthMcp {
                                 "scope": "openid email mcp:read",
                             })
                             .to_string();
-                            request
-                                .respond(
-                                    tiny_http::Response::from_string(resp)
-                                        .with_header(hdr("Content-Type", "application/json")),
-                                )
-                                .unwrap();
+                            respond_token(
+                                request,
+                                tiny_http::Response::from_string(resp)
+                                    .with_header(hdr("Content-Type", "application/json")),
+                            );
                             continue;
                         }
                         if grant == "authorization_code" {
@@ -882,50 +925,16 @@ impl FakeOAuthMcp {
                                 "expires_in": expires_in,
                                 "scope": "openid email mcp:read",
                             });
+                            if !opts.openid_provider && !opts.signed_return_supported {
+                                resp_obj.as_object_mut().unwrap().remove("id_token");
+                            }
                             if let Some(rt) = refresh_token {
                                 resp_obj["refresh_token"] = json!(rt);
                             }
                             let resp = resp_obj.to_string();
                             let response = tiny_http::Response::from_string(resp)
                                 .with_header(hdr("Content-Type", "application/json"));
-                            let hold = {
-                                let mut g = exchange_gate.state.lock().unwrap();
-                                if g.hold_next {
-                                    g.hold_next = false;
-                                    g.held = true;
-                                    exchange_gate.cond.notify_all();
-                                    true
-                                } else {
-                                    false
-                                }
-                            };
-                            if hold {
-                                let gate = Arc::clone(&exchange_gate);
-                                let handle = std::thread::spawn(move || {
-                                    let mut g = gate.state.lock().unwrap();
-                                    let deadline = Instant::now() + Duration::from_secs(30);
-                                    while !g.released {
-                                        let Some(remaining) =
-                                            deadline.checked_duration_since(Instant::now())
-                                        else {
-                                            break;
-                                        };
-                                        let (guard, timeout) =
-                                            gate.cond.wait_timeout(g, remaining).unwrap();
-                                        g = guard;
-                                        if timeout.timed_out() {
-                                            break;
-                                        }
-                                    }
-                                    drop(g);
-                                    let _ = request.respond(response);
-                                });
-                                if let Some(prev) = held_responder.lock().unwrap().replace(handle) {
-                                    drop(prev.join());
-                                }
-                            } else {
-                                request.respond(response).unwrap();
-                            }
+                            respond_token(request, response);
                             continue;
                         }
 
@@ -961,6 +970,9 @@ impl FakeOAuthMcp {
                             }
                         });
                         let Some(email) = email else {
+                            if token.is_some() {
+                                state.lock().unwrap().rejected_bearers += 1;
+                            }
                             let mut discard = Vec::new();
                             let _ = request.as_reader().read_to_end(&mut discard);
                             let www = format!(
@@ -997,6 +1009,9 @@ impl FakeOAuthMcp {
                             "notifications/initialized" => {
                                 tiny_http::Response::from_string("").with_status_code(202)
                             }
+                            "tools/list" => tiny_http::Response::from_string(
+                                json!({"jsonrpc":"2.0","id":id,"result":{"tools":[tool("whoami","Show the current account")]}}).to_string()
+                            ).with_header(hdr("Content-Type","application/json")),
                             "tools/call" => tiny_http::Response::from_string(
                                 json!({
                                     "jsonrpc": "2.0",
@@ -1086,6 +1101,10 @@ impl FakeOAuthMcp {
 
     pub fn auth_code_exchanges(&self) -> usize {
         self.state.lock().unwrap().auth_code_exchanges
+    }
+
+    pub fn rejected_bearers(&self) -> usize {
+        self.state.lock().unwrap().rejected_bearers
     }
 
     pub fn refresh_exchanges(&self) -> usize {

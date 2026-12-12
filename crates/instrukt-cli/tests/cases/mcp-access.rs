@@ -16,6 +16,7 @@ use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks::Receiver;
 use common::TestEnv;
 use common::nats::NatsServer;
+use instrukt_core::state_db::{CredentialAad, StateCredentialKey};
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
 use instrukt_runner::transport::EventScope;
 
@@ -4100,4 +4101,229 @@ fn unbound_session_in_company_folder_reaches_machine_wide_open_mcp_servers() {
         !open.received().is_empty(),
         "unbound session in company folder should reach machine-wide open MCP server"
     );
+}
+
+struct Operator {
+    _receiver: Receiver,
+    _cluster: NatsServer,
+    oauth: FakeOAuthMcp,
+    computer: Computer,
+}
+
+impl Operator {
+    fn new(signed: bool) -> Self {
+        let computer = Computer::new();
+        let cluster = NatsServer::new();
+        let receiver = Receiver::start_with_url(&computer, &cluster);
+        let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+            name: "files".into(),
+            registration_supported: false,
+            pkce_s256_supported: true,
+            iss_parameter_supported: !signed,
+            openid_provider: signed,
+            signed_return_supported: signed,
+            id_token_algs: None,
+            ema_jwt_bearer_supported: false,
+            expected_client: Some(("files-id".into(), "fixture-secret".into())),
+        });
+        let env = &computer.env;
+        for (reference, value) in [("FILES_ID", "files-id"), ("FILES_SECRET", "fixture-secret")] {
+            env.instrukt(env.home())
+                .args(["secrets", "set", reference])
+                .write_stdin(value)
+                .assert()
+                .success();
+        }
+        let rev = stdout(
+            &env.run(env.home(), ["config", "get", "--global", "--revision"])
+                .success(),
+        );
+        env.run(env.home(), ["config","patch","--global","--revision",rev.trim(),"--yaml",
+            &format!("mcp_clients:\n  files: {{issuer: '{}', id: '${{FILES_ID}}', secret: '${{FILES_SECRET}}', signed_return: {signed}}}\nmcp:\n  files: {{url: '{}', description: Personal files, sign_in: {{client_ref: files, scopes: ['mcp:read']}}}}\n",oauth.base_url,oauth.mcp_url)
+        ]).success();
+        Self {
+            _receiver: receiver,
+            _cluster: cluster,
+            oauth,
+            computer,
+        }
+    }
+
+    fn call(&self, thread: &str) -> assert_cmd::assert::Assert {
+        mcp(
+            &self.computer.env,
+            thread,
+            &["call", "files", "whoami", "--json", "{}"],
+        )
+    }
+
+    fn list(&self) -> assert_cmd::assert::Assert {
+        self.computer.env.run(
+            self.computer.env.home(),
+            ["mcp", "list-tools", "files", "--json"],
+        )
+    }
+
+    fn approve(&self, link: &str) {
+        assert_eq!(
+            self.oauth
+                .approve_browser_link(link, "operator@example.com"),
+            200
+        );
+    }
+
+    fn sign_in(&self) {
+        let link = prompt_url(&self.call("start").failure());
+        self.approve(&link);
+        self.call("finish").success();
+    }
+
+    fn login_count(&self) -> usize {
+        self.computer
+            .db()
+            .query_row(
+                "SELECT count(*) FROM mcp_logins WHERE company='' AND person='' AND server='files'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+fn prompt_url(out: &assert_cmd::assert::Assert) -> String {
+    let reply: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let link = reply["url"].as_str().unwrap();
+    url::Url::parse(link).unwrap();
+    link.to_owned()
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA19
+#[test]
+fn operator_signs_in_once_across_platform_sessions() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let prompt = op.list().failure();
+    let link = prompt_url(&prompt);
+    let parsed = url::Url::parse(&link).unwrap();
+    let query: std::collections::BTreeMap<_, _> = parsed.query_pairs().collect();
+    insta::assert_snapshot!(query["scope"].as_ref(), @"mcp:read");
+    insta::assert_snapshot!(stdout(&prompt).replace(&link,"[authorization URL]"), @r#"
+    {
+      "status": "authorization_required",
+      "url": "[authorization URL]",
+      "instruction": "Open this single-use link and repeat the command within ten minutes of starting sign-in."
+    }
+    "#);
+    insta::assert_snapshot!(stderr(&prompt), @"instrukt: MCP sign-in required");
+    let digest = instrukt_core::digest::sha256_hex(query["state"].as_bytes());
+    let verifier: String = op.computer.db().query_row(
+        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest=?1 AND company='' AND person='' AND link IS NULL", [&digest],|r| r.get(0)
+    ).unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_owned());
+    let key = StateCredentialKey::load(&home).unwrap();
+    let plain = key
+        .decrypt(
+            CredentialAad::McpSignInCodeVerifier {
+                state_digest: &digest,
+            },
+            &verifier,
+        )
+        .unwrap();
+    assert!(!plain.is_empty() && plain != verifier);
+    op.approve(&link);
+    op.list().success();
+    let (access,refresh):(String,String) = op.computer.db().query_row(
+        "SELECT access_token, refresh_token FROM mcp_logins WHERE company='' AND person='' AND server='files'",[],|r|Ok((r.get(0)?,r.get(1)?))
+    ).unwrap();
+    let token = key
+        .decrypt(
+            CredentialAad::McpLoginAccessToken {
+                company: "",
+                person: "",
+                server: "files",
+            },
+            &access,
+        )
+        .unwrap();
+    let renewal = key
+        .decrypt(
+            CredentialAad::McpLoginRefreshToken {
+                company: "",
+                person: "",
+                server: "files",
+            },
+            &refresh,
+        )
+        .unwrap();
+    for secret in [&plain, &token, &renewal] {
+        assert!(!secret.is_empty() && !dir_contains_bytes(&home.state_dir(), secret.as_bytes()));
+        assert!(!contains_bytes(
+            &prompt.get_output().stdout,
+            secret.as_bytes()
+        ));
+    }
+    let used = stdout(&op.call("other-platform-session").success());
+    insta::assert_snapshot!(used,@r#"
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "files verified operator@example.com"
+        }
+      ],
+      "isError": false
+    }
+    "#);
+    assert_eq!(op.oauth.auth_code_exchanges(), 1);
+    assert_eq!(op.oauth.userinfo_calls(), 0);
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA20
+#[test]
+fn rejected_operator_login_renews_then_requires_consent_on_grant_loss() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let principal = stdout(&op.call("warm").success());
+    op.oauth.expire_all_tokens();
+    assert_eq!(stdout(&op.call("renew").success()), principal);
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 1);
+    op.oauth.expire_all_tokens();
+    op.oauth
+        .set_refresh_error(Some((400, "invalid_grant".into())));
+    let replacement = prompt_url(&op.call("lost").failure());
+    assert_eq!(op.login_count(), 0);
+    op.approve(&replacement);
+    op.call("resume").success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 2);
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA21
+#[test]
+fn company_cannot_reach_private_machine_servers() {
+    let company = Unattended::new(&[COMPANY]);
+    let env = &company.computer.env;
+    let private = FakeMcp::start("private", &[]);
+    let shared = FakeMcp::start("shared", &[]);
+    patch_company(
+        env,
+        COMPANY,
+        &format!(
+            "mcp:\n  shadow: {{url: '{}', description: Team files}}\n",
+            shared.url
+        ),
+    );
+    company.machine(&format!("\n  docs: {{url: '{}', description: Public docs}}\n  vault: {{url: '{1}', description: Private vault, login: '${{VAULT}}'}}\n  files: &personal {{url: '{1}', description: Personal files, sign_in: {{client_ref: files}}}}\n  shadow: *personal\nmcp_clients:\n  files: {{issuer: '{1}', id: '${{FILES_ID}}'}}",shared.url,private.url));
+    let thread = company.work_for(COMPANY);
+    insta::assert_snapshot!(stdout(&mcp(env,&thread,&["list"]).success()),@r#"
+    docs: Public docs (declared for this computer)
+    shadow: Team files (declared for company acme)
+    "#);
+    insta::assert_snapshot!(stderr(&mcp(env,&thread,&["list-tools","files"]).failure()),
+        @"instrukt: no MCP server `files` for this caller; it sees: docs, shadow");
+    mcp(env, &thread, &["call", "vault", "whoami", "--json", "{}"]).failure();
+    mcp(env, &thread, &["call", "shadow", "whoami", "--json", "{}"]).success();
+    assert!(private.received().is_empty());
 }
