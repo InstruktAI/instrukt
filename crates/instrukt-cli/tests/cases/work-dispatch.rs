@@ -887,11 +887,6 @@ fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
     let profile =
         |name: &str| &agents.profiles[&instrukt_core::ids::ProfileName::parse(name).unwrap()];
     // A manual restriction on a model of another profile stays as set.
-    let manual = agents
-        .select(Some("planner"), None)
-        .unwrap()
-        .remove(0)
-        .model;
     p.env
         .run(
             p.repo.path(),
@@ -901,7 +896,7 @@ fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
                 "antigravity",
                 "unavailable",
                 "--model",
-                &manual,
+                "gemini-4-neon",
                 "--until",
                 "2099-01-01T00:00:00Z",
                 "--reason",

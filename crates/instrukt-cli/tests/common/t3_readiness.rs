@@ -79,7 +79,7 @@ impl Server {
             // The test runtime also offers models outside the shipped role choices.
             match profile.kind {
                 instrukt_core::config::HarnessKind::Codex => {
-                    models.extend(["gpt-6-luna", "gpt-6.2-astra", "gpt-6-astra"])
+                    models.extend(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6-astra"])
                 }
                 instrukt_core::config::HarnessKind::Claude => {
                     models.extend(["claude-fable-5-2", "claude-haiku-5-5"])

@@ -176,7 +176,7 @@ fn a_file_overriding_one_roles_candidates_leaves_every_other_role_on_its_shipped
     // Work for each role: a procedure of that role answering its own fact.
     for (name, role, fact) in [
         ("own-choice", "plan-reviewer", "example.overridden"),
-        ("shipped-choice", "planner", "example.shipped"),
+        ("shipped-choice", "builder", "example.shipped"),
     ] {
         computer.project.write(
             &format!("docs/domain/reactions/procedure/{name}.md"),
@@ -238,7 +238,7 @@ fn a_file_overriding_one_roles_candidates_leaves_every_other_role_on_its_shipped
     let kept = answer("example.shipped", std::slice::from_ref(&own));
     assert_eq!(
         (runtime.provider(&kept).to_string(), runtime.model(&kept)),
-        selected(&shipped, "planner")
+        selected(&shipped, "builder")
     );
     assert_eq!(
         runtime.options(&kept),
