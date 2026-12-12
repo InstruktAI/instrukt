@@ -14,6 +14,8 @@ mod _issuer_proof;
 mod _logins;
 mod _oauth;
 mod _obo;
+mod _operation;
+pub use _operation::Access;
 mod _registrations;
 mod _sign_in_store;
 mod _tokens;
@@ -42,6 +44,8 @@ pub use _sign_in_store::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
+    #[error("{0}")]
+    Operation(String),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]

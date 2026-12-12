@@ -404,7 +404,16 @@ fn run() -> ExitCode {
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
         Command::Company(args) => company::run(args, &mut ctx),
-        Command::Mcp(args) => mcp::run(args, &mut ctx),
+        Command::Mcp(args) => mcp::run(
+            args,
+            &mut ctx,
+            instrukt_runner::mcp::Caller {
+                session: caller_session.clone(),
+                company: caller_recorded
+                    .as_ref()
+                    .and_then(|(assignment, _)| assignment.company.clone()),
+            },
+        ),
         Command::Agents(args) => agents::run(args, &mut ctx),
         Command::Secrets(args) => secrets::run(args, &mut ctx),
         Command::Config(args) => config::run(args, &mut ctx),
@@ -422,14 +431,26 @@ fn run() -> ExitCode {
         Command::Todo(args) => todo::run(args, &mut ctx),
         Command::Eval(args) => eval::run(args, &mut ctx),
         Command::Review(args) => review::run(args, &mut ctx),
-        Command::Events(args) => events::run(args, &mut ctx),
+        Command::Events(args) => events::run(
+            args,
+            &mut ctx,
+            instrukt_runner::events::SignalCaller {
+                session: caller_session.as_ref(),
+                recorded: caller_recorded.as_ref(),
+            },
+        ),
         Command::History(args) => history::run(args, &mut ctx),
         Command::Webhooks(args) => webhooks::run(args, &mut ctx),
         Command::Run(args) => runner::run_run(args, &mut ctx),
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
         Command::Fleet(args) => fleet::run(args, &mut ctx),
-        Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
+        Command::Sessions(args) => runner::run_sessions(
+            args,
+            &mut ctx,
+            caller_session.as_ref(),
+            caller_recorded.as_ref().map(|(_, caps)| caps),
+        ),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
