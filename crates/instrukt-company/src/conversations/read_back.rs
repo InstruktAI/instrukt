@@ -27,13 +27,12 @@ pub const ANSWERING_BOUND: SignedDuration = SignedDuration::from_hours(24);
 /// JetStream native `Nats-Msg-Id` deduplication drops repeats.
 pub const SCAN_OVERLAP: SignedDuration = SignedDuration::from_secs(60);
 
-fn legacy_store_path(home: &Home) -> PathBuf {
+pub(super) fn legacy_store_path(home: &Home) -> PathBuf {
     home.state_dir().join("connector-read-back.sqlite")
 }
 
-/// Read-only pre-reader for schema v50 → v51 upgrades (`installation/_upgrade.rs`):
-/// reads `retained_until` per `(company, connector)` from a legacy
-/// `state/connector-read-back.sqlite` if present, refusing symbolic links.
+/// Read the legacy `retained_until` for each company and connector before
+/// state migration, refusing symbolic links and leaving the store untouched.
 pub(crate) fn legacy_retained_until(
     home: &Home,
 ) -> Result<BTreeMap<(String, String), i64>, StateError> {
