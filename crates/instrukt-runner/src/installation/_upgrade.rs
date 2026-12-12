@@ -128,6 +128,7 @@ struct RetiredRunnerStore {
 struct Pending {
     configuration: MachineMigration,
     stores: Vec<(Store, u32, u32)>,
+    state: Option<state_db::StateUpgrade>,
     legacy_review: LegacyReviewFiles,
     retired_runner_stores: Vec<RetiredRunnerStore>,
     legacy_proposal_stores: Vec<crate::interfaces::LegacyProposalStore>,
@@ -351,6 +352,10 @@ fn inspect(
     let pending_workspaces = instrukt_core::workspace::pending_v1_envelopes(home)?;
     Ok(Pending {
         configuration,
+        state: pending
+            .iter()
+            .find(|(store, _, _)| store.file == home.state_db_file())
+            .map(|(_, found, known)| state_db::StateUpgrade::new(*found, *known)),
         stores: pending,
         legacy_review,
         retired_runner_stores,
@@ -501,11 +506,10 @@ fn migrate(
             notices,
         });
     }
-    let state_migrating_from_pre_56 = pending
-        .stores
-        .iter()
-        .any(|(store, found, _)| store.file == home.state_db_file() && *found < 56);
-    let live_cred = if state_migrating_from_pre_56 {
+    let live_cred = if pending
+        .state
+        .is_some_and(state_db::StateUpgrade::needs_credentials)
+    {
         if let Some(conn) =
             Store::state(home).read_as_found(instrukt_core::home::StoreAccess::Live)?
         {
@@ -549,7 +553,7 @@ fn migrate(
         &pending,
         company,
         state_key.as_ref(),
-        live_cred.has_plaintext(),
+        live_cred,
         &mut completed,
     ) {
         if let Some(backup) = backup {
@@ -642,14 +646,16 @@ fn migrate_each(
     pending: &Pending,
     company: Option<&dyn crate::interfaces::CompanyPorts>,
     state_key: Option<&state_db::StateCredentialKey>,
-    live_has_plaintext_credentials: bool,
+    live: state_db::CredentialInventory,
     completed: &mut Vec<String>,
 ) -> Result<(), MigrationError> {
     for (store, found, known) in &pending.stores {
         let migrated = if store.file == home.history_db_file() {
             crate::history::migrate(home).map_err(MigrationError::from)
-        } else if store.file == home.state_db_file() && *found < 56 {
-            let legacy_read_back_watermarks = if *found < 51 {
+        } else if store.file == home.state_db_file()
+            && let Some(state) = pending.state
+        {
+            let legacy_read_back_watermarks = if state.needs_read_back() {
                 // Strictly after pre-migration backup and before opening state/instrukt.db
                 // for v51 migration, pre-read legacy read-back watermarks read-only.
                 match company {
@@ -661,18 +667,14 @@ fn migrate_each(
             };
             let packet_ref_cb =
                 |source: &str, boundary: &str| company.and_then(|c| c.packet_ref(source, boundary));
-            let ctx = state_db::StateMigrationContext {
-                legacy_read_back_watermarks,
-                packet_ref: (*found < 51).then_some(&packet_ref_cb as &state_db::PacketRefFn<'_>),
-                state_key,
-            };
-            StoreDb::open_migrating_with(store, &ctx)
-                .and_then(|mut db| {
-                    if live_has_plaintext_credentials {
-                        db.reclaim_truncate()?;
-                    }
-                    Ok(())
-                })
+            state
+                .migrate(
+                    store,
+                    legacy_read_back_watermarks,
+                    &packet_ref_cb,
+                    state_key,
+                    live,
+                )
                 .map_err(MigrationError::from)
         } else {
             StoreDb::open_migrating(store)
@@ -861,9 +863,8 @@ fn back_up(
 
     let mut databases = vec![(Store::state(home).name, home.state_db_file())];
     if pending
-        .stores
-        .iter()
-        .any(|(store, found, _)| store.file == home.state_db_file() && *found < 51)
+        .state
+        .is_some_and(state_db::StateUpgrade::needs_read_back)
     {
         databases.push((
             "the connector read-back store",
