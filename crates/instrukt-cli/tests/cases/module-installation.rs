@@ -2639,7 +2639,41 @@ impl ServiceManager {
     }
     /// The service's process dies; the manager's own policy restarts it.
     fn kill(&self) {
-        self.request(&["kill-process", self.unit.as_str()]);
+        assert_eq!(self.request(&["kill-process", &self.unit])["ok"], true);
+        if cfg!(target_os = "macos") {
+            crate::fixtures::conversing::wait("launchd to reap the killed runner", || {
+                self.pid().is_none()
+            });
+        }
+    }
+    fn wait_for_failed_starts(&self, starts: u64) {
+        if cfg!(target_os = "macos") {
+            let step = || {
+                assert_eq!(
+                    self.request(&["step-restart", &self.unit])["ok"],
+                    true,
+                    "no pending KeepAlive restart with invalid configuration"
+                );
+            };
+            step();
+            crate::fixtures::conversing::wait("the first failed runner to exit", || {
+                self.pid().is_none()
+            });
+            step();
+        }
+        // Starts count before exec. Keep the invalid file until launchd reaps both.
+        crate::fixtures::conversing::wait("two failed starts", || {
+            self.starts() >= starts + 2 && (!cfg!(target_os = "macos") || self.pid().is_none())
+        });
+    }
+    fn resume_restarts(&self) {
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                self.request(&["step-and-resume", &self.unit])["ok"],
+                true,
+                "no pending KeepAlive restart to resume"
+            );
+        }
     }
     /// The service stays registered with no process.
     fn hold(&self) {
@@ -3502,6 +3536,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     );
     // Its process is killed: the manager starts it again.
     manager.kill();
+    manager.resume_restarts();
     wait("the restarted service's connection", || {
         c.slack.connections() == 3
     });
@@ -3551,8 +3586,9 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     std::fs::write(&global, "invalid: [").unwrap();
     let starts = manager.starts();
     manager.kill();
-    wait("two failed starts", || manager.starts() >= starts + 2);
+    manager.wait_for_failed_starts(starts);
     std::fs::write(&global, &configuration).unwrap();
+    manager.resume_restarts();
     wait("the recovered service's connection", || {
         c.slack.connections() == 6
     });
