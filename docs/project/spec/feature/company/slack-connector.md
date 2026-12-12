@@ -411,21 +411,21 @@ existing Slack apps:
     `groups:read`, returning every non-archived channel the bot belongs to with
     `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
 
-Cost under `sdlc/policy/outside-call-cost` (counted per caller `company.members`
-and `company.channels` through `instrukt-outside::CallMeter`):
+Neither command makes idle calls. Under `sdlc/policy/outside-call-cost`,
+`instrukt-outside::CallMeter` counts the requests each CLI caller sends.
 
-- **Idle:** no charged calls (neither caller runs on a schedule or without a
-  caller request).
-- **Per request (`company.members`):** 1 `auth.test` call plus
-  `ceil(members / 200)` `users.list` pages (minimum 1, hard-capped at 25 pages;
-  at most 26 charged calls per invocation), and zero `users.conversations`
-  calls.
-- **Per request (`company.channels`):** `ceil(channels / 200)`
-  `users.conversations` pages (minimum 1, hard-capped at 25 pages; at most 25
-  charged calls per invocation), and zero `auth.test` or `users.list` calls.
-- **Growth:** linear in request count and `ceil(subjects / 200)` up to each
-  invocation's 25-page hard cap (`company.members` scales with workspace users;
-  `company.channels` scales with joined non-archived channels).
+- `company.members` makes one `auth.test` identity lookup and one `users.list`
+  call per page requested, up to 26 charged calls and no `users.conversations`.
+- `company.channels` makes one `users.conversations` call per page requested,
+  up to 25 charged calls and no `auth.test` or `users.list`.
+
+Each listing requests a first page even for an empty result. As the workspace
+grows, each additional cursor followed costs one call until the page cap.
+[Slack can return short pages with a continuation cursor](https://docs.slack.dev/apis/web-api/pagination/),
+and filtering can discard even a whole page. The number of displayed members
+or channels therefore cannot predict the cost. Each invocation repeats the
+lookup, so the total grows linearly with requests for the same pages.
+
 <!-- /planned-change:company-members-and-channels-split -->
 - **Target resolution (`resolve_target`):**
   - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
