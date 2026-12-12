@@ -6,6 +6,8 @@
 #![allow(clippy::unwrap_used, reason = "isolated CLI setup")]
 use std::path::Path;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
 use crate::common;
 use crate::fixtures::conversing::{COMPANY, Company, patch_company, wait, wait_for_binding};
 use crate::fixtures::documented;
@@ -2828,11 +2830,11 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             let approver = s.spawn(|| {
                 let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "hybrid");
                 let payload = oauth_ref.mint_signed_return(&link, "steven@example.com");
-                // Corrupt the JWS signature bytes.
-                let mut tampered = payload.id_token.clone();
-                let replacement = if tampered.ends_with('A') { 'B' } else { 'A' };
-                tampered.pop();
-                tampered.push(replacement);
+                // Change the signature while keeping its base64url encoding valid.
+                let (signed, signature) = payload.id_token.rsplit_once('.').unwrap();
+                let mut bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
+                bytes[0] ^= 1;
+                let tampered = format!("{signed}.{}", URL_SAFE_NO_PAD.encode(bytes));
                 let form = form_urlencoded::Serializer::new(String::new())
                     .append_pair("state", &payload.state)
                     .append_pair("code", &payload.code)
@@ -3814,7 +3816,6 @@ fn dir_contains_bytes(root: &Path, needle: &[u8]) -> bool {
 fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use base64::Engine as _;
     use instrukt_core::digest::sha256_hex;
     use instrukt_core::home::Home;
     use instrukt_core::state_db::rusqlite::Connection;
