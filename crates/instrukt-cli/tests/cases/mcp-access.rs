@@ -16,6 +16,7 @@ use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks::Receiver;
 use common::TestEnv;
 use common::nats::NatsServer;
+use instrukt_core::state_db::{CredentialAad, StateCredentialKey};
 use instrukt_runner::mcp::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS};
 use instrukt_runner::transport::EventScope;
 
@@ -3266,6 +3267,86 @@ fn start_hybrid_company(
     (c, cluster, receiver, oauth, home, session)
 }
 
+fn approve_company_call(
+    company: &Company,
+    oauth: &FakeOAuthMcp,
+    home: &Path,
+    session: &str,
+    server: &str,
+) {
+    let slack = &company.slack;
+    let skip = slack.posts().len();
+    std::thread::scope(|s| {
+        let approver = s.spawn(|| {
+            let link = wait_for_slack_sign_in_link(slack, "D1", skip, server);
+            assert_eq!(
+                oauth.approve_fragment_return(&link, "steven@example.com").0,
+                200
+            );
+        });
+        mcp_in(
+            &company.env,
+            home,
+            session,
+            &["call", server, "whoami", "--json", "{}"],
+        )
+        .success();
+        approver.join().unwrap();
+    });
+}
+
+#[test]
+fn operator_clears_company_logins_after_the_home_is_removed() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    company.kill_runner();
+    let env = &company.env;
+    std::fs::rename(home, env.path("removed-company")).unwrap();
+    env.run(
+        env.home(),
+        [
+            "mcp",
+            "sign-out",
+            "--company",
+            COMPANY,
+            "--email",
+            "steven@example.com",
+        ],
+    )
+    .success();
+    let remaining: usize = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap()
+    .query_row(
+        "SELECT count(*) FROM mcp_logins WHERE company=?1",
+        [COMPANY],
+        |r| r.get(0),
+    )
+    .unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(oauth.revocations().len(), 1);
+}
+
+#[test]
+fn company_reauthorizes_on_the_first_call_after_a_redirect_change() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    oauth.set_expires_in(1);
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    let global = company.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    let machine = doc["ingress"]["computer"].as_str().unwrap().to_owned();
+    doc.as_mapping_mut().unwrap().remove("ingress");
+    std::fs::write(&global, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let _next_receiver = Receiver::start_for_env(&company.env, &machine, true);
+    oauth.set_expires_in(3600);
+    approve_company_call(&company, &oauth, &home, &session, "archive");
+    assert_eq!(oauth.auth_code_exchanges(), 2);
+    assert_eq!(oauth.dcr_calls(), 2);
+    company.kill_runner();
+}
+
 #[test]
 fn signed_return_rejects_query_delivery_with_zero_exchanges() {
     let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_query");
@@ -4238,4 +4319,597 @@ fn unbound_session_in_company_folder_reaches_machine_wide_open_mcp_servers() {
         !open.received().is_empty(),
         "unbound session in company folder should reach machine-wide open MCP server"
     );
+}
+
+struct Operator {
+    client_secret: &'static str,
+    _receiver: Receiver,
+    _cluster: NatsServer,
+    oauth: FakeOAuthMcp,
+    computer: Computer,
+}
+
+impl Operator {
+    fn new(signed: bool) -> Self {
+        let computer = Computer::new();
+        let cluster = NatsServer::new();
+        let receiver = Receiver::start_with_url(&computer, &cluster);
+        let client_secret = "fixture-secret";
+        let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+            name: "files".into(),
+            registration_supported: false,
+            pkce_s256_supported: true,
+            iss_parameter_supported: !signed,
+            openid_provider: signed,
+            signed_return_supported: signed,
+            id_token_algs: None,
+            ema_jwt_bearer_supported: false,
+            expected_client: Some(("files-id".into(), client_secret.into())),
+        });
+        let env = &computer.env;
+        for (reference, value) in [("FILES_ID", "files-id"), ("FILES_SECRET", client_secret)] {
+            env.instrukt(env.home())
+                .args(["secrets", "set", reference])
+                .write_stdin(value)
+                .assert()
+                .success();
+        }
+        let rev = common::stdout(
+            &env.run(env.home(), ["config", "get", "--global", "--revision"])
+                .success(),
+        );
+        env.run(env.home(), ["config","patch","--global","--revision",rev.trim(),"--yaml",
+            &format!("mcp_clients:\n  files: {{issuer: '{}', id: '${{FILES_ID}}', secret: '${{FILES_SECRET}}', signed_return: {signed}}}\nmcp:\n  files: {{url: '{}', description: Personal files, sign_in: {{client_ref: files, scopes: ['mcp:read']}}}}\n",oauth.base_url,oauth.mcp_url)
+        ]).success();
+        Self {
+            client_secret,
+            _receiver: receiver,
+            _cluster: cluster,
+            oauth,
+            computer,
+        }
+    }
+
+    fn call(&self, thread: &str) -> assert_cmd::assert::Assert {
+        mcp(
+            &self.computer.env,
+            thread,
+            &["call", "files", "whoami", "--json", "{}"],
+        )
+    }
+
+    fn list(&self) -> assert_cmd::assert::Assert {
+        self.computer.env.run(
+            self.computer.env.home(),
+            ["mcp", "list-tools", "files", "--json"],
+        )
+    }
+
+    fn approve(&self, link: &str) {
+        assert_eq!(
+            self.oauth
+                .approve_browser_link(link, "operator@example.com"),
+            200
+        );
+    }
+
+    fn sign_in(&self) {
+        let link = prompt_url(&self.call("start").failure());
+        self.approve(&link);
+        self.call("finish").success();
+    }
+
+    fn login_count(&self) -> usize {
+        self.computer
+            .db()
+            .query_row(
+                "SELECT count(*) FROM mcp_logins WHERE company='' AND person='' AND server='files'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+fn prompt_url(out: &assert_cmd::assert::Assert) -> String {
+    let reply: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let link = reply["url"].as_str().unwrap();
+    url::Url::parse(link).unwrap();
+    link.to_owned()
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA19
+#[test]
+fn operator_signs_in_once_across_platform_sessions() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let prompt = op.list().failure();
+    let link = prompt_url(&prompt);
+    let parsed = url::Url::parse(&link).unwrap();
+    let mut destination = parsed.clone();
+    destination.set_query(None);
+    assert!(destination == op.oauth.authorization_endpoint);
+    let secret = op.client_secret.as_bytes();
+    assert!(!contains_bytes(&prompt.get_output().stdout, secret));
+    assert!(!parsed.query_pairs().any(|(name, value)| {
+        contains_bytes(name.as_bytes(), secret) || contains_bytes(value.as_bytes(), secret)
+    }));
+    let query: std::collections::BTreeMap<_, _> = parsed.query_pairs().collect();
+    insta::assert_snapshot!(query["scope"].as_ref(), @"mcp:read");
+    insta::assert_snapshot!(common::stdout(&prompt).replace(&link,"[authorization URL]"), @r#"
+    {
+      "status": "authorization_required",
+      "url": "[authorization URL]",
+      "instruction": "Open this single-use link and repeat the command within ten minutes of starting sign-in."
+    }
+    "#);
+    insta::assert_snapshot!(common::stderr(&prompt), @"instrukt: MCP sign-in required");
+    let digest = instrukt_core::digest::sha256_hex(query["state"].as_bytes());
+    let verifier: String = op.computer.db().query_row(
+        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest=?1 AND company='' AND person='' AND link IS NULL", [&digest],|r| r.get(0)
+    ).unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_owned());
+    let key = StateCredentialKey::load(&home).unwrap();
+    let plain = key
+        .decrypt(
+            CredentialAad::McpSignInCodeVerifier {
+                state_digest: &digest,
+            },
+            &verifier,
+        )
+        .unwrap();
+    assert!(!plain.is_empty() && plain != verifier);
+    op.approve(&link);
+    op.list().success();
+    let (access,refresh):(String,String) = op.computer.db().query_row(
+        "SELECT access_token, refresh_token FROM mcp_logins WHERE company='' AND person='' AND server='files'",[],|r|Ok((r.get(0)?,r.get(1)?))
+    ).unwrap();
+    let token = key
+        .decrypt(
+            CredentialAad::McpLoginAccessToken {
+                company: "",
+                person: "",
+                server: "files",
+            },
+            &access,
+        )
+        .unwrap();
+    let renewal = key
+        .decrypt(
+            CredentialAad::McpLoginRefreshToken {
+                company: "",
+                person: "",
+                server: "files",
+            },
+            &refresh,
+        )
+        .unwrap();
+    for secret in [&plain, &token, &renewal] {
+        assert!(!secret.is_empty() && !dir_contains_bytes(&home.state_dir(), secret.as_bytes()));
+        assert!(!contains_bytes(
+            &prompt.get_output().stdout,
+            secret.as_bytes()
+        ));
+    }
+    let used = common::stdout(&op.call("other-platform-session").success());
+    insta::assert_snapshot!(used,@r#"
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "files verified operator@example.com"
+        }
+      ],
+      "isError": false
+    }
+    "#);
+    assert_eq!(op.oauth.auth_code_exchanges(), 1);
+    assert_eq!(op.oauth.userinfo_calls(), 0);
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA20
+#[test]
+fn rejected_operator_login_renews_then_requires_consent_on_grant_loss() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let principal = common::stdout(&op.call("warm").success());
+    op.oauth.expire_all_tokens();
+    assert_eq!(common::stdout(&op.call("renew").success()), principal);
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 1);
+    op.oauth.expire_all_tokens();
+    op.oauth
+        .set_refresh_error(Some((400, "invalid_grant".into())));
+    let replacement = prompt_url(&op.call("lost").failure());
+    assert_eq!(op.login_count(), 0);
+    op.approve(&replacement);
+    op.call("resume").success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 2);
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA21
+#[test]
+fn company_cannot_reach_private_machine_servers() {
+    let company = Unattended::new(&[COMPANY]);
+    let env = &company.computer.env;
+    let private = FakeMcp::start("private", &[]);
+    let shared = FakeMcp::start("shared", &[]);
+    patch_company(
+        env,
+        COMPANY,
+        &format!(
+            "mcp:\n  shadow: {{url: '{}', description: Team files}}\n",
+            shared.url
+        ),
+    );
+    company.machine(&format!("\n  docs: {{url: '{}', description: Public docs}}\n  vault: {{url: '{1}', description: Private vault, login: '${{VAULT}}'}}\n  files: &personal {{url: '{1}', description: Personal files, sign_in: {{client_ref: files}}}}\n  shadow: *personal\nmcp_clients:\n  files: {{issuer: '{1}', id: '${{FILES_ID}}'}}",shared.url,private.url));
+    let thread = company.work_for(COMPANY);
+    insta::assert_snapshot!(common::stdout(&mcp(env,&thread,&["list"]).success()),@r#"
+    docs: Public docs (declared for this computer)
+    shadow: Team files (declared for company acme)
+    "#);
+    insta::assert_snapshot!(common::stderr(&mcp(env,&thread,&["list-tools","files"]).failure()),
+        @"instrukt: no MCP server `files` for this caller; it sees: docs, shadow");
+    mcp(env, &thread, &["call", "vault", "whoami", "--json", "{}"]).failure();
+    mcp(env, &thread, &["call", "shadow", "whoami", "--json", "{}"]).success();
+    assert!(private.received().is_empty());
+}
+
+#[test]
+fn listing_a_machine_client_only_reads_public_registration_facts() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let secrets = env.instrukt_home().join("secrets.env");
+    let values = std::fs::read_to_string(&secrets).unwrap();
+    let without_client = values
+        .lines()
+        .filter(|line| !line.starts_with("FILES_"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&secrets, &without_client).unwrap();
+    let list = || common::stdout(&mcp(env, "reader", &["list", "--json"]).success());
+    insta::assert_snapshot!(list(), @r#"
+    [
+      {
+        "name": "files",
+        "description": "Personal files",
+        "declared": "machine",
+        "registration_status": "host client `files` not initialized yet; run `instrukt mcp clients`"
+      }
+    ]
+    "#);
+    std::fs::write(&secrets, values).unwrap();
+    let initialized: serde_json::Value = serde_json::from_str(&common::stdout(
+        &mcp(env, "operator", &["clients", "--json"]).success(),
+    ))
+    .unwrap();
+    std::fs::write(&secrets, without_client).unwrap();
+    let shown: serde_json::Value = serde_json::from_str(&list()).unwrap();
+    assert!(shown[0]["return_address"].is_string());
+    assert_eq!(shown[0]["return_address"], initialized[0]["return_address"]);
+    assert_eq!(shown[0]["client_id"], initialized[0]["client_id"]);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    doc.as_mapping_mut().unwrap().remove("ingress");
+    std::fs::write(global, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    insta::assert_snapshot!(common::stdout(&mcp(env,"reader",&["list"]).success()),@"files: Personal files (declared for this computer) [client_id=files-id]");
+    assert_eq!(op.oauth.discovery_calls(), 0);
+}
+
+#[test]
+fn concurrent_operator_requests_only_present_one_link() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let (a, b) = std::thread::scope(|s| {
+        let other = s.spawn(|| mcp(env, "other", &["list-tools", "files", "--json"]).failure());
+        let this = op.call("start").failure();
+        (this, other.join().unwrap())
+    });
+    let has_link = |out: &assert_cmd::assert::Assert| {
+        serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()["url"]
+            .is_string()
+    };
+    assert_ne!(has_link(&a), has_link(&b));
+    let (winner, loser) = if has_link(&a) { (&a, &b) } else { (&b, &a) };
+    insta::assert_snapshot!(common::stdout(loser),@r#"
+    {
+      "status": "pending",
+      "instruction": "Sign-in is pending. Repeat after approval. If the link is lost, use instrukt mcp sign-out <name> or wait for expiry and try again."
+    }
+    "#);
+    assert_eq!(op.oauth.total_token_requests(), 0);
+    op.approve(&prompt_url(winner));
+    op.list().success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 1);
+}
+
+#[test]
+fn changed_machine_redirect_cancels_the_prior_approval() {
+    let op = Operator::new(false);
+    let link = prompt_url(&op.list().failure());
+    op.approve(&link);
+    let path = op.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    doc["ingress"]["url"] = "https://new.example".into();
+    std::fs::write(path, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let next = prompt_url(&op.list().failure());
+    assert_ne!(link, next);
+    assert_eq!(op.oauth.total_token_requests(), 0);
+    assert_eq!(op.login_count(), 0);
+}
+
+#[test]
+fn operator_sign_out_during_renewal_fences_the_rotated_grant() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth.hold_next_exchange();
+    let env = &op.computer.env;
+    std::thread::scope(|s| {
+        let renew = s.spawn(|| mcp(env, "waiting", &["list-tools", "files"]).failure());
+        op.oauth.wait_for_exchange_held();
+        mcp(env, "operator", &["sign-out", "files"]).success();
+        // The old token is already spent. Only the rotated grant remains at the provider.
+        assert_eq!(op.oauth.refresh_exchanges(), 1);
+        assert_eq!(op.oauth.active_refresh_tokens(), 1);
+        op.oauth.release_exchange();
+        renew.join().unwrap();
+    });
+    assert_eq!(op.login_count(), 0);
+    assert!(!op.oauth.revocations().is_empty());
+    assert_eq!(op.oauth.active_refresh_tokens(), 0);
+    op.sign_in();
+}
+
+#[test]
+fn platform_sign_out_clears_an_unreadable_login_by_name_after_removing_the_declaration() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let env = &op.computer.env;
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    doc["mcp"]["other"] = doc["mcp"]["files"].clone();
+    std::fs::write(&config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let other = prompt_url(&mcp(env, "other", &["list-tools", "other", "--json"]).failure());
+    op.approve(&other);
+    mcp(env, "other", &["list-tools", "other"]).success();
+
+    let secrets = env.instrukt_home().join("secrets.env");
+    let saved = std::fs::read_to_string(&secrets).unwrap();
+    let key = format!("{}=", instrukt_core::state_db::STATE_KEY_SECRET);
+    let remaining = saved
+        .lines()
+        .filter(|l| !l.starts_with(&key))
+        .collect::<Vec<_>>()
+        .join("\n");
+    env.instrukt(env.home())
+        .args(["secrets", "set", instrukt_core::state_db::STATE_KEY_SECRET])
+        .write_stdin("ff".repeat(32))
+        .assert()
+        .success();
+    let replaced = common::stderr(&op.call("other-session").failure());
+    std::fs::write(&secrets, remaining).unwrap();
+    let missing = common::stderr(&op.list().failure());
+    insta::assert_snapshot!(missing, @"instrukt: Cannot read the machine login for `files`. Restore the matching INSTRUKT_STATE_KEY or run `instrukt mcp sign-out files` to clear it.");
+    assert_eq!(replaced, missing);
+    assert_eq!(op.login_count(), 1);
+    let with_files = serde_yaml_ng::to_string(&doc).unwrap();
+    doc["mcp"].as_mapping_mut().unwrap().remove("files");
+    std::fs::write(&config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    mcp(env, "operator", &["sign-out"]).failure();
+    mcp(
+        env,
+        "operator",
+        &["sign-out", "files", "--email", "someone@example.com"],
+    )
+    .failure();
+    mcp(env, "operator", &["sign-out", "files"]).success();
+    assert_eq!(op.login_count(), 0);
+    assert!(op.oauth.revocations().is_empty());
+    std::fs::write(&secrets, saved).unwrap();
+    std::fs::write(&config, with_files).unwrap();
+    mcp(env, "other", &["list-tools", "other"]).success();
+    op.sign_in();
+    assert_eq!(op.login_count(), 1);
+}
+
+#[test]
+fn operator_sign_out_during_exchange_prevents_login_resurrection() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let link = prompt_url(&op.list().failure());
+    op.approve(&link);
+    op.oauth.hold_next_exchange();
+    std::thread::scope(|s| {
+        let resume = s.spawn(|| mcp(env, "waiting", &["list-tools", "files"]).failure());
+        op.oauth.wait_for_exchange_held();
+        let in_progress = mcp(env, "another", &["list-tools", "files"]).failure();
+        insta::assert_snapshot!(common::stdout(&in_progress), @"Sign-in is in progress. Repeat shortly.");
+        env.run(env.home(), ["mcp", "sign-out", "files"]).success();
+        op.oauth.release_exchange();
+        resume.join().unwrap();
+    });
+    assert_eq!(op.login_count(), 0);
+    assert_eq!(op.oauth.revocations().len(), 1);
+    let fresh = prompt_url(&op.list().failure());
+    assert_ne!(fresh, link);
+}
+
+#[test]
+fn company_session_without_a_speaker_cannot_sign_out_the_operator() {
+    let company = Unattended::new(&[COMPANY]);
+    let thread = company.work_for(COMPANY);
+    let refused = mcp(&company.computer.env, &thread, &["sign-out", "files"]).failure();
+    insta::assert_snapshot!(common::stderr(&refused), @"instrukt: sign-out is refused in a session with no speaker");
+}
+
+#[test]
+fn host_rotation_keeps_only_referenced_registration_history() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let rotate = |id: &str| {
+        env.instrukt(env.home())
+            .args(["secrets", "set", "FILES_ID"])
+            .write_stdin(id)
+            .assert()
+            .success();
+        env.run(env.home(), ["mcp", "clients"]).success();
+    };
+    let retired = || {
+        op.computer
+            .db()
+            .query_row(
+                "SELECT count(*) FROM mcp_registrations WHERE retired_at IS NOT NULL",
+                [],
+                |r| r.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    // Two rotations leave one closed sign-in and one registration never used.
+    prompt_url(&op.list().failure());
+    rotate("second-client");
+    rotate("third-client");
+    assert_eq!(retired(), 1);
+    // Supply retained history from a previous day without waiting on the clock.
+    op.computer.db().execute("UPDATE mcp_sign_ins SET closed_at = '2020-01-02T00:00:00Z' WHERE closed_at IS NOT NULL", []).unwrap();
+    prompt_url(&op.list().failure());
+    assert_eq!(retired(), 0);
+    let live: usize = op
+        .computer
+        .db()
+        .query_row(
+            "SELECT count(*) FROM mcp_registrations JOIN mcp_sign_ins USING (return_id)
+         WHERE retired_at IS NULL AND state='open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 1);
+}
+
+#[test]
+fn changed_host_client_prevents_sending_revocation_credentials() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let env = &op.computer.env;
+    env.instrukt(env.home())
+        .args(["secrets", "set", "FILES_SECRET"])
+        .write_stdin("changed")
+        .assert()
+        .success();
+    env.run(env.home(), ["mcp", "sign-out", "files"]).success();
+    assert_eq!(op.login_count(), 0);
+    assert!(op.oauth.revocations().is_empty());
+}
+
+#[test]
+fn proactive_renewal_consumes_the_only_refresh_attempt() {
+    let op = Operator::new(false);
+    op.oauth.set_expires_in(1);
+    op.sign_in();
+    op.oauth.set_expires_in(3600);
+    op.oauth.reject_refresh_result();
+    op.call("renew").failure();
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 1);
+}
+
+#[test]
+fn rejected_operator_bearer_without_refresh_starts_new_consent() {
+    let op = Operator::new(false);
+    op.oauth.set_omit_refresh_token(true);
+    op.sign_in();
+    let before = op.oauth.total_token_requests();
+    op.oauth.expire_all_tokens();
+    let link = prompt_url(&op.list().failure());
+    assert_eq!(op.login_count(), 0);
+    assert_eq!(op.oauth.total_token_requests(), before);
+    assert_eq!(op.oauth.rejected_bearers(), 1);
+    op.approve(&link);
+    op.list().success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 2);
+}
+
+#[test]
+fn operator_renews_before_expiry_without_an_interactive_receiver() {
+    let op = Operator::new(false);
+    op.oauth.set_expires_in(1);
+    op.sign_in();
+    op.oauth.set_expires_in(3600);
+    let global = op.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    doc.as_mapping_mut().unwrap().remove("ingress");
+    std::fs::write(global, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    op.list().success();
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 0);
+}
+
+#[test]
+fn temporary_renewal_refusal_preserves_operator_grant() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth
+        .set_refresh_error(Some((503, "temporarily_unavailable".into())));
+    op.list().failure();
+    op.oauth.set_refresh_error(None);
+    op.list().success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 1);
+}
+
+#[test]
+fn a_second_unauthorized_response_ends_the_operation() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth.reject_refresh_result();
+    op.list().failure();
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 2);
+}
+
+#[test]
+fn concurrent_rejections_share_the_renewed_operator_grant() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth.hold_next_exchange();
+    let env = &op.computer.env;
+    std::thread::scope(|s| {
+        let list = || mcp(env, "reader", &["list-tools", "files"]).success();
+        let first = s.spawn(list);
+        op.oauth.wait_for_exchange_held();
+        let second = s.spawn(list);
+        wait("second caller reached the rejected bearer", || {
+            op.oauth.rejected_bearers() >= 2
+        });
+        op.oauth.release_exchange();
+        first.join().unwrap();
+        second.join().unwrap();
+    });
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+}
+
+#[test]
+fn signed_operator_return_requires_the_same_subject_after_exchange() {
+    let op = Operator::new(true);
+    op.oauth
+        .set_token_endpoint_sub_override(Some("sub:different".into()));
+    let link = prompt_url(&op.list().failure());
+    assert_eq!(
+        op.oauth
+            .approve_fragment_return(&link, "operator@example.com")
+            .0,
+        200
+    );
+    op.list().failure();
+    assert_eq!(op.oauth.revocations().len(), 1);
+    assert_eq!(op.login_count(), 0);
 }

@@ -2,6 +2,23 @@
 
 ## 0.1.0
 
+### Machine MCP access for custom focused roles
+
+Before upgrading, review the effective grants in `instrukt agents list`,
+including the bundles each focused role uses. A focused role bound to the
+platform with `mcp-access` at `own` gains access to machine servers, including
+existing static logins, without a new consent prompt. Remove unintended
+grants or disable the affected servers before activation. The shipped
+focused roles receive no new grants.
+
+For containment, stop affected callers and withdraw their access. Before
+reverting, use the upgraded CLI in machine scope to run
+`instrukt mcp sign-out <name>` for each affected interactive login. This
+also cancels pending sign-in. Revoke provider access or rotate static
+credentials and review activity at the provider. Remove global server
+`sign_in` settings before running an older release. Revocation cannot
+recall data already returned or undo completed operations.
+
 ### Breaking edge transition to explicit role models
 
 **Before release.** Publish this deprecation and migration notice in the

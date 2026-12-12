@@ -129,12 +129,32 @@ pub struct Assignment {
     pub dispatcher: Option<crate::ids::SessionRef>,
 }
 
+impl Assignment {
+    /// An explicit company selector must agree with the recorded home.
+    pub fn owns_mcp_target(&self, company: Option<&str>) -> bool {
+        match &self.company {
+            Some(own) => company.is_none_or(|name| name == own.as_str()),
+            None => self.platform && company.is_none(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Assignment;
     fn assignment() -> serde_json::Value {
         serde_json::json!({"worker":true,"role":"builder","project":"demo","procedure":"sdlc/procedure/build","todo":null,"workspace":null,"key":"assignment","platform":false,"dispatcher":null})
     }
+    #[test]
+    fn a_company_assignment_owns_only_its_own_mcp_view() {
+        let mut value = assignment();
+        value["company"] = "acme".into();
+        let company: Assignment = serde_json::from_value(value).unwrap();
+        assert!(company.owns_mcp_target(None));
+        assert!(company.owns_mcp_target(Some("acme")));
+        assert!(!company.owns_mcp_target(Some("other")));
+    }
+
     #[test]
     fn assignment_deserialization_rejects_an_invalid_role() {
         let mut value = assignment();

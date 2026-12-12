@@ -91,13 +91,17 @@ and stamps; workflow owns authorization and derived workflow state.
 : A failure requiring attention that waits in no agent thread.
 
 **Sign-in**
-: A speaker's one-time authorization, in their own browser, of instrukt's
-  calls to an MCP server under their own login; started by the first call
-  that needs it and completed through the receiver's sign-in return.
+: Browser authorization by the person whose login an MCP call needs.
+  The computer that started the sign-in claims the browser return from
+  the receiver through the cluster messaging endpoint.
+
+**Login owner**
+: The machine operator in the issuing home, or a person identified by
+  their canonical email address within a particular company.
 
 **Signed-in login**
-: The login a sign-in yields, kept per company, person and server in the
-  state database and renewed by instrukt until it ends.
+: The authorization the runner keeps and renews for one login owner and
+  one server. A client registration can serve many login owners.
 
 **Issuer proof**
 : How a sign-in's return must show which authorization server issued its
@@ -298,6 +302,30 @@ the upkeep outcomes publication, repository, work and the company context
 report to it, are maintenance obstructions, their stuck-state identities and
 the `instrukt.upkeep.*` families (Maintenance attention). The underlying facts
 stay their owners'.
+
+The runner binds an interactive MCP call to its login owner from the
+selected declaration and the caller's effective view
+(`project/instrukt/spec/feature/runner/mcp-access`). A machine declaration
+in a company view can only be open. Absence of a speaker in that view
+never selects the operator.
+
+The login owner and server together identify the login, its renewal claim
+and its cancellation generation. In the runner's state rows the empty
+company and person pair denotes the operator. A company speaker has a
+valid, nonempty company slug and a nonempty address. The same owner and
+server identify the login for credential encryption
+(`project/instrukt/spec/feature/work/state-database`). A pending sign-in
+binds its state digest to this owner and server. Sharing a return address
+shares neither a login nor authority to cancel one. A return can complete
+only the original, still current sign-in for that owner, resource,
+registration and generation.
+
+Only a company sign-in has a message destination and waiting calls. For
+the operator the initiating command returns the link and ends. A subsequent
+request for the same login can claim the return through the existing
+ingress path. Each invocation authorizes and executes only its own request.
+The pending sign-in retains the proof needed to finish authorization,
+without retaining the link or a tool invocation to replay.
 
 MCP administrator on-behalf-of execution (`--obo <email>` on
 `instrukt mcp list-tools` and `instrukt mcp call`) is the runner's
@@ -2113,7 +2141,9 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 - **Anomaly notification** — `project/instrukt/spec/feature/runner/anomaly-notification`
   — notice unattended failures while keeping questions in their threads.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
-  — use a declared server's tools under the right login and load them only when needed; sign in once, in your own browser, and be answered in the same turn.
+  — load a server's tools on demand under the right login. The operator
+  receives a sign-in link on the command surface. A company speaker
+  receives it privately and can get the result in the same turn.
 
 - **Pull-request review** — [project/instrukt/spec/feature/runner/pull-request-review](../feature/runner/pull-request-review.md)
   — have trusted authors' pull-request heads reviewed independently without anyone asking.

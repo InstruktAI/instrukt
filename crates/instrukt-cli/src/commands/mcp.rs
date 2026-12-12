@@ -26,7 +26,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show one server's tools: each tool's name, description and input shape.
+    /// Show the tools and their inputs. If prompted, open the sign-in link and repeat.
     ListTools {
         /// Verified workspace administrators only: run under another company
         /// member's canonical email login and dual-audit both caller and target.
@@ -37,7 +37,7 @@ enum Command {
         json: bool,
     },
     /// Call one tool with a JSON object of arguments and print its result as
-    /// JSON.
+    /// JSON. If prompted, open the sign-in link and repeat.
     Call {
         /// Verified workspace administrators only: run under another company
         /// member's canonical email login and dual-audit both caller and target.
@@ -67,9 +67,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remove a speaker's signed-in login(s) and cancel open sign-ins.
+    /// Clear a named machine login or a company speaker's logins and cancel pending sign-in.
     SignOut {
-        /// Server name; omit to sign out of every server of the company.
+        /// Required in machine scope. Omit only to sign out of all company servers.
         name: Option<String>,
         /// Local operator only (outside any session): email address to sign out.
         #[arg(long)]
@@ -211,7 +211,10 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
             list(ctx, servers, json)
         }
         Command::ListTools { obo, name, json } => {
-            let (scrub, tools) = access.list_tools(&name, obo.as_deref())?;
+            let (scrub, tools) = match access.list_tools(&name, obo.as_deref())? {
+                mcp::Operation::Done(value) => value,
+                mcp::Operation::Consent(consent) => return prompt(ctx, consent, json),
+            };
             if json {
                 ctx.out.json(&scrub.json(serde_json::to_value(&tools)?))?;
             } else if tools.is_empty() {
@@ -242,11 +245,48 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
                 .ok_or_else(|| {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
-            let result = access.call(&name, obo.as_deref(), &tool, arguments)?;
+            let result = match access.call(&name, obo.as_deref(), &tool, arguments)? {
+                mcp::Operation::Done(value) => value,
+                mcp::Operation::Consent(consent) => return prompt(ctx, consent, true),
+            };
             ctx.out.json(&result)?;
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn prompt(ctx: &mut Ctx, consent: mcp::Consent, json: bool) -> anyhow::Result<ExitCode> {
+    let (status, url, instruction) = match consent {
+        mcp::Consent::Authorize(link) => (
+            "authorization_required",
+            Some(link),
+            "Open this single-use link and repeat the command within ten minutes of starting sign-in.",
+        ),
+        mcp::Consent::Pending => (
+            "pending",
+            None,
+            "Sign-in is pending. Repeat after approval. If the link is lost, use instrukt mcp sign-out <name> or wait for expiry and try again.",
+        ),
+        mcp::Consent::Exchanging => (
+            "exchanging",
+            None,
+            "Sign-in is in progress. Repeat shortly.",
+        ),
+    };
+    if json {
+        let mut reply = serde_json::json!({"status":status});
+        if let Some(link) = url {
+            reply["url"] = link.into();
+        }
+        reply["instruction"] = instruction.into();
+        ctx.out.json(&reply)?;
+    } else {
+        ctx.out.line(instruction)?;
+        if let Some(link) = url {
+            ctx.out.line(&link)?;
+        }
+    }
+    ctx.out.could_not("MCP sign-in required")
 }
 
 fn list(
@@ -271,20 +311,20 @@ fn list(
             });
             if let Origin::Company(company) = &visible.origin {
                 entry["company"] = company.as_str().into();
-                if let Some(hint) = hint {
-                    match hint {
-                        mcp::ServerRegistrationHint::Initialized {
-                            client_id,
-                            return_address,
-                        } => {
-                            entry["client_id"] = client_id.into();
-                            if let Some(addr) = return_address {
-                                entry["return_address"] = addr.into();
-                            }
+            }
+            if let Some(hint) = hint {
+                match hint {
+                    mcp::ServerRegistrationHint::Initialized {
+                        client_id,
+                        return_address,
+                    } => {
+                        entry["client_id"] = client_id.into();
+                        if let Some(addr) = return_address {
+                            entry["return_address"] = addr.into();
                         }
-                        mcp::ServerRegistrationHint::Uninitialized { message } => {
-                            entry["registration_status"] = message.into();
-                        }
+                    }
+                    mcp::ServerRegistrationHint::Uninitialized { message } => {
+                        entry["registration_status"] = message.into();
                     }
                 }
             }

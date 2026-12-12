@@ -91,7 +91,7 @@ Standing, general and unassigned callers can signal without either binding
 | Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
 | Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
 | Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
-| Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
+| Tool servers | `mcp-access` | `mcp list|list-tools|call|clients|discover|check-ingress|sign-out`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company (plus machine-wide open servers that company's sessions see) when bound to a company, or machine-wide servers (without naming any company) when bound to the platform; focused project-only assignments do not own authenticated machine-wide servers. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
 | Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
@@ -433,6 +433,18 @@ When a focused agent whose role holds installation-write runs instrukt install
 Then it is admitted, as on a current home
 When a focused agent asks for help or runs instrukt config validate
 Then its help lists only what its own role permits, and the validation is admitted by that role's grants, as on a current home
+```
+
+### UC-RCAP6: Admit a focused platform role to machine-wide MCP servers under own scope without exposing company servers
+
+```gherkin
+Given the operator assigns a focused platform-scoped role granted scoped MCP access at own
+When that platform session invokes MCP access for machine-wide servers without naming a company
+Then the invocation is admitted
+But when that platform session attempts to target a company's MCP servers
+Then the invocation is refused before reaching any company declaration
+And when a focused project-scoped role holding only own MCP access invokes MCP access
+Then the invocation is refused with its reporting path
 ```
 
 ## Known caveats

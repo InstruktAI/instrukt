@@ -682,11 +682,12 @@ pub(crate) fn judge(
             found.extend(super::_identity::findings(value));
         }
         LayerKind::Global => {
+            super::_mcp::check_client_refs(value, Some(value), &mut found);
             runner_runtime(value, &effective, &mut found);
             found.extend(thread_retention_unavailable(&effective));
         }
         LayerKind::Company => {
-            super::_mcp::check_company_cross_refs(value, global, &mut found);
+            super::_mcp::check_client_refs(value, global, &mut found);
         }
     }
     feature_capabilities(value, kind, &effective, this, &mut found);

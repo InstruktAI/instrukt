@@ -1,6 +1,5 @@
 //! Resolve one caller and target for a logical operation, including any renewal.
 use instrukt_core::{
-    config::SpeakerLogin,
     home::Home,
     ids::{ProjectSlug, SessionRef},
 };
@@ -9,12 +8,18 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::{
-    self as mcp, CALL_TOOL, Caller, LIST_TOOLS, McpError, OboContext, Origin, Scrub,
+    self as mcp, CALL_TOOL, Caller, LIST_TOOLS, McpError, OboContext, Scrub,
     ServerRegistrationHint, SignInMode, Speaker, Target, Tool, View, Visible,
 };
 
 // Preserve the command audit target for existing log filters across both attempts.
 const AUDIT_TARGET: &str = "instrukt::commands::mcp";
+
+/// A tool operation either completed or needs the caller to finish sign-in.
+pub enum Operation<T> {
+    Done(T),
+    Consent(mcp::Consent),
+}
 
 pub struct Access<'a> {
     pub home: &'a Home,
@@ -30,12 +35,7 @@ impl Access<'_> {
             .servers
             .into_values()
             .map(|visible| {
-                let hint = match &visible.origin {
-                    Origin::Machine => None,
-                    Origin::Company(company) => {
-                        mcp::server_registration_hint(self.home, company, &visible.server)?
-                    }
-                };
+                let hint = mcp::server_registration_hint(self.home, &visible)?;
                 Ok((visible, hint))
             })
             .collect()
@@ -54,43 +54,64 @@ impl Access<'_> {
         server: Option<&ProjectSlug>,
         email: Option<String>,
     ) -> Result<(), McpError> {
-        let (company, email) = if self.caller.session.is_some() {
-            if email.is_some() {
-                return Err(McpError::Operation("`--email` is for the local operator outside any session; a session signs out only its active speaker".into()));
-            }
-            let view = self.active_view()?;
-            let company = view.company.ok_or_else(|| {
-                McpError::Operation("sign-out is refused in a session with no company".into())
-            })?;
-            let speaker = view.speaker.ok_or_else(|| {
-                McpError::Operation("sign-out is refused in a session with no speaker".into())
-            })?;
-            (
-                company,
-                speaker.email.ok_or_else(|| {
-                    McpError::Operation("speaker has no recorded email address to sign out".into())
-                })?,
-            )
-        } else {
-            let company = self.company.ok_or_else(|| McpError::Operation("`instrukt mcp sign-out` outside a session requires `--company <name>` and `--email <address>`".into()))?;
-            (
-                company.clone(),
-                email.ok_or_else(|| {
-                    McpError::Operation(
-                        "`instrukt mcp sign-out` outside a session requires `--email <address>`"
-                            .into(),
-                    )
-                })?,
-            )
+        if self.caller.session.is_some() && email.is_some() {
+            return Err(McpError::Operation(
+                "only the local operator outside a session can use --email".into(),
+            ));
+        }
+        // Local withdrawal must work even after the company home disappears.
+        let session_view = self
+            .caller
+            .session
+            .as_ref()
+            .map(|_| self.active_view())
+            .transpose()?;
+        let company = match &session_view {
+            Some(view) => view.company.as_ref(),
+            None => self.company,
         };
-        mcp::sign_out(
-            self.home,
-            &company,
-            &email,
-            server,
-            Timestamp::now(),
-            Some(self.meter),
-        )?;
+        let target = match company {
+            None => {
+                if email.is_some() {
+                    return Err(McpError::Operation(
+                        "machine sign-out does not take --email".into(),
+                    ));
+                }
+                mcp::SignOut::Operator(server.ok_or_else(|| {
+                    McpError::Operation("machine sign-out requires a server name".into())
+                })?)
+            }
+            Some(company) => {
+                let email = match &session_view {
+                    Some(view) => view
+                        .speaker
+                        .as_ref()
+                        .ok_or_else(|| {
+                            McpError::Operation(
+                                "sign-out is refused in a session with no speaker".into(),
+                            )
+                        })?
+                        .email
+                        .as_deref()
+                        .ok_or_else(|| {
+                            McpError::Operation(
+                                "speaker has no recorded email address to sign out".into(),
+                            )
+                        })?,
+                    None => email.as_deref().ok_or_else(|| {
+                        McpError::Operation(
+                            "company sign-out outside a session requires --email <address>".into(),
+                        )
+                    })?,
+                };
+                mcp::SignOut::Speaker {
+                    company,
+                    email,
+                    server,
+                }
+            }
+        };
+        mcp::sign_out(self.home, target, Timestamp::now(), Some(self.meter))?;
         Ok(())
     }
 
@@ -98,7 +119,7 @@ impl Access<'_> {
         &self,
         name: &str,
         obo: Option<&str>,
-    ) -> Result<(Scrub, Vec<Tool>), McpError> {
+    ) -> Result<Operation<(Scrub, Vec<Tool>)>, McpError> {
         self.execute(name, obo, None, mcp::list_tools)
     }
 
@@ -108,11 +129,13 @@ impl Access<'_> {
         obo: Option<&str>,
         tool: &str,
         arguments: Value,
-    ) -> Result<Value, McpError> {
-        let (scrub, result) = self.execute(name, obo, Some(tool), |target| {
+    ) -> Result<Operation<Value>, McpError> {
+        match self.execute(name, obo, Some(tool), |target| {
             mcp::call(target, tool, arguments.clone())
-        })?;
-        Ok(scrub.json(result))
+        })? {
+            Operation::Done((scrub, result)) => Ok(Operation::Done(scrub.json(result))),
+            Operation::Consent(consent) => Ok(Operation::Consent(consent)),
+        }
     }
 
     fn execute<T>(
@@ -121,7 +144,7 @@ impl Access<'_> {
         obo: Option<&str>,
         tool: Option<&str>,
         operation: impl Fn(&Target<'_>) -> Result<T, McpError>,
-    ) -> Result<(Scrub, T), McpError> {
+    ) -> Result<Operation<(Scrub, T)>, McpError> {
         let (method, caller) = match tool {
             Some(_) => (CALL_TOOL, "mcp.call"),
             None => (LIST_TOOLS, "mcp.list-tools"),
@@ -135,8 +158,8 @@ impl Access<'_> {
             None => (view.speaker.as_ref(), SignInMode::Interactive),
         };
         let attribution = delegated.as_ref().map(|(ctx, _)| ctx);
-        let (scrub, outcome) = with_sign_in_retry(
-            visible.server.speaker_login == SpeakerLogin::SignIn && speaker.is_some(),
+        let attempt = with_sign_in_retry(
+            |login| Ok((login.authorization(self.home)?, login.signed_in())),
             |rejected| {
                 view.resolve_call_login_for(
                     self.home,
@@ -170,28 +193,46 @@ impl Access<'_> {
                 );
             }
         })?;
+        let (scrub, outcome) = match attempt {
+            Operation::Done(value) => value,
+            Operation::Consent(consent) => return Ok(Operation::Consent(consent)),
+        };
         completed(visible, method, tool, attribution, started, outcome.is_ok());
         let value = outcome.map_err(|error| McpError::Operation(scrub.text(&error.to_string())))?;
-        Ok((scrub, value))
+        Ok(Operation::Done((scrub, value)))
     }
 }
+
+// A completed request carries the redaction set even when the server refused it.
+type Attempt<T> = Operation<(Scrub, Result<T, McpError>)>;
 
 /// A rejected credential participates in the resolver's single-flight check.
 /// Keep both sets of secrets out of the replay's response.
 fn with_sign_in_retry<T>(
-    renewable: bool,
-    resolve: impl Fn(Option<&str>) -> Result<(Scrub, Option<String>), McpError>,
+    authorize: impl Fn(&mcp::ReadyLogin) -> Result<(Option<&str>, bool), McpError>,
+    resolve: impl Fn(Option<&mcp::ReadyLogin>) -> Result<mcp::CallLogin, McpError>,
     mut send: impl FnMut(Option<&str>) -> Result<T, McpError>,
-) -> Result<(Scrub, Result<T, McpError>), McpError> {
-    let (mut scrub, login) = resolve(None)?;
-    let outcome = send(login.as_deref());
-    if renewable && matches!(outcome, Err(McpError::Unauthorized { .. })) {
-        let (renewed, login) = resolve(login.as_deref())?;
-        scrub.logins.extend(renewed.logins);
-        return Ok((scrub, send(login.as_deref())));
+) -> Result<Attempt<T>, McpError> {
+    let ready = match resolve(None)? {
+        mcp::CallLogin::Consent(c) => return Ok(Operation::Consent(c)),
+        mcp::CallLogin::Ready(r) => r,
+    };
+    let (header, signed_in) = authorize(&ready)?;
+    let outcome = send(header);
+    if signed_in && matches!(outcome, Err(McpError::Unauthorized { .. })) {
+        let retry = match resolve(Some(&ready))? {
+            mcp::CallLogin::Consent(c) => return Ok(Operation::Consent(c)),
+            mcp::CallLogin::Ready(r) => r,
+        };
+        let (next, renewed) = authorize(&retry)?;
+        if renewed && next != header {
+            let result = send(next);
+            return Ok(Operation::Done((ready.scrub.merge(retry.scrub), result)));
+        }
     }
-    Ok((scrub, outcome))
+    Ok(Operation::Done((ready.scrub, outcome)))
 }
+
 fn resolve_obo(
     caller: &Caller,
     view: &View,
@@ -289,19 +330,22 @@ fn completed(
 
 #[cfg(test)]
 mod tests {
-    use super::{McpError, Scrub, with_sign_in_retry};
+    use super::{McpError, Operation, Scrub, mcp, with_sign_in_retry};
+
+    fn login(value: &str) -> mcp::CallLogin {
+        mcp::CallLogin::Ready(mcp::ReadyLogin {
+            scrub: Scrub::default(),
+            authorization: Some(value.into()),
+            grant: None,
+        })
+    }
 
     #[test]
     fn the_replay_returns_a_second_rejection() -> Result<(), McpError> {
         let mut attempt = 0;
-        let (_, outcome) = with_sign_in_retry(
-            true,
-            |old| {
-                Ok((
-                    Scrub::default(),
-                    Some(old.map_or("original", |_| "replacement").into()),
-                ))
-            },
+        let outcome = with_sign_in_retry(
+            |login| Ok((login.authorization.as_deref(), true)),
+            |old| Ok(login(old.map_or("original", |_| "replacement"))),
             |_| {
                 attempt += 1;
                 if attempt > 2 {
@@ -313,7 +357,10 @@ mod tests {
                 })
             },
         )?;
-        assert!(matches!(outcome, Err(McpError::Unauthorized { .. })));
+        assert!(matches!(
+            outcome,
+            Operation::Done((_, Err(McpError::Unauthorized { .. })))
+        ));
         assert_eq!(attempt, 2);
         Ok(())
     }
@@ -324,12 +371,15 @@ mod tests {
             server: "docs".into(),
             cause: "forbidden".into(),
         });
-        let (_, outcome) = with_sign_in_retry(
-            true,
-            |_| Ok((Scrub::default(), Some("login".into()))),
+        let outcome = with_sign_in_retry(
+            |login| Ok((login.authorization.as_deref(), true)),
+            |_| Ok(login("login")),
             |_| refusal.take().map_or(Ok(()), Err),
         )?;
-        assert!(matches!(outcome, Err(McpError::Server { .. })));
+        assert!(matches!(
+            outcome,
+            Operation::Done((_, Err(McpError::Server { .. })))
+        ));
         Ok(())
     }
 }
