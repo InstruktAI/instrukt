@@ -241,8 +241,9 @@ A new start, a new generation and a fresh task firing select for the
 applicable role. Continuing a session or reconciling an uncertain native
 start preserves its captured identity and selection, even after an edit or
 upgrade. Recovery never interprets a former task preference as a candidate.
-When a new selection needs role or home information that cannot be
-established, report the missing context and keep the work pending.
+If the role or home cannot be established, or configuration returns no
+matching choice for the home, report the cause and keep the work pending.
+An empty company selection never falls back to another account.
 <!-- /planned-change:explicit-role-models -->
 
 - Automatic starts skip unavailable and degraded marks until expiry at the
