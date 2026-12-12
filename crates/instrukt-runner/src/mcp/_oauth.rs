@@ -1551,7 +1551,15 @@ fn complete_claimed_return(
         .map_err(|cause| fail("failed", cause))?
     {
         ClaimedReturnAction::Declined(err_code) => {
-            close_sign_in_failure(home, state_digest, "declined", &err_code);
+            // Direct operator output carries only known categories. Company callers
+            // and their private messages retain the provider's validated code.
+            let err_code = match err_code.as_str() {
+                "access_denied" => "access_denied",
+                "temporarily_unavailable" => "temporarily_unavailable",
+                _ if login_key.is_operator() => "authorization declined",
+                code => code,
+            };
+            close_sign_in_failure(home, state_digest, "declined", err_code);
             return Err(McpError::Server {
                 server: server.name.to_string(),
                 cause: format!("authorization server declined sign-in: {err_code}"),

@@ -13,6 +13,22 @@ use super::_id_token::{
 };
 use super::_sign_in_store::{SignInResponseMode, SignInReturnEntry};
 
+/// Keep only a bounded OAuth error code for company callers and private messages.
+pub fn sanitize_oauth_error_code(raw: Option<&str>) -> &str {
+    match raw.map(str::trim) {
+        Some(code)
+            if !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\') =>
+        {
+            code
+        }
+        _ => "unknown",
+    }
+}
+
 /// Which issuer-proof mechanism was selected when a sign-in started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IssuerProofKind {
@@ -534,12 +550,9 @@ impl PendingSignIn {
             return Err("sign-in return used an unexpected response mode".into());
         }
         if let Some(ref err_code) = entry.error {
-            let category = match err_code.as_str() {
-                "access_denied" => "access_denied",
-                "temporarily_unavailable" => "temporarily_unavailable",
-                _ => "authorization declined",
-            };
-            return Ok(ClaimedReturnAction::Declined(category.into()));
+            return Ok(ClaimedReturnAction::Declined(
+                sanitize_oauth_error_code(Some(err_code)).to_owned(),
+            ));
         }
         match (self.pin.kind(), entry.iss.as_deref()) {
             (IssuerProofKind::NamedReturn, None) => {
@@ -915,6 +928,35 @@ mod tests {
                 .unwrap(),
             ClaimedReturnAction::Declined("access_denied".into())
         );
+    }
+
+    fn declined_code(error: &str) -> String {
+        let pending = pending_with_pin(IssuerProofPin::named_return("https://id.example"));
+        let entry = SignInReturnEntry {
+            return_id: pending.return_id.clone(),
+            response_mode: SignInResponseMode::Query,
+            error: Some(error.into()),
+            code: None,
+            iss: None,
+            id_token: None,
+        };
+        match pending
+            .check_claimed_return_envelope(&pending.return_id, &entry)
+            .unwrap()
+        {
+            ClaimedReturnAction::Declined(code) => code,
+            ClaimedReturnAction::Proceed { .. } => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_provider_failure_retains_the_authorization_error_code() {
+        insta::assert_snapshot!(declined_code("server_error"), @"server_error");
+    }
+
+    #[test]
+    fn a_decline_cannot_forward_free_form_provider_details() {
+        insta::assert_snapshot!(declined_code("server_error: private details"), @"unknown");
     }
 
     #[test]

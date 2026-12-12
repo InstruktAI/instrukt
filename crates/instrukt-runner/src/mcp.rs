@@ -29,6 +29,7 @@ use serde_json::Value;
 
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
+pub use _issuer_proof::sanitize_oauth_error_code;
 pub use _logins::StoredLogins;
 pub use _oauth::{IngressCheckReport, SignOut, check_ingress, sign_out};
 pub use _obo::{OboContext, SignInMode, authorize_obo};

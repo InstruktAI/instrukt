@@ -10,6 +10,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_runner::mcp::sanitize_oauth_error_code;
 use jiff::Timestamp;
 use tokio::sync::watch;
 use tokio::task::block_in_place;
@@ -29,24 +30,6 @@ pub(super) async fn worker(connection: &Connection, mut stop: watch::Receiver<bo
             () = stopped(&mut stop) => break,
             () = sleep_until(Instant::now() + Duration::from_millis(250)) => {}
         }
-    }
-}
-
-/// Sanitize an OAuth error code for plain-text direct messages per `mcp-access`:
-/// up to 64 printable RFC 6749 NQCHAR bytes (`0x21..=0x7E`, excluding `"` and `\`),
-/// or `"unknown"` otherwise.
-fn sanitize_oauth_error_code(raw: Option<&str>) -> &str {
-    match raw.map(str::trim) {
-        Some(code)
-            if !code.is_empty()
-                && code.len() <= 64
-                && code
-                    .bytes()
-                    .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\') =>
-        {
-            code
-        }
-        _ => "unknown",
     }
 }
 
