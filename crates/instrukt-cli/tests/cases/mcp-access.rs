@@ -4599,6 +4599,50 @@ fn company_session_without_a_speaker_cannot_sign_out_the_operator() {
 }
 
 #[test]
+fn host_rotation_keeps_only_referenced_registration_history() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let rotate = |id: &str| {
+        env.instrukt(env.home())
+            .args(["secrets", "set", "FILES_ID"])
+            .write_stdin(id)
+            .assert()
+            .success();
+        env.run(env.home(), ["mcp", "clients"]).success();
+    };
+    let retired = || {
+        op.computer
+            .db()
+            .query_row(
+                "SELECT count(*) FROM mcp_registrations WHERE retired_at IS NOT NULL",
+                [],
+                |r| r.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    // Two rotations leave one closed sign-in and one registration never used.
+    prompt_url(&op.list().failure());
+    rotate("second-client");
+    rotate("third-client");
+    assert_eq!(retired(), 1);
+    // Supply retained history from a previous day without waiting on the clock.
+    op.computer.db().execute("UPDATE mcp_sign_ins SET closed_at = '2020-01-02T00:00:00Z' WHERE closed_at IS NOT NULL", []).unwrap();
+    prompt_url(&op.list().failure());
+    assert_eq!(retired(), 0);
+    let live: usize = op
+        .computer
+        .db()
+        .query_row(
+            "SELECT count(*) FROM mcp_registrations JOIN mcp_sign_ins USING (return_id)
+         WHERE retired_at IS NULL AND state='open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 1);
+}
+
+#[test]
 fn changed_host_client_prevents_sending_revocation_credentials() {
     let op = Operator::new(false);
     op.sign_in();

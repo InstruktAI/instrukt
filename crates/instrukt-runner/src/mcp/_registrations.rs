@@ -314,6 +314,7 @@ pub(crate) fn ensure_host_client_registration(
                 return Ok(declared_to_registration(row, ingress_url));
             }
             retire_registration(tx, &path, &row.return_id, now)?;
+            prune_retired_host_clients(tx, &path)?;
         }
 
         let return_address = return_address_for(ingress_url, &fresh_return_id);
@@ -872,6 +873,22 @@ pub(crate) fn find_active_dynamic_registration(
         )?);
     }
     Ok(Some(reg))
+}
+
+/// A shared host registration outlives every referencing login and retained sign-in,
+/// including those belonging to a company.
+pub(super) fn prune_retired_host_clients(
+    conn: &Connection,
+    path: &Path,
+) -> Result<(), StateDbError> {
+    conn.execute(
+        "DELETE FROM mcp_registrations
+         WHERE host_client IS NOT NULL AND retired_at IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM mcp_logins WHERE return_id = mcp_registrations.return_id)
+           AND NOT EXISTS (SELECT 1 FROM mcp_sign_ins WHERE return_id = mcp_registrations.return_id)",
+        [],
+    ).map_err(StateDbError::sqlite(path))?;
+    Ok(())
 }
 
 fn retire_registration(

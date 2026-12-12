@@ -758,8 +758,13 @@ impl<'a> LoginKey<'a> {
             WHERE company=?2 AND person=?3 AND server=?4 AND (state='open' OR (?5 AND state='exchanging')) AND expires_at <= ?1",
             params![now.to_string(),self.company,self.person,self.server,self.is_operator()]).map_err(StateDbError::sqlite(path))?;
         if self.is_operator() {
-            conn.execute("DELETE FROM mcp_sign_ins WHERE company=?1 AND person=?2 AND julianday(closed_at) <= julianday(?3)-1",
-                params![self.company,self.person,now.to_string()]).map_err(StateDbError::sqlite(path))?;
+            let removed = conn.execute(
+                "DELETE FROM mcp_sign_ins WHERE company=?1 AND person=?2 AND julianday(closed_at) <= julianday(?3)-1",
+                params![self.company, self.person, now.to_string()],
+            ).map_err(StateDbError::sqlite(path))?;
+            if removed > 0 {
+                super::_registrations::prune_retired_host_clients(conn, path)?;
+            }
         }
         Ok(())
     }
