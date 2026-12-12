@@ -545,9 +545,9 @@ Runner owns the order across participants and the shared backup barrier
 (`project/instrukt/spec/feature/runner/module-installation`). A participant
 can require a copy of an unchanged resource when another owner migrates.
 Work decides which company inputs its state migration needs and how to
-protect credentials in copies. Repair of earlier copies alone creates no
-new backup. A failure stops the sequence and preserves the record of
-completed steps. Cleanup that depends on successful migration runs last.
+protect credentials in copies. A failure stops the sequence and preserves
+the record of completed steps. Cleanup that depends on successful migration
+runs last.
 <!-- /planned:upgrade-participant -->
 
 ### Publish
