@@ -795,7 +795,7 @@ failed one does not keep a removed login.
 | Who | Does |
 | --- | --- |
 | A company speaker | Asks the company agent to be signed out of a server, or of all; the agent runs `instrukt mcp sign-out [<name>]`, which acts for the speaker of its turn: their company, their address and the named server or every server. |
-| The local operator (machine-wide) | Clears the named machine server's login and cancels its pending sign-in with `instrukt mcp sign-out <name>` outside a session without company or email selectors. Other servers and company logins are unaffected. Remote revocation is best effort when the token is readable. |
+| The local operator (machine-wide) | Directly or through a session acting for the operator in machine scope, clears the named machine server's login even if unreadable and cancels its pending sign-in. Other servers and company logins are unaffected. Remote revocation is best effort when the token is readable. |
 | The local operator (for a company) | Removes a person's logins for a company with `instrukt mcp sign-out --company <company> --email <address> [<name>]`, outside any session; inside a session this form is refused, and no caller selects another person that way. |
 | The authorization server | Refuses a renewal with `invalid_grant`. |
 <!-- /planned-change:platform-mcp-sign-in -->
@@ -874,8 +874,8 @@ the local operator's.
 | `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
 | `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
 | `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
-| `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
-| `instrukt mcp sign-out <name>` outside a session without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server. A server name is required. |
+| `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
+| `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
 <!-- /planned-change:platform-mcp-sign-in -->
 
