@@ -82,7 +82,7 @@ struct StoredLogin {
 
 /// The database key and both token contexts must identify the same login.
 #[derive(Clone, Copy)]
-struct LoginKey<'a> {
+pub(super) struct LoginKey<'a> {
     company: &'a str,
     person: &'a str,
     server: &'a str,
@@ -113,7 +113,11 @@ impl<'a> LoginKey<'a> {
         }
     }
 
-    fn current_generation(self, conn: &Connection, path: &Path) -> Result<i64, StateDbError> {
+    pub(super) fn current_generation(
+        self,
+        conn: &Connection,
+        path: &Path,
+    ) -> Result<i64, StateDbError> {
         Ok(conn
             .query_row(
                 "SELECT generation FROM mcp_generations WHERE company = ?1 AND person = ?2 AND server = ?3",
@@ -658,6 +662,44 @@ impl Grant {
 
 const OPERATOR: (&str, &str) = ("", "");
 
+/// Retire the distinct login keys that depend on this registration. A key
+/// with pending consent and no login still has in-flight work to fence.
+pub(super) fn clear_registration(
+    tx: &Connection,
+    path: &Path,
+    return_id: &str,
+    now: Timestamp,
+) -> Result<(), StateDbError> {
+    let keys = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT company, person, server FROM mcp_logins WHERE return_id = ?1
+             UNION SELECT company, person, server FROM mcp_sign_ins
+             WHERE return_id = ?1 AND state IN ('open', 'exchanging')",
+            )
+            .map_err(StateDbError::sqlite(path))?;
+        stmt.query_map([return_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(StateDbError::sqlite(path))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StateDbError::sqlite(path))?
+    };
+    for (company, person, server) in &keys {
+        LoginKey {
+            company,
+            person,
+            server,
+        }
+        .clear(tx, path, now)?;
+    }
+    Ok(())
+}
+
 pub(super) fn cancel_redirect(
     conn: &Connection,
     path: &Path,
@@ -1096,9 +1138,14 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             ingress_url,
             ask_signed_return,
             has_cached_login: cached.is_some(),
+            login_key,
+            generation,
             now,
         })?;
-        retired_id = retired;
+        if let Some(retired) = retired {
+            retired_id = Some(retired.return_id);
+            generation = retired.generation;
+        }
         let secret = reg.client_secret.clone();
         (reg, secret)
     };
@@ -1111,16 +1158,20 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             if !retired_here {
                 let mut db = StateDb::open(home)?;
                 let path = db.path().to_path_buf();
-                db.write::<_, StateDbError>(|tx| {
-                    let deleted = tx.execute(
-                        "DELETE FROM mcp_logins WHERE company = ?1 AND person = ?2 AND server = ?3 AND resource = ?4 AND access_token=?5 AND return_id=?6",
-                        params![login_key.company, person, server.name.as_str(), row.resource, row.raw_access_token, row.return_id],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                    if deleted == 0 {
+                generation = db.write::<_, StateDbError>(|tx| {
+                    let unchanged = login_key
+                        .query_raw_login(tx, &path)?
+                        .is_some_and(|current| {
+                            current.resource == row.resource
+                                && current.return_id == row.return_id
+                                && current.raw_access_token == row.raw_access_token
+                                && current.raw_refresh_token == row.raw_refresh_token
+                        });
+                    if !unchanged || login_key.current_generation(tx, &path)? != generation {
                         return Err(StateDbError::invalid(&path, "login changed during removal"));
                     }
-                    Ok(())
+                    login_key.clear(tx, &path, Timestamp::now())?;
+                    login_key.current_generation(tx, &path)
                 })?;
             }
             if row.resource != server.url || !retired_here {

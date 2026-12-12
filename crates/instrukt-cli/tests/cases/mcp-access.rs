@@ -4450,6 +4450,18 @@ impl Operator {
         self.call("finish").success();
     }
 
+    fn generation(&self, server: &str) -> i64 {
+        self.computer
+            .db()
+            .query_row(
+                "SELECT COALESCE((SELECT generation FROM mcp_generations
+             WHERE company='' AND person='' AND server=?1),0)",
+                [server],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     fn login_count(&self) -> usize {
         self.computer
             .db()
@@ -4807,6 +4819,80 @@ fn company_session_without_a_speaker_cannot_sign_out_the_operator() {
     let thread = company.work_for(COMPANY);
     let refused = mcp(&company.computer.env, &thread, &["sign-out", "files"]).failure();
     insta::assert_snapshot!(common::stderr(&refused), @"instrukt: sign-out is refused in a session with no speaker");
+}
+
+#[test]
+fn switching_host_clients_fences_the_old_login_before_replacement() {
+    let op = Operator::new(false);
+    op.sign_in();
+    let before = op.generation("files");
+    let config = op.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    doc["mcp_clients"]["replacement"] = doc["mcp_clients"]["files"].clone();
+    doc["mcp"]["files"]["sign_in"]["client_ref"] = "replacement".into();
+    std::fs::write(config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let replacement = prompt_url(&op.list().failure());
+    assert_eq!(op.login_count(), 0);
+    assert_eq!(op.generation("files"), before + 1);
+    let pending: i64 = op
+        .computer
+        .db()
+        .query_row(
+            "SELECT generation FROM mcp_sign_ins WHERE server='files' AND state='open'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, op.generation("files"));
+    op.approve(&replacement);
+    op.list().success();
+}
+
+#[test]
+fn rotating_a_host_client_invalidates_only_its_dependent_keys() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let config = env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    doc["mcp_clients"]["independent"] = doc["mcp_clients"]["files"].clone();
+    doc["mcp"]["pending"] = doc["mcp"]["files"].clone();
+    doc["mcp"]["other"] = doc["mcp"]["files"].clone();
+    doc["mcp"]["other"]["sign_in"]["client_ref"] = "independent".into();
+    std::fs::write(&config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    op.sign_in();
+    let other = prompt_url(&mcp(env, "other", &["list-tools", "other", "--json"]).failure());
+    op.approve(&other);
+    mcp(env, "other", &["list-tools", "other"]).success();
+    prompt_url(&mcp(env, "waiting", &["list-tools", "pending", "--json"]).failure());
+    let before = op.generation("files");
+    let pending_before = op.generation("pending");
+    let unrelated = op.generation("other");
+    env.instrukt(env.home())
+        .args(["secrets", "set", "ROTATED_ID"])
+        .write_stdin("new-client")
+        .assert()
+        .success();
+    doc["mcp_clients"]["files"]["id"] = "${ROTATED_ID}".into();
+    std::fs::write(config, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    env.run(env.home(), ["mcp", "clients"]).success();
+    assert_eq!(op.login_count(), 0);
+    assert_eq!(op.generation("files"), before + 1);
+    assert_eq!(op.generation("pending"), pending_before + 1);
+    assert_eq!(op.generation("other"), unrelated);
+    let cancelled: bool = op
+        .computer
+        .db()
+        .query_row(
+            "SELECT state='cancelled' AND code_verifier IS NULL AND nonce IS NULL AND link IS NULL
+         FROM mcp_sign_ins WHERE server='pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(cancelled);
+    mcp(env, "other", &["list-tools", "other"]).success();
 }
 
 #[test]

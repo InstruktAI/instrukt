@@ -616,18 +616,26 @@ fn register_dynamic_signed_return(
 }
 
 /// Parameters for [`ensure_dynamic_registration`].
-pub(crate) struct DynamicRegistrationRequest<'a> {
-    pub(crate) home: &'a Home,
-    pub(crate) company: &'a ProjectSlug,
-    pub(crate) server: &'a ProjectSlug,
-    pub(crate) auth: &'a DiscoveredAuth,
-    pub(crate) ingress_url: &'a str,
-    pub(crate) ask_signed_return: bool,
-    pub(crate) has_cached_login: bool,
-    pub(crate) now: Timestamp,
+pub(super) struct DynamicRegistrationRequest<'a> {
+    pub(super) home: &'a Home,
+    pub(super) company: &'a ProjectSlug,
+    pub(super) server: &'a ProjectSlug,
+    pub(super) auth: &'a DiscoveredAuth,
+    pub(super) ingress_url: &'a str,
+    pub(super) ask_signed_return: bool,
+    pub(super) has_cached_login: bool,
+    pub(super) login_key: super::_oauth::LoginKey<'a>,
+    pub(super) generation: i64,
+    pub(super) now: Timestamp,
 }
 
-/// Return the active dynamic registration and the ID retired by this write, if any.
+/// The generation after this caller's own retirement transaction.
+pub(super) struct Retirement {
+    pub return_id: String,
+    pub generation: i64,
+}
+
+/// Return the active dynamic registration and the retirement made by this write, if any.
 ///
 /// When an active confidential registration's `client_secret` cannot be read
 /// under `INSTRUKT_STATE_KEY`: fails closed when `has_cached_login` is true;
@@ -642,9 +650,9 @@ pub(crate) struct DynamicRegistrationRequest<'a> {
 /// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
 /// posts the RFC 7591 JSON registration asking for `code id_token` alongside
 /// `implicit` directly so the server's grant is verified and persisted.
-pub(crate) fn ensure_dynamic_registration(
+pub(super) fn ensure_dynamic_registration(
     req: DynamicRegistrationRequest<'_>,
-) -> Result<(Registration, Option<String>), McpError> {
+) -> Result<(Registration, Option<Retirement>), McpError> {
     let DynamicRegistrationRequest {
         home,
         company,
@@ -653,6 +661,8 @@ pub(crate) fn ensure_dynamic_registration(
         ingress_url,
         ask_signed_return,
         has_cached_login,
+        login_key,
+        generation,
         now,
     } = req;
     let existing = if let Some(read) = StateRead::open(home)? {
@@ -790,9 +800,20 @@ pub(crate) fn ensure_dynamic_registration(
         if current != observed {
             return Err(StateDbError::invalid(&path, "dynamic registration changed during sign-in"));
         }
-        if let Some(old_id) = &current {
-            retire_registration(tx, &path, old_id, now)?;
+        // Carry only the generation produced by this write. A prior sign-out
+        // or a competing replacement must stop this discovery attempt.
+        if login_key.current_generation(tx, &path)? != generation {
+            return Err(StateDbError::invalid(&path, "login changed during registration"));
         }
+        let retired = if let Some(old_id) = current {
+            retire_registration(tx, &path, &old_id, now)?;
+            Some(Retirement {
+                return_id: old_id,
+                generation: login_key.current_generation(tx, &path)?,
+            })
+        } else {
+            None
+        };
         tx.execute(
             "INSERT INTO mcp_registrations
              (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
@@ -817,7 +838,7 @@ pub(crate) fn ensure_dynamic_registration(
             client_secret,
             return_address,
             signed_return,
-        }, current))
+        }, retired))
     })
     .map_err(McpError::State)
 }
@@ -903,18 +924,7 @@ fn retire_registration(
         params![now_str, return_id],
     )
     .map_err(StateDbError::sqlite(path))?;
-    tx.execute(
-        "DELETE FROM mcp_logins WHERE return_id = ?1",
-        params![return_id],
-    )
-    .map_err(StateDbError::sqlite(path))?;
-    tx.execute(
-        "UPDATE mcp_sign_ins SET state = 'cancelled', closed_at = ?1, code_verifier = NULL, nonce = NULL, link = NULL
-         WHERE return_id = ?2 AND state IN ('open', 'exchanging')",
-        params![now_str, return_id],
-    )
-    .map_err(StateDbError::sqlite(path))?;
-    Ok(())
+    super::_oauth::clear_registration(tx, path, return_id, now)
 }
 
 /// Read-only non-secret registration info attached to `instrukt mcp list` output
