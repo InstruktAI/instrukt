@@ -10,7 +10,7 @@
 //! episode while runnable work remains; the change that leaves no runnable
 //! work closes it with `runner.attention.fleet_quiet`. An agent raises the
 //! conditions only its judgment establishes through [`raise`], within the
-//! project it works in.
+//! selected project.
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
@@ -215,9 +215,7 @@ pub enum RaiseError {
     #[error("a raise names the todos it concerns; name at least one active todo of the project")]
     NoTodo,
     /// A named todo is not active work of the raise's project.
-    #[error(
-        "`{todo}` is not active work of `{project}`; a raise comes from a session working in the project it concerns: name active todos of `{project}`"
-    )]
+    #[error("`{todo}` is not active work of `{project}`; name active todos of `{project}`")]
     NotActive {
         project: ProjectSlug,
         todo: TodoSlug,
@@ -234,22 +232,27 @@ impl From<StateError> for RaiseError {
     }
 }
 
-/// The project a raise belongs to: a recorded assignment's project, never
-/// the directory's, or for a caller with no assignment the project it
-/// stands in. A caller neither places in a project is refused with its
-/// door.
+/// An own-only focused grant already identified its object at admission.
+/// For other callers a missing checkout permits assignment fallback.
 fn raise_project(
-    assignment: Option<&instrukt_core::capabilities::Assignment>,
-    standing_in: Option<ProjectSlug>,
-) -> Result<ProjectSlug, &'static str> {
-    match assignment {
-        Some(assignment) => assignment.project.clone().ok_or(
-            "a raise comes from a session working in the project it concerns; this session's assignment is not in a project. Return the condition to the session that dispatched you, or raise it from a session working in that project",
-        ),
-        None => standing_in.ok_or(
-            "a raise comes from a session working in the project it concerns; this directory is in no project. Run the raise from that project's checkout",
-        ),
-    }
+    recorded: Option<&(
+        instrukt_core::capabilities::Assignment,
+        instrukt_core::capabilities::Capabilities,
+    )>,
+    checkout: impl FnOnce() -> Result<Option<ProjectSlug>, instrukt_core::config::ConfigError>,
+) -> Result<ProjectSlug, RaiseError> {
+    let assigned = recorded.and_then(|(assignment, _)| assignment.project.as_ref());
+    let own = recorded.is_some_and(|(_, caps)| {
+        !caps.admits(instrukt_core::capabilities::Action::AttentionRaise, false)
+    });
+    let selected = if own {
+        assigned.cloned()
+    } else {
+        checkout()?.or_else(|| assigned.cloned())
+    };
+    selected.ok_or(RaiseError::Project(
+        "no project selected for this raise; run it from the project's checkout",
+    ))
 }
 
 pub fn signal(
@@ -261,13 +264,9 @@ pub fn signal(
     obligation: &str,
     clock: impl Fn() -> Timestamp,
 ) -> Result<String, RaiseError> {
-    let checkout = if caller.recorded.is_none() {
-        instrukt_core::config::Configuration::load_at(home, cwd)?.project()?
-    } else {
-        None
-    };
-    let project = raise_project(caller.recorded.map(|(assignment, _)| assignment), checkout)
-        .map_err(RaiseError::Project)?;
+    let project = raise_project(caller.recorded, || {
+        instrukt_core::config::Configuration::load_at(home, cwd)?.project()
+    })?;
     let identity = raise(
         home,
         fleet,
@@ -397,7 +396,7 @@ pub(crate) fn context(
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test: failed setup fails the test")]
 
-    use instrukt_core::capabilities::Assignment;
+    use instrukt_core::capabilities::{Action, Assignment, Capabilities, Grant, RoleClass, Scope};
     use instrukt_core::state_db::StateDb;
 
     use super::*;
@@ -422,27 +421,81 @@ mod tests {
         }
     }
 
+    fn target(
+        project: Option<&str>,
+        checkout: Option<&str>,
+        class: RoleClass,
+        scope: Scope,
+    ) -> Result<ProjectSlug, RaiseError> {
+        let recorded = (
+            assigned(project),
+            Capabilities {
+                role: "raiser".into(),
+                class,
+                grants: [Grant {
+                    action: Action::AttentionRaise,
+                    scope,
+                }]
+                .into(),
+            },
+        );
+        raise_project(Some(&recorded), || Ok(checkout.map(slug)))
+    }
+
     #[test]
-    fn an_assigned_session_raises_in_its_assignments_project_wherever_it_stands() {
+    fn a_standing_assignment_can_raise_in_another_checkout() {
         assert_eq!(
-            raise_project(Some(&assigned(Some("demo"))), Some(slug("other"))),
-            Ok(slug("demo"))
+            target(Some("demo"), Some("other"), RoleClass::Standing, Scope::Own).unwrap(),
+            slug("other")
         );
     }
 
     #[test]
-    fn an_assignment_outside_a_project_is_refused_without_falling_back_to_the_directory() {
-        assert!(raise_project(Some(&assigned(None)), Some(slug("demo"))).is_err());
+    fn a_projectless_agent_can_raise_in_the_checkout() {
+        assert_eq!(
+            target(None, Some("demo"), RoleClass::Agent, Scope::Own).unwrap(),
+            slug("demo")
+        );
     }
 
     #[test]
-    fn a_session_without_an_assignment_raises_in_the_project_it_stands_in() {
-        assert_eq!(raise_project(None, Some(slug("demo"))), Ok(slug("demo")));
+    fn unassigned_callers_raise_in_the_checkout() {
+        assert_eq!(
+            raise_project(None, || Ok(Some(slug("demo")))).unwrap(),
+            slug("demo")
+        );
     }
 
     #[test]
-    fn a_session_without_an_assignment_outside_any_project_is_refused() {
-        assert!(raise_project(None, None).is_err());
+    fn a_raise_without_any_project_is_refused() {
+        assert!(matches!(
+            raise_project(None, || Ok(None)),
+            Err(RaiseError::Project(_))
+        ));
+    }
+
+    #[test]
+    fn a_focused_own_grant_stays_in_its_project() {
+        assert_eq!(
+            target(Some("demo"), Some("other"), RoleClass::Focused, Scope::Own).unwrap(),
+            slug("demo")
+        );
+    }
+
+    #[test]
+    fn a_focused_any_grant_can_use_the_checkout() {
+        assert_eq!(
+            target(Some("demo"), Some("other"), RoleClass::Focused, Scope::Any).unwrap(),
+            slug("other")
+        );
+    }
+
+    #[test]
+    fn outside_a_project_the_assignment_supplies_the_target() {
+        assert_eq!(
+            target(Some("demo"), None, RoleClass::Agent, Scope::Any).unwrap(),
+            slug("demo")
+        );
     }
 
     fn home() -> (tempfile::TempDir, Home) {

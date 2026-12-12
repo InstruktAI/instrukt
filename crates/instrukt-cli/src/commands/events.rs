@@ -42,11 +42,9 @@ enum EventsCommand {
         /// The exact declared event type, as shown by `instrukt events list`.
         r#type: String,
     },
-    /// Raise a condition about active todos of the project this session
-    /// works in, for whoever answers the project's fleet attention: work
-    /// that converges or conflicts, an existing solution found mid-flight,
-    /// a decision a person owns, or a question its orchestrator cannot
-    /// answer. Prints the raise's identity.
+    /// Raise a condition about active todos in this checkout's project.
+    /// Outside a project, use the assignment's project. Focused callers
+    /// with own scope always use their assigned project. Prints the raise's identity.
     Raise {
         /// The todos the condition concerns; the first is its subject.
         #[arg(required = true)]

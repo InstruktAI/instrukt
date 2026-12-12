@@ -369,3 +369,55 @@ fn canonical_main_advance_wakes_fleet_attention_only_with_active_manual_hold() {
     );
     assert_eq!(main_advanced_events(&project).len(), 1);
 }
+
+#[test]
+fn a_raise_uses_the_checkout_and_requires_all_its_todos_to_be_active() {
+    let project = Tracked::new(false);
+    change(&project, "first");
+    change(&project, "second");
+    db(&project).execute(
+        "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+         VALUES ('attend','acme/procedure/attend','project:other',1,'attend',?1,?2,'{}','t3:raiser')",
+        instrukt_core::state_db::rusqlite::params![project.env.path("other").to_string_lossy(),r#"{"role":"sdlc-coordinator"}"#],
+    ).unwrap();
+    let raise = |other: &str| {
+        project
+            .env
+            .instrukt(project.repo.path())
+            .env("T3CODE_THREAD_ID", "raiser")
+            .args([
+                "events",
+                "raise",
+                "second",
+                other,
+                "--obligation",
+                "Resolve overlap",
+            ])
+            .assert()
+    };
+    let before = attention(&project);
+    raise("foreign").failure();
+    assert_eq!(attention(&project), before);
+    raise("first").success();
+    let after = attention(&project);
+    assert_eq!(after.len(), before.len() + 1);
+    let event = &after[before.len()];
+    assert_eq!(
+        event.home,
+        instrukt_runner::events::EventHome::Project(ProjectSlug::parse("demo").unwrap())
+    );
+    assert_eq!(
+        event.subject,
+        EventRef::new(ReferenceKind::Todo, "second").unwrap()
+    );
+    assert!(
+        event
+            .related
+            .contains(&EventRef::new(ReferenceKind::Session, "t3:raiser").unwrap())
+    );
+    assert!(
+        event
+            .related
+            .contains(&EventRef::new(ReferenceKind::Todo, "first").unwrap())
+    );
+}

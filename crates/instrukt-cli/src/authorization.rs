@@ -474,11 +474,9 @@ pub fn check_with_caller(
         Publication => in_project,
         SessionObserve => true,
         CompanyReply => assignment.company.is_some(),
-        // A raise belongs to the project the assignment works in; the
-        // command itself refuses every other project.
+        // Focused own scope selects only the assignment's project.
         AttentionRaise => assignment.project.is_some(),
-        // Operator alerts belong exclusively to standing sessions bound to a
-        // procedure (not todo workers, todo orchestrators, or conversations).
+        // An own alert addresses the caller's standing responsibility.
         OperatorAlert => assignment.procedure.is_some() && assignment.todo.is_none(),
         // `own` reaches the servers of the assignment's own company, which
         // are all that company's sessions see; a machine-wide server that
