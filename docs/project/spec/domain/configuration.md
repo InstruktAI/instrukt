@@ -350,6 +350,25 @@ third `nightly` channel) in `~/.instrukt/instrukt.yaml`
 - **Does not own** — when a sweep runs, what it reads, and the last-sweep
   moment (`project/instrukt/spec/domain/runner`).
 
+<!-- planned:platform-mcp-sign-in -->
+### MCP declarations and admission
+
+Configuration resolves a reusable client reference against the host
+declarations, independently of the layer declaring the server
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+The typed declaration distinguishes an open server from one that requires
+authentication even before any login or registration exists. A machine
+sign-in carries a host reference and has no speaker policy.
+
+For focused MCP access, configuration compares the target with the
+recorded assignment home under
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+Platform ownership requires a positive platform binding. A project
+assignment also lacks a company, so absence of a company cannot establish
+that ownership. The runner selects the visible declaration and login
+under `project/instrukt/spec/feature/runner/mcp-access`.
+<!-- /planned:platform-mcp-sign-in -->
+
 ### Workspace admission and entry
 
 Workspace operations use the existing action catalog, effective grants and
