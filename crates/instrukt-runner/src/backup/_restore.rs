@@ -24,6 +24,7 @@ use super::_snapshot::{
 };
 use super::_storage::S3Storage;
 use super::BackupError;
+use crate::installation::MigrationSources;
 
 /// Re-check available disk headroom every 16 MiB written during extraction.
 const EXTRACTION_HEADROOM_INTERVAL_BYTES: u64 = 16 * 1024 * 1024;
@@ -76,16 +77,14 @@ enum SwapStep {
     MovedSidecar { sidecar: PathBuf, trash: PathBuf },
 }
 
-/// Executes a guarded restore according to `options`.
-/// The SQLite stores of contexts outside the runner, declared for the home
-/// a restore brought back, which may not have existed before it.
-pub type ModuleStores<'a> =
-    &'a dyn Fn(&Home) -> Result<Vec<instrukt_core::state_db::Store>, BackupError>;
+/// Resolve the declarations against the swapped home, which may not have existed before.
+pub type MigrationFactory<'a> = &'a dyn Fn(&Home) -> Result<MigrationSources, BackupError>;
 
+/// Executes a guarded restore according to `options`.
 pub fn restore(
     home: &Home,
     options: &RestoreOptions,
-    module_stores: ModuleStores<'_>,
+    migrations: MigrationFactory<'_>,
     company: Option<&dyn crate::interfaces::CompanyPorts>,
     meter: &instrukt_outside::CallMeter,
 ) -> Result<RestoreReport, BackupError> {
@@ -97,7 +96,7 @@ pub fn restore(
         &storage,
         options,
         HEADROOM_FLOOR_BYTES,
-        module_stores,
+        migrations,
         company,
     )
 }
@@ -108,7 +107,7 @@ fn restore_with_storage(
     storage: &S3Storage,
     options: &RestoreOptions,
     headroom_floor_bytes: u64,
-    module_stores: ModuleStores<'_>,
+    migrations: MigrationFactory<'_>,
     company: Option<&dyn crate::interfaces::CompanyPorts>,
 ) -> Result<RestoreReport, BackupError> {
     let started = Instant::now();
@@ -299,15 +298,10 @@ fn restore_with_storage(
     let mut notices = Vec::new();
     if let Some(locks) = live_locks.as_mut() {
         locks.enter_upgrade(&final_dest, &final_state);
-        let stores = module_stores(home)?;
-        notices = crate::installation::_upgrade::migrate_restored(
-            home,
-            &stores,
-            company,
-            jiff::Timestamp::now(),
-        )
-        .map_err(|error| BackupError::Upgrade(Box::new(error)))?
-        .notices;
+        notices = migrations(home)?
+            .migrate(home, company, jiff::Timestamp::now())
+            .map_err(|error| BackupError::Upgrade(Box::new(error)))?
+            .notices;
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1159,7 +1153,7 @@ mod tests {
                 &storage,
                 &bad_ext,
                 0,
-                &|_| Ok(Vec::new()),
+                &|_| Ok(MigrationSources::default()),
                 None
             ),
             Err(BackupError::UnsupportedArchiveFormat { .. })
@@ -1180,7 +1174,7 @@ mod tests {
             &storage,
             &raw_opts,
             0,
-            &|_| Ok(Vec::new()),
+            &|_| Ok(MigrationSources::default()),
             None,
         )
         .unwrap_err();
@@ -1236,7 +1230,15 @@ mod tests {
             yes: true,
         };
         assert!(matches!(
-            restore_with_storage(&home, &cfg, &storage, &opts, 0, &|_| Ok(Vec::new()), None),
+            restore_with_storage(
+                &home,
+                &cfg,
+                &storage,
+                &opts,
+                0,
+                &|_| Ok(MigrationSources::default()),
+                None
+            ),
             Err(BackupError::UnsafeArchiveEntry { .. })
         ));
         // Aborted restore must not leave an empty destination directory behind.
@@ -1275,7 +1277,7 @@ mod tests {
                 &storage,
                 &opts_db,
                 0,
-                &|_| Ok(Vec::new()),
+                &|_| Ok(MigrationSources::default()),
                 None
             ),
             Err(BackupError::Database { .. })
@@ -1355,7 +1357,7 @@ mod tests {
                     &storage,
                     &opts_alias,
                     0,
-                    &|_| Ok(Vec::new()),
+                    &|_| Ok(MigrationSources::default()),
                     None
                 ),
                 Err(BackupError::LiveHomeBusy { .. })
@@ -1376,7 +1378,7 @@ mod tests {
             &storage,
             &opts_live,
             0,
-            &|_| Ok(Vec::new()),
+            &|_| Ok(MigrationSources::default()),
             None,
         )
         .unwrap();
@@ -1414,7 +1416,7 @@ mod tests {
             &storage,
             &opts_alt,
             0,
-            &|_| Ok(Vec::new()),
+            &|_| Ok(MigrationSources::default()),
             None,
         )
         .unwrap();

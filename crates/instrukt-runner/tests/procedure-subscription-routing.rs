@@ -96,7 +96,7 @@ fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow:
         github: &NoGitHub,
         now: "2026-12-06T12:00:01Z".parse()?,
         company: None,
-        module_stores: vec![],
+        migrations: Default::default(),
         migrated: false,
         defer_runner_restart: false,
         meter: &meter,

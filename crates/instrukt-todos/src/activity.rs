@@ -211,7 +211,7 @@ pub struct ActivitySnapshot {
 }
 
 /// Descriptor for `state/activity.db` used by capture batches, the upgrade
-/// boundary (`module_stores`), and `install --check` (5 s lock wait).
+/// boundary (`MigrationSources`), and `install --check` (5 s lock wait).
 pub fn store(home: &Home) -> Store {
     Store {
         name: ACTIVITY_STORE,

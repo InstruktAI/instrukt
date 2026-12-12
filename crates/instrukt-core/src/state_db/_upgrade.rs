@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::home::Home;
+
 use super::{
-    CredentialInventory, PacketRefFn, StateCredentialKey, StateMigrationContext, Store, StoreDb,
-    StoreError,
+    CredentialInventory, PacketRefFn, StateCredentialKey, StateDbError, StateMigrationContext,
+    Store, StoreDb, StoreError,
 };
 
 /// Steps crossed by the version pair returned by [`Store::pending`].
@@ -15,11 +17,14 @@ pub struct StateUpgrade {
 }
 
 impl StateUpgrade {
+    /// First schema that protects stored credentials.
+    pub const CREDENTIAL_SCHEMA: u32 = 56;
+
     pub fn new(found: u32, known: u32) -> Self {
-        let steps = found + 1..=known;
+        let crosses = |version| found < version && version <= known;
         Self {
-            read_back: steps.contains(&51),
-            credentials: steps.contains(&56),
+            read_back: crosses(51),
+            credentials: crosses(Self::CREDENTIAL_SCHEMA),
         }
     }
 
@@ -30,6 +35,22 @@ impl StateUpgrade {
 
     pub fn needs_credentials(self) -> bool {
         self.credentials
+    }
+
+    /// Resolve the machine key before backup and writer acquisition. An
+    /// existing envelope must never cause a replacement key to be generated.
+    pub fn credential_key(
+        home: &Home,
+        live: CredentialInventory,
+        earlier: CredentialInventory,
+    ) -> Result<Option<StateCredentialKey>, StateDbError> {
+        if live.has_envelopes() || earlier.has_envelopes() {
+            StateCredentialKey::load(home).map(Some)
+        } else if live.has_plaintext() || earlier.has_plaintext() {
+            StateCredentialKey::ensure(home).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Apply the admitted steps under the store writer and reclaim plaintext
