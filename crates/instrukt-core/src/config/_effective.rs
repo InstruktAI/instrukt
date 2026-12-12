@@ -902,7 +902,11 @@ mod tests {
     fn offline_project_reads_refuse_machine_owned_settings() {
         assert!(matches!(
             OfflineDefaults::from_project_bytes(Some(
-                b"schema_version: 6\nproject: demo\nagents: {order: [claude]}\n"
+                format!(
+                    "schema_version: {}\nproject: demo\nagents: {{order: [claude]}}\n",
+                    crate::config::PROJECT_SCHEMA_VERSION
+                )
+                .as_bytes()
             )),
             Err(ConfigError::Invalid(_))
         ));
@@ -1131,7 +1135,10 @@ mod tests {
     fn workflow_domain_configured_is_false_when_the_project_omits_it() {
         let cfg = config(
             "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\n"),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(!cfg.workflow_domain_configured());
     }
@@ -1146,7 +1153,10 @@ mod tests {
     fn workflow_domain_configured_is_false_when_project_declares_null() {
         let cfg = config(
             "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\nworkflow: {domain: ~}\n"),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\nworkflow: {{domain: ~}}\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(!cfg.workflow_domain_configured());
     }
@@ -1155,7 +1165,10 @@ mod tests {
     fn workflow_domain_configured_is_true_when_project_declares_a_domain() {
         let cfg = config(
             "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\nworkflow: {{domain: sdlc}}\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(cfg.workflow_domain_configured());
     }

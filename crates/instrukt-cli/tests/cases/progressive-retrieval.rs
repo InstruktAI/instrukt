@@ -10,6 +10,7 @@ use crate::common;
 use crate::fixtures::documented;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use sha2::{Digest, Sha256};
 
 const CARE: &str = "- acme/principle/care";
@@ -417,8 +418,7 @@ fn published_closures(env: &TestEnv) -> Repo {
         (
             "instrukt.yaml",
             format!(
-                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-                instrukt_core::config::PROJECT_SCHEMA_VERSION
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
             ),
         ),
     ]);
@@ -809,20 +809,14 @@ fn each_agent_reads_the_value_of_the_project_it_stands_in() {
     );
     demo.write(
         "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: demo\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
     );
     demo.commit("chore: project configuration");
     sync(&env, &demo);
     let other = project(&env, "other", &[]);
     other.write(
         "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: other\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\n"),
     );
 
     let in_demo = env
@@ -1261,7 +1255,7 @@ fn retrieval_gates_snippets_by_visibility_and_caller_relationship() {
         repo.write(
             "instrukt.yaml",
             &format!(
-                "schema_version: 6\nproject: {slug}\ncompany_repository: true\ncompany_name: {name}\n"
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\ncompany_repository: true\ncompany_name: {name}\n"
             ),
         )
         .write(

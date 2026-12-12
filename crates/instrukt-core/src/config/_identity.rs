@@ -254,7 +254,7 @@ mod tests {
     fn a_company_layer_declares_its_key_and_name() {
         assert_eq!(
             company_identity(Some(
-                b"schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Inc\n"
+                format!("schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Inc\n", crate::config::PROJECT_SCHEMA_VERSION).as_bytes()
             )),
             Ok(CompanyIdentity {
                 key: ProjectSlug::parse("acme").unwrap(),

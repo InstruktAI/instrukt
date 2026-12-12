@@ -7,6 +7,7 @@
 )]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +30,7 @@ fn policy(title: &str, extra: &str) -> String {
 
 /// A project layer declaring `slug`.
 fn layer(slug: &str) -> String {
-    format!("schema_version: 6\nproject: {slug}\n")
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\n")
 }
 
 /// A repository `name` declaring project `name`, publishing `domains`, with
@@ -899,8 +900,7 @@ fn project_positions_publish_committed_files_and_pending_companions() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
         ),
     )
     .write("docs/project/policy/house.md", &current)

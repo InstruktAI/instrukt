@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 
 /// A spec carrying the root rules' required sections and `extra` H2s.
 fn spec(extra: &[&str]) -> String {
@@ -25,11 +26,14 @@ fn spec(extra: &[&str]) -> String {
 /// carry `Use cases`.
 fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
-        .write(
-            "docs/project/schema.yaml",
-            "spec/feature:\n  required: [Use cases]\n  optional: [Examples]\n",
-        );
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
+    )
+    .write(
+        "docs/project/schema.yaml",
+        "spec/feature:\n  required: [Use cases]\n  optional: [Examples]\n",
+    );
     repo
 }
 
@@ -65,8 +69,11 @@ fn a_position_root_shows_the_schema_of_every_type() {
 fn a_folder_outside_every_position_is_refused_naming_the_positions() {
     let env = TestEnv::new();
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
-        .write("docs/project/index.yaml", "listed: []\n");
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
+    )
+    .write("docs/project/index.yaml", "listed: []\n");
     let run = instrukt(&env, &repo, &["docs", "schema", "docs/global/spec"]);
     assert!(!run.success);
     insta::assert_snapshot!("outside_positions", run.err);
@@ -76,7 +83,10 @@ fn a_folder_outside_every_position_is_refused_naming_the_positions() {
 fn a_schema_with_findings_is_reported_instead_of_a_shape() {
     let env = TestEnv::new();
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n");
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
+    );
     repo.write("docs/project/schema.yaml", "feature:\n  required: [X]\n");
     let run = instrukt(
         &env,
@@ -117,16 +127,19 @@ fn a_folder_schema_requires_its_added_sections_without_weakening_inherited_rules
 /// carry `Audit trail`.
 fn publish_strict_domain(env: &TestEnv) {
     let acme = env.git_repo("acme");
-    acme.write("instrukt.yaml", "schema_version: 6\nproject: acme\n")
-        .write(
-            "docs/domain/acme/schema.yaml",
-            "spec:\n  required: [Audit trail]\n",
-        )
-        .write(
-            "docs/domain/acme/index.yaml",
-            "description: Acme work.\nlisted: [acme/spec/audit]\n",
-        )
-        .write("docs/domain/acme/spec/audit.md", &spec(&["Audit trail"]));
+    acme.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: acme\n"),
+    )
+    .write(
+        "docs/domain/acme/schema.yaml",
+        "spec:\n  required: [Audit trail]\n",
+    )
+    .write(
+        "docs/domain/acme/index.yaml",
+        "description: Acme work.\nlisted: [acme/spec/audit]\n",
+    )
+    .write("docs/domain/acme/spec/audit.md", &spec(&["Audit trail"]));
     acme.commit("publish acme");
     env.run(acme.path(), ["sync"]).success();
 }

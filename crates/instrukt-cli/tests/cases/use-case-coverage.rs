@@ -6,6 +6,7 @@
 
 use crate::common;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 
 const SPEC_ID: &str = "project/demo/spec/feature/things/thing";
 const SPEC_PATH: &str = "docs/project/spec/feature/things/thing.md";
@@ -37,16 +38,19 @@ fn rust_tests(bindings: &[(&str, &str)]) -> String {
 /// A project `demo` with one feature spec holding UC-TH1, UC-TH2, UC-TH3.
 fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
-        .write(
-            SPEC_PATH,
-            &spec(&format!(
-                "{}{}{}",
-                use_case("UC-TH1", "first"),
-                use_case("UC-TH2", "second"),
-                use_case("UC-TH3", "third")
-            )),
-        );
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
+    )
+    .write(
+        SPEC_PATH,
+        &spec(&format!(
+            "{}{}{}",
+            use_case("UC-TH1", "first"),
+            use_case("UC-TH2", "second"),
+            use_case("UC-TH3", "third")
+        )),
+    );
     repo
 }
 

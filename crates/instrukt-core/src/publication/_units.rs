@@ -840,7 +840,12 @@ mod tests {
     use super::*;
     use crate::ids::TodoSlug;
 
-    const LAYER: &str = "schema_version: 6\nproject: demo\n";
+    fn project_layer() -> String {
+        format!(
+            "schema_version: {}\nproject: demo\n",
+            crate::config::PROJECT_SCHEMA_VERSION
+        )
+    }
 
     /// A system policy whose rules are `rules`.
     fn policy(name: &str, rules: &str) -> String {
@@ -868,8 +873,9 @@ mod tests {
                 .map(|id| format!("  - {id}\n"))
                 .collect::<String>()
         );
+        let layer = project_layer();
         let mut all: Vec<(&str, &str)> = vec![
-            (CONFIG_FILE_NAME, LAYER),
+            (CONFIG_FILE_NAME, &layer),
             ("docs/system/index.yaml", index.as_str()),
         ];
         all.extend_from_slice(files);
@@ -1280,7 +1286,7 @@ mod tests {
         let project = policy("Rule", "Do project rule.");
         let orphan = unit(&source_digest(&prose(&project)), "- orphan\n");
         let view = Committed::of(&[
-            (CONFIG_FILE_NAME, LAYER),
+            (CONFIG_FILE_NAME, &project_layer()),
             (
                 "docs/system/index.yaml",
                 "expanded:\n  - system/policy/alpha\n",

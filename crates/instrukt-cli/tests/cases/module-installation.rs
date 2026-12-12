@@ -2,6 +2,7 @@
 use crate::common;
 use crate::fixtures::documented;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::os::unix::fs::PermissionsExt;
 
 fn manager(env: &mut TestEnv) {
@@ -94,8 +95,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: {slug}\nmodules: {modules}\ngithub: {{repository: fixture/project}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\nmodules: {modules}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -148,8 +148,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     web.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"
         ),
     );
     web.commit("configure fixture");
@@ -363,8 +362,7 @@ fn shared_demand_and_unreadable_projects_prevent_withdrawal() {
     first.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: first\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: first\nmodules: {{todos: false}}\n"
         ),
     );
     first.commit("disable todos");
@@ -429,8 +427,7 @@ fn last_disable_withdraws_owned_units_and_preserves_retained_work() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: work\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: work\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("disable todos");
@@ -615,7 +612,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{todos: false}");
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"));
     repo.commit("declare webhook");
     let health = ReceiverHealth::new(&env);
     event_config(
@@ -730,8 +727,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("remove project webhook");
@@ -761,8 +757,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"
         ),
     );
     repo.commit("declare project webhook");
@@ -792,7 +787,7 @@ fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"));
     repo.commit("declare webhook");
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
@@ -974,7 +969,7 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let first = ReceiverHealth::new(&env);
     event_config(
@@ -1083,8 +1078,7 @@ fi
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: events\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("remove webhook");
@@ -1261,8 +1255,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: cron-work\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cron-work\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("disable todos");
@@ -1278,7 +1271,7 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     env.set_env("INSTRUKT_CRONTAB_FILE", selected.to_str().unwrap());
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: true}\ngithub: {repository: fixture/project}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cron-work\nmodules: {{history: false, todos: true}}\ngithub: {{repository: fixture/project}}\n"),
     );
     repo.commit("enable todos");
     let file_only = env.run(env.home(), ["install"]).failure();
@@ -1293,7 +1286,9 @@ fn cron_withdrawal_removes_only_this_homes_marked_line_even_when_it_has_drifted(
     assert_eq!(std::fs::read_to_string(&table).unwrap(), operator);
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: cron-work\nmodules: {history: false, todos: false}\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cron-work\nmodules: {{history: false, todos: false}}\n"
+        ),
     );
     repo.commit("disable todos again");
     env.run(env.home(), ["install"]).success();
@@ -1397,7 +1392,7 @@ fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
@@ -1614,7 +1609,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n", instrukt_core::config::PROJECT_SCHEMA_VERSION));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -1829,7 +1824,7 @@ fn github_readiness_checks_existing_reflection_surfaces_without_mutating_them_or
             },
         )
         .unwrap();
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: github-ready\nmodules: {history: false, todos: true}\nrunner: {runtime: t3}\ngithub: {repository: fixture/project}\nboard: fixture/1\n");
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: github-ready\nmodules: {{history: false, todos: true}}\nrunner: {{runtime: t3}}\ngithub: {{repository: fixture/project}}\nboard: fixture/1\n"));
     let issues = github.issues("fixture/project").unwrap();
     let artifacts = github.artifacts("fixture/project", issue).unwrap();
     let fields = github.project_fields("fixture", 1).unwrap();
@@ -1900,8 +1895,7 @@ fn history_fixture() -> (TestEnv, Repo) {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -2087,8 +2081,7 @@ fn background_maintenance_installs_only_its_dependencies() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -2123,8 +2116,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: work\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: work\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo.commit("configure fixture");
@@ -2262,8 +2254,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: blueprint\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: blueprint\nmodules: {{todos: false}}\n"
         ),
     );
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
@@ -3815,8 +3806,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let history_project = format!(
-        "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-        instrukt_core::config::PROJECT_SCHEMA_VERSION
+        "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
     );
     let repo = project(&env, "history", "{todos: false}");
     repo.write("instrukt.yaml", &history_project);
@@ -3883,8 +3873,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n"
         ),
     );
     repo.commit("enable todos");
@@ -3922,8 +3911,7 @@ fn operator_supplied_nats_is_reused_unchanged() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: history\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
         ),
     );
     repo.commit("configure fixture");

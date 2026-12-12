@@ -9,6 +9,7 @@
 use crate::common;
 use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::publication::GENERATED_LINE;
 
 /// A snippet of `taxonomy` (concept, policy, principle or procedure) with every
@@ -45,7 +46,7 @@ fn snippet(taxonomy: &str, title: &str, extra: &str, reads: &[&str]) -> String {
 }
 
 fn layer(slug: &str) -> String {
-    format!("schema_version: 6\nproject: {slug}\n")
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\n")
 }
 
 /// Every file below `dir` outside `.git`, with its bytes.
@@ -902,7 +903,7 @@ fn a_companys_knowledge_reaches_every_agent_from_its_repository() {
     let home = env.git_repo(&relative);
     home.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write(
         "docs/project/index.yaml",
@@ -1032,8 +1033,7 @@ fn company_capabilities_project_into_agents_md_and_pre_commit_converts_company_y
     repo.write(
         "instrukt.yaml",
         format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"
         )
         .as_str(),
     )

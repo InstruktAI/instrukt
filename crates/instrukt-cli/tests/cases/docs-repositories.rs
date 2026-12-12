@@ -8,6 +8,7 @@
 )]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::path::Path;
 
 use assert_cmd::assert::Assert;
@@ -37,7 +38,7 @@ fn policy(title: &str, rule: &str) -> String {
 
 /// A project layer declaring `slug`, with `extra` lines.
 fn layer(slug: &str, extra: &str) -> String {
-    format!("schema_version: 6\nproject: {slug}\n{extra}")
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\n{extra}")
 }
 
 /// A docs repository `name` on its remote, publishing each of `domains`

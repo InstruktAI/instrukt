@@ -8,6 +8,7 @@
 )]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -313,7 +314,7 @@ fn publisher(env: &TestEnv, name: &str, domain: &str, files: &[(&str, &str)]) ->
     let repo = env.git_repo(name);
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 6\nproject: {name}\n"),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {name}\n"),
     );
     repo.write(
         &format!("{}/policy/rules.md", common::position_dir(domain)),

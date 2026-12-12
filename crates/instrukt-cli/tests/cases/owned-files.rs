@@ -3,6 +3,7 @@
 use crate::common;
 use crate::fixtures::event_transport as transport_support;
 use common::TestEnv;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use std::os::unix::fs::PermissionsExt;
 
@@ -179,7 +180,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     use assert_cmd::assert::OutputAssertExt;
     let mut env = TestEnv::new();
     let repo = env.git_repo("development");
-    repo.write("instrukt.yaml","schema_version: 6\nproject: development\n")
+    repo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: development\n"))
         .write("docs/system/index.yaml","expanded: []\n")
         .write("docs/system/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
         .write("scripts/dev-instrukt",include_str!("../../../../scripts/dev-instrukt"))

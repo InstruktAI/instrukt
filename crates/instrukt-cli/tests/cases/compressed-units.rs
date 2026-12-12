@@ -6,13 +6,16 @@
     reason = "test: a failed step fails the test"
 )]
 
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::common;
 use common::{Repo, TestEnv};
 use sha2::{Digest, Sha256};
 
-const LAYER: &str = "schema_version: 6\nproject: demo\n";
+fn project_layer() -> String {
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n")
+}
 
 /// A general policy titled `title` whose one rule is `rule`.
 fn policy(title: &str, rule: &str) -> String {
@@ -90,7 +93,7 @@ fn a_pipeline_learns_offline_exactly_which_units_to_write() {
     let beta = policy("Beta", "Do beta.");
     let gone = policy("Gone", "Do what is gone.");
     origin
-        .write("instrukt.yaml", LAYER)
+        .write("instrukt.yaml", &project_layer())
         .write(
             "docs/system/index.yaml",
             "expanded:\n  - system/policy/alpha\n  - system/policy/beta\n",
@@ -272,7 +275,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let repo = env.git_repo("demo");
     let alpha = requiring(&policy("Alpha", "Do alpha."), "acme/policy/beta");
     let beta = policy("Beta", "Do beta.");
-    repo.write("instrukt.yaml", LAYER)
+    repo.write("instrukt.yaml", &project_layer())
         .write(
             "docs/domain/acme/index.yaml",
             "description: Acme.\ncompression: baseline\nexpanded: [acme/policy/alpha]\n",
@@ -463,7 +466,10 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let platform = live.git_repo("platform");
     let small_care = policy("Care", "Take care.");
     platform
-        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: platform\n"),
+        )
         .write("docs/system/index.yaml", "expanded: [system/policy/care]\n")
         .write("docs/system/policy/care.md", &small_care)
         .write(
@@ -594,7 +600,7 @@ fn a_developers_agents_receive_the_always_on_doctrine_compressed() {
     let claude = policy("Claude", "Claude: write plainly.");
     let platform = env.git_repo("platform");
     platform
-        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
+        .write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: platform\n"))
         .write(
             "docs/system/index.yaml",
             "expanded:\n  - system/policy/care\nagents:\n  claudeAgent:\n    - system/policy/agents/claude\n",
@@ -643,7 +649,10 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let foreign = env.git_repo("other");
     let foreign_rule = policy("Foreign", "Stay prose.");
     foreign
-        .write("instrukt.yaml", "schema_version: 6\nproject: other\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\n"),
+        )
         .write(
             "docs/domain/other/index.yaml",
             "description: Foreign domain.\ncompression: off\nexpanded: [other/policy/foreign]\n",
@@ -659,7 +668,7 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
         &requiring(&policy("House", "Keep the house."), "system/policy/care"),
         "other/policy/foreign",
     );
-    repo.write("instrukt.yaml", LAYER)
+    repo.write("instrukt.yaml", &project_layer())
         .write(
             "docs/system/index.yaml",
             "expanded:\n  - system/policy/care\n  - system/policy/kind\n",
@@ -849,7 +858,7 @@ fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_dec
     };
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write("docs/project/index.yaml", &index("baseline"))
@@ -945,7 +954,7 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
 
     let origin = env.git_repo("origin");
     origin
-        .write("instrukt.yaml", LAYER)
+        .write("instrukt.yaml", &project_layer())
         .write("docs/system/index.yaml", "expanded: [system/policy/wide]\n")
         .write("docs/system/policy/wide.md", &wide)
         .write(

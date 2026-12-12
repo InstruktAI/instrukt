@@ -10,6 +10,7 @@
 use crate::common;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow::Crew;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_todos::evidence::artifact_names;
 use support::{Project, redact, stdout};
 
@@ -203,7 +204,9 @@ fn filing_changing_preparing_and_working_on_a_todo_name_the_switch_while_trackin
     let project = Project::new();
     project.repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules:\n  todos: false\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
     );
 
     let refusals: Vec<String> = [
