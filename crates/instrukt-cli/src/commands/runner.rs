@@ -399,7 +399,7 @@ where
         github: ctx.github.as_ref(),
         now: ctx.clock.now(),
         company: Some(company.as_ref()),
-        module_stores: crate::wiring::module_stores(&ctx.home)?,
+        migrations: crate::wiring::migration_sources(&ctx.home)?,
         migrated: false,
         defer_runner_restart: false,
         meter: &ctx.meter,

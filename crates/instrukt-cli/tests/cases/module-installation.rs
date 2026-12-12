@@ -3372,7 +3372,14 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     assert!(legacy_lock.exists());
     assert!(std::fs::symlink_metadata(&legacy_symlink).is_ok());
 
-    c.env.run(&home, ["install"]).success();
+    // A history-only install restarts the registered runner only after a
+    // migration. Removing retired company files alone must leave it running.
+    assert!(manager.registered());
+    let pid = manager.pid().unwrap();
+    c.env
+        .run(&home, ["install", "--module", "history"])
+        .success();
+    assert_eq!(manager.pid(), Some(pid));
     assert!(!legacy_db.exists());
     assert!(!legacy_lock.exists());
     assert!(db_file.exists());
@@ -4151,8 +4158,7 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
     assert!(!resources.contains(&ResourceKind::Receiver));
 }
 
-#[test]
-fn upgrade_boundary_includes_activity_store_via_module_stores() {
+fn current_home() -> TestEnv {
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
     std::fs::write(
@@ -4163,6 +4169,59 @@ fn upgrade_boundary_includes_activity_store_via_module_stores() {
         ),
     )
     .unwrap();
+
+    env
+}
+
+#[test]
+fn install_removes_retired_company_files_and_leaves_symlinks_untouched() {
+    let env = current_home();
+    let state = env.instrukt_home().join("state");
+    let outside_target = env.path("do-not-delete");
+    std::fs::write(&outside_target, b"keep").unwrap();
+    let regular_names = [
+        "company-replies.db",
+        "company-replies.db-wal",
+        "company-replies.db-shm",
+        "company-replies.db-journal",
+        "company-replies.lock",
+        "connector-read-back.sqlite",
+        "connector-read-back.sqlite-wal",
+        "connector-read-back.sqlite-shm",
+    ];
+    for name in regular_names {
+        std::fs::write(state.join(name), b"legacy").unwrap();
+    }
+    let symlink_path = state.join("connector-read-back.sqlite-journal");
+    std::os::unix::fs::symlink(&outside_target, &symlink_path).unwrap();
+    let unrelated = state.join("keep-me.txt");
+    std::fs::write(&unrelated, b"unrelated").unwrap();
+
+    let checked = json(&env, &["install", "--check", "--json"]);
+    assert_eq!(checked["findings"], serde_json::json!([]));
+    for name in regular_names {
+        assert!(state.join(name).exists());
+    }
+    assert!(symlink_path.is_symlink());
+
+    let installed = json(&env, &["install", "--json"]);
+    let repeat = json(&env, &["install", "--json"]);
+    assert_eq!(
+        installed["notices"].as_array().unwrap().len(),
+        repeat["notices"].as_array().unwrap().len() + regular_names.len()
+    );
+    assert!(!env.instrukt_home().join("backups").exists());
+    for name in regular_names {
+        assert!(!state.join(name).exists(), "{name} should be removed");
+    }
+    assert!(symlink_path.is_symlink());
+    assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
+    assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
+}
+
+#[test]
+fn upgrade_boundary_includes_activity_store_via_module_stores() {
+    let env = current_home();
 
     // Seed state/activity.db at a newer schema version than this build knows.
     let activity_db = env.instrukt_home().join("state/activity.db");

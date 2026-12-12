@@ -125,8 +125,8 @@ pub fn run(args: BackupArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 &ctx.home,
                 &options,
                 &|home| {
-                    crate::wiring::module_stores(home)
-                        .map_err(instrukt_runner::backup::BackupError::ModuleStores)
+                    crate::wiring::migration_sources(home)
+                        .map_err(instrukt_runner::backup::BackupError::MigrationSources)
                 },
                 Some(company.as_ref()),
                 &ctx.meter,

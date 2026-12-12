@@ -17,6 +17,7 @@ mod _envelopes;
 mod _ephemeral;
 mod _handler;
 mod _intake;
+mod _migration;
 mod _outbound;
 mod _ports;
 mod _speaker;
@@ -41,6 +42,7 @@ pub use _availability::{
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
+pub use _migration::company_migration;
 pub use _outbound::{
     ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_targets, send_explicit_reply,
     send_outreach, split,

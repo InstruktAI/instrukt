@@ -12,7 +12,46 @@ use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::{self, Connection, OpenFlags, Transaction, params};
 use instrukt_core::state_db::{self, Store, StoreDb, StoreError};
 
-use super::_upgrade::{BackupStep, MigrationError};
+use instrukt_runner::installation::{
+    BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant,
+};
+
+/// Review evidence can predate the state database itself.
+pub fn review_migration(home: &Home) -> Result<Box<dyn MigrationParticipant>, MigrationError> {
+    Ok(Box::new(LegacyReviewFiles::detect(home)?))
+}
+
+impl MigrationParticipant for LegacyReviewFiles {
+    fn has_live_work(&self) -> bool {
+        !self.is_empty()
+    }
+
+    fn pending_findings(&self, report: &mut MigrationFindings<'_>) {
+        for (name, path) in &self.dbs {
+            report.finding(
+                format!("{name} ({})", path.display()),
+                "retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
+            );
+        }
+        for path in self.sidecars.iter().chain(self.locks.iter()) {
+            report.finding(
+                format!("legacy review artifact ({})", path.display()),
+                "retired review file awaiting cleanup; run `instrukt install` to remove it",
+            );
+        }
+    }
+
+    fn backup_targets(&self, targets: &mut BackupTargets) {
+        targets.databases.extend(self.dbs.iter().cloned());
+    }
+
+    fn migrate(&self, home: &Home, completed: &mut Vec<String>) -> Result<(), MigrationError> {
+        if self.has_live_work() {
+            completed.push(consolidate(home, self)?);
+        }
+        Ok(())
+    }
+}
 
 /// Legacy satellite review stores and locks retired into `state/instrukt.db`.
 const LEGACY_REVIEW_DBS: &[(&str, &str)] = &[
@@ -39,20 +78,20 @@ const SQLITE_SIDECARS: &[&str] = &["-wal", "-shm", "-journal"];
 
 /// Legacy satellite review files present under `state/`.
 #[derive(Debug, Default)]
-pub(super) struct LegacyReviewFiles {
-    pub(super) dbs: Vec<(&'static str, PathBuf)>,
-    pub(super) sidecars: Vec<PathBuf>,
-    pub(super) locks: Vec<PathBuf>,
+struct LegacyReviewFiles {
+    dbs: Vec<(&'static str, PathBuf)>,
+    sidecars: Vec<PathBuf>,
+    locks: Vec<PathBuf>,
 }
 
 impl LegacyReviewFiles {
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.dbs.is_empty() && self.sidecars.is_empty() && self.locks.is_empty()
     }
 
     /// Inspects `home.state_dir()` read-only for any retired review store,
     /// sidecar, or lock file, refusing symbolic links.
-    pub(super) fn detect(home: &Home) -> Result<Self, StoreError> {
+    fn detect(home: &Home) -> Result<Self, StoreError> {
         let state = home.state_dir();
         let mut found = Self::default();
         for &(name, filename) in LEGACY_REVIEW_DBS {
@@ -146,10 +185,7 @@ fn import_legacy_stores(
 /// `state/review-publication.db` into `state/instrukt.db` in one atomic
 /// transaction, then unlinks all four retired review stores, sidecars, and
 /// lock files.
-pub(super) fn consolidate(
-    home: &Home,
-    legacy: &LegacyReviewFiles,
-) -> Result<String, MigrationError> {
+fn consolidate(home: &Home, legacy: &LegacyReviewFiles) -> Result<String, MigrationError> {
     let review_db_path = home.state_dir().join("review.db");
     let publication_db_path = home.state_dir().join("review-publication.db");
 
@@ -551,162 +587,4 @@ fn import_derived_rows<'a>(
         derived_keys.insert((d.project.as_str(), d.candidate.as_str()));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::installation::_upgrade;
-
-    fn open_test_db(path: &Path) -> Connection {
-        fsx::open_database(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )
-        .unwrap()
-    }
-
-    fn seed_legacy_review_db(path: &Path) {
-        let conn = open_test_db(path);
-        conn.execute_batch(
-            "PRAGMA user_version = 2;
-             CREATE TABLE settlements (
-                 id INTEGER PRIMARY KEY, project TEXT NOT NULL, head TEXT NOT NULL,
-                 standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL
-             );
-             CREATE TABLE versions (
-                 settlement INTEGER NOT NULL, number INTEGER NOT NULL, verdict TEXT NOT NULL,
-                 name TEXT NOT NULL, report TEXT NOT NULL, reviewer TEXT NOT NULL,
-                 entered_by TEXT, base TEXT NOT NULL, base_on_canonical INTEGER NOT NULL,
-                 request INTEGER, unattributed TEXT NOT NULL, moment TEXT NOT NULL,
-                 recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL,
-                 PRIMARY KEY (settlement, number)
-             );
-             CREATE TABLE exemptions (
-                 project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL,
-                 declared_by TEXT, names_session INTEGER NOT NULL,
-                 recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL,
-                 PRIMARY KEY (project, commit_id)
-             );
-             CREATE TABLE imported_approvals (
-                 project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL,
-                 coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL,
-                 imported_at TEXT NOT NULL,
-                 PRIMARY KEY (project, candidate)
-             );
-             INSERT INTO settlements VALUES (42, 'demo', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'stands', NULL, '2026-12-01T10:00:00Z');
-             INSERT INTO versions VALUES (42, 1, 'approve', 'sha256:rep1', '# OK', 't3:rev-1', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, NULL, '[]', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', 'machine-1');
-             INSERT INTO exemptions VALUES ('demo', 'cccccccccccccccccccccccccccccccccccccccc', 'docs only', 't3:auth-1', 1, '2026-12-01T10:00:00Z', 'machine-1');
-             INSERT INTO imported_approvals VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:cov1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z');",
-        )
-        .unwrap();
-    }
-
-    fn seed_legacy_publication_db(path: &Path) {
-        let conn = open_test_db(path);
-        conn.execute_batch(
-            "PRAGMA user_version = 1;
-             CREATE TABLE derived (
-                 project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL,
-                 coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL,
-                 recorded_at TEXT NOT NULL, withdrawn_at TEXT, uncovered TEXT,
-                 imported INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY (project, candidate)
-             );
-             INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:cov1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z', '[\"ffff\"]', 0);
-             INSERT INTO derived VALUES ('demo', '1111111111111111111111111111111111111111', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:cov2', '2026-12-01T11:00:00.000Z', '2026-12-01T11:00:00Z', NULL, NULL, 0);",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn migrates_review_only_home_backs_up_remaps_ids_merges_withdrawals_and_unlinks() {
-        let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        let state = home.state_dir();
-        fsx::create_dir_all(&state).unwrap();
-
-        // Seed all 4 legacy DBs and 4 lock files WITHOUT an existing state/instrukt.db.
-        seed_legacy_review_db(&state.join("review.db"));
-        seed_legacy_publication_db(&state.join("review-publication.db"));
-        open_test_db(&state.join("review-observation.db"))
-            .execute_batch("CREATE TABLE pages (project TEXT, page INTEGER);")
-            .unwrap();
-        open_test_db(&state.join("requested-review.db"))
-            .execute_batch("CREATE TABLE asks (id INTEGER PRIMARY KEY);")
-            .unwrap();
-        for lock in LEGACY_REVIEW_LOCKS {
-            fsx::write(state.join(lock), b"").unwrap();
-        }
-
-        let now: jiff::Timestamp = "2026-12-05T12:00:00Z".parse().unwrap();
-        let upgraded = _upgrade::migrate_restored(&home, &[], None, now).unwrap();
-        assert!(upgraded.migrated);
-
-        // Pre-migration backup holds all 4 legacy DBs.
-        let backup_state = home
-            .root()
-            .join("backups/pre-migrate-20261205T120000Z/state");
-        for &(_, name) in LEGACY_REVIEW_DBS {
-            assert!(backup_state.join(name).is_file(), "missing backup {name}");
-            assert!(!state.join(name).exists(), "legacy {name} not unlinked");
-        }
-        for lock in LEGACY_REVIEW_LOCKS {
-            assert!(!state.join(lock).exists(), "legacy {lock} not unlinked");
-        }
-
-        // state/instrukt.db now holds remapped settlement+version, exemption, and merged withdrawal+imported flag.
-        let conn = open_test_db(&home.state_db_file());
-        let (verdict, commit_id): (String, String) = conn
-            .query_row(
-                "SELECT v.verdict, s.commit_id FROM review_versions v JOIN review_settlements s ON s.id = v.settlement_id",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(verdict, "approve");
-        assert_eq!(commit_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-
-        let basis: String = conn
-            .query_row("SELECT basis FROM review_exemptions", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(basis, "docs only");
-
-        let (withdrawn_at, uncovered, imported): (Option<String>, Option<String>, i64) = conn
-            .query_row(
-                "SELECT withdrawn_at, uncovered, imported FROM review_derived_approvals WHERE candidate = 'dddddddddddddddddddddddddddddddddddddddd'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(withdrawn_at.as_deref(), Some("2026-12-02T10:00:00Z"));
-        assert_eq!(uncovered.as_deref(), Some("[\"ffff\"]"));
-        assert_eq!(imported, 1);
-
-        let derived_count: usize = conn
-            .query_row("SELECT COUNT(*) FROM review_derived_approvals", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(derived_count, 2);
-
-        // Structured import counts deduplicate overlapping (project, candidate)
-        // keys across review.db and review-publication.db (1 + 2 source rows -> 2).
-        let fresh_dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let fresh_home = Home::at_user_home(fresh_dir.path().to_path_buf());
-        let counts = import_legacy_stores(
-            &Store::state(&fresh_home),
-            Some(&read_legacy_review_db(&backup_state.join("review.db")).unwrap()),
-            Some(&read_legacy_publication_db(&backup_state.join("review-publication.db")).unwrap()),
-        )
-        .unwrap();
-        assert_eq!(
-            counts,
-            ConsolidationCounts {
-                settlements: 1,
-                exemptions: 1,
-                derived: 2,
-            }
-        );
-    }
 }
