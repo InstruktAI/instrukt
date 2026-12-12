@@ -408,14 +408,14 @@ impl View {
     /// Resolve a call's login and scrub list, supporting both stored credentials
     /// and `speaker_login: sign-in`.
     ///
-    /// `rejected_authorization` is the `Authorization` value the server just
+    /// `rejected_authorization` identifies the login the server just
     /// refused with HTTP 401, on a retry; a cached sign-in login other than
     /// that one is used as it is, since another call may already have renewed it.
     pub fn resolve_call_login(
         &self,
         home: &Home,
         visible: &Visible,
-        rejected_authorization: Option<&str>,
+        rejected_authorization: Option<&ReadyLogin>,
         now: Timestamp,
     ) -> Result<CallLogin, McpError> {
         self.resolve_call_login_for(
@@ -438,7 +438,7 @@ impl View {
         visible: &Visible,
         target_speaker: Option<&Speaker>,
         mode: SignInMode,
-        rejected_authorization: Option<&str>,
+        rejected_authorization: Option<&ReadyLogin>,
         now: Timestamp,
     ) -> Result<CallLogin, McpError> {
         if visible.server.is_open() {
@@ -465,8 +465,7 @@ impl View {
                 owner,
                 server: &visible.server,
                 mode,
-                rejected_access_token: rejected_authorization
-                    .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
+                rejected: rejected_authorization,
                 now,
                 meter: self.meter.as_ref(),
                 caller: self.caller.as_str(),

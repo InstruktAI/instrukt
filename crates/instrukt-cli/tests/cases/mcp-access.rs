@@ -4414,6 +4414,96 @@ fn changed_machine_redirect_cancels_the_prior_approval() {
 }
 
 #[test]
+fn proactive_renewal_consumes_the_only_refresh_attempt() {
+    let op = Operator::new(false);
+    op.oauth.set_expires_in(1);
+    op.sign_in();
+    op.oauth.set_expires_in(3600);
+    op.oauth.reject_refresh_result();
+    op.call("renew").failure();
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 1);
+}
+
+#[test]
+fn rejected_operator_bearer_without_refresh_starts_new_consent() {
+    let op = Operator::new(false);
+    op.oauth.set_omit_refresh_token(true);
+    op.sign_in();
+    let before = op.oauth.total_token_requests();
+    op.oauth.expire_all_tokens();
+    let link = prompt_url(&op.list().failure());
+    assert_eq!(op.login_count(), 0);
+    assert_eq!(op.oauth.total_token_requests(), before);
+    assert_eq!(op.oauth.rejected_bearers(), 1);
+    op.approve(&link);
+    op.list().success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 2);
+}
+
+#[test]
+fn operator_renews_before_expiry_without_an_interactive_receiver() {
+    let op = Operator::new(false);
+    op.oauth.set_expires_in(1);
+    op.sign_in();
+    op.oauth.set_expires_in(3600);
+    let global = op.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    doc.as_mapping_mut().unwrap().remove("ingress");
+    std::fs::write(global, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    op.list().success();
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 0);
+}
+
+#[test]
+fn temporary_renewal_refusal_preserves_operator_grant() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth
+        .set_refresh_error(Some((503, "temporarily_unavailable".into())));
+    op.list().failure();
+    op.oauth.set_refresh_error(None);
+    op.list().success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 1);
+}
+
+#[test]
+fn a_second_unauthorized_response_ends_the_operation() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth.reject_refresh_result();
+    op.list().failure();
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+    assert_eq!(op.oauth.rejected_bearers(), 2);
+}
+
+#[test]
+fn concurrent_rejections_share_the_renewed_operator_grant() {
+    let op = Operator::new(false);
+    op.sign_in();
+    op.oauth.expire_all_tokens();
+    op.oauth.hold_next_exchange();
+    let env = &op.computer.env;
+    std::thread::scope(|s| {
+        let list = || mcp(env, "reader", &["list-tools", "files"]).success();
+        let first = s.spawn(list);
+        op.oauth.wait_for_exchange_held();
+        let second = s.spawn(list);
+        wait("second caller reached the rejected bearer", || {
+            op.oauth.rejected_bearers() >= 2
+        });
+        op.oauth.release_exchange();
+        first.join().unwrap();
+        second.join().unwrap();
+    });
+    assert_eq!(op.oauth.refresh_exchanges(), 1);
+}
+
+#[test]
 fn signed_operator_return_requires_the_same_subject_after_exchange() {
     let op = Operator::new(true);
     op.oauth

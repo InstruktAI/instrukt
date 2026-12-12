@@ -286,7 +286,6 @@ pub fn sign_out(
             cause: "an email address is required to sign out".into(),
         });
     }
-    let now_str = now.to_string();
     let (affected, to_revoke) = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
@@ -317,27 +316,7 @@ pub fn sign_out(
                 if let Some(login) = LoginKey::new(company, &person, srv).query_raw_login(tx, &path)? {
                     revoke_list.push((srv.clone(), login));
                 }
-                tx.execute(
-                    "INSERT INTO mcp_generations (company, person, server, generation)
-                     VALUES (?1, ?2, ?3, 1)
-                     ON CONFLICT(company, person, server) DO UPDATE SET generation = generation + 1",
-                    params![company.as_str(), person, srv],
-                )
-                .map_err(StateDbError::sqlite(&path))?;
-                affected += tx
-                    .execute(
-                        "DELETE FROM mcp_logins WHERE company = ?1 AND person = ?2 AND server = ?3",
-                        params![company.as_str(), person, srv],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                affected += tx
-                    .execute(
-                        "UPDATE mcp_sign_ins
-                         SET state = 'cancelled', closed_at = ?4, code_verifier = NULL, nonce = NULL, link = NULL
-                         WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')",
-                        params![company.as_str(), person, srv, now_str],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
+                affected += LoginKey::new(company,&person,srv).clear(tx,&path,now)?;
             }
             Ok((affected, revoke_list))
         })
@@ -618,6 +597,7 @@ pub(super) struct Grant {
     server: String,
     generation: i64,
     return_id: String,
+    renewed: bool,
 }
 
 impl Grant {
@@ -679,6 +659,7 @@ impl<'a> LoginKey<'a> {
         generation: i64,
         return_id: &str,
         (header, logins): (Login, Vec<Login>),
+        renewed: bool,
     ) -> CallLogin {
         CallLogin::Ready(ReadyLogin {
             scrub: Scrub::new(logins),
@@ -689,8 +670,37 @@ impl<'a> LoginKey<'a> {
                 server: self.server.into(),
                 generation,
                 return_id: return_id.into(),
+                renewed,
             }),
         })
+    }
+
+    fn clear(self, tx: &Connection, path: &Path, now: Timestamp) -> Result<usize, StateDbError> {
+        let now_str = now.to_string();
+        let mut affected = 0;
+        tx.execute(
+            "INSERT INTO mcp_generations (company, person, server, generation)
+             VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(company, person, server) DO UPDATE SET generation = generation + 1",
+            params![self.company, self.person, self.server],
+        )
+        .map_err(StateDbError::sqlite(path))?;
+        affected += tx
+            .execute(
+                "DELETE FROM mcp_logins WHERE company = ?1 AND person = ?2 AND server = ?3",
+                params![self.company, self.person, self.server],
+            )
+            .map_err(StateDbError::sqlite(path))?;
+        affected += tx
+            .execute(
+                "UPDATE mcp_sign_ins
+                 SET state = 'cancelled', closed_at = ?4, code_verifier = NULL, nonce = NULL, link = NULL
+                 WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')",
+                params![self.company, self.person, self.server, now_str],
+            )
+            .map_err(StateDbError::sqlite(path))?;
+
+        Ok(affected)
     }
 
     fn has_pending(self, home: &Home) -> Result<bool, StateDbError> {
@@ -724,7 +734,7 @@ pub(super) struct ResolveSignInRequest<'a> {
     pub owner: Owner<'a>,
     pub server: &'a McpServer,
     pub mode: SignInMode,
-    pub rejected_access_token: Option<&'a str>,
+    pub rejected: Option<&'a ReadyLogin>,
     pub now: Timestamp,
     pub meter: Option<&'a instrukt_outside::CallMeter>,
     pub caller: &'a str,
@@ -736,7 +746,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         owner,
         server,
         mode,
-        rejected_access_token,
+        rejected,
         now,
         meter,
         caller,
@@ -810,7 +820,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         };
 
     // 2. Check cached login in mcp_logins (decrypting outside StateRead).
-    let (generation, raw_cached) = if let Some(db) = StateRead::open(&inspection)? {
+    let (mut generation, raw_cached) = if let Some(db) = StateRead::open(&inspection)? {
         (
             login_key.current_generation(db.conn(), db.path())?,
             login_key.query_raw_login(db.conn(), db.path())?,
@@ -818,6 +828,21 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     } else {
         (0, None)
     };
+    let prior = rejected.and_then(|r| r.grant.as_ref());
+    if let Some(grant) = prior
+        && (grant.generation != generation
+            || grant.company != login_key.company
+            || grant.person != login_key.person
+            || grant.server != login_key.server
+            || raw_cached
+                .as_ref()
+                .is_none_or(|row| row.return_id != grant.return_id))
+    {
+        return Err(login_key.error("login changed after rejection"));
+    }
+    let rejected_access_token = rejected
+        .and_then(|r| r.authorization.as_deref())
+        .and_then(|v| v.strip_prefix("Bearer "));
     let cached = match raw_cached {
         Some(raw) => {
             let key = StateCredentialKey::load(&inspection)?;
@@ -843,6 +868,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             generation,
             &row.return_id,
             bearer_logins(&server.name, row.access_token.clone()),
+            false,
         ));
     }
 
@@ -912,24 +938,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         });
     }
 
-    // 4. Resolve ingress.url & the cluster NATS endpoint (Interactive mode only;
-    //    ExistingOnly refresh needs neither ingress.url nor SignInStore).
-    let interactive_store = match mode {
-        SignInMode::Interactive => {
-            let ingress_url = ingress_url_opt.clone().ok_or_else(|| McpError::Server {
-                server: server.name.to_string(),
-                cause: "global `ingress.url` must be configured for MCP sign-in".into(),
-            })?;
-            let store = SignInStore::open(&global).map_err(|error| McpError::Server {
-                server: server.name.to_string(),
-                cause: format!("the cluster NATS endpoint is unavailable for MCP sign-in: {error}"),
-            })?;
-            Some((ingress_url, store))
-        }
-        SignInMode::ExistingOnly => None,
-    };
-
-    // 5. Enforce issuer pinning BEFORE resolving client secret across all three client modes.
+    // Never transmit a client secret to an unpinned issuer.
     let (registration, client_secret) = if let Some(ref client_ref) = sign_in_cfg.client_ref {
         let slug = ProjectSlug::parse(client_ref).map_err(|e| McpError::Server {
             server: server.name.to_string(),
@@ -1006,13 +1015,10 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         let secret = reg.client_secret.clone();
         (reg, secret)
     } else {
-        let ingress_url = interactive_store
-            .as_ref()
-            .map(|(url, _)| url.as_str())
-            .ok_or_else(|| McpError::Server {
-                server: server.name.to_string(),
-                cause: "global `ingress.url` must be configured for MCP sign-in".into(),
-            })?;
+        let ingress_url = ingress_url_opt.as_deref().ok_or_else(|| McpError::Server {
+            server: server.name.to_string(),
+            cause: "global `ingress.url` must be configured for MCP sign-in".into(),
+        })?;
         let ask_signed_return = matches!(pre_plan, PreRegistrationPlan::AskDynamicSignedReturn(_));
         let reg = ensure_dynamic_registration(DynamicRegistrationRequest {
             home,
@@ -1028,7 +1034,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         (reg, secret)
     };
 
-    // 6. Handle existing cached login: remove+revoke if resource changed, or refresh.
+    // Refresh before opening the interactive return path.
     if let Some(ref row) = cached {
         if row.resource != server.url || row.return_id != registration.return_id {
             let mut db = StateDb::open(home)?;
@@ -1056,32 +1062,37 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                 access_token: &row.access_token,
                 meter,
             });
-        } else if let Some(company) = company
-            && let Some(renewed) = try_refresh_login(
+        } else {
+            let renewal = Renewal {
+                key: login_key,
                 home,
-                company,
+                generation,
                 server,
-                &person,
-                &auth,
-                &registration,
-                client_secret.as_deref(),
-                sign_in_cfg.identity.as_ref(),
-                rejected_access_token,
-            )?
-        {
-            return Ok(login_key.ready(generation, &registration.return_id, renewed));
-        } else if company.is_none() {
-            return Err(login_key.error("machine login requires renewal"));
+                auth: &auth,
+                registration: &registration,
+                client_secret: client_secret.as_deref(),
+                rejected: rejected_access_token,
+                spent: prior.is_some_and(|g| g.renewed),
+            };
+            match renewal.try_refresh_login()? {
+                RenewalResult::Ready(login) => return Ok(login),
+                RenewalResult::Removed(next) => generation = next,
+            }
         }
     }
 
-    let Some((_ingress_url, store)) = interactive_store else {
+    if mode == SignInMode::ExistingOnly {
         return Err(McpError::OboMissingLogin {
             target: person.clone(),
             server: server.name.to_string(),
             company: login_key.company.to_owned(),
         });
     };
+    if ingress_url_opt.is_none() {
+        return Err(login_key.error("global `ingress.url` must be configured for MCP sign-in"));
+    }
+    let store = SignInStore::open(&global)
+        .map_err(|_| login_key.error("the cluster NATS endpoint is unavailable for MCP sign-in"))?;
     let pin = _issuer_proof::finalize_pin(
         server.name.as_str(),
         &auth.issuer,
@@ -1244,7 +1255,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             &pending,
             entry,
         )?;
-        return Ok(login_key.ready(generation, &registration.return_id, login));
+        return Ok(login_key.ready(generation, &registration.return_id, login, false));
     };
 
     // Company callers wait for a direct message and can share completion.
@@ -1274,7 +1285,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             Ok(())
         });
     }
-    result.map(|login| login_key.ready(generation, &registration.return_id, login))
+    result.map(|login| login_key.ready(generation, &registration.return_id, login, false))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1990,23 +2001,6 @@ fn recheck_renewed_identity(
     }
 }
 
-fn clear_renewal_lease(home: &Home, company: &ProjectSlug, person: &str, server: &str) {
-    if let Ok(mut db) = StateDb::open(home) {
-        let path = db.path().to_path_buf();
-        if let Err(error) = db.write::<_, StateDbError>(|tx| {
-            tx.execute(
-                "UPDATE mcp_logins SET renewing_until = NULL
-                 WHERE company = ?1 AND person = ?2 AND server = ?3",
-                params![company.as_str(), person, server],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-            Ok(())
-        }) {
-            tracing::warn!(event = "mcp_renewal_lease_clear_failed", company = %company, server, %error);
-        }
-    }
-}
-
 enum RefreshOutcome {
     Refreshed(OAuthTokenResponse),
     Rejected,
@@ -2063,420 +2057,276 @@ fn refresh_via_rmcp(
     }
 }
 
-/// Single-flight OAuth 2.1 refresh-token renewal and identity re-check:
-/// delegates the refresh-token grant to `rmcp::transport::auth::AuthorizationManager`
-/// while coordinating cross-process callers through `mcp_logins.renewing_until`.
-#[allow(clippy::too_many_arguments)]
-fn try_refresh_login(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &McpServer,
-    person: &str,
-    auth: &DiscoveredAuth,
-    registration: &Registration,
-    client_secret: Option<&str>,
-    identity_cfg: Option<&SignInIdentity>,
-    failed_access_token: Option<&str>,
-) -> Result<Option<(Login, Vec<Login>)>, McpError> {
-    let login_key = LoginKey::new(company, person, server.name.as_str());
-    let token_endpoint = auth.token_endpoint().ok_or_else(|| McpError::Server {
-        server: server.name.to_string(),
-        cause: "authorization server metadata omits `token_endpoint`".into(),
-    })?;
-    if !instrukt_core::config::mcp_address_admitted(token_endpoint) {
-        return Err(McpError::Server {
-            server: server.name.to_string(),
-            cause: "token_endpoint must be https (or loopback http)".into(),
-        });
+/// A lease is valid only for the observed generation, registration and ciphertext.
+/// The holder can replace that ciphertext or release the lease, never a successor's.
+struct Renewal<'a> {
+    key: LoginKey<'a>,
+    home: &'a Home,
+    generation: i64,
+    server: &'a McpServer,
+    auth: &'a DiscoveredAuth,
+    registration: &'a Registration,
+    client_secret: Option<&'a str>,
+    rejected: Option<&'a str>,
+    spent: bool,
+}
+
+enum RenewalResult {
+    Ready(CallLogin),
+    Removed(i64),
+}
+
+impl Renewal<'_> {
+    fn stale(&self) -> McpError {
+        self.key.error("login changed while renewing")
     }
 
-    // Pre-load INSTRUKT_STATE_KEY once outside locks so lease-loop decrypts and
-    // renewal encrypts never perform secrets.env I/O under state/writer.lock.
-    let state_key = StateCredentialKey::load(home)?;
-
-    enum LeaseStep {
-        AlreadyFresh(String),
-        StartSignIn,
-        Wait,
-        Acquired {
-            generation: i64,
-            subject: Option<String>,
-            access_token: String,
-            raw_access_token: String,
-            refresh_token: Option<String>,
-            raw_refresh_token: Option<String>,
-            needs_refresh: bool,
-        },
-    }
-
-    const RENEWAL_LEASE_SECS: i64 = 90;
-    let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
-    let inspection = home.clone();
-    let (
-        generation,
-        subject,
-        existing_access,
-        existing_raw_access,
-        existing_refresh,
-        existing_raw_refresh,
-        needs_refresh,
-    ) = loop {
-        let now = Timestamp::now();
-        let now_str = now.to_string();
-
-        if let Some(read) = StateRead::open(&inspection)? {
-            let peek = login_key.query_raw_login(read.conn(), read.path())?;
-            drop(read);
-            let Some(peek) = peek else {
-                return Ok(None);
-            };
-            let peek = login_key.decrypt_login(peek, &state_key)?;
-            if peek.resource != server.url || peek.return_id != registration.return_id {
-                return Ok(None);
+    fn claim(&self, cipher: &StateCredentialKey) -> Result<StoredLogin, McpError> {
+        const LEASE_SECS: i64 = 90;
+        let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
+        let key = self.key;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(key.error("timed out waiting for an in-flight token renewal"));
             }
-            let still_bad = failed_access_token.is_some_and(|bad| bad == peek.access_token);
-            if peek.checked != 0 && !still_bad && is_token_fresh(peek.expires_at.as_deref(), now) {
-                return Ok(Some(bearer_logins(&server.name, peek.access_token)));
+            let db = StateRead::open(self.home)?.ok_or_else(|| self.stale())?;
+            if key.current_generation(db.conn(), db.path())? != self.generation {
+                return Err(self.stale());
             }
-            let lease_held = peek
+            let raw = key
+                .query_raw_login(db.conn(), db.path())?
+                .ok_or_else(|| self.stale())?;
+            drop(db);
+            let mut row = key.decrypt_login(raw, cipher)?;
+            if row.return_id != self.registration.return_id || row.resource != self.server.url {
+                return Err(self.stale());
+            }
+            let now = Timestamp::now();
+            if cached_login_usable(
+                &row.access_token,
+                row.checked,
+                row.expires_at.as_deref(),
+                self.rejected,
+                now,
+            ) {
+                row.renewing_until = None;
+                return Ok(row);
+            }
+            if row
                 .renewing_until
                 .as_deref()
-                .and_then(|s| s.parse::<Timestamp>().ok())
-                .is_some_and(|until| until > now);
-            if lease_held {
-                if Instant::now() >= deadline {
-                    return Err(McpError::Server {
-                        server: server.name.to_string(),
-                        cause: "timed out waiting for an in-flight token renewal".into(),
-                    });
-                }
+                .and_then(|v| v.parse::<Timestamp>().ok())
+                .is_some_and(|until| until > now)
+            {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-        }
-
-        let lease_until = now
-            .checked_add(jiff::SignedDuration::from_secs(RENEWAL_LEASE_SECS))
-            .unwrap_or(now)
-            .to_string();
-
-        let step = {
-            let mut db = StateDb::open(home)?;
+            let until = now
+                .checked_add(jiff::SignedDuration::from_secs(LEASE_SECS))
+                .unwrap_or(now)
+                .to_string();
+            let mut db = StateDb::open(self.home)?;
             let path = db.path().to_path_buf();
-            db.write::<_, StateDbError>(|tx| {
-                let Some(raw_row) =
-                    login_key.query_raw_login(tx, &path)?
-                else {
-                    return Ok(LeaseStep::StartSignIn);
-                };
-                let row = login_key.decrypt_login(raw_row, &state_key)?;
-                if row.resource != server.url || row.return_id != registration.return_id {
-                    return Ok(LeaseStep::StartSignIn);
+            let acquired = db.write::<_, StateDbError>(|tx| {
+                if key.current_generation(tx, &path)? != self.generation || !self.registration.active(tx, &path)? {
+                    return Err(StateDbError::invalid(&path, "login or registration changed during renewal"));
                 }
-                let fresh = is_token_fresh(row.expires_at.as_deref(), now);
-                let still_bad = failed_access_token.is_some_and(|bad| bad == row.access_token);
-                if row.checked != 0 && !still_bad && fresh {
-                    return Ok(LeaseStep::AlreadyFresh(row.access_token));
-                }
-                let lease_held = row
-                    .renewing_until
-                    .as_deref()
-                    .and_then(|s| s.parse::<Timestamp>().ok())
-                    .is_some_and(|until| until > now);
-                if lease_held {
-                    return Ok(LeaseStep::Wait);
-                }
-                let needs_refresh = row.checked != 0 || !fresh || still_bad;
-                if needs_refresh && row.refresh_token.is_none() {
-                    // CAS matches the exact stored ciphertext string.
-                    tx.execute(
-                        "DELETE FROM mcp_logins
-                         WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?4 AND access_token = ?5",
-                        params![
-                            company.as_str(),
-                            person,
-                            server.name.as_str(),
-                            registration.return_id,
-                            row.raw_access_token,
-                        ],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                    return Ok(LeaseStep::StartSignIn);
-                }
-
-                let gen_val =
-                    login_key.current_generation(tx, &path)?;
-                let acquired = tx
-                    .execute(
-                        "UPDATE mcp_logins SET renewing_until = ?4
-                         WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?5
-                           AND (renewing_until IS NULL OR renewing_until <= ?6)",
-                        params![
-                            company.as_str(),
-                            person,
-                            server.name.as_str(),
-                            lease_until,
-                            registration.return_id,
-                            now_str,
-                        ],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                if acquired == 0 {
-                    return Ok(LeaseStep::Wait);
-                }
-                Ok(LeaseStep::Acquired {
-                    generation: gen_val,
-                    subject: row.subject,
-                    access_token: row.access_token,
-                    raw_access_token: row.raw_access_token,
-                    refresh_token: row.refresh_token,
-                    raw_refresh_token: row.raw_refresh_token,
-                    needs_refresh,
-                })
-            })?
-        };
-
-        match step {
-            LeaseStep::AlreadyFresh(tok) => return Ok(Some(bearer_logins(&server.name, tok))),
-            LeaseStep::StartSignIn => return Ok(None),
-            LeaseStep::Wait => {
-                if Instant::now() >= deadline {
-                    return Err(McpError::Server {
-                        server: server.name.to_string(),
-                        cause: "timed out waiting for an in-flight token renewal".into(),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            LeaseStep::Acquired {
-                generation,
-                subject,
-                access_token,
-                raw_access_token,
-                refresh_token,
-                raw_refresh_token,
-                needs_refresh,
-            } => {
-                break (
-                    generation,
-                    subject,
-                    access_token,
-                    raw_access_token,
-                    refresh_token,
-                    raw_refresh_token,
-                    needs_refresh,
-                );
+                let changed = tx.execute(
+                    "UPDATE mcp_logins SET renewing_until=?1
+                     WHERE company=?2 AND person=?3 AND server=?4 AND return_id=?5 AND access_token=?6
+                       AND refresh_token IS ?7 AND checked=?8 AND renewing_until IS ?9",
+                    params![until, key.company, key.person, key.server, row.return_id, row.raw_access_token,
+                            row.raw_refresh_token, row.checked, row.renewing_until],
+                ).map_err(StateDbError::sqlite(&path))?;
+                Ok(changed == 1)
+            })?;
+            if acquired {
+                row.renewing_until = Some(until);
+                return Ok(row);
             }
         }
-    };
+    }
 
-    let (candidate_access, candidate_raw_access, candidate_refresh) = if !needs_refresh {
-        (existing_access, existing_raw_access, existing_refresh)
-    } else {
-        let (Some(refresh_token), Some(raw_refresh_token)) =
-            (existing_refresh, existing_raw_refresh)
-        else {
-            clear_renewal_lease(home, company, person, server.name.as_str());
-            return Ok(None);
-        };
-        let token_response = match refresh_via_rmcp(
-            &server.url,
-            auth,
-            registration,
-            client_secret,
-            &existing_access,
-            &refresh_token,
-        ) {
-            RefreshOutcome::Refreshed(resp) => resp,
-            RefreshOutcome::Rejected => {
-                let mut db = StateDb::open(home)?;
-                let path = db.path().to_path_buf();
-                db.write::<_, StateDbError>(|tx| {
-                    // CAS matches the exact stored refresh-token ciphertext string.
-                    let deleted = tx
-                        .execute(
-                            "DELETE FROM mcp_logins
-                             WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?4 AND refresh_token = ?5",
-                            params![
-                                company.as_str(),
-                                person,
-                                server.name.as_str(),
-                                registration.return_id,
-                                raw_refresh_token,
-                            ],
-                        )
-                        .map_err(StateDbError::sqlite(&path))?;
-                    if deleted == 0 {
-                        tx.execute(
-                            "UPDATE mcp_logins SET renewing_until = NULL
-                             WHERE company = ?1 AND person = ?2 AND server = ?3",
-                            params![company.as_str(), person, server.name.as_str()],
-                        )
-                        .map_err(StateDbError::sqlite(&path))?;
-                    }
-                    Ok(())
-                })?;
+    fn settle<T>(
+        &self,
+        row: &StoredLogin,
+        update: impl FnOnce(&Connection, &Path) -> Result<T, StateDbError>,
+    ) -> Result<T, McpError> {
+        let key = self.key;
+        let mut db = StateDb::open(self.home)?;
+        let path = db.path().to_path_buf();
+        db.write::<_, StateDbError>(|tx| {
+            if key.current_generation(tx, &path)? != self.generation
+                || !key.query_raw_login(tx, &path)?.is_some_and(|current| {
+                    current.return_id == row.return_id
+                        && current.raw_access_token == row.raw_access_token
+                        && current.raw_refresh_token == row.raw_refresh_token
+                        && current.renewing_until == row.renewing_until
+                })
+            {
                 return Ok(None);
             }
-            RefreshOutcome::Failed(cause) => {
-                clear_renewal_lease(home, company, person, server.name.as_str());
-                return Err(McpError::Server {
-                    server: server.name.to_string(),
-                    cause: format!("token renewal failed: {cause}"),
-                });
-            }
-        };
+            update(tx, &path).map(Some)
+        })?
+        .ok_or_else(|| self.stale())
+    }
 
-        let now_done = Timestamp::now();
-        let parsed = match parse_token_response(&token_response, now_done) {
-            Ok(parsed) => parsed,
-            Err(cause) => {
-                clear_renewal_lease(home, company, person, server.name.as_str());
-                return Err(McpError::Server {
-                    server: server.name.to_string(),
-                    cause: format!("token renewal failed: {cause}"),
-                });
-            }
-        };
-        let access_token = parsed.access_token;
-        let new_refresh = parsed.refresh_token.unwrap_or(refresh_token);
+    fn release(&self, row: &StoredLogin, checked: bool) -> Result<(), McpError> {
+        let key = self.key;
+        self.settle(row, |tx, path| {
+            tx.execute(
+                "UPDATE mcp_logins SET renewing_until=NULL, checked=?4
+                        WHERE company=?1 AND person=?2 AND server=?3",
+                params![key.company, key.person, key.server, checked],
+            )
+            .map_err(StateDbError::sqlite(path))?;
+            Ok(())
+        })
+    }
 
-        // Encrypt renewed credentials outside state/writer.lock.
-        let (encrypted_access, encrypted_refresh) =
-            login_key.encrypt_login_tokens(&state_key, &access_token, Some(&new_refresh))?;
+    fn remove(&self, row: &StoredLogin) -> Result<RenewalResult, McpError> {
+        self.settle(row, |tx, path| {
+            self.key.clear(tx, path, Timestamp::now())?;
+            self.key
+                .current_generation(tx, path)
+                .map(RenewalResult::Removed)
+        })
+    }
 
-        let saved = {
-            let mut db = StateDb::open(home)?;
-            let path = db.path().to_path_buf();
-            db.write::<_, StateDbError>(|tx| {
-                if login_key.current_generation(tx, &path)? != generation {
-                    return Ok(false);
-                }
-                let updated = tx
-                    .execute(
-                        "UPDATE mcp_logins
-                         SET access_token = ?4, expires_at = ?5, checked = 0, refresh_token = ?6,
-                             scopes = COALESCE(?7, scopes), renewed_at = ?8
-                         WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?9",
-                        params![
-                            company.as_str(),
-                            person,
-                            server.name.as_str(),
-                            encrypted_access,
-                            parsed.expires_at,
-                            encrypted_refresh,
-                            parsed.granted_scopes,
-                            now_done.to_string(),
-                            registration.return_id,
-                        ],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                Ok(updated == 1)
-            })?
+    fn try_refresh_login(self) -> Result<RenewalResult, McpError> {
+        let cipher = StateCredentialKey::load(self.home)?;
+        let mut row = self.claim(&cipher)?;
+        let key = self.key;
+        let ready = |access, renewed| {
+            RenewalResult::Ready(key.ready(
+                self.generation,
+                &row.return_id,
+                bearer_logins(&self.server.name, access),
+                renewed,
+            ))
         };
-        if !saved {
-            clear_renewal_lease(home, company, person, server.name.as_str());
-            revoke_direct(
-                auth,
-                &registration.client_id,
-                client_secret,
-                Some(&new_refresh),
-                &access_token,
-            );
-            return Err(McpError::Server {
-                server: server.name.to_string(),
-                cause: "login was signed out while renewing".into(),
-            });
+        if row.renewing_until.is_none() {
+            return Ok(ready(row.access_token, false));
         }
-        (access_token, encrypted_access, Some(new_refresh))
-    };
-
-    match recheck_renewed_identity(
-        auth,
-        identity_cfg,
-        &candidate_access,
-        person,
-        subject.as_deref(),
-    ) {
-        IdentityRecheckOutcome::Matched => {
-            let promoted = {
-                let mut db = StateDb::open(home)?;
-                let path = db.path().to_path_buf();
-                db.write::<_, StateDbError>(|tx| {
-                    if login_key.current_generation(tx, &path)? != generation
-                    {
-                        return Ok(false);
-                    }
-                    // CAS matches the exact stored ciphertext string.
-                    let updated = tx
-                        .execute(
-                            "UPDATE mcp_logins
-                             SET checked = 1, renewing_until = NULL
-                             WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?4 AND access_token = ?5",
-                            params![
-                                company.as_str(),
-                                person,
-                                server.name.as_str(),
-                                registration.return_id,
-                                candidate_raw_access,
-                            ],
-                        )
-                        .map_err(StateDbError::sqlite(&path))?;
-                    Ok(updated == 1)
-                })?
+        let refresh = row.checked != 0
+            || !is_token_fresh(row.expires_at.as_deref(), Timestamp::now())
+            || self.rejected == Some(row.access_token.as_str());
+        if refresh {
+            let Some(token) = row.refresh_token.as_deref() else {
+                return self.remove(&row);
             };
-            if !promoted {
-                clear_renewal_lease(home, company, person, server.name.as_str());
-                revoke_direct(
-                    auth,
-                    &registration.client_id,
-                    client_secret,
-                    candidate_refresh.as_deref(),
-                    &candidate_access,
-                );
-                return Err(McpError::Server {
-                    server: server.name.to_string(),
-                    cause: "login was signed out while verifying renewed identity".into(),
-                });
+            if self.spent {
+                self.release(&row, row.checked != 0)?;
+                return Err(key.error("server rejected the renewed login"));
             }
-            Ok(Some(bearer_logins(&server.name, candidate_access)))
-        }
-        IdentityRecheckOutcome::Mismatch(cause) => {
-            tracing::warn!(event = "mcp_renewal_identity_mismatch", company = %company, server = %server.name, %cause);
-            let mut db = StateDb::open(home)?;
-            let path = db.path().to_path_buf();
-            db.write::<_, StateDbError>(|tx| {
-                if login_key.current_generation(tx, &path)? == generation {
-                    tx.execute(
-                        "DELETE FROM mcp_logins
-                         WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?4",
-                        params![
-                            company.as_str(),
-                            person,
-                            server.name.as_str(),
-                            registration.return_id,
-                        ],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
+            let parsed = match refresh_via_rmcp(
+                &self.server.url,
+                self.auth,
+                self.registration,
+                self.client_secret,
+                &row.access_token,
+                token,
+            ) {
+                RefreshOutcome::Refreshed(response) => {
+                    parse_token_response(&response, Timestamp::now())
                 }
+                RefreshOutcome::Rejected => return self.remove(&row),
+                RefreshOutcome::Failed(cause) => Err(cause),
+            };
+            let parsed = match parsed {
+                Ok(value) => value,
+                Err(cause) => {
+                    self.release(&row, row.checked != 0)?;
+                    return Err(key.error(&format!("token renewal failed: {cause}")));
+                }
+            };
+            let access = parsed.access_token;
+            let rotated = parsed.refresh_token.as_deref().unwrap_or(token);
+            let (encrypted, renewal) =
+                match key.encrypt_login_tokens(&cipher, &access, Some(rotated)) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        self.release(&row, row.checked != 0)?;
+                        return Err(error.into());
+                    }
+                };
+            let saved = self.settle(&row, |tx, path| {
+                tx.execute(
+                    "UPDATE mcp_logins SET access_token=?4, expires_at=?5, refresh_token=?6,
+                     scopes=COALESCE(?7,scopes), renewed_at=?8, checked=?9,
+                     renewing_until=CASE WHEN ?9 THEN NULL ELSE renewing_until END
+                     WHERE company=?1 AND person=?2 AND server=?3",
+                    params![
+                        key.company,
+                        key.person,
+                        key.server,
+                        encrypted,
+                        parsed.expires_at,
+                        renewal,
+                        parsed.granted_scopes,
+                        Timestamp::now().to_string(),
+                        key.is_operator()
+                    ],
+                )
+                .map_err(StateDbError::sqlite(path))?;
                 Ok(())
-            })?;
-            drop(db);
-            revoke_direct(
-                auth,
-                &registration.client_id,
-                client_secret,
-                candidate_refresh.as_deref(),
-                &candidate_access,
-            );
-            Ok(None)
+            });
+            if let Err(error) = saved {
+                if parsed.refresh_token.is_some() && rotated != token {
+                    revoke_direct(
+                        self.auth,
+                        &self.registration.client_id,
+                        self.client_secret,
+                        Some(rotated),
+                        &access,
+                    );
+                }
+                return Err(error);
+            }
+            if key.is_operator() {
+                if self.rejected == Some(access.as_str()) {
+                    return Err(key.error("renewal returned the rejected login"));
+                }
+                return Ok(ready(access, true));
+            }
+            row.raw_access_token = encrypted;
+            row.raw_refresh_token = renewal;
+            row.access_token = access;
+            row.refresh_token = Some(rotated.to_owned());
+            row.checked = 0;
         }
-        IdentityRecheckOutcome::RequestFailed(cause) => {
-            clear_renewal_lease(home, company, person, server.name.as_str());
-            Err(McpError::Server {
-                server: server.name.to_string(),
-                cause: format!("renewed login identity check failed: {cause}"),
-            })
+        let identity = self
+            .server
+            .sign_in
+            .as_ref()
+            .and_then(|s| s.identity.as_ref());
+        match recheck_renewed_identity(
+            self.auth,
+            identity,
+            &row.access_token,
+            key.person,
+            row.subject.as_deref(),
+        ) {
+            IdentityRecheckOutcome::Matched => {
+                self.release(&row, true)?;
+                Ok(ready(row.access_token, refresh))
+            }
+            IdentityRecheckOutcome::Mismatch(cause) => {
+                tracing::warn!(event="mcp_renewal_identity_mismatch",company=key.company,server=key.server,%cause);
+                let result = self.remove(&row)?;
+                revoke_direct(
+                    self.auth,
+                    &self.registration.client_id,
+                    self.client_secret,
+                    row.refresh_token.as_deref(),
+                    &row.access_token,
+                );
+                Ok(result)
+            }
+            IdentityRecheckOutcome::RequestFailed(cause) => {
+                self.release(&row, false)?;
+                Err(key.error(&format!("renewed login identity check failed: {cause}")))
+            }
         }
     }
 }

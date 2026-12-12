@@ -522,7 +522,7 @@ fn with_sign_in_retry<T>(
     let header = ready.authorization(&ctx.home)?;
     let outcome = op(header);
     if matches!(outcome, Err(McpError::Unauthorized { .. })) && ready.signed_in() {
-        let retry = match resolve(header)? {
+        let retry = match resolve(Some(&ready))? {
             mcp::CallLogin::Consent(c) => return Ok(Attempt::Consent(c)),
             mcp::CallLogin::Ready(r) => r,
         };

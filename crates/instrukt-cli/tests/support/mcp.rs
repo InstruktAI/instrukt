@@ -373,6 +373,7 @@ struct OAuthState {
     dcr_client_secret: Option<String>,
     dcr_issued_clients: std::collections::BTreeMap<String, String>,
     total_token_requests: usize,
+    reject_refresh_result: bool,
     rejected_bearers: usize,
     refresh_delay_ms: u64,
     expires_in: i64,
@@ -441,6 +442,7 @@ impl FakeOAuthMcp {
             dcr_client_secret: None,
             dcr_issued_clients: std::collections::BTreeMap::new(),
             total_token_requests: 0,
+            reject_refresh_result: false,
             rejected_bearers: 0,
             refresh_delay_ms: 0,
             expires_in: 3600,
@@ -797,7 +799,9 @@ impl FakeOAuthMcp {
                                         format!("oauth-token-{}-{}", s.next_token_id, email);
                                     let next_refresh =
                                         format!("refresh-token-{}-{}", s.next_token_id, email);
-                                    s.tokens.insert(access.clone(), email.clone());
+                                    if !s.reject_refresh_result {
+                                        s.tokens.insert(access.clone(), email.clone());
+                                    }
                                     s.refresh_tokens.insert(next_refresh.clone(), email);
                                     (access, next_refresh)
                                 })
@@ -1103,6 +1107,9 @@ impl FakeOAuthMcp {
         self.state.lock().unwrap().auth_code_exchanges
     }
 
+    pub fn reject_refresh_result(&self) {
+        self.state.lock().unwrap().reject_refresh_result = true;
+    }
     pub fn rejected_bearers(&self) -> usize {
         self.state.lock().unwrap().rejected_bearers
     }
@@ -1115,7 +1122,7 @@ impl FakeOAuthMcp {
         self.state.lock().unwrap().userinfo_calls
     }
 
-    /// Arm a deterministic barrier so the next `authorization_code` `/token`
+    /// Arm a deterministic barrier so the next `/token`
     /// response is held in flight until [`Self::release_exchange`] is called,
     /// while the server continues serving other endpoints.
     pub fn hold_next_exchange(&self) {
@@ -1125,7 +1132,7 @@ impl FakeOAuthMcp {
         g.released = false;
     }
 
-    /// Block with a bounded timeout until the held `authorization_code` `/token`
+    /// Block with a bounded timeout until the held `/token`
     /// request has arrived at the barrier.
     pub fn wait_for_exchange_held(&self) {
         let mut g = self.exchange_gate.state.lock().unwrap();
@@ -1134,7 +1141,7 @@ impl FakeOAuthMcp {
             let remaining = deadline.checked_duration_since(Instant::now());
             assert!(
                 remaining.is_some(),
-                "timed out waiting for authorization_code /token exchange to be held"
+                "timed out waiting for /token exchange to be held"
             );
             let (guard, timeout) = self
                 .exchange_gate
@@ -1144,12 +1151,12 @@ impl FakeOAuthMcp {
             g = guard;
             assert!(
                 !timeout.timed_out() || g.held,
-                "timed out waiting for authorization_code /token exchange to be held"
+                "timed out waiting for /token exchange to be held"
             );
         }
     }
 
-    /// Release any held `authorization_code` `/token` response.
+    /// Release any held `/token` response.
     pub fn release_exchange(&self) {
         let mut g = self.exchange_gate.state.lock().unwrap();
         g.hold_next = false;
