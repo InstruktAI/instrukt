@@ -66,6 +66,14 @@ No task preference enters this conversion. Profiles, role identities,
 capabilities, bundles and App references survive. An invalid override keeps
 its source and identifies what needs repair.
 
+Source role names follow
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+When a valid schema 4 override names `coordinator` and a profile edit also
+changes the shipped `sdlc-coordinator` selection, conversion preserves both
+effective lists under their respective keys. Reduction against the shipped
+defaults compares each role separately. The resulting document uses the
+same validation and editing rules as any other schema 5 file.
+
 A deployment record recognizing an unedited full copy of shipped defaults
 allows its removal with the record. An edited or unrecognized file is user
 configuration, including when that record is unreadable. Inspection writes

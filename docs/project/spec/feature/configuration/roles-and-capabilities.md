@@ -52,11 +52,25 @@ may declare a different `role` in its company home's `company.yaml`, which is
 recorded on the session's `connected_conversations` binding and returned by
 caller assignment lookup.
 
+<!-- planned-change:explicit-role-models -->
 The standing project coordinator's role is `sdlc-coordinator`. The agents
 file overrides everything it names
 (`project/instrukt/spec/feature/configuration/agent-selection`). A file that
 holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
 its source intact, naming both, until one is removed.
+<!-- change:explicit-role-models -->
+Only `sdlc-coordinator` identifies the standing project coordinator.
+In agents schema 5, `coordinator` is an independent custom role. Both keys may occur
+in the same file. Each retains its own role name, class, grants and App
+reference under the ordinary inheritance rules above. Editing one entry
+leaves the other intact.
+
+The schema 4 conflict applies to the source overrides before overlay.
+If the source explicitly names both `roles.coordinator` and
+`roles.sdlc-coordinator`, conversion refuses it, names both keys and
+leaves the source intact until one is removed. A role supplied by the
+shipped defaults does not count as a second source entry.
+<!-- /planned-change:explicit-role-models -->
 
 The standing breaking-release maintenance role is `installation-inspector`
 (`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
