@@ -146,9 +146,9 @@ once, deduplicated, while preserving the existing restoration obligation.
   bounded creation check. Is the outcome already settled? File a `change`
   for bounded work. If defining the capability still takes product decisions
   with the human, file a `feature` and name what remains open in `input`.
-  Preserve the outcome, constraints and origin either way. Leave technical
-  investigation to preparation when only the kind is at issue. The choice guides
-  pickup without duplicating preparation (`general/policy/human-contract`).
+  In either case preserve the outcome, constraints and origin
+  (`general/policy/human-contract`). Leave technical investigation to
+  preparation when only the kind is at issue.
 <!-- planned-change:hold-records-who-it-waits-on -->
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo is created with `--after <slugs>`, and leaves the wait on its own when
@@ -710,10 +710,10 @@ unblock conditions keep the workflow tied to an achievable outcome; retained
 records preserve what was learned without turning uncertainty into permanent
 work or speculative infrastructure.
 
-Creation stays intentionally cheap. Its bounded check prevents obvious waste
-without forcing every creator to perform the preparation worker's deeper
-landscape analysis. The entry audit then reads the actual todo and current landscape before
-derivation. Comparing a human-lineage input against its originating
+Creation stays intentionally cheap. The starting kind guides pickup without
+making the filer repeat preparation's technical investigation. The bounded
+check catches obvious overlap. The entry audit then reads the actual todo
+and current landscape before derivation. Comparing a human-lineage input against its originating
 conversation once at entry catches dropped restrictions or contradictions
 before execution derives from them, without adding a separate checker role, a
 verification stamp, or downstream intent rewrites; keeping human-attended
