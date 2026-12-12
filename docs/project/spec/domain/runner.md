@@ -1823,6 +1823,22 @@ received the answer, and the callers that spent most of that allowance in its
 window. Every process hands its counts over through the runner's published
 count contract and never writes the record otherwise.
 
+<!-- planned:runner-cli-decisions -->
+MCP tool operations and connector alerts spend no calls while idle.
+Each tool operation pays for session setup, one request per catalog page
+or one tool call, and any stream opens and session teardown. Count only
+requests sent, including authentication and any replay after renewal.
+Cost grows with requested operations and pages, independent
+of the number of unused servers
+(`project/instrukt/spec/feature/runner/mcp-access`).
+
+Each alert delivery attempt pays for the connector requests to resolve
+and reach its configured destination (`project/instrukt/spec/domain/company`).
+Cost grows with delivered parts, resolution pages and attempts. Repeating
+a recorded episode adds no delivery attempt. The caller counts include
+requests sent on failed attempts (`sdlc/policy/outside-call-cost`).
+<!-- /planned:runner-cli-decisions -->
+
 | Aspect | Declaration |
 | --- | --- |
 | Nature | Authoritative: which caller spent what is held nowhere else; the service knows only its own totals per allowance. |

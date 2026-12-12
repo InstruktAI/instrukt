@@ -38,7 +38,7 @@ thread, where the runtime shows that input is needed.
 | A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
 | An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
-| A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The configured route receives an alert through the retained local operator notification consumer. |
+| A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The runner records a local occurrence. Delivery to the configured route requires admitted event transport and a retained operator notification reader processing that occurrence. |
 | An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
 <!-- /planned-change:runner-cli-decisions -->
 
@@ -56,8 +56,14 @@ conversation, a standing procedure, an unassigned session or directly
 from the command line. Focused grants follow
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 
+Command success confirms a local record. While event transport is inactive
+or withheld, an unpublished request stays pending. Delivery depends on
+publication and a runner processing the retained occurrence through a
+working notification route
+(`project/instrukt/spec/feature/runner/event-transport`).
+
 On one computer a repeated episode from the same session produces one
-alert. Calls without a session share a separate episode space on that
+record. Calls without a session share a separate episode space on that
 computer. The notification identifies the real session when present and
 otherwise references the computer. Only a real session can supply a link.
 The caller supplies a printable, whitespace-free episode key and a concise
@@ -111,22 +117,14 @@ concise bounded message carrying only the reference, standing role and home and
 sanitized one-line summary (for standing-agent alerts), and optional deep link —
 never secrets or raw untrusted payloads (`sdlc/policy/security-awareness`).
 <!-- change:runner-cli-decisions -->
-When `runner.notify` targets a company connector, delivery executes directly
-through the company context's connector boundary (`CompanyPorts::send_operator_alert`),
-resolving `target` (`<email>`, `#<channel>`, or raw conversation id) under that
-company's existing connector credentials (`secrets.env`). Direct-message targets
-(`TargetKind::Direct { recipient }`) post through `Connector::direct_message`
-using the resolved provider recipient identity (direct-message privacy and
-company-conversation context exclusion are governed by
-`project/instrukt/spec/feature/company/slack-connector`); channel targets
-(`TargetKind::Channel`) split to the connector's declared `message_chars` limit
-and post through `Connector::answer`. For session-referenced alerts, the runner
-resolves an optional deep link via `RuntimeAdapter::thread_link` on a best-effort
-basis. Shell-command delivery keeps its reference-and-deep-link operand contract
-and never passes free-text summaries into a shell. Connector delivery sends a
-concise bounded message with the reference and any available link. Operator
-attention includes the sanitized summary and only the recorded role and home
-when known. Secrets and raw untrusted payloads stay out of notifications
+For a connector route, the runner passes the configured target and a
+bounded message to `CompanyPorts::send_operator_alert`. Company owns target
+resolution and delivery (`project/instrukt/spec/domain/company`).
+The message includes the reference and any available session link.
+Operator attention includes the sanitized summary and the recorded role
+and home when known. The runner obtains a session link from the runtime
+on a best-effort basis. Shell commands receive only the reference and
+optional validated link. Secrets and raw untrusted payloads stay out of notifications
 (`sdlc/policy/security-awareness`).
 <!-- /planned-change:runner-cli-decisions -->
 
@@ -235,7 +233,8 @@ and the repair or manual upgrade door, and lists the active condition in
 ### UC-AN3: Receive one alert for an explicit request for operator attention
 
 ```gherkin
-  Given an operator has configured a connector for operator notifications
+  Given an operator has a working notification connector on a runner-enabled computer with admitted local event transport
+  And the runner has prepared its notification reader and processes alerts within retention
   When someone requests the operator's attention for an episode with a concise summary
   Then the operator receives one alert with that summary and the session reference and available link, or a computer reference when there is no session
   And repeating the request from the same source for that episode sends no duplicate alert
