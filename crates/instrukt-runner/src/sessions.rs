@@ -100,7 +100,13 @@ pub enum SessionsError {
     },
     #[error("{0}")]
     Refused(String),
-    #[error("no agent of the dispatch order could start (tried: {})", tried.join(", "))]
+    // Every ordinary list has a candidate. Only an explicit company
+    // account order can leave the role without a single choice to try.
+    #[error("{}", if tried.is_empty() {
+        "no model candidate for this role matches the company's allowed profiles. Check the role in agents.yaml and the profiles in company.yaml".to_owned()
+    } else {
+        format!("no agent of the dispatch order could start (tried: {})", tried.join(", "))
+    })]
     OrderExhausted { tried: Vec<String> },
     #[error(transparent)]
     Runtime(RuntimeError),
