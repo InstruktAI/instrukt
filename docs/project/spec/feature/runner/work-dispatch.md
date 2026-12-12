@@ -230,9 +230,11 @@ releases the runner's own claim and reports an anomaly, setting no hold.
 Dispatch takes the effective candidates for the procedure's role from
 `project/instrukt/spec/feature/configuration/agent-selection`. The same
 order and restrictions govern fresh runner starts and native assignments,
-including retries authorized by a confirmed no-start. Report
-skipped profiles/models and reasons; skip unavailable/degraded marks until
-expiry. instrukt's own starts use the selected runtime's local readiness snapshot, kept
+including retries authorized by a confirmed no-start. Each fresh selection
+begins with the first candidate. No-start evidence alone excludes no
+candidate. The same choice can win again, including after capacity returns.
+Skip unavailable or degraded choices until expiry and report the reasons.
+instrukt's own starts use the selected runtime's local readiness snapshot, kept
 current in the background (`project/instrukt/spec/feature/runtime/adapter`,
 `project/instrukt/spec/feature/runtime/t3`),
 to check installation, enablement, login, reported models and quota windows; a
@@ -246,9 +248,12 @@ reason (`project/instrukt/spec/feature/runtime/adapter`,
 `project/instrukt/spec/feature/runtime/t3`). An
 agent-driven `t3 thread start` passes `--provider` and `--model`; effort/options
 have no flag there and remain explicit start evidence.
-A rejection proven before creation permits the next eligible candidate; ambiguous
-starts and failed sends preserve the original request for recovery. Exhaustion before a new runtime invocation retires that freshly reserved unbound attempt, retaining its no-start evidence; an uncertain existing request is never retired by absence. Exhaustion
-releases the runner's own claim and reports an anomaly, setting no hold.
+Ambiguous starts and failed sends preserve the original request for recovery.
+When the runner exhausts its choices before a new invocation, it retires
+only its freshly reserved unbound attempt, retains no-start evidence,
+releases its own claim and reports an anomaly without setting a hold.
+Absence alone never retires an uncertain request. Existing worker
+reservations follow `project/instrukt/spec/feature/work/todos`.
 <!-- /planned-change:explicit-role-models -->
 
 ### Dispatch evidence

@@ -169,12 +169,25 @@ supplied role, attempt number, stable semantic key and display title.
 Repository assignments capture the recorded worktree, branch and current
 clean head. Task child assignments omit Git coordinates.
 
+<!-- planned-change:explicit-role-models -->
 At most one workspace or child reservation is open per todo. An identical
 reservation retry returns its retained inputs. Unresolved dispatch suppresses
 another start until `--not-started --attempt <n> --reason <text>` records
 no-start evidence. The reply can include `prior_session`, the latest earlier
 session bound for the same role on that runtime, with the retained attempt
 number, dispatching session and selection when recorded.
+<!-- change:explicit-role-models -->
+At most one workspace or child reservation is open per todo. While a
+dispatch is unresolved, an identical reservation request returns the
+captured assignment and denies a second start. Recording
+`--not-started --attempt <n> --reason <text>` permits a fresh selection
+under `project/instrukt/spec/feature/runner/work-dispatch` on the same
+attempt and semantic key. If selection fails the reservation stays open
+with its no-start evidence. Success records the selection and consumes
+that permission together. The reply can include `prior_session`, the latest
+earlier session bound for the same role on that runtime, with the retained
+attempt number, dispatching session and selection when recorded.
+<!-- /planned-change:explicit-role-models -->
 
 `instrukt todo bind <slug> --role <role> --attempt <n> --session <runtime:id>
 [--worktree <path>] [--branch <branch>] [--base <sha>]` associates a native
