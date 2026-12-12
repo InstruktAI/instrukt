@@ -4504,27 +4504,30 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
     let members_json_out = c.members_cmd(Some(&session), true).assert().success();
     let members: Vec<instrukt_connector::ReachableMember> =
         serde_json::from_slice(&members_json_out.get_output().stdout).expect("valid members json");
-    let member_emails: Vec<Option<&str>> = members.iter().map(|m| m.email.as_deref()).collect();
-    assert_eq!(
-        member_emails,
-        vec![
-            Some("anna@example.com"),
-            Some("bram@example.com"),
-            Some("steven@example.com"),
-        ]
-    );
-    assert!(
-        members
-            .iter()
-            .find(|m| m.email.as_deref() == Some("steven@example.com"))
-            .is_some_and(|m| m.is_admin)
-    );
-    assert!(
-        members
-            .iter()
-            .find(|m| m.email.as_deref() == Some("anna@example.com"))
-            .is_some_and(|m| !m.is_admin)
-    );
+    insta::assert_snapshot!(String::from_utf8_lossy(&members_json_out.get_output().stdout), @r##"
+    [
+      {
+        "id": "UANNA",
+        "name": "Anna",
+        "email": "anna@example.com",
+        "is_admin": false
+      },
+      {
+        "id": "UBRAM",
+        "name": "UBRAM",
+        "email": "bram@example.com",
+        "is_admin": false
+      },
+      {
+        "id": "USTEVEN",
+        "name": "Steven",
+        "email": "steven@example.com",
+        "is_admin": true
+      }
+    ]
+    "##);
+    assert!(!members[0].is_admin);
+    assert!(members[2].is_admin);
 
     let members_text_out = c.members_cmd(Some(&session), false).assert().success();
     let members_rendered =
@@ -4539,8 +4542,22 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
     let channels: Vec<instrukt_connector::ReachableChannel> =
         serde_json::from_slice(&channels_json_out.get_output().stdout)
             .expect("valid channels json");
-    let channel_addrs: Vec<&str> = channels.iter().map(|ch| ch.address.as_str()).collect();
-    assert_eq!(channel_addrs, vec!["#general", "#ops-private"]);
+    insta::assert_snapshot!(String::from_utf8_lossy(&channels_json_out.get_output().stdout), @r##"
+    [
+      {
+        "id": "C_GEN",
+        "name": "general",
+        "address": "#general",
+        "is_private": false
+      },
+      {
+        "id": "C_OPS",
+        "name": "ops-private",
+        "address": "#ops-private",
+        "is_private": true
+      }
+    ]
+    "##);
     assert!(!channels[0].is_private);
     assert!(channels[1].is_private);
 

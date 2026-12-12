@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use instrukt_connector::{
-    Connector, ConnectorError, Declared, Kind, ReachableChannel, ReachableMember, SecretResolver,
-    TargetKind, TargetSpec,
+    Connector, ConnectorError, Declared, Kind, SecretResolver, TargetKind, TargetSpec,
 };
 use instrukt_connector_slack::{API_URL_SETTING, SlackEndpoint, SlackKind};
 use instrukt_outside::{CallMeter, Gate, Report};
@@ -324,29 +323,27 @@ async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> Te
         Some(body)
     };
     let members = list_from_stub(handler, async |connector| connector.list_members().await).await?;
-    assert_eq!(
-        members,
-        vec![
-            ReachableMember {
-                id: "UALICE".into(),
-                name: "Alice".into(),
-                email: Some("alice@acme.test".into()),
-                is_admin: true,
-            },
-            ReachableMember {
-                id: "UBOB".into(),
-                name: "Bob".into(),
-                email: Some("bob@acme.test".into()),
-                is_admin: false,
-            },
-            ReachableMember {
-                id: "UCAROL".into(),
-                name: "Carol".into(),
-                email: None,
-                is_admin: false,
-            },
-        ]
-    );
+    insta::assert_json_snapshot!(members, @r##"
+    [
+      {
+        "id": "UALICE",
+        "name": "Alice",
+        "email": "alice@acme.test",
+        "is_admin": true
+      },
+      {
+        "id": "UBOB",
+        "name": "Bob",
+        "email": "bob@acme.test",
+        "is_admin": false
+      },
+      {
+        "id": "UCAROL",
+        "name": "Carol",
+        "is_admin": false
+      }
+    ]
+    "##);
     Ok(())
 }
 
@@ -377,24 +374,21 @@ async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestR
     };
     let channels =
         list_from_stub(handler, async |connector| connector.list_channels().await).await?;
-    assert_eq!(
-        channels,
-        vec![
-            ReachableChannel {
-                id: "C_GEN".into(),
-                name: "general".into(),
-                group: None,
-                address: "#general".into(),
-                is_private: false,
-            },
-            ReachableChannel {
-                id: "C_OPS".into(),
-                name: "ops".into(),
-                group: None,
-                address: "#ops".into(),
-                is_private: true,
-            },
-        ]
-    );
+    insta::assert_json_snapshot!(channels, @r##"
+    [
+      {
+        "id": "C_GEN",
+        "name": "general",
+        "address": "#general",
+        "is_private": false
+      },
+      {
+        "id": "C_OPS",
+        "name": "ops",
+        "address": "#ops",
+        "is_private": true
+      }
+    ]
+    "##);
     Ok(())
 }
