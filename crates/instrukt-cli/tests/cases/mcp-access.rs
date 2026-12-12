@@ -4369,3 +4369,63 @@ fn listing_a_machine_client_only_reads_public_registration_facts() {
     insta::assert_snapshot!(stdout(&mcp(env,"reader",&["list"]).success()),@"files: Personal files (declared for this computer) [client_id=files-id]");
     assert_eq!(op.oauth.discovery_calls(), 0);
 }
+
+#[test]
+fn concurrent_operator_requests_only_present_one_link() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let (a, b) = std::thread::scope(|s| {
+        let other = s.spawn(|| mcp(env, "other", &["list-tools", "files", "--json"]).failure());
+        let this = op.call("start").failure();
+        (this, other.join().unwrap())
+    });
+    let has_link = |out: &assert_cmd::assert::Assert| {
+        serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()["url"]
+            .is_string()
+    };
+    assert_ne!(has_link(&a), has_link(&b));
+    let (winner, loser) = if has_link(&a) { (&a, &b) } else { (&b, &a) };
+    insta::assert_snapshot!(stdout(loser),@r#"
+    {
+      "status": "pending",
+      "instruction": "Sign-in is pending. Repeat after approval. If the link is lost, use instrukt mcp sign-out <name> or wait for expiry and try again."
+    }
+    "#);
+    assert_eq!(op.oauth.total_token_requests(), 0);
+    op.approve(&prompt_url(winner));
+    op.list().success();
+    assert_eq!(op.oauth.auth_code_exchanges(), 1);
+}
+
+#[test]
+fn changed_machine_redirect_cancels_the_prior_approval() {
+    let op = Operator::new(false);
+    let link = prompt_url(&op.list().failure());
+    op.approve(&link);
+    let path = op.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    doc["ingress"]["url"] = "https://new.example".into();
+    std::fs::write(path, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let next = prompt_url(&op.list().failure());
+    assert_ne!(link, next);
+    assert_eq!(op.oauth.total_token_requests(), 0);
+    assert_eq!(op.login_count(), 0);
+}
+
+#[test]
+fn signed_operator_return_requires_the_same_subject_after_exchange() {
+    let op = Operator::new(true);
+    op.oauth
+        .set_token_endpoint_sub_override(Some("sub:different".into()));
+    let link = prompt_url(&op.list().failure());
+    assert_eq!(
+        op.oauth
+            .approve_fragment_return(&link, "operator@example.com")
+            .0,
+        200
+    );
+    op.list().failure();
+    assert_eq!(op.oauth.revocations().len(), 1);
+    assert_eq!(op.login_count(), 0);
+}

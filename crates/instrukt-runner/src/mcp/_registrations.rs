@@ -74,6 +74,14 @@ pub(crate) struct Registration {
     pub signed_return: Option<bool>,
 }
 
+impl Registration {
+    pub(super) fn active(&self, conn: &Connection, path: &Path) -> Result<bool, StateDbError> {
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM mcp_registrations
+            WHERE return_id=?1 AND retired_at IS NULL AND return_address=?2 AND issuer=?3 AND client_id=?4)",
+            params![self.return_id,self.return_address,self.issuer,self.client_id], |r|r.get(0)).map_err(StateDbError::sqlite(path))
+    }
+}
+
 struct StoredDeclaredRow {
     return_id: String,
     issuer: String,
@@ -289,6 +297,7 @@ pub(crate) fn ensure_host_client_registration(
             {
                 let desired_addr = return_address_for(ingress_url, &row.return_id);
                 if ingress_url.is_some() && row.return_address != desired_addr {
+                    super::_oauth::cancel_redirect(tx,&path,&row.return_id,now)?;
                     tx.execute(
                         "UPDATE mcp_registrations SET return_address = ?1 WHERE return_id = ?2",
                         params![desired_addr, row.return_id],

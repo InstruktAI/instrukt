@@ -315,6 +315,8 @@ pub(crate) fn rewrite_response_type_for_signed_return(url: &mut url::Url) -> Res
 /// immutable issuer-proof pin.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSignIn {
+    pub resource: String,
+    pub exchanging: bool,
     pub state_digest: String,
     pub return_id: String,
     pub generation: i64,
@@ -344,14 +346,10 @@ pub(crate) struct NewSignInRow<'a> {
     pub resource: &'a str,
     pub scopes: &'a str,
     pub generation: i64,
-    pub connector: &'a str,
-    pub conversation: &'a str,
-    pub message: &'a str,
-    pub recipient: &'a str,
+    pub delivery: Option<(&'a super::Speaker, &'a str)>,
     pub code_verifier: &'a str,
     pub encrypted_code_verifier: &'a str,
     pub nonce: Option<&'a str>,
-    pub link: &'a str,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
     pub pin: IssuerProofPin,
@@ -382,13 +380,13 @@ impl PendingSignIn {
                 row.resource,
                 row.scopes,
                 row.generation,
-                row.connector,
-                row.conversation,
-                row.message,
-                row.recipient,
+                row.delivery.and_then(|(s,_)|s.connector.as_deref()).unwrap_or_default(),
+                row.delivery.and_then(|(s,_)|s.conversation.as_deref()).unwrap_or_default(),
+                row.delivery.and_then(|(s,_)|s.message.as_deref()).unwrap_or_default(),
+                row.delivery.map(|(s,_)|s.identity.as_deref().unwrap_or(row.person)).unwrap_or_default(),
                 row.encrypted_code_verifier,
                 row.nonce,
-                row.link,
+                row.delivery.map(|(_,link)|link),
                 row.created_at.to_string(),
                 row.expires_at.to_string(),
                 row.pin.kind().as_str(),
@@ -399,6 +397,8 @@ impl PendingSignIn {
         )
         .map_err(StateDbError::sqlite(path))?;
         Ok(Self {
+            resource: row.resource.to_owned(),
+            exchanging: false,
             state_digest: row.state_digest.to_owned(),
             return_id: row.return_id.to_owned(),
             generation: row.generation,
@@ -434,11 +434,13 @@ impl PendingSignIn {
             Option<String>,
             Option<String>,
             Option<String>,
+            String,
+            bool,
         );
         let row: Option<Row> = tx
             .query_row(
                 "SELECT state_digest, return_id, generation, code_verifier, nonce, created_at,
-                        issuer_proof, issuer, key_set, id_token_algorithms
+                        issuer_proof, issuer, key_set, id_token_algorithms, resource, state = 'exchanging'
                  FROM mcp_sign_ins
                  WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')
                  LIMIT 1",
@@ -454,7 +456,7 @@ impl PendingSignIn {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
-                        r.get(9)?,
+                        r.get(9)?,r.get(10)?,r.get(11)?,
                     ))
                 },
             )
@@ -472,6 +474,8 @@ impl PendingSignIn {
             issuer_raw,
             key_set,
             algorithms_raw,
+            resource,
+            exchanging,
         )) = row
         else {
             return Ok(None);
@@ -498,6 +502,8 @@ impl PendingSignIn {
                 issuer_raw.ok_or_else(|| "pending sign-in is missing pinned issuer".to_owned())?;
             let pin = IssuerProofPin::from_row(kind_str, issuer, key_set, algorithms_raw)?;
             Ok(Self {
+                resource,
+                exchanging,
                 state_digest,
                 return_id,
                 generation,
@@ -528,7 +534,12 @@ impl PendingSignIn {
             return Err("sign-in return used an unexpected response mode".into());
         }
         if let Some(ref err_code) = entry.error {
-            return Ok(ClaimedReturnAction::Declined(err_code.clone()));
+            let category = match err_code.as_str() {
+                "access_denied" => "access_denied",
+                "temporarily_unavailable" => "temporarily_unavailable",
+                _ => "authorization declined",
+            };
+            return Ok(ClaimedReturnAction::Declined(category.into()));
         }
         match (self.pin.kind(), entry.iss.as_deref()) {
             (IssuerProofKind::NamedReturn, None) => {
@@ -812,6 +823,8 @@ mod tests {
 
     fn pending_with_pin(pin: IssuerProofPin) -> PendingSignIn {
         PendingSignIn {
+            resource: "https://files.example".into(),
+            exchanging: false,
             state_digest: "digest-1".into(),
             return_id: "0123456789abcdef0123456789abcdef".into(),
             generation: 0,

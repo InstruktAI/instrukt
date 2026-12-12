@@ -108,6 +108,7 @@ pub(crate) fn signed_return_offer(metadata: &AuthorizationMetadata) -> Option<Si
 /// and dynamic registration flows.
 #[derive(Debug, Clone)]
 pub(crate) struct DiscoveredAuth {
+    pub initial_scopes: Vec<String>,
     pub report: DiscoveryReport,
     pub metadata: AuthorizationMetadata,
     pub issuer: String,
@@ -184,6 +185,7 @@ pub(crate) fn auth_manager(
 }
 
 struct LiveResolution {
+    initial_scopes: Vec<String>,
     resolution: Result<rmcp::transport::auth::AuthorizationMetadataResolution, AuthError>,
     captured: CapturedResourceMetadata,
 }
@@ -202,6 +204,7 @@ pub fn discover_metered(
     let LiveResolution {
         resolution,
         captured,
+        ..
     } = resolve_live(url, "mcp", "mcp.discover", meter)?;
     classify_discovery_resolution(url, resolution, captured)
 }
@@ -254,6 +257,7 @@ pub(crate) fn discover_auth(
     let LiveResolution {
         resolution,
         captured,
+        initial_scopes,
     } = resolve_live(url, service, caller, meter)?;
     let safe_url = redact_url(url);
     let resolved = resolution.map_err(|error| McpError::Server {
@@ -286,6 +290,7 @@ pub(crate) fn discover_auth(
     })?;
     let report = build_report(url, &captured, &metadata);
     Ok(DiscoveredAuth {
+        initial_scopes,
         report,
         metadata,
         issuer,
@@ -383,7 +388,7 @@ fn resolve_live(
     let http = AdmittedOAuthHttpClient::new(url, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?
         .with_meter(meter.cloned(), service, caller)
         .with_prm_observer(Arc::clone(&prm_slot));
-    let resolution = run_async(url, async {
+    let (resolution, initial_scopes) = run_async(url, async {
         let challenge = probe_post_initialize_challenge(url, service, caller, meter).await?;
         let manager = AuthorizationManager::new_with_oauth_http_client(parsed, Arc::new(http))
             .await
@@ -394,11 +399,10 @@ fn resolve_live(
                     sanitize_auth_error(&error)
                 ),
             })?;
-        Ok::<_, McpError>(
-            manager
-                .resolve_metadata_from_challenge(challenge.as_deref())
-                .await,
-        )
+        let resolution = manager
+            .resolve_metadata_from_challenge(challenge.as_deref())
+            .await;
+        Ok::<_, McpError>((resolution, manager.select_initial_scopes(&[]).await))
     })??;
     let captured = prm_slot
         .lock()
@@ -406,6 +410,7 @@ fn resolve_live(
         .and_then(|guard| guard.clone())
         .unwrap_or_default();
     Ok(LiveResolution {
+        initial_scopes,
         resolution,
         captured,
     })

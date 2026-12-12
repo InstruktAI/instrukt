@@ -286,6 +286,46 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
     })
 }
 
+/// Only a ready login permits a request. Authorization links belong solely on the caller's output.
+pub enum CallLogin {
+    Ready(ReadyLogin),
+    Consent(Consent),
+}
+
+pub enum Consent {
+    Authorize(String),
+    Pending,
+    Exchanging,
+}
+
+pub struct ReadyLogin {
+    pub scrub: Scrub,
+    authorization: Option<String>,
+    grant: Option<_oauth::Grant>,
+}
+
+impl ReadyLogin {
+    fn stored(login: Option<Login>) -> CallLogin {
+        CallLogin::Ready(Self {
+            authorization: login.as_ref().map(|l| l.value.clone()),
+            scrub: Scrub::new(login),
+            grant: None,
+        })
+    }
+
+    /// Check the removal fence immediately before sending, outside the transport.
+    pub fn authorization(&self, home: &Home) -> Result<Option<&str>, McpError> {
+        if let Some(grant) = &self.grant {
+            grant.check(home)?;
+        }
+        Ok(self.authorization.as_deref())
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.grant.is_some()
+    }
+}
+
 impl View {
     pub fn with_meter(
         mut self,
@@ -377,7 +417,7 @@ impl View {
         visible: &Visible,
         rejected_authorization: Option<&str>,
         now: Timestamp,
-    ) -> Result<(Scrub, Option<String>), McpError> {
+    ) -> Result<CallLogin, McpError> {
         self.resolve_call_login_for(
             home,
             visible,
@@ -400,29 +440,37 @@ impl View {
         mode: SignInMode,
         rejected_authorization: Option<&str>,
         now: Timestamp,
-    ) -> Result<(Scrub, Option<String>), McpError> {
+    ) -> Result<CallLogin, McpError> {
         if visible.server.is_open() {
-            return Ok((Scrub::default(), None));
+            return Ok(ReadyLogin::stored(None));
         }
-        if let (Origin::Company(company), SpeakerLogin::SignIn, Some(speaker)) = (
-            &visible.origin,
-            visible.server.speaker_login,
-            target_speaker,
-        ) {
-            let (header, scrub_items) =
-                _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
-                    home,
-                    company,
-                    server: &visible.server,
-                    speaker,
-                    mode,
-                    rejected_access_token: rejected_authorization
-                        .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
-                    now,
-                    meter: self.meter.as_ref(),
-                    caller: self.caller.as_str(),
-                })?;
-            return Ok((Scrub::new(scrub_items), Some(header.value)));
+        let owner = match (&visible.origin, target_speaker) {
+            (Origin::Company(company), Some(speaker))
+                if visible.server.speaker_login == SpeakerLogin::SignIn =>
+            {
+                Some(_oauth::Owner::Company(company, speaker))
+            }
+            (Origin::Machine, None)
+                if visible.server.sign_in.is_some()
+                    && self.company.is_none()
+                    && mode == SignInMode::Interactive =>
+            {
+                Some(_oauth::Owner::Operator)
+            }
+            _ => None,
+        };
+        if let Some(owner) = owner {
+            return _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
+                home,
+                owner,
+                server: &visible.server,
+                mode,
+                rejected_access_token: rejected_authorization
+                    .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
+                now,
+                meter: self.meter.as_ref(),
+                caller: self.caller.as_str(),
+            });
         }
         if let (Origin::Company(company), SpeakerLogin::Stored, Some(credential), Some(speaker)) = (
             &visible.origin,
@@ -449,15 +497,13 @@ impl View {
                     }
                     other => other,
                 })?;
-            let value = login.value.clone();
-            return Ok((Scrub::new([login]), Some(value)));
+            return Ok(ReadyLogin::stored(Some(login)));
         }
         if mode == SignInMode::ExistingOnly {
-            return Ok((Scrub::default(), None));
+            return Ok(ReadyLogin::stored(None));
         }
         let login = self.login(visible, &StoredLogins::new(home))?;
-        let value = login.as_ref().map(|login| login.value.clone());
-        Ok((Scrub::new(login), value))
+        Ok(ReadyLogin::stored(login))
     }
 }
 
@@ -492,6 +538,11 @@ pub struct Scrub {
 }
 
 impl Scrub {
+    pub fn merge(mut self, other: Self) -> Self {
+        self.logins.extend(other.logins);
+        self
+    }
+
     pub fn new(logins: impl IntoIterator<Item = Login>) -> Self {
         Self {
             logins: logins

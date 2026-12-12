@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use crate::{authorization, context::Ctx, wiring};
-use instrukt_core::config::{Configuration, SpeakerLogin};
+use instrukt_core::config::Configuration;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::mcp::{
     self, Caller, McpError, OboContext, Origin, Scrub, SignInMode, Speaker, Target, View, Visible,
@@ -29,7 +29,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show one server's tools: each tool's name, description and input shape.
+    /// Show the tools and their inputs. If prompted, open the sign-in link and repeat.
     ListTools {
         /// Verified workspace administrators only: run under another company
         /// member's canonical email login and dual-audit both caller and target.
@@ -40,7 +40,7 @@ enum Command {
         json: bool,
     },
     /// Call one tool with a JSON object of arguments and print its result as
-    /// JSON.
+    /// JSON. If prompted, open the sign-in link and repeat.
     Call {
         /// Verified workspace administrators only: run under another company
         /// member's canonical email login and dual-audit both caller and target.
@@ -275,7 +275,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 sign_in_mode,
                 |auth| mcp::list_tools(&target(&visible, auth, &meter, CALLER)),
             ) {
-                Ok(pair) => pair,
+                Ok(Attempt::Done(scrub, result)) => (scrub, result),
+                Ok(Attempt::Consent(consent)) => return prompt(ctx, consent, json),
                 Err(error) => {
                     if let Some((obo_ctx, _)) = &obo_resolved {
                         audit_obo_refusal(
@@ -365,7 +366,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     )
                 },
             ) {
-                Ok(pair) => pair,
+                Ok(Attempt::Done(scrub, result)) => (scrub, result),
+                Ok(Attempt::Consent(consent)) => return prompt(ctx, consent, true),
                 Err(error) => {
                     if let Some((obo_ctx, _)) = &obo_resolved {
                         audit_obo_refusal(
@@ -455,9 +457,46 @@ fn audit_obo_refusal(
     );
 }
 
-/// Execute an MCP network operation, renewing a `speaker_login: sign-in` Bearer
-/// token at most once if the server answers HTTP 401. The retry names the
-/// login the server refused, so a renewal another call already made is reused.
+enum Attempt<T> {
+    Done(Scrub, Result<T, McpError>),
+    Consent(mcp::Consent),
+}
+
+fn prompt(ctx: &mut Ctx, consent: mcp::Consent, json: bool) -> anyhow::Result<ExitCode> {
+    let (status, url, instruction) = match consent {
+        mcp::Consent::Authorize(link) => (
+            "authorization_required",
+            Some(link),
+            "Open this single-use link and repeat the command within ten minutes of starting sign-in.",
+        ),
+        mcp::Consent::Pending => (
+            "pending",
+            None,
+            "Sign-in is pending. Repeat after approval. If the link is lost, use instrukt mcp sign-out <name> or wait for expiry and try again.",
+        ),
+        mcp::Consent::Exchanging => (
+            "exchanging",
+            None,
+            "Sign-in is in progress. Repeat shortly.",
+        ),
+    };
+    if json {
+        let mut reply = serde_json::json!({"status":status});
+        if let Some(link) = url {
+            reply["url"] = link.into();
+        }
+        reply["instruction"] = instruction.into();
+        ctx.out.json(&reply)?;
+    } else {
+        ctx.out.line(instruction)?;
+        if let Some(link) = url {
+            ctx.out.line(&link)?;
+        }
+    }
+    ctx.out.could_not("MCP sign-in required")
+}
+
+/// Only retry a rejection of a signed-in bearer.
 fn with_sign_in_retry<T>(
     ctx: &Ctx,
     view: &View,
@@ -465,32 +504,35 @@ fn with_sign_in_retry<T>(
     target_speaker: Option<&Speaker>,
     mode: SignInMode,
     mut op: impl FnMut(Option<&str>) -> Result<T, McpError>,
-) -> anyhow::Result<(Scrub, Result<T, McpError>)> {
-    let (scrub, login) = view.resolve_call_login_for(
-        &ctx.home,
-        visible,
-        target_speaker,
-        mode,
-        None,
-        Timestamp::now(),
-    )?;
-    let outcome = op(login.as_deref());
-    if let Err(McpError::Unauthorized { .. }) = &outcome
-        && visible.server.speaker_login == SpeakerLogin::SignIn
-        && target_speaker.is_some()
-    {
-        let (scrub2, login2) = view.resolve_call_login_for(
+) -> anyhow::Result<Attempt<T>> {
+    let resolve = |rejected| {
+        view.resolve_call_login_for(
             &ctx.home,
             visible,
             target_speaker,
             mode,
-            login.as_deref(),
+            rejected,
             Timestamp::now(),
-        )?;
-        let retried = op(login2.as_deref());
-        return Ok((scrub2, retried));
+        )
+    };
+    let ready = match resolve(None)? {
+        mcp::CallLogin::Consent(c) => return Ok(Attempt::Consent(c)),
+        mcp::CallLogin::Ready(r) => r,
+    };
+    let header = ready.authorization(&ctx.home)?;
+    let outcome = op(header);
+    if matches!(outcome, Err(McpError::Unauthorized { .. })) && ready.signed_in() {
+        let retry = match resolve(header)? {
+            mcp::CallLogin::Consent(c) => return Ok(Attempt::Consent(c)),
+            mcp::CallLogin::Ready(r) => r,
+        };
+        let next = retry.authorization(&ctx.home)?;
+        if next != header && retry.signed_in() {
+            let result = op(next);
+            return Ok(Attempt::Done(ready.scrub.merge(retry.scrub), result));
+        }
     }
-    Ok((scrub, outcome))
+    Ok(Attempt::Done(ready.scrub, outcome))
 }
 
 /// The caller the selected runtime's caller identity names, with the
