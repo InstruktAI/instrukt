@@ -4,15 +4,17 @@ use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::t3;
 use common::TestEnv;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 // spec: project/instrukt/spec/feature/configuration/interpolation UC-VI2
 #[test]
 fn configured_values_expand_without_rewriting_the_stored_layer() {
     let mut env = TestEnv::new();
     env.set_env("DESTINATION", "local");
     let repo = env.git_repo("demo");
-    let source =
-        "schema_version: 6\nproject: demo\ngithub: {repository: '{project}/${DESTINATION}'}\n";
-    repo.write("instrukt.yaml", source);
+    let source = format!(
+        "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub: {{repository: '{{project}}/${{DESTINATION}}'}}\n"
+    );
+    repo.write("instrukt.yaml", &source);
     let out = env
         .run(repo.path(), ["config", "get", "github.repository"])
         .success();
@@ -72,7 +74,7 @@ fn runtime_action_directives_render_the_selected_global_entry_without_a_caller_o
         )],
     );
     documented::sync(&env, &repo);
-    repo.write("instrukt.yaml","schema_version: 6\nproject: demo\nruntimes:\n  t3:\n    dispatch: Do not use the machine operation.\n");
+    repo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nruntimes:\n  t3:\n    dispatch: Do not use the machine operation.\n"));
     env.run(repo.path(), ["config", "validate"]).failure();
     let read = env
         .run(repo.path(), ["docs", "get", "acme/procedure/delegate"])

@@ -12,7 +12,6 @@ use crate::common;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::docs::{DomainIndex, PositionSchema, ProjectIndex, SystemIndex};
 
@@ -24,20 +23,6 @@ const SCHEMAS: [&str; 5] = [
     "snippet-schema.schema.json",
     "instrukt.schema.json",
 ];
-
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(bytes).replace(base.trim_end_matches('/'), "[TMP]")
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stdout)
-}
-
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stderr)
-}
 
 /// `text` with each temporary file name (`.tmp` and six random characters)
 /// shown as `.tmp[RANDOM]`.
@@ -127,13 +112,36 @@ const DESCRIBED: [&str; 5] = [
 // spec: project/instrukt/spec/feature/publication/editor-schemas UC-ES1
 #[test]
 fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
+    let initialize = |env: &TestEnv| {
+        let repo = authored(env, "demo");
+        validation_context(env, &repo);
+        env.run(repo.path(), ["init"]).success();
+        env.run(repo.path(), ["config", "validate"]).success();
+        env.run(repo.path(), ["docs", "validate"]).success();
+        repo
+    };
     let env = TestEnv::new();
-    let repo = authored(&env, "demo");
-    validation_context(&env, &repo);
-    env.run(repo.path(), ["init"]).success();
+    let repo = initialize(&env);
+    let other_env = TestEnv::new();
+    let other = initialize(&other_env);
 
-    env.run(repo.path(), ["config", "validate"]).success();
-    env.run(repo.path(), ["docs", "validate"]).success();
+    // Embedding a home path changes the file when the same project is
+    // initialized on another machine. Compare bytes before masking paths.
+    for entry in walkdir::WalkDir::new(repo.path())
+        .into_iter()
+        .filter_entry(|entry| entry.file_name() != ".git")
+    {
+        let entry = entry.unwrap();
+        if entry.file_type().is_file() {
+            let path = entry.path().strip_prefix(repo.path()).unwrap();
+            assert!(
+                std::fs::read(entry.path()).unwrap()
+                    == std::fs::read(other.path().join(path)).unwrap(),
+                "{} differs between fixture homes",
+                path.display()
+            );
+        }
+    }
 
     let first_lines: Vec<String> = DESCRIBED
         .iter()
@@ -162,23 +170,10 @@ fn each_file_names_its_generated_schema_by_a_path_inside_the_repository() {
             serde_json::from_slice(&std::fs::read(schema_of(&repo, file)).unwrap()).unwrap();
         assert_eq!(actual, expected, "{file}");
     }
-    for (name, bytes) in schemas(&repo) {
-        insta::assert_snapshot!(name, String::from_utf8(bytes).unwrap());
-    }
     let home = env.home().display().to_string();
-    for entry in walkdir::WalkDir::new(repo.path())
-        .into_iter()
-        .filter_entry(|entry| entry.file_name() != ".git")
-    {
-        let entry = entry.unwrap();
-        if entry.file_type().is_file() {
-            let bytes = std::fs::read(entry.path()).unwrap();
-            assert!(
-                !String::from_utf8_lossy(&bytes).contains(&home),
-                "{} names a path in the developer's home",
-                entry.path().display()
-            );
-        }
+    let portable = |text: String| text.replace(&home, "[EXPOSED FIXTURE HOME]");
+    for (name, bytes) in schemas(&repo) {
+        insta::assert_snapshot!(name, portable(String::from_utf8(bytes).unwrap()));
     }
     // A project index cannot declare the system index's agents key.
     let file = "docs/project/index.yaml";
@@ -237,7 +232,7 @@ fn linked_schemas_are_replaced_and_a_linked_file_is_left_and_named() {
     let is_dir = |path: &std::path::Path| std::fs::symlink_metadata(path).unwrap().is_dir();
 
     let init = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("init-beside-linked-schemas", stdout(&env, &init));
+    insta::assert_snapshot!("init-beside-linked-schemas", env.normalized_stdout(&init));
     assert!(
         is_dir(&schemas_dir),
         "the link is replaced by the directory"
@@ -258,7 +253,7 @@ fn linked_schemas_are_replaced_and_a_linked_file_is_left_and_named() {
     let synced = env.run(repo.path(), ["sync"]).success();
     insta::assert_snapshot!(
         "sync-beside-linked-schemas",
-        stdout(&env, &synced).replace(&sha, "[SHA]")
+        env.normalized_stdout(&synced).replace(&sha, "[SHA]")
     );
     assert!(is_dir(&schemas_dir));
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -289,7 +284,8 @@ fn publication_brings_older_schemas_and_modelines_to_the_installed_instrukt() {
     let synced = env.run(repo.path(), ["sync"]).success();
     insta::assert_snapshot!(
         "refresh-after-upgrade",
-        stdout(&env, &synced).replace(&repo.head(), "[SHA]")
+        env.normalized_stdout(&synced)
+            .replace(&repo.head(), "[SHA]")
     );
 
     assert_eq!(
@@ -343,7 +339,7 @@ fn a_refresh_that_cannot_write_fails_the_sync_and_the_next_sync_tries_again() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     insta::assert_snapshot!(
         "unwritable-schemas",
-        without_temporary_names(&stderr(&env, &failed))
+        without_temporary_names(&env.normalized_stderr(&failed))
     );
     let record = env.instrukt_home().join("state/publication/demo.yaml");
     assert!(!record.exists(), "no published commit is recorded");
@@ -351,7 +347,7 @@ fn a_refresh_that_cannot_write_fails_the_sync_and_the_next_sync_tries_again() {
     let next = env.run(repo.path(), ["sync"]).success();
     insta::assert_snapshot!(
         "next-sync-refreshes",
-        stdout(&env, &next).replace(&repo.head(), "[SHA]")
+        env.normalized_stdout(&next).replace(&repo.head(), "[SHA]")
     );
     assert!(record.exists(), "the next sync publishes");
 

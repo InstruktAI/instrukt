@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: display
+---
+To let the agent use [SERVER] as you, sign in here. The link works once, for ten minutes: [LINK]

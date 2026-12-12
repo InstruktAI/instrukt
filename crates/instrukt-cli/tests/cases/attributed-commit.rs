@@ -25,16 +25,6 @@ use common::{Repo, TestEnv};
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 use sha2::{Digest, Sha256};
 
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(bytes).replace(base.trim_end_matches('/'), "[TMP]")
-}
-
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stderr)
-}
-
 /// The machine's selected adapter and configured agent author.
 fn configure_machine(env: &TestEnv) {
     let path = env.instrukt_home().join("instrukt.yaml");
@@ -485,10 +475,10 @@ fn an_assigned_agent_commits_with_its_author_and_session() {
             ],
         )
         .failure();
-    insta::assert_snapshot!("session-line-refused", stderr(&env, &refused));
+    insta::assert_snapshot!("session-line-refused", env.normalized_stderr(&refused));
     assert_eq!(repo.head(), head, "nothing was committed");
     assert_eq!(staged(&repo), staged_before, "the index is untouched");
-    assert!(github.requests().is_empty());
+    assert!(github.requests().unwrap().is_empty());
 }
 
 // spec: project/instrukt/spec/feature/repository/attributed-commit UC-RC2
@@ -608,7 +598,7 @@ fn canonical_branch_commits_follow_the_projects_todos_switch() {
         .failure();
     assert_eq!(adopted.head(), head_before, "nothing was committed");
     insta::assert_snapshot!(
-        stderr(&env, &refused),
+        env.normalized_stderr(&refused),
         @"instrukt: main is integrator-only while modules.todos is enabled; commit in the todo worktree or a short-lived ad hoc worktree, then review its head before integration (or set modules.todos: false when this repository does not use an integrator)"
     );
 
@@ -752,7 +742,7 @@ fn doc_commits_fail_fast_on_validation_units_and_budget_while_non_doc_commits_sk
         )
         .failure();
     assert_eq!(repo.head(), head_before, "failed gate must commit nothing");
-    let refused_stderr = stderr(&env, &refused);
+    let refused_stderr = env.normalized_stderr(&refused);
 
     // 2. Staged index is evaluated independently of unstaged working-tree edits,
     //    and --exempt continues recording exemptions via commit_wiring.
@@ -942,7 +932,7 @@ fn written_ahead_pending_docs_on_ad_hoc_branch_use_current_lens() {
         .failure();
     assert_eq!(repo.head(), head_before, "failed gate must commit nothing");
     insta::assert_snapshot!(
-        stderr(&env, &refused),
+        env.normalized_stderr(&refused),
         @"instrukt: nothing was committed: staged documentation failed the commit gate (2 issue(s)): units: stale acme/policy/care (docs/domain/acme/policy/care.md): renew docs/_compressed/domain/acme/policy/care.md declaring source_sha256 1efe7bcf16fb8b433cc521e9c602dc9c8b36d462dd845e63e4aaf297de785a3c; units: orphaned docs/_compressed/domain/acme/policy/guard.md: its source no longer exists or is outside compression scope; remove it"
     );
 }

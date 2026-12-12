@@ -123,7 +123,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     // Apps::issue) and observes open PRs (200 charged).
     reviewed.tick_at(t0).success();
 
-    let first_requests = reviewed.github.requests();
+    let first_requests = reviewed.github.requests().unwrap();
     let expected_first_charged = u64::try_from(
         first_requests
             .iter()
@@ -133,7 +133,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     let first_app_issuances = u64::try_from(
         first_requests
             .iter()
-            .filter(|req| req.path.ends_with("/access_tokens"))
+            .filter(|req| req.issues_token())
             .count(),
     )?;
     let first_app_requests = u64::try_from(
@@ -141,9 +141,9 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
             .iter()
             .filter(|req| {
                 req.path == "/app"
-                    || req.path.ends_with("/installation")
-                    || req.path.ends_with("/access_tokens")
-                    || req.path.starts_with("/installation/repositories")
+                    || req.path == format!("/repos/{REPOSITORY}/installation")
+                    || req.issues_token()
+                    || req.path == "/installation/repositories"
                     || req.path == "/graphql"
             })
             .count(),
@@ -184,7 +184,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     let t1 = t0 + jiff::SignedDuration::from_mins(35);
     reviewed.tick_at(t1).success();
 
-    let all_after_t1 = reviewed.github.requests();
+    let all_after_t1 = reviewed.github.requests().unwrap();
     let expected_charged_t1 =
         u64::try_from(all_after_t1.iter().filter(|req| req.status != 304).count())?;
     let expected_uncharged_t1 =
@@ -219,20 +219,23 @@ fn nearing_allowance_notifies_once_per_reset_window() -> anyhow::Result<()> {
     assert!(reviewed.rt.notifications().is_empty());
 
     // Tick 2 (past the 30m sweep cadence): inject <= 20% x-ratelimit-remaining on GET /app.
-    reviewed.github.respond_once(
-        "GET",
-        "/app",
-        CannedResponse {
-            status: 200,
-            headers: vec![
-                ("x-ratelimit-limit".into(), "5000".into()),
-                ("x-ratelimit-remaining".into(), "900".into()),
-                ("x-ratelimit-reset".into(), reset_epoch.to_string()),
-                ("x-ratelimit-resource".into(), "core".into()),
-            ],
-            body: json!({"id": 1, "slug": "instrukt-project"}),
-        },
-    );
+    reviewed
+        .github
+        .respond_once(
+            "GET",
+            "/app",
+            CannedResponse {
+                status: 200,
+                headers: vec![
+                    ("x-ratelimit-limit".into(), "5000".into()),
+                    ("x-ratelimit-remaining".into(), "900".into()),
+                    ("x-ratelimit-reset".into(), reset_epoch.to_string()),
+                    ("x-ratelimit-resource".into(), "core".into()),
+                ],
+                body: json!({"id": 1, "slug": "instrukt-project"}),
+            },
+        )
+        .unwrap();
     let t1 = t0 + jiff::SignedDuration::from_mins(35);
     reviewed.tick_at(t1).success();
 
@@ -359,7 +362,7 @@ fn setup_ci_tracked(
     let main_head = project.repo.head();
     project
         .github
-        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success)?;
     if with_dependency {
         project.repo.git(["checkout", "-q", "-b", "renovate/dep"]);
         project.repo.write("dep.txt", "dep\n");
@@ -370,7 +373,7 @@ fn setup_ci_tracked(
         project.repo.git(["checkout", "-q", "main"]);
         project
             .github
-            .set_check_run(REPOSITORY, &dep_head, "ci", CheckRun::InProgress);
+            .set_check_run(REPOSITORY, &dep_head, "ci", CheckRun::InProgress)?;
     }
     project.repo.git(["checkout", "-q", "-b", "integrate"]);
     project.repo.write("candidate.txt", "candidate\n");
@@ -379,7 +382,7 @@ fn setup_ci_tracked(
     project.repo.git(["checkout", "-q", "main"]);
     project
         .github
-        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress);
+        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress)?;
     Ok((project, candidate))
 }
 
@@ -395,7 +398,7 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
         ci_charged_before, 6,
         "start sweep reads 3 active commits (2 requests each): {before}"
     );
-    let requests_before = project.github.requests().len();
+    let requests_before = project.github.requests().unwrap().len();
 
     let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
     let machine = instrukt_core::machine::machine_id(&home)?
@@ -404,12 +407,15 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
     let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
 
     // Update ONLY candidate CI and deliver a signed check_run notice for it.
-    project.github.set_check_run(
-        REPOSITORY,
-        &candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     let payload = json!({
         "action": "completed",
         "repository": {"full_name": REPOSITORY},
@@ -436,9 +442,15 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
     let new_requests: Vec<_> = project
         .github
         .requests()
+        .unwrap()
         .into_iter()
         .skip(requests_before)
-        .filter(|req| req.path.contains("/commits/"))
+        .filter(|req| {
+            matches!(
+                req.path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "repos", _, _, "commits", _, ..]
+            )
+        })
         .collect();
     assert_eq!(
         new_requests.len(),
@@ -446,7 +458,10 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
         "per-change notice must read only the named commit (1 combined status + 1 check-run page): {new_requests:?}"
     );
     assert!(
-        new_requests.iter().all(|req| req.path.contains(&candidate)),
+        ["status", "check-runs"]
+            .into_iter()
+            .all(|route| new_requests.iter().any(|req| req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/commits/{candidate}/{route}"))),
         "per-change CI requests must target only the noticed candidate commit: {new_requests:?}"
     );
     assert_eq!(

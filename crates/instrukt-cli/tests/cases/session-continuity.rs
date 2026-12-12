@@ -9,12 +9,6 @@ use flavor::{Tracked, change};
 use instrukt_core::config::TODO_ORCHESTRATOR_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
-fn shown(project: &Tracked, bytes: &[u8]) -> String {
-    support::redact(&String::from_utf8_lossy(bytes).replace(
-        project.env.path("").to_str().unwrap().trim_end_matches('/'),
-        "[TMP]",
-    ))
-}
 /// The state database of `project`'s instrukt home, opened directly.
 fn state_db(project: &Tracked) -> instrukt_core::state_db::rusqlite::Connection {
     instrukt_core::state_db::rusqlite::Connection::open(
@@ -32,7 +26,7 @@ fn role_help(project: &Tracked, cwd: &std::path::Path, native: &str) -> String {
         .args(["--help"])
         .assert()
         .success();
-    let help = shown(project, &output.get_output().stdout);
+    let help = support::redact(&project.env.normalized_stdout(&output));
     help.split_once("\nRole:")
         .map_or(help.clone(), |(_, role)| format!("Role:{role}"))
 }
@@ -243,7 +237,7 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     let refused = call(&worktree, &["todo", "show", "parser"]).failure();
     insta::assert_snapshot!(
         "unrelated-binding-start-refused",
-        shown(&p, &refused.get_output().stderr)
+        support::redact(&p.env.normalized_stderr(&refused))
     );
 }
 
@@ -330,7 +324,7 @@ fn operational_listing_filters_only_known_settled_activity_and_keeps_unknown_tim
     assert_eq!(items.len(), 3);
     insta::assert_snapshot!(
         "recent-active-and-settled-sessions",
-        shown(&p, &list.get_output().stdout)
+        support::redact(&p.env.normalized_stdout(&list))
     );
     let all = p
         .env
@@ -633,10 +627,7 @@ fn unattended_requirements_admit_workspace_capabilities_and_refuse_missing_opera
         )
         .failure();
     let cause = String::from_utf8_lossy(&_refused.get_output().stderr);
-    assert!(
-        cause.contains("requires notify") && cause.contains("runtime `t3` lacks"),
-        "{cause}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&cause)), @"instrukt: refused; nothing was written: [TMP]/demo/instrukt.yaml: modules.todos: [TMP]/home/.instrukt/docs/crew/workflow/workflow.yaml requires notify; runtime `t3` lacks this capability");
     assert_eq!(
         std::fs::read(crew.root().join("instrukt.yaml")).unwrap(),
         before
@@ -941,13 +932,14 @@ fn renamed_target_retrieval_reads_the_retained_preparation_assignment() {
         .success();
     insta::assert_snapshot!(
         "renamed-target-retained-source",
-        shown(
-            &p,
-            &[
-                index.get_output().stdout.clone(),
-                read.get_output().stdout.clone()
-            ]
-            .concat()
+        support::redact(
+            &p.env.normalized_bytes(
+                &[
+                    index.get_output().stdout.clone(),
+                    read.get_output().stdout.clone()
+                ]
+                .concat()
+            )
         )
     );
 }
@@ -1129,7 +1121,8 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
     );
     let head = p.env.git(&retained, ["rev-parse", "HEAD"]);
     p.github
-        .set_branch(flavor::REPOSITORY, "round-trip/work", &head);
+        .set_branch(flavor::REPOSITORY, "round-trip/work", &head)
+        .unwrap();
     p.env
         .instrukt(&retained)
         .env("T3CODE_THREAD_ID", fake.native_id("s1"))
@@ -1394,9 +1387,8 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     assert_ne!(own, ancestor);
     assert_eq!(c.runtime.project_id(&session), own);
     c.finish_turn(&session, 0, "The report is ready.");
-    wait("the answer", || {
-        c.slack.posts_beginning("The report is ready.") == 1
-    });
+    wait("the answer", || c.answer_bodies().len() == 1);
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The report is ready.");
     // The bound thread belongs to the ancestor project, as bindings recorded
     // under it do, and is idle: new work reaches a successor in the
     // checkout's own project and none of it the old thread.
@@ -1425,9 +1417,9 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     assert_eq!(c.runtime.message_count(&session), delivered);
     c.finish_turn(&successor, 1, "Ada signs it off.");
     wait("the second answer", || {
-        c.slack.posts_beginning("Ada signs it off.") == 1
-            && c.conversations().conversations.is_empty()
+        c.answer_bodies().len() == 2 && c.conversations().conversations.is_empty()
     });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs it off.");
     // A running bound thread in the ancestor project keeps the work pending
     // and receives none of it; the runner reports the thread and the
     // checkout, and that it rolls over once idle.

@@ -207,10 +207,13 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     symlink(&outside, &sidecar).unwrap();
     let refused = launch(&b, "linked-sidecar").wait_with_output().unwrap();
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("link the instrukt home or state/ directory instead")
-    );
+    let linked_error = |stderr: &[u8]| {
+        let canonical = state.canonicalize().unwrap();
+        env.normalized_text(
+            &String::from_utf8_lossy(stderr).replace(canonical.to_str().unwrap(), "[STATE]"),
+        )
+    };
+    insta::assert_snapshot!(linked_error(&refused.stderr), @"instrukt: [STATE]/instrukt.db-shm is a symbolic link; link the instrukt home or state/ directory instead");
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
     std::fs::rename(sidecar, state.join("rejected-sidecar")).unwrap();
 
@@ -220,23 +223,7 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     symlink(original, &db).unwrap();
     let refused = launch(&b, "linked-file").wait_with_output().unwrap();
     assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains(
-            db.canonicalize()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("instrukt.db")
-                .to_str()
-                .unwrap()
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("link the instrukt home or state/ directory instead"),
-        "{stderr}"
-    );
+    insta::assert_snapshot!(linked_error(&refused.stderr), @"instrukt: [STATE]/instrukt.db is a symbolic link; link the instrukt home or state/ directory instead");
 }
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD4
@@ -738,18 +725,21 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let read = || finished_within(todo(&["artifacts", "read", "list-depth", "log"]), UNBLOCKED);
 
     // Record the first local change; it returns locally without contacting GitHub.
-    let requests_before = project.github.requests().len();
+    let requests_before = project.github.requests().unwrap().len();
     project.ok(["artifacts", "write", "list-depth", "log", FIRST]);
     assert_eq!(
-        project.github.requests().len(),
+        project.github.requests().unwrap().len(),
         requests_before,
         "artifacts write must not contact GitHub"
     );
 
     // The runner's reflection pass stops at its artifact upload, and again at
     // the issue fields once GitHub holds the artifact version.
-    let upload = project.github.pause_once("POST", "/issues/1/artifacts");
-    let fields = project.github.pause_once("PATCH", "/issues/1");
+    let upload = project
+        .github
+        .pause_once("POST", "/issues/1/artifacts")
+        .unwrap();
+    let fields = project.github.pause_once("PATCH", "/issues/1").unwrap();
     let first = project
         .tick_command()
         .stdout(Stdio::piped())
@@ -878,6 +868,7 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let on_github: Vec<String> = project
         .github
         .artifacts(support::REPOSITORY, 1)
+        .unwrap()
         .iter()
         .filter(|a| a["artifact"]["name"] == "log")
         .flat_map(|a| a["versions"].as_array().unwrap().clone())

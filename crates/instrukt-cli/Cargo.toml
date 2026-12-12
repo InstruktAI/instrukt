@@ -46,6 +46,7 @@ serde_yaml_ng.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+instrukt-test-support.workspace = true
 async-nats.workspace = true
 futures-util.workspace = true
 age.workspace = true

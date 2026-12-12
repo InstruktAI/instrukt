@@ -5,6 +5,7 @@
 
 use crate::common;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 
 const SPEC: &str = "project/demo/spec/feature/things/thing";
 const SPEC_PATH: &str = "docs/project/spec/feature/things/thing.md";
@@ -44,8 +45,11 @@ fn restated(slug: &str, id: &str) -> String {
 
 fn project(env: &TestEnv, spec_text: &str) -> Repo {
     let repo = env.git_repo("demo");
-    repo.write("instrukt.yaml", "schema_version: 6\nproject: demo\n")
-        .write(SPEC_PATH, spec_text);
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
+    )
+    .write(SPEC_PATH, spec_text);
     repo.commit("Publish reservation fixture on main");
     repo
 }

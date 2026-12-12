@@ -108,7 +108,7 @@ impl Evaluated {
             .repo
             .write("instrukt.yaml", &tracked("demo", support::REPOSITORY));
         project.repo.commit("select the crew workflow");
-        project.github.add_repo("acme/lists");
+        project.github.add_repo("acme/lists").unwrap();
         let lists = project.env.git_repo("lists");
         lists
             .write("instrukt.yaml", &tracked("lists", "acme/lists"))

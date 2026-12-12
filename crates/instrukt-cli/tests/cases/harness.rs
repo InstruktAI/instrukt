@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, reason = "isolated harness fixtures")]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::collections::BTreeMap;
 
 use crate::fixtures::{documented, history};
@@ -87,7 +88,7 @@ fn instrukt_children_see_only_the_injected_environment() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: 6\nproject: demo\ngithub:\n  repository: \"${{{INJECTED}}}\"\n  approvers: [\"${{{AMBIENT}}}\"]\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub:\n  repository: \"${{{INJECTED}}}\"\n  approvers: [\"${{{AMBIENT}}}\"]\n"
         ),
     );
     let injected = env

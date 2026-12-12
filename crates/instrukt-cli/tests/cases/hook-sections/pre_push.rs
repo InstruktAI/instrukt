@@ -1,5 +1,5 @@
 //! Focused pre-push hook interactions with Git, shell and filesystem.
-use super::{file_mode, git_returns, hook_path, machine, project, stdout, write_hook};
+use super::{file_mode, git_returns, hook_path, machine, project, write_hook};
 use crate::common::TestEnv;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ fn disabling_todos_removes_only_the_installed_pre_push_section() {
     repo.commit("switch todos on");
 
     let installed = env.run(repo.path(), ["hooks", "install"]).success();
-    insta::assert_snapshot!("install-with-blueprint", stdout(&env, &installed));
+    insta::assert_snapshot!("install-with-blueprint", env.normalized_stdout(&installed));
 
     let todos_on = repo.read("instrukt.yaml");
     repo.write(
@@ -25,7 +25,10 @@ fn disabling_todos_removes_only_the_installed_pre_push_section() {
         &todos_on.replace("todos: true", "todos: false"),
     );
     let reinstalled = env.run(repo.path(), ["hooks", "install"]).success();
-    insta::assert_snapshot!("reinstall-with-blueprint-off", stdout(&env, &reinstalled));
+    insta::assert_snapshot!(
+        "reinstall-with-blueprint-off",
+        env.normalized_stdout(&reinstalled)
+    );
     assert_eq!(std::fs::read(&pre_push).unwrap(), own_hook.as_bytes());
     assert_eq!(file_mode(&pre_push), 0o755);
 }

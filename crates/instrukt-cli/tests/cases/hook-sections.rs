@@ -14,7 +14,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
@@ -30,16 +29,6 @@ fn machine() -> TestEnv {
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
     env
-}
-
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(bytes).replace(base.trim_end_matches('/'), "[TMP]")
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stdout)
 }
 
 /// A repository with a project layer (slug `demo`) and a first commit.
@@ -127,7 +116,7 @@ fn installing_keeps_the_developers_own_hook_and_a_commit_starts_publication() {
     write_hook(&post_commit, OWN_EXEC_POST_COMMIT, 0o755);
 
     let installed = env.run(repo.path(), ["hooks", "install"]).success();
-    insta::assert_snapshot!("install-beside-own-hook", stdout(&env, &installed));
+    insta::assert_snapshot!("install-beside-own-hook", env.normalized_stdout(&installed));
     insta::assert_snapshot!(
         "own-hook-with-section",
         std::fs::read_to_string(&post_commit).unwrap()
@@ -227,7 +216,7 @@ fn status_names_the_hook_a_hook_manager_regenerated_and_the_line_to_restore_it()
     let hooks_path = repo.git(["config", "core.hooksPath"]);
 
     let installed = env.run(repo.path(), ["hooks", "install"]).success();
-    insta::assert_snapshot!("install-into-hooks-path", stdout(&env, &installed));
+    insta::assert_snapshot!("install-into-hooks-path", env.normalized_stdout(&installed));
     assert_eq!(
         repo.git(["config", "core.hooksPath"]),
         hooks_path,
@@ -244,7 +233,7 @@ fn status_names_the_hook_a_hook_manager_regenerated_and_the_line_to_restore_it()
     );
 
     let status = env.run(repo.path(), ["hooks", "status"]).success();
-    insta::assert_snapshot!("status-after-regeneration", stdout(&env, &status));
+    insta::assert_snapshot!("status-after-regeneration", env.normalized_stdout(&status));
 }
 
 /// A hook that replaces itself with another program on its last line.
@@ -280,17 +269,20 @@ fn removing_leaves_every_byte_of_the_developers_hooks_as_it_was() {
     let installed = env.run(repo.path(), ["hooks", "install"]).success();
     insta::assert_snapshot!(
         "install-beside-exec-and-disabled-hooks",
-        stdout(&env, &installed)
+        env.normalized_stdout(&installed)
     );
     insta::assert_snapshot!(
         "section-before-exec",
         std::fs::read_to_string(hook_path(&repo, "post-merge")).unwrap()
     );
     let reinstalled = env.run(repo.path(), ["hooks", "install"]).success();
-    insta::assert_snapshot!("reinstall-is-idempotent", stdout(&env, &reinstalled));
+    insta::assert_snapshot!(
+        "reinstall-is-idempotent",
+        env.normalized_stdout(&reinstalled)
+    );
 
     let removed = env.run(repo.path(), ["hooks", "remove"]).success();
-    insta::assert_snapshot!("remove", stdout(&env, &removed));
+    insta::assert_snapshot!("remove", env.normalized_stdout(&removed));
 
     for (path, bytes, mode) in before {
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "{}", path.display());
@@ -304,7 +296,7 @@ fn removing_leaves_every_byte_of_the_developers_hooks_as_it_was() {
     let created = hook_path(&repo, "post-rewrite");
     assert!(created.exists(), "a hook file instrukt created remains");
     let status = env.run(repo.path(), ["hooks", "status"]).success();
-    insta::assert_snapshot!("status-after-remove", stdout(&env, &status));
+    insta::assert_snapshot!("status-after-remove", env.normalized_stdout(&status));
 }
 
 /// `git status --porcelain`'s lines.
@@ -318,7 +310,8 @@ fn porcelain(repo: &Repo) -> Vec<String> {
 /// `instrukt hooks status`, the test's directory shown as `[TMP]` and the
 /// head commit as `[SHA]`.
 fn hooks_status(env: &TestEnv, repo: &Repo) -> String {
-    stdout(env, &env.run(repo.path(), ["hooks", "status"]).success()).replace(&repo.head(), "[SHA]")
+    env.normalized_stdout(&env.run(repo.path(), ["hooks", "status"]).success())
+        .replace(&repo.head(), "[SHA]")
 }
 
 /// Commits only `paths`, whatever else is staged, through the hooks, and
@@ -452,7 +445,7 @@ fn a_commit_carries_the_agent_instructions_its_content_yields() {
     let check = env
         .run(repo.path(), ["docs", "render", "--check"])
         .failure();
-    insta::assert_snapshot!("check-names-the-reference", stdout(&env, &check));
+    insta::assert_snapshot!("check-names-the-reference", env.normalized_stdout(&check));
     repo.write(house, &kept);
     repo.commit("no reference");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
@@ -473,7 +466,7 @@ fn a_commit_carries_the_agent_instructions_its_content_yields() {
     let check = env
         .run(repo.path(), ["docs", "render", "--check"])
         .failure();
-    insta::assert_snapshot!("check-names-the-override", stdout(&env, &check));
+    insta::assert_snapshot!("check-names-the-override", env.normalized_stdout(&check));
     std::fs::remove_file(repo.path().join("AGENTS.override.md")).unwrap();
 
     // The project-keyed records an earlier release kept are removed by the

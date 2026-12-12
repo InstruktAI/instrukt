@@ -122,8 +122,8 @@ pub(super) fn accept(
     listener: Arc<TcpListener>,
     backend: SocketAddr,
     front: Arc<Mutex<Front>>,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().spawn(move || {
         let mut relays: Vec<JoinHandle<()>> = Vec::new();
         run_part(&front, "accept on the public address", || {
             accept_connections(&listener, backend, &front, &mut relays);
@@ -320,11 +320,13 @@ pub(super) fn serve_requests(
     server: Arc<tiny_http::Server>,
     front: Arc<Mutex<Front>>,
     state: Arc<Mutex<State>>,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().spawn(move || {
         run_part(&front, "serve the HTTP server's requests", || {
             for request in server.incoming_requests() {
-                serve(request, &state, &front);
+                if let Err(error) = serve(request, &state, &front) {
+                    lock_front(&front).fail("serve request", &error);
+                }
             }
         });
     })

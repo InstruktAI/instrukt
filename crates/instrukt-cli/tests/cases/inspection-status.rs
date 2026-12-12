@@ -512,7 +512,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     assert!(fresh["self_update"]["held_release"].is_null());
     assert_eq!(fresh["self_update"]["errors"], serde_json::json!([]));
     assert_eq!(before, filesystem(env.home()));
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 
     // Configured edge + healthy local bookkeeping renders verbatim in JSON and text.
     let global_yaml = format!(
@@ -555,7 +555,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     );
     // Human text mode also succeeds and remains strictly offline.
     env.run(env.home(), ["status"]).success();
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 
     // Held breaking release on stable renders held_release details verbatim.
     let stable_yaml = format!(
@@ -586,7 +586,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     );
     assert_eq!(held["self_update"]["held_release"]["version"], "0.2.0");
     assert_eq!(held["self_update"]["held_release"]["tag"], "v0.2.0");
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 
     // Malformed bookkeeping fails status with structured error while sibling sections stay intact.
     std::fs::write(&state_file, "{not-valid-json").unwrap();
@@ -602,7 +602,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     );
     assert!(broken_json["machine"].is_object());
     assert!(broken_json["runtime"].is_object());
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 }
 
 #[test]

@@ -3,10 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -14,163 +13,10 @@ use super::_apps::configure_apps_at;
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
 use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
 
-/// One request the fake received, with the status it answered.
-#[derive(Debug, Clone)]
-pub struct RecordedRequest {
-    /// App authenticated by the fake, without retaining the credential.
-    pub app_login: Option<&'static str>,
-    pub method: String,
-    /// The path without the query.
-    pub path: String,
-    /// The raw query, without `?`; empty when there is none.
-    pub query: String,
-    /// Header names in lowercase.
-    pub headers: BTreeMap<String, String>,
-    pub body: String,
-    pub status: u16,
-}
-
-impl RecordedRequest {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .get(&name.to_ascii_lowercase())
-            .map(String::as_str)
-    }
-
-    /// The body parsed as JSON (`Value::Null` when empty or not JSON).
-    pub fn json(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or(Value::Null)
-    }
-}
-
-/// A canned answer for the next request matching a method and path.
-#[derive(Debug, Clone)]
-pub struct CannedResponse {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Value,
-}
-
-/// A request whose response is held until this guard is dropped.
-pub struct RequestPause {
-    reached: Receiver<()>,
-    _release: Sender<()>,
-}
-
-impl RequestPause {
-    pub fn wait_until_received(&self, timeout: Duration) -> bool {
-        self.reached.recv_timeout(timeout).is_ok()
-    }
-}
-
-/// How an issue is seeded.
-#[derive(Debug, Clone, Default)]
-pub struct IssueSeed {
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub closed: bool,
-    /// The author's login; the fake's own login when `None`.
-    pub login: Option<String>,
-}
-
-/// One release asset served by [`FakeGitHub`].
-#[derive(Debug, Clone)]
-pub struct ReleaseAssetSeed {
-    pub name: String,
-    pub bytes: Vec<u8>,
-    pub content_type: &'static str,
-    pub updated_at: Option<String>,
-}
-
-/// One GitHub release seeded on [`FakeGitHub`].
-#[derive(Debug, Clone)]
-pub struct ReleaseSeed {
-    pub tag_name: String,
-    pub draft: bool,
-    pub prerelease: bool,
-    pub assets: Vec<ReleaseAssetSeed>,
-}
-
-/// How a pull request is seeded.
-#[derive(Debug, Clone, Default)]
-pub struct PullSeed {
-    pub title: String,
-    /// The head branch; its commit is this repository's branch of that name.
-    pub head: String,
-    pub base: String,
-    pub draft: bool,
-    /// The author's login; the fake's own login when `None`.
-    pub login: Option<String>,
-    /// GitHub's `author_association`; `COLLABORATOR` when `None`.
-    pub association: Option<String>,
-    /// The fork the head branch lives in, when it is not this repository.
-    pub fork: Option<String>,
-}
-
-/// A check run's state (`status` and, once completed, `conclusion`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckRun {
-    Queued,
-    InProgress,
-    Completed(Conclusion),
-}
-
-/// A completed check run's conclusion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Conclusion {
-    Success,
-    Failure,
-    Neutral,
-    Cancelled,
-    Skipped,
-    TimedOut,
-    ActionRequired,
-}
-
-impl Conclusion {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Conclusion::Success => "success",
-            Conclusion::Failure => "failure",
-            Conclusion::Neutral => "neutral",
-            Conclusion::Cancelled => "cancelled",
-            Conclusion::Skipped => "skipped",
-            Conclusion::TimedOut => "timed_out",
-            Conclusion::ActionRequired => "action_required",
-        }
-    }
-}
-
-/// A commit status state (`POST /statuses/{sha}`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusState {
-    Pending,
-    Success,
-    Failure,
-    Error,
-}
-
-impl StatusState {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            StatusState::Pending => "pending",
-            StatusState::Success => "success",
-            StatusState::Failure => "failure",
-            StatusState::Error => "error",
-        }
-    }
-
-    pub(super) fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "pending" => StatusState::Pending,
-            "success" => StatusState::Success,
-            "failure" => StatusState::Failure,
-            "error" => StatusState::Error,
-            _ => return None,
-        })
-    }
-}
+use super::{
+    CannedResponse, CheckRun, FixtureError, IssueSeed, IssueView, PullSeed, RecordedRequest,
+    ReleaseSeed, RequestPause, Result, StatusState, failure,
+};
 
 /// The running fake. Dropping it stops the server and releases its
 /// address. A failure inside the fake is recorded with its operation and
@@ -185,24 +31,33 @@ pub struct FakeGitHub {
     state: Arc<Mutex<State>>,
     addr: SocketAddr,
     /// The listener on `addr`, held from `start` to drop.
-    _listener: Arc<TcpListener>,
+    listener: Arc<TcpListener>,
     front: Arc<Mutex<Front>>,
     accepting: Option<JoinHandle<()>>,
     server: Arc<tiny_http::Server>,
     serving: Option<JoinHandle<()>>,
     auth_clock: tempfile::TempDir,
+    report: fn(FixtureError),
 }
 
 impl FakeGitHub {
     /// Starts the fake on 127.0.0.1 with an ephemeral port.
-    pub fn start() -> Self {
-        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
-        let addr = listener.local_addr().unwrap();
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
-        let backend = server.server_addr().to_ip().unwrap();
-        let auth_clock = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    pub fn start(report: fn(FixtureError)) -> Result<Self> {
+        let listener =
+            Arc::new(TcpListener::bind("127.0.0.1:0").map_err(failure("bind public listener"))?);
+        let addr = listener
+            .local_addr()
+            .map_err(failure("inspect public listener"))?;
+        let server =
+            Arc::new(tiny_http::Server::http("127.0.0.1:0").map_err(failure("start HTTP server"))?);
+        let backend = server
+            .server_addr()
+            .to_ip()
+            .ok_or(FixtureError::Invalid("HTTP server has no IP address"))?;
+        let auth_clock = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())
+            .map_err(failure("create clock directory"))?;
         let clock_file = auth_clock.path().join("clock");
-        instrukt_core::fsx::write(&clock_file, "system").unwrap();
+        instrukt_core::fsx::write(&clock_file, "system").map_err(failure("initialize clock"))?;
         let state = Arc::new(Mutex::new(State::new(format!("http://{addr}"), clock_file)));
         let front = Arc::new(Mutex::new(Front {
             reach: Reach::Answering,
@@ -210,18 +65,24 @@ impl FakeGitHub {
             relayed: BTreeMap::new(),
             failures: Vec::new(),
         }));
-        let accepting = accept(Arc::clone(&listener), backend, Arc::clone(&front));
-        let serving = serve_requests(Arc::clone(&server), Arc::clone(&front), Arc::clone(&state));
-        Self {
+        let serving = serve_requests(Arc::clone(&server), Arc::clone(&front), Arc::clone(&state))
+            .map_err(failure("start request worker"))?;
+        let mut fake = Self {
+            report,
             state,
             addr,
-            _listener: listener,
+            listener,
             front,
-            accepting: Some(accepting),
+            accepting: None,
             server,
             serving: Some(serving),
             auth_clock,
-        }
+        };
+        fake.accepting = Some(
+            accept(Arc::clone(&fake.listener), backend, Arc::clone(&fake.front))
+                .map_err(failure("start accept worker"))?,
+        );
+        Ok(fake)
     }
 
     /// The API address to configure as `github.api_url`.
@@ -230,14 +91,18 @@ impl FakeGitHub {
     }
 
     /// Configure this server as the API for an isolated test home.
-    pub fn configure_at(&self, user_home: &std::path::Path, instrukt_home: &std::path::Path) {
-        instrukt_core::fsx::create_dir_all(instrukt_home).unwrap();
+    pub fn configure_at(
+        &self,
+        user_home: &std::path::Path,
+        instrukt_home: &std::path::Path,
+    ) -> Result<()> {
+        instrukt_core::fsx::create_dir_all(instrukt_home).map_err(failure("create test home"))?;
         configure_apps_at(
             user_home,
             instrukt_home,
             &self.url(),
             &self.auth_clock.path().join("clock"),
-        );
+        )
     }
 
     /// Stops answering. When this returns, every connection the fake was
@@ -247,7 +112,7 @@ impl FakeGitHub {
     /// request reaches the fake's state or its request record. A connection
     /// made from now on ends before any byte of a response. The address
     /// stays the fake's.
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> Result<()> {
         {
             let mut front = lock_front(&self.front);
             // An address no thread accepts on stays so; `resume` says why.
@@ -259,7 +124,8 @@ impl FakeGitHub {
         // A request admitted before the switch does its model work under
         // the state lock; taking that lock once lets it finish before this
         // returns, and every later request finds its connection closed.
-        drop(self.state.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(self.lock()?);
+        Ok(())
     }
 
     /// Answers again on the same address, with the state it had. A
@@ -268,25 +134,23 @@ impl FakeGitHub {
     /// connection is answered. When no thread accepts on the address any
     /// more, whether before this call or while it waits, it fails the test
     /// with the failure that ended accepting.
-    pub fn resume(&mut self) {
+    pub fn resume(&mut self) -> Result<()> {
         let (resumed, answering) = mpsc::channel();
         let marker = {
             let mut front = lock_front(&self.front);
             if matches!(front.reach, Reach::Unattended) {
                 drop(front);
-                self.cannot_resume();
+                return Err(self.cannot_resume());
             }
             if !matches!(front.reach, Reach::Stopped) {
-                return;
+                return Ok(());
             }
             // Made under the lock, so the accept thread can only classify
             // this connection once it knows it is the marker.
-            let marker = TcpStream::connect(self.addr).unwrap_or_else(|cause| {
-                panic!("the fake GitHub could not resume: connect to its address: {cause}")
-            });
-            let from = marker.local_addr().unwrap_or_else(|cause| {
-                panic!("the fake GitHub could not resume: read its marker's address: {cause}")
-            });
+            let marker = TcpStream::connect(self.addr).map_err(failure("connect resume marker"))?;
+            let from = marker
+                .local_addr()
+                .map_err(failure("inspect resume marker"))?;
             front.reach = Reach::Resuming {
                 marker: from,
                 resumed,
@@ -297,74 +161,87 @@ impl FakeGitHub {
         // accepting ends first, by any route, the thread replaces this reach
         // and so drops `resumed`, which ends the wait.
         if answering.recv().is_err() {
-            self.cannot_resume();
+            return Err(self.cannot_resume());
         }
         drop(marker);
+        Ok(())
     }
 
     /// Fails a `resume` no thread can answer, with the recorded failure
     /// that ended accepting.
-    fn cannot_resume(&self) -> ! {
+    fn cannot_resume(&self) -> FixtureError {
         let failures = lock_front(&self.front).failures.join("\n");
-        panic!("the fake GitHub stopped accepting before it answered again:\n{failures}");
+        FixtureError::Transport(format!("stopped accepting before resume:\n{failures}"))
     }
 
     // --- seeding -----------------------------------------------------
 
     /// Adds the repository `owner/name` with default branch `main`.
     /// Requests for an unknown repository answer `404`.
-    pub fn add_repo(&self, full_name: &str) -> &Self {
-        let mut state = self.lock();
+    pub fn add_repo(&self, full_name: &str) -> Result<&Self> {
+        let mut state = self.lock()?;
         let id = state.next_id();
-        let (owner, name) = full_name.split_once('/').unwrap();
+        let (owner, name) = full_name
+            .split_once('/')
+            .ok_or(FixtureError::Invalid("add_repo: missing or invalid seed"))?;
         state
             .repos
             .insert(full_name.to_owned(), Repo::new(id, owner, name));
-        self
+        Ok(self)
     }
 
     /// Makes the repository `owner/name` public.
-    pub fn set_repo_public(&self, full_name: &str) -> &Self {
-        self.lock()
+    pub fn set_repo_public(&self, full_name: &str) -> Result<&Self> {
+        self.lock()?
             .repos
             .get_mut(full_name)
-            .expect("repository was added")
+            .ok_or_else(|| FixtureError::MissingRepo(full_name.to_owned()))?
             .public = true;
-        self
+        Ok(self)
     }
 
     /// The login the client's own writes are attributed to.
-    pub fn set_login(&self, login: &str) -> &Self {
-        self.lock().login = login.to_owned();
-        self
+    pub fn set_login(&self, login: &str) -> Result<&Self> {
+        self.lock()?.login = login.to_owned();
+        Ok(self)
     }
 
     /// Seeds an issue as another writer would; returns its number.
-    pub fn seed_issue(&self, repo: &str, seed: IssueSeed) -> u64 {
-        let mut state = self.lock();
+    pub fn seed_issue(&self, repo: &str, seed: IssueSeed) -> Result<u64> {
+        let mut state = self.lock()?;
         let login = seed.login.clone().unwrap_or_else(|| state.login.clone());
-        let number = state.create_issue(repo, &seed.title, &seed.body, &seed.labels, &login);
+        let number = state.create_issue(repo, &seed.title, &seed.body, &seed.labels, &login)?;
         if seed.closed {
             let now = state.now();
-            let issue = state.repo(repo).issues.get_mut(&number).unwrap();
+            let issue = state
+                .repo(repo)?
+                .issues
+                .get_mut(&number)
+                .ok_or(FixtureError::Invalid("seed_issue: missing or invalid seed"))?;
             issue.state = "closed".into();
             issue.state_reason = Some("completed".into());
             issue.closed_at = Some(now);
         }
-        number
+        Ok(number)
     }
 
     /// Seeds a pull request in the repository's shared issue-number space.
-    pub fn seed_pull_request(&self, repo: &str, seed: IssueSeed) -> u64 {
-        let number = self.seed_issue(repo, seed);
-        self.lock().repo(repo).issues.get_mut(&number).unwrap().pull =
-            Some(Pull::new(format!("pull-{number}"), "main".into()));
-        number
+    pub fn seed_pull_request(&self, repo: &str, seed: IssueSeed) -> Result<u64> {
+        let number = self.seed_issue(repo, seed)?;
+        self.lock()?
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid(
+                "seed_pull_request: missing or invalid seed",
+            ))?
+            .pull = Some(Pull::new(format!("pull-{number}"), "main".into()));
+        Ok(number)
     }
 
     /// Opens a pull request as `seed` describes; returns its number. Its
     /// head commit is this repository's branch `seed.head`.
-    pub fn seed_pull(&self, repo: &str, seed: PullSeed) -> u64 {
+    pub fn seed_pull(&self, repo: &str, seed: PullSeed) -> Result<u64> {
         let number = self.seed_issue(
             repo,
             IssueSeed {
@@ -372,93 +249,122 @@ impl FakeGitHub {
                 login: seed.login,
                 ..IssueSeed::default()
             },
-        );
+        )?;
         let mut pull = Pull::new(seed.head, seed.base);
         pull.draft = seed.draft;
         pull.fork = seed.fork;
         if let Some(association) = seed.association {
             pull.association = association;
         }
-        self.lock().repo(repo).issues.get_mut(&number).unwrap().pull = Some(pull);
-        number
+        self.lock()?
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid("seed_pull: missing or invalid seed"))?
+            .pull = Some(pull);
+        Ok(number)
     }
 
     /// Marks pull request `number` a draft or ready for review.
-    pub fn set_pull_draft(&self, repo: &str, number: u64, draft: bool) {
-        let mut state = self.lock();
+    pub fn set_pull_draft(&self, repo: &str, number: u64, draft: bool) -> Result<()> {
+        let mut state = self.lock()?;
         let now = state.now();
-        let issue = state.repo(repo).issues.get_mut(&number).unwrap();
-        issue.pull.as_mut().unwrap().draft = draft;
+        let issue = state
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid(
+                "set_pull_draft: missing or invalid seed",
+            ))?;
+        issue
+            .pull
+            .as_mut()
+            .ok_or(FixtureError::Invalid(
+                "set_pull_draft: missing or invalid seed",
+            ))?
+            .draft = draft;
         issue.updated_at = now;
+        Ok(())
     }
 
     /// Makes `login` show on GitHub as an account of `kind`
     /// (`Organization` or `User`).
-    pub fn set_account(&self, login: &str, kind: &str) -> &Self {
-        self.lock()
+    pub fn set_account(&self, login: &str, kind: &str) -> Result<&Self> {
+        self.lock()?
             .accounts
             .insert(login.to_owned(), kind.to_owned());
-        self
+        Ok(self)
     }
 
     /// Installs the project App on the organisation `org`, with the
     /// permissions its installation holds
     /// ([`Self::set_installation_permissions`]).
-    pub fn install_on_org(&self, org: &str) -> &Self {
-        self.lock().org_installations.insert(org.to_owned());
-        self
+    pub fn install_on_org(&self, org: &str) -> Result<&Self> {
+        self.lock()?.org_installations.insert(org.to_owned());
+        Ok(self)
     }
 
     /// Initialises the bare remote of each repository created from now on
     /// as `<remotes>/<owner>/<name>.git`.
-    pub fn serve_remotes(&self, remotes: &std::path::Path) -> &Self {
-        self.lock().remotes = Some(remotes.to_path_buf());
-        self
+    pub fn serve_remotes(&self, remotes: &std::path::Path) -> Result<&Self> {
+        self.lock()?.remotes = Some(remotes.to_path_buf());
+        Ok(self)
     }
 
     /// The collaborators added to `repo`, each with the permission given.
-    pub fn collaborators(&self, repo: &str) -> Vec<(String, String)> {
-        self.lock()
+    pub fn collaborators(&self, repo: &str) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .lock()?
             .repos
             .get(repo)
             .map(|repo| repo.collaborators.clone().into_iter().collect())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// Whether `repo` is private; `None` for a repository the fake does not
     /// hold.
-    pub fn is_private(&self, repo: &str) -> Option<bool> {
-        self.lock().repos.get(repo).map(|repo| !repo.public)
+    pub fn is_private(&self, repo: &str) -> Result<Option<bool>> {
+        Ok(self.lock()?.repos.get(repo).map(|repo| !repo.public))
     }
 
     /// The default branch of `repo`.
-    pub fn default_branch(&self, repo: &str) -> Option<String> {
-        self.lock()
+    pub fn default_branch(&self, repo: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()?
             .repos
             .get(repo)
-            .map(|repo| repo.default_branch.clone())
+            .map(|repo| repo.default_branch.clone()))
     }
 
     /// What App `app_id`'s installation may do, as GitHub answers it for
     /// the installation and for every credential requested from it.
-    pub fn set_installation_permissions(&self, app_id: u64, permissions: Value) -> &Self {
-        self.lock()
+    pub fn set_installation_permissions(&self, app_id: u64, permissions: Value) -> Result<&Self> {
+        self.lock()?
             .installation_permissions
             .insert(app_id, permissions);
-        self
+        Ok(self)
     }
 
     /// Every status posted for `sha`, newest first.
-    pub fn statuses(&self, repo: &str, sha: &str) -> Vec<Value> {
-        self.lock().repos[repo].statuses_json(sha)
+    pub fn statuses(&self, repo: &str, sha: &str) -> Result<Vec<Value>> {
+        Ok(self.lock()?.repo(repo)?.statuses_json(sha))
     }
 
     /// Changes an issue out of band, as another computer or a person on
     /// GitHub would: the issue's `updated_at` and `ETag` move.
-    pub fn edit_issue(&self, repo: &str, number: u64, edit: impl FnOnce(&mut IssueView)) {
-        let mut state = self.lock();
+    pub fn edit_issue(
+        &self,
+        repo: &str,
+        number: u64,
+        edit: impl FnOnce(&mut IssueView),
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let now = state.now();
-        let issue = state.repo(repo).issues.get_mut(&number).unwrap();
+        let issue = state
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid("edit_issue: missing or invalid seed"))?;
         let mut view = IssueView {
             title: issue.title.clone(),
             body: issue.body.clone(),
@@ -475,6 +381,7 @@ impl FakeGitHub {
             issue.closed_at = view.closed.then(|| now.clone());
         }
         issue.updated_at = now;
+        Ok(())
     }
 
     /// Adds a comment by `login` (an approver, another computer, a
@@ -488,65 +395,92 @@ impl FakeGitHub {
         login: &str,
         association: &str,
         body: &str,
-    ) -> u64 {
-        self.lock()
+    ) -> Result<u64> {
+        self.lock()?
             .create_comment(repo, number, login, association, body)
-            .unwrap()
+            .ok_or(FixtureError::Invalid(
+                "seed_comment: missing or invalid seed",
+            ))
     }
 
     /// Adds an event to issue `number`, after its existing ones; returns
     /// its id. `event` is GitHub's issue event without its `id`.
-    pub fn seed_event(&self, repo: &str, number: u64, mut event: Value) -> u64 {
-        let mut state = self.lock();
+    pub fn seed_event(&self, repo: &str, number: u64, mut event: Value) -> Result<u64> {
+        let mut state = self.lock()?;
         let id = state.next_id();
-        event["id"] = id.into();
+        event
+            .as_object_mut()
+            .ok_or(FixtureError::Invalid("expected issue event object"))?
+            .insert("id".into(), id.into());
         state
-            .repo(repo)
+            .repo(repo)?
             .issues
             .get_mut(&number)
-            .unwrap()
+            .ok_or(FixtureError::Invalid("seed_event: missing or invalid seed"))?
             .events
             .push(event);
-        id
+        Ok(id)
     }
 
     /// Changes a comment's body out of band.
-    pub fn edit_comment(&self, repo: &str, id: u64, body: &str) {
-        let mut state = self.lock();
+    pub fn edit_comment(&self, repo: &str, id: u64, body: &str) -> Result<()> {
+        let mut state = self.lock()?;
         let now = state.now();
-        let comment = state.repo(repo).comments.get_mut(&id).unwrap();
+        let comment = state
+            .repo(repo)?
+            .comments
+            .get_mut(&id)
+            .ok_or(FixtureError::Invalid(
+                "edit_comment: missing or invalid seed",
+            ))?;
         comment.body = body.to_owned();
         comment.updated_at = now;
+        Ok(())
     }
 
     /// Changes a comment's body out of band and records `editor` (`None` for a
     /// deleted/null editor) in GraphQL `userContentEdits`.
-    pub fn edit_comment_as(&self, repo: &str, id: u64, editor: Option<&str>, body: &str) {
-        let mut state = self.lock();
+    pub fn edit_comment_as(
+        &self,
+        repo: &str,
+        id: u64,
+        editor: Option<&str>,
+        body: &str,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let now = state.now();
-        let r = state.repo(repo);
-        let comment = r.comments.get_mut(&id).unwrap();
+        let r = state.repo(repo)?;
+        let comment = r.comments.get_mut(&id).ok_or(FixtureError::Invalid(
+            "edit_comment_as: missing or invalid seed",
+        ))?;
         comment.body = body.to_owned();
         comment.updated_at = now;
         r.comment_edits
             .entry(format!("IC_{id}"))
             .or_default()
             .push(editor.map(str::to_owned));
+        Ok(())
     }
 
     /// Deletes an issue or PR conversation comment out of band.
-    pub fn delete_comment(&self, repo: &str, id: u64) {
-        self.lock().repo(repo).comments.remove(&id);
+    pub fn delete_comment(&self, repo: &str, id: u64) -> Result<()> {
+        self.lock()?.repo(repo)?.comments.remove(&id);
+        Ok(())
     }
 
     /// Sets explicit repository permission (`admin`, `write`, `read`, `none`)
     /// returned by `GET /collaborators/{login}/permission`.
-    pub fn set_collaborator_permission(&self, repo: &str, login: &str, permission: &str) -> &Self {
-        self.lock()
-            .repo(repo)
+    pub fn set_collaborator_permission(
+        &self,
+        repo: &str,
+        login: &str,
+        permission: &str,
+    ) -> Result<&Self> {
+        self.lock()?
+            .repo(repo)?
             .permissions
             .insert(login.to_owned(), permission.to_owned());
-        self
+        Ok(self)
     }
 
     /// Seeds a pull-request inline review comment (top-level or reply) and
@@ -559,25 +493,36 @@ impl FakeGitHub {
         association: &str,
         body: &str,
         in_reply_to_id: Option<u64>,
-    ) -> u64 {
-        self.lock()
+    ) -> Result<u64> {
+        self.lock()?
             .create_pull_comment(repo, pr, login, association, body, in_reply_to_id)
-            .unwrap()
+            .ok_or(FixtureError::Invalid(
+                "seed_pull_comment: missing or invalid seed",
+            ))
     }
 
     /// Edits a pull-request inline review comment and records `editor` in
     /// GraphQL `userContentEdits`.
-    pub fn edit_pull_comment(&self, repo: &str, id: u64, editor: Option<&str>, body: &str) {
-        let mut state = self.lock();
+    pub fn edit_pull_comment(
+        &self,
+        repo: &str,
+        id: u64,
+        editor: Option<&str>,
+        body: &str,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let now = state.now();
-        let r = state.repo(repo);
-        let comment = r.pull_comments.get_mut(&id).unwrap();
+        let r = state.repo(repo)?;
+        let comment = r.pull_comments.get_mut(&id).ok_or(FixtureError::Invalid(
+            "edit_pull_comment: missing or invalid seed",
+        ))?;
         comment.body = body.to_owned();
         comment.updated_at = now;
         r.comment_edits
             .entry(format!("PRRC_{id}"))
             .or_default()
             .push(editor.map(str::to_owned));
+        Ok(())
     }
 
     /// Seeds a native pull-request review out of band and returns its id.
@@ -588,8 +533,8 @@ impl FakeGitHub {
         login: &str,
         review_state: &str,
         body: &str,
-    ) -> u64 {
-        let mut state = self.lock();
+    ) -> Result<u64> {
+        let mut state = self.lock()?;
         let id = state.next_id();
         let now = state.now();
         let base = state.base.clone();
@@ -619,16 +564,20 @@ impl FakeGitHub {
             "pull_request_url": format!("{base}/repos/{repo}/pulls/{pr}"),
         });
         state
-            .repo(repo)
+            .repo(repo)?
             .issues
             .get_mut(&pr)
-            .unwrap()
+            .ok_or(FixtureError::Invalid(
+                "seed_review: missing or invalid seed",
+            ))?
             .pull
             .as_mut()
-            .unwrap()
+            .ok_or(FixtureError::Invalid(
+                "seed_review: missing or invalid seed",
+            ))?
             .reviews
             .push(review);
-        id
+        Ok(id)
     }
 
     /// Edits a native pull-request review body, advances GraphQL
@@ -641,79 +590,99 @@ impl FakeGitHub {
         review_id: u64,
         editor: Option<&str>,
         body: &str,
-    ) {
-        let mut state = self.lock();
+    ) -> Result<()> {
+        let mut state = self.lock()?;
         let now = state.now();
-        let r = state.repo(repo);
+        let r = state.repo(repo)?;
         let review = r
             .issues
             .get_mut(&pr)
-            .unwrap()
+            .ok_or(FixtureError::Invalid(
+                "edit_review: missing or invalid seed",
+            ))?
             .pull
             .as_mut()
-            .unwrap()
+            .ok_or(FixtureError::Invalid(
+                "edit_review: missing or invalid seed",
+            ))?
             .reviews
             .iter_mut()
             .find(|rev| rev["id"].as_u64() == Some(review_id))
-            .unwrap();
+            .ok_or(FixtureError::Invalid(
+                "edit_review: missing or invalid seed",
+            ))?;
         review["body"] = body.into();
         r.review_updated_at.insert(review_id, now);
         r.comment_edits
             .entry(format!("PRR_{review_id}"))
             .or_default()
             .push(editor.map(str::to_owned));
+        Ok(())
     }
 
     /// Replaces the GraphQL `userContentEdits` history for `node_id`.
-    pub fn set_comment_edits(&self, repo: &str, node_id: &str, editors: Vec<Option<String>>) {
-        self.lock()
-            .repo(repo)
+    pub fn set_comment_edits(
+        &self,
+        repo: &str,
+        node_id: &str,
+        editors: Vec<Option<String>>,
+    ) -> Result<()> {
+        self.lock()?
+            .repo(repo)?
             .comment_edits
             .insert(node_id.to_owned(), editors);
+        Ok(())
     }
 
     /// Sets the page size used for GraphQL `userContentEdits` pagination.
-    pub fn set_comment_edits_page_size(&self, repo: &str, size: Option<usize>) {
-        self.lock().repo(repo).comment_edits_page_size = size;
+    pub fn set_comment_edits_page_size(&self, repo: &str, size: Option<usize>) -> Result<()> {
+        self.lock()?.repo(repo)?.comment_edits_page_size = size;
+        Ok(())
     }
 
     /// Inline review comments on pull request `pr`, oldest first.
-    pub fn pull_comments(&self, repo: &str, pr: u64) -> Vec<Value> {
-        let mut state = self.lock();
+    pub fn pull_comments(&self, repo: &str, pr: u64) -> Result<Vec<Value>> {
+        let mut state = self.lock()?;
         let base = state.base.clone();
-        let r = state.repo(repo);
-        r.pull_comments
+        let r = state.repo(repo)?;
+        Ok(r.pull_comments
             .values()
             .filter(|c| c.pull == pr)
             .map(|c| c.json(&base, repo))
-            .collect()
+            .collect())
     }
 
     /// Serves the branches of `repo` from the bare repository at `source`:
     /// what is pushed there is on GitHub.
-    pub fn serve_branches_from(&self, repo: &str, source: &std::path::Path) -> &Self {
-        self.lock().repo(repo).branch_source = Some(source.to_owned());
-        self
+    pub fn serve_branches_from(&self, repo: &str, source: &std::path::Path) -> Result<&Self> {
+        self.lock()?.repo(repo)?.branch_source = Some(source.to_owned());
+        Ok(self)
     }
 
     /// Puts branch `name` at `sha` on the fake.
-    pub fn set_branch(&self, repo: &str, name: &str, sha: &str) -> &Self {
-        self.lock()
-            .repo(repo)
+    pub fn set_branch(&self, repo: &str, name: &str, sha: &str) -> Result<&Self> {
+        self.lock()?
+            .repo(repo)?
             .branches
             .insert(name.to_owned(), sha.to_owned());
-        self
+        Ok(self)
     }
 
     /// Records a commit status for `sha` under `context`, posted by the
     /// fake's own login.
-    pub fn set_status(&self, repo: &str, sha: &str, context: &str, state: StatusState) -> &Self {
-        let mut guard = self.lock();
+    pub fn set_status(
+        &self,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: StatusState,
+    ) -> Result<&Self> {
+        let mut guard = self.lock()?;
         let id = guard.next_id();
         let now = guard.now();
         let creator = guard.login.clone();
         guard
-            .repo(repo)
+            .repo(repo)?
             .post_status(
                 sha,
                 Status {
@@ -726,8 +695,8 @@ impl FakeGitHub {
                     updated_at: now,
                 },
             )
-            .unwrap();
-        self
+            .map_err(FixtureError::Transport)?;
+        Ok(self)
     }
 
     /// Posts an `instrukt/review` commit status with explicit `creator`,
@@ -740,12 +709,12 @@ impl FakeGitHub {
         creator: &str,
         description: &str,
         target_url: Option<&str>,
-    ) -> &Self {
-        let mut guard = self.lock();
+    ) -> Result<&Self> {
+        let mut guard = self.lock()?;
         let id = guard.next_id();
         let now = guard.now();
         guard
-            .repo(repo)
+            .repo(repo)?
             .post_status(
                 sha,
                 Status {
@@ -758,33 +727,39 @@ impl FakeGitHub {
                     updated_at: now,
                 },
             )
-            .unwrap();
-        self
+            .map_err(FixtureError::Transport)?;
+        Ok(self)
     }
 
     /// Records (or replaces) the check run `name` for `sha`.
-    pub fn set_check_run(&self, repo: &str, sha: &str, name: &str, run: CheckRun) -> &Self {
-        let mut guard = self.lock();
+    pub fn set_check_run(&self, repo: &str, sha: &str, name: &str, run: CheckRun) -> Result<&Self> {
+        let mut guard = self.lock()?;
         let id = guard.next_id();
         let runs = guard
-            .repo(repo)
+            .repo(repo)?
             .check_runs
             .entry(sha.to_owned())
             .or_default();
         runs.retain(|(existing, _, _)| existing != name);
         runs.push((name.to_owned(), id, run));
-        self
+        Ok(self)
     }
 
     /// Answers the next request with `method` whose path ends with
     /// `path_suffix` with `response` instead of serving it.
-    pub fn respond_once(&self, method: &str, path_suffix: &str, response: CannedResponse) {
-        self.lock().canned.push_back(Canned {
+    pub fn respond_once(
+        &self,
+        method: &str,
+        path_suffix: &str,
+        response: CannedResponse,
+    ) -> Result<()> {
+        self.lock()?.canned.push_back(Canned {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
             response: Some(response),
             apply_first: false,
         });
+        Ok(())
     }
 
     /// Serves the next matching request through the normal route so GitHub
@@ -796,50 +771,52 @@ impl FakeGitHub {
         method: &str,
         path_suffix: &str,
         response: CannedResponse,
-    ) {
-        self.lock().canned.push_back(Canned {
+    ) -> Result<()> {
+        self.lock()?.canned.push_back(Canned {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
             response: Some(response),
             apply_first: true,
         });
+        Ok(())
     }
 
     /// Serves the next matching request through the normal route so GitHub
     /// accepts and persists the mutation, then closes the TCP connection
     /// without writing any HTTP response bytes (staging a real post-send EOF).
-    pub fn accept_then_drop_once(&self, method: &str, path_suffix: &str) {
-        self.lock().canned.push_back(Canned {
+    pub fn accept_then_drop_once(&self, method: &str, path_suffix: &str) -> Result<()> {
+        self.lock()?.canned.push_back(Canned {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
             response: None,
             apply_first: true,
         });
+        Ok(())
     }
 
     /// Holds the next matching response at the network boundary, while
     /// every other request is still served. Dropping the returned guard lets
     /// the server answer, including during unwind.
-    pub fn pause_once(&self, method: &str, path_suffix: &str) -> RequestPause {
+    pub fn pause_once(&self, method: &str, path_suffix: &str) -> Result<RequestPause> {
         let (reached, received) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        self.lock().pauses.push_back(PausedRequest {
+        self.lock()?.pauses.push_back(PausedRequest {
             method: method.to_owned(),
             path_suffix: path_suffix.to_owned(),
             reached,
             released,
         });
-        RequestPause {
+        Ok(RequestPause {
             reached: received,
             _release: release,
-        }
+        })
     }
 
     /// Answers the next `count` requests of any kind as GitHub's primary
     /// rate limit does: `403` with `x-ratelimit-remaining: 0` and
     /// `x-ratelimit-reset: <reset_epoch_seconds>` (Unix seconds, as GitHub
     /// sends it).
-    pub fn rate_limit_next(&self, count: usize, reset_epoch_seconds: u64) {
+    pub fn rate_limit_next(&self, count: usize, reset_epoch_seconds: u64) -> Result<()> {
         for _ in 0..count {
             self.respond_once(
                 "",
@@ -856,91 +833,96 @@ impl FakeGitHub {
                         "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"
                     }),
                 },
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// Sends `X-Poll-Interval: <seconds>` on every answer from now on;
     /// `None` stops sending it.
-    pub fn set_poll_interval(&self, seconds: Option<u64>) {
-        self.lock().poll_interval = seconds;
+    pub fn set_poll_interval(&self, seconds: Option<u64>) -> Result<()> {
+        self.lock()?.poll_interval = seconds;
+        Ok(())
     }
 
     // --- inspection --------------------------------------------------
 
     /// Every request received so far, in order.
-    pub fn requests(&self) -> Vec<RecordedRequest> {
-        self.lock().requests.clone()
+    pub fn requests(&self) -> Result<Vec<RecordedRequest>> {
+        Ok(self.lock()?.requests.clone())
     }
 
-    /// The requests received so far whose method is `method` and whose
-    /// path ends with `path_suffix`.
-    pub fn requests_to(&self, method: &str, path_suffix: &str) -> Vec<RecordedRequest> {
-        self.requests()
-            .into_iter()
-            .filter(|r| r.method == method && r.path.ends_with(path_suffix))
-            .collect()
+    /// All exchanges at the exact method and path, ignoring query parameters.
+    pub fn requests_to(&self, method: &str, path: &str) -> Result<Vec<RecordedRequest>> {
+        Ok(self
+            .lock()?
+            .requests
+            .iter()
+            .filter(|r| r.method == method && r.path == path)
+            .cloned()
+            .collect())
     }
 
     /// Forgets the requests recorded so far.
-    pub fn clear_requests(&self) {
-        self.lock().requests.clear();
+    pub fn clear_requests(&self) -> Result<()> {
+        self.lock()?.requests.clear();
+        Ok(())
     }
 
     /// An issue (or pull request) as `GET /issues/{n}` shows it.
-    pub fn issue(&self, repo: &str, number: u64) -> Option<Value> {
-        let mut state = self.lock();
+    pub fn issue(&self, repo: &str, number: u64) -> Result<Option<Value>> {
+        let mut state = self.lock()?;
         let base = state.base.clone();
         let full = repo.to_owned();
-        state
+        Ok(state
             .repos
             .get_mut(repo)
-            .and_then(|r| r.issue_json(&base, &full, number))
+            .and_then(|r| r.issue_json(&base, &full, number)))
     }
 
     /// Every issue and pull request of `repo`, oldest first.
-    pub fn issues(&self, repo: &str) -> Vec<Value> {
-        let mut state = self.lock();
+    pub fn issues(&self, repo: &str) -> Result<Vec<Value>> {
+        let mut state = self.lock()?;
         let base = state.base.clone();
-        let r = state.repo(repo);
+        let r = state.repo(repo)?;
         let numbers: Vec<u64> = r.issues.keys().copied().collect();
-        numbers
+        Ok(numbers
             .into_iter()
             .filter_map(|n| r.issue_json(&base, repo, n))
-            .collect()
+            .collect())
     }
 
     /// Every pull request of `repo` as `GET /pulls/{n}` shows it, oldest
     /// first.
-    pub fn pulls(&self, repo: &str) -> Vec<Value> {
-        let mut state = self.lock();
+    pub fn pulls(&self, repo: &str) -> Result<Vec<Value>> {
+        let mut state = self.lock()?;
         let base = state.base.clone();
-        let r = state.repo(repo);
+        let r = state.repo(repo)?;
         let numbers: Vec<u64> = r.issues.keys().copied().collect();
-        numbers
+        Ok(numbers
             .into_iter()
             .filter_map(|n| r.pull_json(&base, repo, n))
-            .collect()
+            .collect())
     }
 
     /// An issue's comments, oldest first.
-    pub fn comments(&self, repo: &str, number: u64) -> Vec<Value> {
-        let mut state = self.lock();
+    pub fn comments(&self, repo: &str, number: u64) -> Result<Vec<Value>> {
+        let mut state = self.lock()?;
         let base = state.base.clone();
-        let r = state.repo(repo);
-        r.comments
+        let r = state.repo(repo)?;
+        Ok(r.comments
             .values()
             .filter(|c| c.issue == number)
             .map(|c| c.json(&base, repo))
-            .collect()
+            .collect())
     }
 
     /// An issue's artifacts with every version, as `GET
     /// /issues/{n}/artifacts/{a}` shows each.
-    pub fn artifacts(&self, repo: &str, number: u64) -> Vec<Value> {
-        let mut state = self.lock();
-        let r = state.repo(repo);
-        r.issues
+    pub fn artifacts(&self, repo: &str, number: u64) -> Result<Vec<Value>> {
+        let mut state = self.lock()?;
+        let r = state.repo(repo)?;
+        Ok(r.issues
             .get(&number)
             .map(|issue| {
                 issue
@@ -949,24 +931,31 @@ impl FakeGitHub {
                     .map(|a| json!({"artifact": a.json(repo, number), "versions": a.versions_json()}))
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
-    pub fn reviews(&self, repo: &str, number: u64) -> Vec<Value> {
-        self.lock().repos[repo].issues[&number]
+    pub fn reviews(&self, repo: &str, number: u64) -> Result<Vec<Value>> {
+        Ok(self
+            .lock()?
+            .repo(repo)?
+            .issues
+            .get(&number)
+            .ok_or(FixtureError::Invalid("missing issue"))?
             .pull
             .as_ref()
-            .unwrap()
+            .ok_or(FixtureError::Invalid("reviews: missing or invalid seed"))?
             .reviews
-            .clone()
+            .clone())
     }
 
     /// Seeds or replaces a release under `repo` (creating `repo` if absent).
-    pub fn set_release(&self, repo: &str, seed: ReleaseSeed) {
-        let mut state = self.lock();
+    pub fn set_release(&self, repo: &str, seed: ReleaseSeed) -> Result<()> {
+        let mut state = self.lock()?;
         if !state.repos.contains_key(repo) {
             let id = state.next_id();
-            let (owner, name) = repo.split_once('/').unwrap();
+            let (owner, name) = repo.split_once('/').ok_or(FixtureError::Invalid(
+                "set_release: missing or invalid seed",
+            ))?;
             state
                 .repos
                 .insert(repo.to_owned(), Repo::new(id, owner, name));
@@ -983,7 +972,7 @@ impl FakeGitHub {
                 updated_at: asset.updated_at.unwrap_or_else(|| default_ts.clone()),
             })
             .collect();
-        state.repo(repo).releases.insert(
+        state.repo(repo)?.releases.insert(
             seed.tag_name.clone(),
             Release {
                 tag_name: seed.tag_name,
@@ -993,18 +982,22 @@ impl FakeGitHub {
                 assets,
             },
         );
+        Ok(())
     }
 
     /// Removes all seeded releases for `repo`.
-    pub fn clear_releases(&self, repo: &str) {
-        let mut state = self.lock();
+    pub fn clear_releases(&self, repo: &str) -> Result<()> {
+        let mut state = self.lock()?;
         if let Some(repo) = state.repos.get_mut(repo) {
             repo.releases.clear();
         }
+        Ok(())
     }
 
-    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap()
+    pub(super) fn lock(&self) -> Result<MutexGuard<'_, State>> {
+        self.state
+            .lock()
+            .map_err(|_| FixtureError::Invalid("state lock poisoned"))
     }
 }
 
@@ -1046,22 +1039,6 @@ impl Drop for FakeGitHub {
         if failures.is_empty() {
             return;
         }
-        let report = format!("the fake GitHub failed:\n{}", failures.join("\n"));
-        if std::thread::panicking() {
-            // A second panic would abort the test; its captured output
-            // carries the fake's failure beside the test's own.
-            eprintln!("{report}");
-        } else {
-            panic!("{report}");
-        }
+        (self.report)(FixtureError::Transport(failures.join("\n")));
     }
-}
-
-/// The editable part of an issue, for out-of-band edits.
-#[derive(Debug, Clone)]
-pub struct IssueView {
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub closed: bool,
 }
