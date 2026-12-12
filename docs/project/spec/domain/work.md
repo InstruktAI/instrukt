@@ -333,6 +333,7 @@ installation credentials under
 
 - **Root entity:** the todo identified by durable identity; the slug is its
   project-local address.
+<!-- planned-change:explicit-role-models -->
 - **Contains:** recorded intent and version, kind, retained artifact versions,
   evidence-bound stamps, approval and intent-check attribution, hold audit,
   completion evidence, per-role attempt bindings (runtime, native id, semantic key, captured and completed
@@ -340,6 +341,14 @@ installation credentials under
   through integration and cleanup, task
   schedule (`at`/`cron`, `catch_up`), optional agent/model preference consulted
   before the role mapping in `~/.instrukt/agents.yaml`, and reflected revision.
+<!-- change:explicit-role-models -->
+- **Contains:** recorded intent and version, kind, retained artifact versions,
+  evidence-bound stamps, approval and intent-check attribution, hold audit,
+  completion evidence, per-role attempt bindings (runtime, native id, semantic key, captured and completed
+  heads) and the todo's single `<slug>/work` workspace path retained
+  through integration and cleanup, task
+  schedule (`at`/`cron`, `catch_up`), and reflected revision.
+<!-- /planned-change:explicit-role-models -->
 - **Invariants:** every change, creation included, commits in one
   transaction of the state database; identity survives rename and
   recovery; workflow facts bind the evidence they concern. The detailed

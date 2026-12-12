@@ -204,6 +204,7 @@ the todo pickup policy. Task timing belongs to
 
 ### Agent selection
 
+<!-- planned-change:explicit-role-models -->
 Dispatch resolves the procedure's role through `agents.yaml`, with per-task
 overrides first, under `project/instrukt/spec/feature/configuration/agent-selection`.
 Walk each ready profile's tier chain before moving to the next profile. Report
@@ -225,6 +226,30 @@ have no flag there and remain explicit start evidence.
 A rejection proven before creation permits the next chain entry; ambiguous
 starts and failed sends preserve the original request for recovery. Exhaustion before a new runtime invocation retires that freshly reserved unbound attempt, retaining its no-start evidence; an uncertain existing request is never retired by absence. Exhaustion
 releases the runner's own claim and reports an anomaly, setting no hold.
+<!-- change:explicit-role-models -->
+Dispatch takes the effective candidates for the procedure's role from
+`project/instrukt/spec/feature/configuration/agent-selection`. The same
+order and restrictions govern fresh runner starts and native assignments,
+including retries authorized by a confirmed no-start. Report
+skipped profiles/models and reasons; skip unavailable/degraded marks until
+expiry. instrukt's own starts use the selected runtime's local readiness snapshot, kept
+current in the background (`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`),
+to check installation, enablement, login, reported models and quota windows; a
+failed or slow refresh never refuses a start, and the runtime's own refusal at
+the start is the signal. Runner
+starts and native assignment facts carry the resolved profile, kind, provider instance, model, effort and options.
+A runner start hands them to the selected runtime's native launch with its effort translated to
+the provider's native option, exactly as native delegation does; a start whose
+options the selected model does not accept is refused before creation with the
+reason (`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`). An
+agent-driven `t3 thread start` passes `--provider` and `--model`; effort/options
+have no flag there and remain explicit start evidence.
+A rejection proven before creation permits the next eligible candidate; ambiguous
+starts and failed sends preserve the original request for recovery. Exhaustion before a new runtime invocation retires that freshly reserved unbound attempt, retaining its no-start evidence; an uncertain existing request is never retired by absence. Exhaustion
+releases the runner's own claim and reports an anomaly, setting no hold.
+<!-- /planned-change:explicit-role-models -->
 
 ### Dispatch evidence
 

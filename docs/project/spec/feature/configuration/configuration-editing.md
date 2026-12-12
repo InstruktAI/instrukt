@@ -89,6 +89,7 @@ overrides of the shipped agent selection
   stays when the patch is refused. The resulting effective selection is
   validated as one document; any finding refuses the patch and writes none of
   it.
+<!-- planned-change:explicit-role-models -->
 - **Overrides only:** the write keeps only what differs from the shipped
   defaults. Mappings — the top-level sections, each role and profile entry,
   and each mapping within them — are compared key by key. Any other value is
@@ -97,6 +98,16 @@ overrides of the shipped agent selection
   empty is dropped. When nothing but `schema_version` remains,
   the file is removed. An empty patch therefore reduces a full copy of the
   defaults to its overrides and leaves the effective selection unchanged.
+<!-- change:explicit-role-models -->
+- **Overrides only:** the write keeps only what differs from the shipped
+  defaults. Mappings — the top-level sections, each role and profile entry,
+  and each mapping within them — are compared key by key. Any other value is
+  dropped when it equals the shipped value whole; that includes lists, such as
+  each bundle entry's grants and a role's `can` and `candidates`. A mapping left
+  empty is dropped. When nothing but `schema_version` remains,
+  the file is removed. An empty patch therefore reduces a full copy of the
+  defaults to its overrides and leaves the effective selection unchanged.
+<!-- /planned-change:explicit-role-models -->
 - **Stored text:** the file holds the overrides as data; instrukt writes no
   references, comments or guidance into it.
 

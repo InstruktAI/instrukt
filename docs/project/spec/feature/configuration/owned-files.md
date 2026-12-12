@@ -57,6 +57,7 @@ resolves current and previous signing references at each request for rotation.
 
 ### Owned-shape migration
 
+<!-- planned-change:explicit-role-models -->
 Owned file shapes are versioned and migrated when they change. The files
 instrukt owns on the machine — the global layer and the machine's stores —
 convert only at the upgrade boundary: `instrukt install`, and
@@ -69,6 +70,20 @@ leaves it as found. The diagnostic reads — `instrukt status`,
 `instrukt events status`, `instrukt ticks status`, `instrukt config validate`
 and `instrukt install --check` — instead read it converted in memory, leave
 files and locks untouched, and report that `instrukt install` converts it.
+<!-- change:explicit-role-models -->
+Owned file shapes are versioned and migrated when they change. The files
+instrukt owns on the machine — the global layer, `agents.yaml` and the machine's stores —
+convert only at the upgrade boundary: `instrukt install`, and
+`instrukt backup restore` into the live home
+(`project/instrukt/spec/feature/runner/module-installation`, which owns the
+backup taken before anything converts). Every other command, reading or
+writing, publication and ticks among them, refuses an older machine-owned
+document, naming the file, its version and the `instrukt install` door, and
+leaves it as found. The diagnostic reads — `instrukt status`,
+`instrukt events status`, `instrukt ticks status`, `instrukt config validate`
+and `instrukt install --check` — instead read it converted in memory, leave
+files and locks untouched, and report that `instrukt install` converts it.
+<!-- /planned-change:explicit-role-models -->
 
 Committed repository configuration documents — a project's `instrukt.yaml` and a
 company repository's `company.yaml` — change only in a commit, as do the editor

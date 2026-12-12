@@ -109,6 +109,7 @@ their named repair doors.
 
 ### Agent profiles and readiness
 
+<!-- planned-change:explicit-role-models -->
 Read the effective selection with `instrukt config get --agents [--json]` and
 its revision with `instrukt config get --agents --revision`, and show the
 current role/profile order before changing model selection. Detect ACP
@@ -122,6 +123,23 @@ Selection and upgrade semantics belong to
 `project/instrukt/spec/feature/configuration/agent-selection`; editing the
 agents file belongs to
 `project/instrukt/spec/feature/configuration/configuration-editing`.
+<!-- change:explicit-role-models -->
+Read the effective selection with `instrukt config get --agents [--json]` and
+its revision with `instrukt config get --agents --revision`, and show the
+effective role candidates with `instrukt config show agents` before changing
+model selection. Detect ACP
+instances already configured in T3, ask where the developer wants them in that
+order, and record their profiles and the affected roles’ complete candidate
+lists, preserving account routing and unrelated settings, with
+`instrukt config patch --agents --revision <rev>`. A stale revision requires a
+fresh read and recomputed difference. For a supported harness not ready, guide
+login or key setup and wait for readiness. Keep agent runtimes' model-provider
+keys with T3. instrukt creates no T3 provider instance and implements no ACP.
+Selection and upgrade semantics belong to
+`project/instrukt/spec/feature/configuration/agent-selection`; editing the
+agents file belongs to
+`project/instrukt/spec/feature/configuration/configuration-editing`.
+<!-- /planned-change:explicit-role-models -->
 
 For untrusted-text screening (`llm.screening` in the global layer,
 `project/instrukt/spec/feature/configuration/layered-configuration`), record

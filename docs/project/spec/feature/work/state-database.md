@@ -269,6 +269,7 @@ bindings) only through work's command contract.
 `(project, slug)` among `active`, `iceboxed` and `structural_holder` rows.
 
 
+<!-- planned-change:explicit-role-models -->
 | Column | Meaning |
 | --- | --- |
 | `id` | Durable identity: 32 lowercase hex characters. |
@@ -291,6 +292,30 @@ bindings) only through work's command contract.
 | `removed_at`, `removed_from` | Withdrawal time, starting the recovery window, and the status restoration returns to. |
 | `removal` | Released working resources kept as recovery evidence (branch and head, worktrees). |
 | `sequence` | The last record-order number given to a version or stamp. |
+<!-- change:explicit-role-models -->
+| Column | Meaning |
+| --- | --- |
+| `id` | Durable identity: 32 lowercase hex characters. |
+| `project` | The project's slug. |
+| `slug` | Project-local address. |
+| `kind` | `feature`, `change`, `bug` or `task`. |
+| `status` | Record status: `active`, `iceboxed`, `structural_holder`, `delivered` or `removed`. Never a workflow phase. |
+| `created_at`, `created_by` | Creation time and actor. |
+| `human_involved` | The audit-only creation declaration, or `NULL`. |
+| `refreshed_at` | Latest successful read of this todo's issue on GitHub (including a not-modified response); `NULL` before a read. |
+| `revision` | Incremented by every accepted change; the revision reflection writes. |
+| `group_id` | The structural holder this todo is grouped under (`todos.id`), or `NULL`. |
+| `group_slug` | The holder's last-known slug, for a holder not stored on this computer, or `NULL`. |
+| `schedule` | A task's schedule: an ISO-8601 instant with offset, or `cron:<five fields>`; `NULL` for none. |
+| `catch_up` | `once` or `skip`. |
+| `retired_agent`, `retired_tier` | Historical task preference preserved on upgrade. New records leave both empty and work commands never select from them. |
+| `claim_machine`, `claim_session`, `claim_at` | The execution claim: holding computer, claiming session, time; `NULL` when unclaimed. `claim.held` is `claim_machine IS NOT NULL`. |
+| `branch` | The work branch recorded at build start. |
+| `delivered_commit`, `delivered_at`, `delivered_by` | Completion evidence. |
+| `removed_at`, `removed_from` | Withdrawal time, starting the recovery window, and the status restoration returns to. |
+| `removal` | Released working resources kept as recovery evidence (branch and head, worktrees). |
+| `sequence` | The last record-order number given to a version or stamp. |
+<!-- /planned-change:explicit-role-models -->
 
 
 **`prerequisites`** — the dependency edges. Key: `(todo_id, prerequisite_id)`,
@@ -1517,12 +1542,28 @@ submissions remain in `events` as operational accounting.
 
 ### Agent capacity
 
+<!-- planned-change:explicit-role-models -->
 The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model subjects, typed
 available/unavailable/degraded status, optional absolute expiry and reason.
 Migration moves the prior todo preference column and its fast/med/slow values
 to tier light/standard/strong. Absence of capacity marks means available;
 expired marks lapse at the command clock. These are internal storage details;
 agents use `instrukt agents availability|status`, never direct database queries.
+<!-- change:explicit-role-models -->
+The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model subjects, typed
+available/unavailable/degraded status, optional absolute expiry and reason.
+Absence of capacity marks means available;
+expired marks lapse at the command clock. These are internal storage details;
+agents use `instrukt agents availability|status`, never direct database queries.
+
+The upgrade retires the task preference on every retained todo without
+changing its schedule, approvals, bindings or history. Previous preference
+values remain historical evidence only. Retained runtime requests and
+manual reservations preserve captured selections, options, start keys,
+session observations and retry state. Their former preference lists have
+no selection effect under
+`project/instrukt/spec/feature/runner/session-continuity`.
+<!-- /planned-change:explicit-role-models -->
 
 ## Use cases
 
@@ -1583,6 +1624,7 @@ And the holding process goes on reading and writing the database, seeing that co
 And the database passes its integrity check
 ```
 
+<!-- planned-change:explicit-role-models -->
 ### UC-SD7: Upgrading a state database encrypts existing stored credentials in place without leaving plaintext on disk
 
 ```gherkin
@@ -1596,6 +1638,21 @@ And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, t
 And both the new and earlier pre-migration backup copies retain their original schema versions, non-credential records, and validly encrypted credentials that survive restoration onto a schema-56 build without double-encryption
 And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database
 ```
+<!-- change:explicit-role-models -->
+### UC-SD7: Upgrading a state database encrypts existing stored credentials in place without leaving plaintext on disk
+
+```gherkin
+Given a computer has a pre-v56 state database holding plaintext MCP login tokens, a confidential dynamic client secret, and an active sign-in verifier alongside retained work records
+And an earlier pre-migration backup directory under `backups/pre-migrate-*` also holds a pre-v56 state database copy with plaintext MCP login tokens
+When the operator inspects pending upgrades with `instrukt install --check`
+Then both the older state database and the earlier pre-migration backup holding plaintext credentials are reported without modifying disk
+When the operator runs `instrukt install`
+Then the state database advances to the current schema version with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
+And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, the new pre-migration backup copy, or the earlier pre-migration backup copy
+And both the new and earlier pre-migration backup copies retain their original schema versions, non-credential records, and validly encrypted credentials that survive restoration onto a schema-56 build without double-encryption
+And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database
+```
+<!-- /planned-change:explicit-role-models -->
 
 
 ## Known caveats
