@@ -26,20 +26,6 @@ fn machine() -> TestEnv {
     env
 }
 
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(bytes).replace(base.trim_end_matches('/'), "[TMP]")
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stdout)
-}
-
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stderr)
-}
-
 /// A policy snippet with every required section.
 fn policy(title: &str, rule: &str) -> String {
     format!(
@@ -248,7 +234,7 @@ fn a_developer_gives_their_computer_its_doctrine() {
 
     // Its doctrine is published.
     let domains = env.run(app.path(), ["docs", "index"]).success();
-    insta::assert_snapshot!("published-domains", stdout(&env, &domains));
+    insta::assert_snapshot!("published-domains", env.normalized_stdout(&domains));
 
     // Every supported agent starts with the always-on doctrine and a line
     // for each domain; the other tool's text is gone.
@@ -279,19 +265,19 @@ fn a_developer_gives_their_computer_its_doctrine() {
     let head = doctrine.head();
     insta::assert_snapshot!(
         "first-sync-report",
-        stdout(&env, &synced).replace(&head, "[SHA]")
+        env.normalized_stdout(&synced).replace(&head, "[SHA]")
     );
     let again = env.run(doctrine.path(), ["sync"]).success();
     insta::assert_snapshot!(
         "second-sync-report",
-        stdout(&env, &again).replace(&head, "[SHA]")
+        env.normalized_stdout(&again).replace(&head, "[SHA]")
     );
 
     // Agents in another project read that doctrine.
     let got = env
         .run(app.path(), ["docs", "get", "sdlc/policy/rules"])
         .success();
-    insta::assert_snapshot!("consumer-reads-doctrine", stdout(&env, &got));
+    insta::assert_snapshot!("consumer-reads-doctrine", env.normalized_stdout(&got));
     env.run(app.path(), ["hooks", "install"]).success();
     app.commit("instructions");
     env.finished_hook_run(app.path(), Hook::PostCommit);
@@ -310,7 +296,8 @@ fn a_developer_brings_their_own_doctrine() {
     let refused = refused.failure();
     insta::assert_snapshot!(
         "claim-refused",
-        stderr(&env, &refused).replace(&mine.head(), "[SHA]")
+        env.normalized_stderr(&refused)
+            .replace(&mine.head(), "[SHA]")
     );
 
     first.write("instrukt.yaml", &layer("doctrine", ""));
@@ -336,7 +323,7 @@ fn a_developer_brings_their_own_doctrine() {
     let read = env
         .run(app.path(), ["docs", "get", "sdlc/policy/rules"])
         .success();
-    insta::assert_snapshot!("consumer-reads-own-doctrine", stdout(&env, &read));
+    insta::assert_snapshot!("consumer-reads-own-doctrine", env.normalized_stdout(&read));
 }
 
 /// A project with `todos` on whose `workflow.domain` names `flows`, which
@@ -359,9 +346,9 @@ fn a_project_needing_unpublished_doctrine_is_told_what_to_adopt() {
     let app = workflow_consumer(&env);
 
     let refused = env.run(app.path(), ["docs", "validate"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
+    insta::assert_snapshot!(env.normalized_stderr(&refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
     let refused = env.run(app.path(), ["sync"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
+    insta::assert_snapshot!(env.normalized_stderr(&refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
 }
 
 #[test]
@@ -379,7 +366,7 @@ fn publication_checks_workflow_domain_using_committed_todos_switch() {
         ),
     );
     let refused = env.run(app.path(), ["sync"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
+    insta::assert_snapshot!(env.normalized_stderr(&refused), @"instrukt: domain `flows` is not published on this computer, but `workflow.domain` needs it; adopt a docs repository that publishes it");
 }
 
 /// A project whose local concept requires a snippet of `flows`, which no
@@ -406,7 +393,7 @@ fn validation_and_publication_report_the_snippet_that_requires_an_unpublished_do
     let env = machine();
     let app = dependent_consumer(&env);
     let refused = env.run(app.path(), ["docs", "validate"]).failure();
-    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
+    insta::assert_snapshot!(env.normalized_stdout(&refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
     let refused = env.run(app.path(), ["sync"]).failure();
-    insta::assert_snapshot!(stdout(&env, &refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
+    insta::assert_snapshot!(env.normalized_stdout(&refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }

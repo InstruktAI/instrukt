@@ -9,10 +9,6 @@ use crate::fixtures::webhooks::{self as hooks, BODY, Receiver, SECRET, declare};
 use common::TestEnv;
 use common::nats::NatsServer;
 
-fn stdout(assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
-}
-
 /// Creates the company home `name` through `config init --company` and
 /// applies `settings` to it with a revision-checked patch.
 fn company(env: &TestEnv, name: &str, settings: Option<&str>) {
@@ -20,7 +16,7 @@ fn company(env: &TestEnv, name: &str, settings: Option<&str>) {
     env.run(&here, ["config", "init", "--company", name])
         .success();
     if let Some(settings) = settings {
-        let revision = stdout(
+        let revision = crate::common::lossy_stdout(
             &env.run(&here, ["config", "get", "--company", name, "--revision"])
                 .success(),
         );
@@ -79,7 +75,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
     // The company's settings read back by its name, its reference unexpanded.
     insta::assert_snapshot!(
         "company-settings",
-        stdout(
+        crate::common::lossy_stdout(
             &env.run(&here, ["config", "get", "--company", "acme"])
                 .success()
         )
@@ -110,7 +106,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
         .failure();
     insta::assert_snapshot!(
         "misnamed-company-findings",
-        stdout(&findings).replace(&home, "[INSTRUKT_HOME]")
+        crate::common::lossy_stdout(&findings).replace(&home, "[INSTRUKT_HOME]")
     );
     let read = env
         .run(&here, ["config", "get", "--company", "misnamed"])
@@ -176,7 +172,7 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     let home = env.instrukt_home().display().to_string();
     let mut output = String::new();
     for name in ["acme", "northwind", "bare"] {
-        output.push_str(&stdout(
+        output.push_str(&crate::common::lossy_stdout(
             &env.run(
                 &env.path(""),
                 ["config", "get", "--company", name, "--json"],
@@ -187,7 +183,7 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     let validated = env
         .run(&env.path(""), ["config", "validate", "--company", "bare"])
         .failure();
-    output.push_str(&stdout(&validated));
+    output.push_str(&crate::common::lossy_stdout(&validated));
     output.push_str(&String::from_utf8_lossy(&validated.get_output().stderr));
     insta::assert_snapshot!(
         "company-secrets-undisclosed",
@@ -212,14 +208,14 @@ fn members_are_listed_with_their_addresses_and_logins_as_references_and_a_shared
         .success();
     insta::assert_snapshot!(
         "company-members",
-        stdout(
+        crate::common::lossy_stdout(
             &env.run(&here, ["config", "get", "--company", "acme", "members"])
                 .success()
         )
     );
     // A second member listing the same address, written in other case, is
     // refused, naming both.
-    let revision = stdout(
+    let revision = crate::common::lossy_stdout(
         &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
             .success(),
     );
@@ -272,12 +268,11 @@ fn a_companys_secrets_stay_out_of_its_repository() {
     /.instrukt/
     ");
     // Before company.yaml is tracked in git, validating the company flags it.
-    let base = env.path("").display().to_string();
     let untracked = env
         .run(&env.path(""), ["config", "validate", "--company", "acme"])
         .failure();
     insta::assert_snapshot!(
-        stdout(&untracked).replace(base.trim_end_matches('/'), "[TMP]"),
+        env.normalized_stdout(&untracked),
         @"[TMP]/home/.instrukt/companies/acme/company.yaml: repository: the home's repository does not track it; stage `company.yaml` and commit"
     );
     env.git(&dir, ["add", "-A"]);
@@ -294,7 +289,7 @@ fn a_companys_secrets_stay_out_of_its_repository() {
         .run(&env.path(""), ["config", "validate", "--company", "acme"])
         .failure();
     insta::assert_snapshot!(
-        stdout(&validated).replace(base.trim_end_matches('/'), "[TMP]"),
+        env.normalized_stdout(&validated),
         @"[TMP]/home/.instrukt/companies/acme/secrets.env: repository: the home's repository tracks it; it stays on this computer, so untrack it with `git rm -r --cached` and commit"
     );
     // Untracking secrets.env and re-ignoring company.yaml still flags
@@ -310,7 +305,7 @@ fn a_companys_secrets_stay_out_of_its_repository() {
         .run(&env.path(""), ["config", "validate", "--company", "acme"])
         .failure();
     insta::assert_snapshot!(
-        stdout(&ignored).replace(base.trim_end_matches('/'), "[TMP]"),
+        env.normalized_stdout(&ignored),
         @"[TMP]/home/.instrukt/companies/acme/company.yaml: repository: the home's repository ignores it in `.gitignore`; remove `/company.yaml` from `.gitignore` and commit"
     );
     std::fs::write(dir.join(".gitignore"), &ignore_before).unwrap();
@@ -349,7 +344,7 @@ fn company_computer() -> (TestEnv, common::github::FakeGitHub, std::path::PathBu
 /// global patch.
 fn declare_owner(env: &TestEnv, org: &str) {
     let here = env.path("");
-    let revision = stdout(
+    let revision = crate::common::lossy_stdout(
         &env.run(&here, ["config", "get", "--global", "--revision"])
             .success(),
     );
@@ -393,10 +388,6 @@ fn on_main(env: &TestEnv, remote: &std::path::Path, path: &str) -> String {
     env.git(remote, ["show", &format!("main:{path}")])
 }
 
-fn stderr(assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
-}
-
 /// `text` with the test's own temporary folder, as written and as resolved,
 /// replaced by one placeholder, so a snapshot holds no machine path.
 fn scrubbed(env: &TestEnv, text: &str) -> String {
@@ -425,7 +416,10 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     // No organisation is declared: nothing is created, and the operator is
     // told the organisation is a prerequisite.
     let refused = env.run(&env.path(""), add).failure();
-    insta::assert_snapshot!("no-owner-refused", scrubbed(&env, &stderr(&refused)));
+    insta::assert_snapshot!(
+        "no-owner-refused",
+        scrubbed(&env, &crate::common::lossy_stderr(&refused))
+    );
     // The declared owner is a person's account: refused the same way.
     let machine = env.instrukt_home().join("instrukt.yaml");
     let declared = std::fs::read_to_string(&machine).unwrap();
@@ -433,7 +427,10 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     layer["github"]["org"] = "ana".into();
     std::fs::write(&machine, serde_yaml_ng::to_string(&layer).unwrap()).unwrap();
     let refused = env.run(&env.path(""), add).failure();
-    insta::assert_snapshot!("personal-owner-refused", scrubbed(&env, &stderr(&refused)));
+    insta::assert_snapshot!(
+        "personal-owner-refused",
+        scrubbed(&env, &crate::common::lossy_stderr(&refused))
+    );
     std::fs::write(&machine, &declared).unwrap();
     assert_eq!(writes(&github), Vec::<String>::new());
     assert!(!acme_home.exists());
@@ -450,7 +447,10 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     env.git(&elsewhere, ["init", "--quiet"]);
     std::fs::write(elsewhere.join("instrukt.yaml"), "schema_version: [\n").unwrap();
     let added = env.run(&elsewhere, add).success();
-    insta::assert_snapshot!("company-created", scrubbed(&env, &stdout(&added)));
+    insta::assert_snapshot!(
+        "company-created",
+        scrubbed(&env, &crate::common::lossy_stdout(&added))
+    );
 
     // The organisation holds the company's private repository, named after
     // its key, holding the company skeleton.
@@ -491,7 +491,7 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     assert!(env.git(&acme_home, ["status", "--porcelain"]).is_empty());
     env.run(&env.path(""), ["config", "validate", "--company", "acme"])
         .success();
-    let hooks = stdout(&env.run(&acme_home, ["hooks", "status"]).success());
+    let hooks = crate::common::lossy_stdout(&env.run(&acme_home, ["hooks", "status"]).success());
     insta::assert_snapshot!("home-hooks", scrubbed(&env, &hooks));
     assert!(
         env.instrukt_home()
@@ -559,7 +559,10 @@ fn adding_a_company_generates_its_home_the_same_as_every_other() {
     let before = common::Snapshot::over(vec![], vec![acme_home.clone()]);
     let recorded = writes(&github).len();
     let refused = env.run(&env.path(""), add).failure();
-    insta::assert_snapshot!("existing-home-refused", scrubbed(&env, &stderr(&refused)));
+    insta::assert_snapshot!(
+        "existing-home-refused",
+        scrubbed(&env, &crate::common::lossy_stderr(&refused))
+    );
     assert_eq!(before.changed(), Vec::<std::path::PathBuf>::new());
     assert_eq!(writes(&github).len(), recorded);
 }
@@ -604,7 +607,10 @@ fn another_computer_gets_an_existing_companys_home() {
     let added = env
         .run(&env.path(""), ["init", "--company", "acme"])
         .success();
-    insta::assert_snapshot!("company-checked-out", scrubbed(&env, &stdout(&added)));
+    insta::assert_snapshot!(
+        "company-checked-out",
+        scrubbed(&env, &crate::common::lossy_stdout(&added))
+    );
 
     // The computer holds the home as the checkout of that repository, ready
     // as a project like any other.
@@ -621,7 +627,7 @@ fn another_computer_gets_an_existing_companys_home() {
     );
     env.run(&env.path(""), ["config", "validate", "--company", "acme"])
         .success();
-    let hooks = stdout(&env.run(&home, ["hooks", "status"]).success());
+    let hooks = crate::common::lossy_stdout(&env.run(&home, ["hooks", "status"]).success());
     insta::assert_snapshot!("other-computer-hooks", scrubbed(&env, &hooks));
     assert!(
         env.instrukt_home()
@@ -653,7 +659,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     secret(&env, "acme", "SLACK_BOT_TOKEN", "xoxb-test");
 
     // The company schema describes both `handle` and `purpose` under `connectors`.
-    let schema = stdout(
+    let schema = crate::common::lossy_stdout(
         &env.run(
             &here,
             ["config", "schema", "--company", "acme", "connectors"],
@@ -663,7 +669,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     insta::assert_snapshot!("company-ch7-connectors-schema", schema);
 
     let patch = |yaml: &str| {
-        let rev = stdout(
+        let rev = crate::common::lossy_stdout(
             &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
                 .success(),
         );
@@ -696,7 +702,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     .success();
     env.run(&here, ["config", "validate", "--company", "acme"])
         .success();
-    let read = stdout(
+    let read = crate::common::lossy_stdout(
         &env.run(&here, ["config", "get", "--company", "acme", "connectors"])
             .success(),
     );
@@ -715,22 +721,22 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
     )
     .failure();
     insta::assert_snapshot!(
-        stderr(&missing_handle).replace(&home, "[INSTRUKT_HOME]"),
+        crate::common::lossy_stderr(&missing_handle).replace(&home, "[INSTRUKT_HOME]"),
         @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.ops.handle: missing; the channel handle people address for this connector (for example `@office`)"
     );
     let blank_handle = patch("connectors: {slack: {handle: '   '}}").failure();
     insta::assert_snapshot!(
-        stderr(&blank_handle).replace(&home, "[INSTRUKT_HOME]"),
+        crate::common::lossy_stderr(&blank_handle).replace(&home, "[INSTRUKT_HOME]"),
         @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: expected a non-blank single-line channel handle"
     );
     let multiline_handle = patch("connectors: {slack: {handle: \"@acme\\n@other\"}}").failure();
     insta::assert_snapshot!(
-        stderr(&multiline_handle).replace(&home, "[INSTRUKT_HOME]"),
+        crate::common::lossy_stderr(&multiline_handle).replace(&home, "[INSTRUKT_HOME]"),
         @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: expected a non-blank single-line channel handle"
     );
     let blank_purpose = patch("connectors: {slack: {purpose: '   '}}").failure();
     insta::assert_snapshot!(
-        stderr(&blank_purpose).replace(&home, "[INSTRUKT_HOME]"),
+        crate::common::lossy_stderr(&blank_purpose).replace(&home, "[INSTRUKT_HOME]"),
         @"instrukt: refused; nothing was written: [INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.purpose: expected a non-blank description of what this agent handles"
     );
 
@@ -757,7 +763,7 @@ fn connectors_require_a_single_line_handle_and_accept_an_optional_purpose() {
         .run(&here, ["config", "validate", "--company", "acme"])
         .failure();
     insta::assert_snapshot!(
-        stdout(&validated).replace(&home, "[INSTRUKT_HOME]"),
+        crate::common::lossy_stdout(&validated).replace(&home, "[INSTRUKT_HOME]"),
         @"[INSTRUKT_HOME]/companies/acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@office`)"
     );
 }
@@ -808,10 +814,13 @@ fn operator_lists_valid_companies_on_this_computer_without_changing_anything() {
         vec![unrelated.path().to_path_buf()],
         vec![env.instrukt_home(), env.log_dir()],
     );
-    let text_from_here = stdout(&env.run(&here, ["company", "list"]).success());
-    let text_from_repo = stdout(&env.run(unrelated.path(), ["company", "list"]).success());
-    let json_from_here = stdout(&env.run(&here, ["company", "list", "--json"]).success());
-    let json_from_repo = stdout(
+    let text_from_here =
+        crate::common::lossy_stdout(&env.run(&here, ["company", "list"]).success());
+    let text_from_repo =
+        crate::common::lossy_stdout(&env.run(unrelated.path(), ["company", "list"]).success());
+    let json_from_here =
+        crate::common::lossy_stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    let json_from_repo = crate::common::lossy_stdout(
         &env.run(unrelated.path(), ["company", "list", "--json"])
             .success(),
     );
@@ -839,8 +848,9 @@ fn company_list_succeeds_empty_without_writes_when_computer_has_no_companies() {
     let here = env.path("");
 
     let before_empty = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
-    let empty_text = stdout(&env.run(&here, ["company", "list"]).success());
-    let empty_json = stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    let empty_text = crate::common::lossy_stdout(&env.run(&here, ["company", "list"]).success());
+    let empty_json =
+        crate::common::lossy_stdout(&env.run(&here, ["company", "list", "--json"]).success());
     assert!(
         before_empty.changed().is_empty(),
         "empty company list changed {:?}",
@@ -865,8 +875,9 @@ fn company_list_converts_older_committed_company_yaml_in_memory_and_refuses_newe
     std::fs::write(acme_dir.join("company.yaml"), &older).unwrap();
 
     let before_older = common::Snapshot::over(Vec::new(), vec![env.instrukt_home(), env.log_dir()]);
-    let older_text = stdout(&env.run(&here, ["company", "list"]).success());
-    let older_json = stdout(&env.run(&here, ["company", "list", "--json"]).success());
+    let older_text = crate::common::lossy_stdout(&env.run(&here, ["company", "list"]).success());
+    let older_json =
+        crate::common::lossy_stdout(&env.run(&here, ["company", "list", "--json"]).success());
     assert!(
         before_older.changed().is_empty(),
         "company list on older committed company.yaml changed {:?}",
@@ -908,7 +919,7 @@ fn company_list_converts_older_committed_company_yaml_in_memory_and_refuses_newe
     );
     insta::assert_snapshot!(
         "company-list-newer-schema-refusal",
-        stderr(&refused).replace(&home, "[INSTRUKT_HOME]")
+        crate::common::lossy_stderr(&refused).replace(&home, "[INSTRUKT_HOME]")
     );
 }
 
@@ -987,7 +998,7 @@ fn runner_admits_only_committed_default_branch_company_configuration_with_local_
     // 2. Restore working tree and commit a Slack connector referencing local `secrets.env`.
     std::fs::write(&company_yaml_path, &valid_company_yaml).unwrap();
     std::fs::write(&project_yaml_path, &valid_project_yaml).unwrap();
-    let rev = stdout(
+    let rev = crate::common::lossy_stdout(
         &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
             .success(),
     );

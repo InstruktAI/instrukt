@@ -64,19 +64,6 @@ fn setup(crew: &Crew) -> Worker {
     stamp(crew, &w, &["--role-complete"]).success();
     w
 }
-fn shown(crew: &Crew, bytes: &[u8]) -> String {
-    support::redact(
-        &String::from_utf8_lossy(bytes).replace(
-            crew.project
-                .env
-                .path("")
-                .to_str()
-                .unwrap()
-                .trim_end_matches('/'),
-            "[TMP]",
-        ),
-    )
-}
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC4
 #[test]
 fn setup_completion_releases_its_attempt_and_builder_inherits_the_same_tree() {
@@ -101,7 +88,10 @@ fn completion_and_release_are_atomic_and_replay_keeps_one_completion() {
     assert_eq!(builder.path, reviewer.path);
     assert!(reviewer.path.join("fix.txt").is_file());
     let record = crew.todo(["show", SLUG]);
-    insta::assert_snapshot!("completed-shared-attempt", shown(&crew, record.as_bytes()));
+    insta::assert_snapshot!(
+        "completed-shared-attempt",
+        support::redact(&crew.project.env.normalized_text(&record))
+    );
 }
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC5
 #[test]
@@ -330,7 +320,7 @@ fn the_runner_removes_a_delivered_worktree_and_branch_once_no_uncommitted_change
             .env
             .run(crew.root(), ["todo", "work", SLUG])
             .success();
-        shown(&crew, &out.get_output().stdout)
+        support::redact(&crew.project.env.normalized_stdout(&out))
     };
     let threads = crew.runtime.thread_calls();
     let tick = || crew.project.env.run(crew.root(), ["tick"]).success();
@@ -485,7 +475,7 @@ fn fast_track_bug_reaches_finalize_ready_without_plan_setup_or_finalizer_and_enf
         .failure();
     insta::assert_snapshot!(
         "fast-track-disposition-owed",
-        shown(&crew, &undisposed.get_output().stderr)
+        support::redact(&crew.project.env.normalized_stderr(&undisposed))
     );
     // The orchestrator judges the bounded change Tier 0 and records the skip.
     assert_eq!(crew.workspace(slug), builder_path);
@@ -565,11 +555,6 @@ fn lead(crew: &Crew, args: &[&str]) -> assert_cmd::assert::Assert {
         .assert()
 }
 
-/// A refusal's text, with temporary paths and commits redacted.
-fn stderr(crew: &Crew, assert: &assert_cmd::assert::Assert) -> String {
-    shown(crew, &assert.get_output().stderr)
-}
-
 fn ledger(crew: &Crew) -> serde_json::Value {
     let shown: serde_json::Value =
         serde_json::from_str(&crew.todo(["show", SLUG, "--json"])).unwrap();
@@ -614,7 +599,10 @@ fn only_an_independent_verifiers_pass_accounts_for_live_behavior_at_handoff() {
 
     // No disposition is current for the approved commit: readiness is refused.
     let refused = lead(&crew, &["--finalize-ready"]).failure();
-    insta::assert_snapshot!("disposition-owed", stderr(&crew, &refused));
+    insta::assert_snapshot!(
+        "disposition-owed",
+        support::redact(&crew.project.env.normalized_stderr(&refused))
+    );
     assert_eq!(
         ledger(&crew)["gates"]["integrate_review_gate"]["status"],
         "blocked"
@@ -624,9 +612,15 @@ fn only_an_independent_verifiers_pass_accounts_for_live_behavior_at_handoff() {
     crew.write(SLUG, "verification-findings", "Live run passed.");
     let before = crew.todo(["show", SLUG]);
     let orchestrator = lead(&crew, &["--verification", "pass"]).failure();
-    insta::assert_snapshot!("orchestrator-pass-refused", stderr(&crew, &orchestrator));
+    insta::assert_snapshot!(
+        "orchestrator-pass-refused",
+        support::redact(&crew.project.env.normalized_stderr(&orchestrator))
+    );
     let writer = stamp(&crew, &builder, &["--verification", "pass"]).failure();
-    insta::assert_snapshot!("writer-pass-refused", stderr(&crew, &writer));
+    insta::assert_snapshot!(
+        "writer-pass-refused",
+        support::redact(&crew.project.env.normalized_stderr(&writer))
+    );
     assert_eq!(crew.todo(["show", SLUG]), before);
 
     // An independent verifier's pass releases its attempt and admits handoff.

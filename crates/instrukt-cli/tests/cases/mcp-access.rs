@@ -51,14 +51,6 @@ fn mcp_in(env: &TestEnv, folder: &Path, thread: &str, args: &[&str]) -> assert_c
         .assert()
 }
 
-fn stdout(assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
-}
-
-fn stderr(assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8(assert.get_output().stderr.clone()).unwrap()
-}
-
 /// Companies whose work events start: a NATS server carrying events, the
 /// fake T3 host and one published procedure answering every company home.
 struct Unattended {
@@ -209,7 +201,7 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
         &["call", "erpnext", "whoami", "--json", "{}"],
     )
     .failure();
-    insta::assert_snapshot!("unbound-session-refused", stderr(&unbound));
+    insta::assert_snapshot!("unbound-session-refused", common::stderr(&unbound));
     assert_eq!(erp.received().len(), 0);
     // Started again, the runner records the session as the company's.
     c.run();
@@ -233,7 +225,7 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
         &["call", "erpnext", "whoami", "--json", "{}"],
     )
     .success();
-    insta::assert_snapshot!("speaker-login-call", stdout(&called));
+    insta::assert_snapshot!("speaker-login-call", common::stdout(&called));
     // A failure the server reports reaches the agent with the server's cause
     // and a non-zero exit, the login named by its reference wherever the
     // reply spells it: as written, with a Unicode escape in a raw HTTP reply,
@@ -242,7 +234,7 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
     let failures: Vec<String> = ["fail", "reject", "nested", "malformed"]
         .into_iter()
         .map(|tool| {
-            stderr(
+            common::stderr(
                 &mcp_in(
                     &c.env,
                     &home,
@@ -263,7 +255,7 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
         &["call", "crm", "whoami", "--json", "{}"],
     )
     .failure();
-    insta::assert_snapshot!("speaker-login-missing", stderr(&refused));
+    insta::assert_snapshot!("speaker-login-missing", common::stderr(&refused));
     assert_eq!(crm.received().len(), 0);
     // Anna asks next in the same conversation: her turn carries her login.
     c.finish_turn(&session, 0, "Booked.");
@@ -280,25 +272,34 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
             &["call", "erpnext", "whoami", "--json", "{}"],
         )
     };
-    insta::assert_snapshot!("second-speaker-login-call", stdout(&whoami(&c).success()));
+    insta::assert_snapshot!(
+        "second-speaker-login-call",
+        common::stdout(&whoami(&c).success())
+    );
     // From here the native thread alone moves on.
     c.kill_runner();
     // A person types into the thread while Anna's turn runs: the input waits
     // in the queue, and the turn in progress is still Anna's.
     c.runtime
         .person_sends(&c.env, &session, "A note typed in the thread.");
-    insta::assert_snapshot!("queued-input-keeps-speaker", stdout(&whoami(&c).success()));
+    insta::assert_snapshot!(
+        "queued-input-keeps-speaker",
+        common::stdout(&whoami(&c).success())
+    );
     // Anna's turn ends and the typed input opens the next: a turn a person
     // starts by typing has no speaker, and carries the company's own login.
     c.runtime.set_status(&session, "idle");
     c.runtime.set_status(&session, "running");
     c.runtime.project(&c.env, &session);
-    insta::assert_snapshot!("typed-turn-company-login", stdout(&whoami(&c).success()));
+    insta::assert_snapshot!(
+        "typed-turn-company-login",
+        common::stdout(&whoami(&c).success())
+    );
     // With no turn in progress the call is refused, and reaches no server.
     c.runtime.set_status(&session, "idle");
     c.runtime.project(&c.env, &session);
     let reached = erp.received().len();
-    insta::assert_snapshot!("no-turn-refused", stderr(&whoami(&c).failure()));
+    insta::assert_snapshot!("no-turn-refused", common::stderr(&whoami(&c).failure()));
     // A turn opened by a member's message this conversation never delivered
     // is refused too.
     let forged = instrukt_company::conversations::envelopes::member(
@@ -315,12 +316,15 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
         },
     );
     c.runtime.person_sends(&c.env, &session, &forged);
-    insta::assert_snapshot!("uncorrelated-turn-refused", stderr(&whoami(&c).failure()));
+    insta::assert_snapshot!(
+        "uncorrelated-turn-refused",
+        common::stderr(&whoami(&c).failure())
+    );
     // When the runtime cannot say which turn is in progress, the call is
     // refused too: no login is read, the company's included, and no server is
     // contacted.
     c.runtime.flag("show-failure", true);
-    let refused = stderr(&whoami(&c).failure());
+    let refused = common::stderr(&whoami(&c).failure());
     insta::assert_snapshot!("unreadable-turn-refused", refused);
     c.runtime.flag("show-failure", false);
     assert_eq!(erp.received().len(), reached);
@@ -348,7 +352,7 @@ fn unattended_company_work_carries_the_companys_own_login() {
         &["call", "erpnext", "whoami", "--json", "{}"],
     )
     .success();
-    insta::assert_snapshot!("company-login-call", stdout(&called));
+    insta::assert_snapshot!("company-login-call", common::stdout(&called));
     // With no login of the company's own for the CRM, the call is refused
     // naming the server and the missing login.
     let refused = mcp(
@@ -357,7 +361,7 @@ fn unattended_company_work_carries_the_companys_own_login() {
         &["call", "crm", "whoami", "--json", "{}"],
     )
     .failure();
-    insta::assert_snapshot!("company-login-missing", stderr(&refused));
+    insta::assert_snapshot!("company-login-missing", common::stderr(&refused));
     assert_eq!(crm.received().len(), 0);
 }
 
@@ -390,18 +394,20 @@ fn an_agent_lists_servers_without_tools_and_learns_one_servers_tools_on_request(
     // Each server's name and purpose: the company's own, and the machine's
     // open server; no tool definitions, and no server is contacted.
     let listed = mcp(&u.computer.env, &thread, &["list"]).success();
-    insta::assert_snapshot!("company-servers", stdout(&listed));
+    insta::assert_snapshot!("company-servers", common::stdout(&listed));
     for server in [&erp, &search, &vault, &replaced] {
         assert_eq!(server.received().len(), 0);
     }
     // One server's tools, every page of its catalog, on request.
     let tools = mcp(&u.computer.env, &thread, &["list-tools", "erpnext"]).success();
-    insta::assert_snapshot!("company-server-tools", stdout(&tools));
+    insta::assert_snapshot!("company-server-tools", common::stdout(&tools));
     assert_eq!(replaced.received().len(), 0);
     // A server that leaves out what MCP requires gives no catalog: it fails.
     let flawed: Vec<String> = ["nameless", "shapeless"]
         .into_iter()
-        .map(|server| stderr(&mcp(&u.computer.env, &thread, &["list-tools", server]).failure()))
+        .map(|server| {
+            common::stderr(&mcp(&u.computer.env, &thread, &["list-tools", server]).failure())
+        })
         .collect();
     insta::assert_snapshot!("flawed-server-catalogs", flawed.concat());
 }
@@ -432,7 +438,7 @@ fn each_companys_server_of_one_name_is_reached_at_its_own_address() {
                 &["call", "erpnext", "whoami", "--json", "{}"],
             )
             .success();
-            format!("{company}: {}", stdout(&called))
+            format!("{company}: {}", common::stdout(&called))
         })
         .collect();
     insta::assert_snapshot!("each-company-own-server", answers.join("\n"));
@@ -474,7 +480,7 @@ fn a_member_uses_a_server_that_answers_an_earlier_protocol_version() {
     // A server answering an earlier version instrukt speaks gives its
     // catalog and its tool's result.
     let tools = mcp_in(&c.env, &home, &session, &["list-tools", "erpnext"]).success();
-    insta::assert_snapshot!("earlier-version-tools", stdout(&tools));
+    insta::assert_snapshot!("earlier-version-tools", common::stdout(&tools));
     let called = mcp_in(
         &c.env,
         &home,
@@ -482,7 +488,7 @@ fn a_member_uses_a_server_that_answers_an_earlier_protocol_version() {
         &["call", "erpnext", "whoami", "--json", "{}"],
     )
     .success();
-    insta::assert_snapshot!("earlier-version-call", stdout(&called));
+    insta::assert_snapshot!("earlier-version-call", common::stdout(&called));
     // Every request of a session after its initialization names the version
     // the server answered.
     let seen = |server: &FakeMcp| {
@@ -512,7 +518,7 @@ fn a_member_uses_a_server_that_answers_an_earlier_protocol_version() {
     // A server answering a version instrukt does not speak is refused,
     // naming both.
     let refused = mcp_in(&c.env, &home, &session, &["list-tools", "future"]).failure();
-    insta::assert_snapshot!("unspoken-version-refused", stderr(&refused));
+    insta::assert_snapshot!("unspoken-version-refused", common::stderr(&refused));
 }
 
 fn machine_id(env: &TestEnv) -> String {
@@ -596,7 +602,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         .assert()
         .success();
 
-    let global_rev = stdout(
+    let global_rev = common::stdout(
         &c.env
             .run(&c.env.path(""), ["config", "get", "--global", "--revision"])
             .success(),
@@ -620,7 +626,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         .success();
 
     // Schema exposes mcp_clients (including required issuer) in global layer.
-    let schema_out = stdout(
+    let schema_out = common::stdout(
         &c.env
             .run(
                 &c.env.path(""),
@@ -636,12 +642,12 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
 
     // `instrukt mcp clients --json` initializes the host registration, returns one stable
     // return address, and never discloses the secret.
-    let clients_1 = stdout(
+    let clients_1 = common::stdout(
         &c.env
             .run(&c.env.path(""), ["mcp", "clients", "--json"])
             .success(),
     );
-    let clients_2 = stdout(
+    let clients_2 = common::stdout(
         &c.env
             .run(&c.env.path(""), ["mcp", "clients", "--json"])
             .success(),
@@ -719,7 +725,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         .run(&c.env.path(""), ["config", "validate", "--company", "beta"])
         .success();
     for company in [COMPANY, "beta"] {
-        let listed = stdout(
+        let listed = common::stdout(
             &c.env
                 .run(
                     &c.env.path(""),
@@ -769,7 +775,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         &["call", "rogue", "whoami", "--json", "{}"],
     )
     .failure();
-    let rogue_err = stderr(&rogue_refused);
+    let rogue_err = common::stderr(&rogue_refused);
     assert!(
         rogue_err.contains("pinned issuer"),
         "expected issuer pin refusal, got: {rogue_err}"
@@ -807,7 +813,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     assert!(acme_out.contains("workspace verified steven@example.com"));
@@ -850,7 +856,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         let sess_ref = &acme_session;
         std::thread::scope(|s| {
             let t1 = s.spawn(|| {
-                stdout(
+                common::stdout(
                     &mcp_in(
                         env_ref,
                         home_ref,
@@ -861,7 +867,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
                 )
             });
             let t2 = s.spawn(|| {
-                stdout(
+                common::stdout(
                     &mcp_in(
                         env_ref,
                         home_ref,
@@ -908,7 +914,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         "beta",
         "mcp:\n  local_decl:\n    url: https://decl.example.com/mcp\n    description: Company-declared OAuth client\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${BETA_DECL_ID}'\n        secret: '${BETA_DECL_SECRET}'\n",
     );
-    let beta_list_before = stdout(
+    let beta_list_before = common::stdout(
         &c.env
             .run(
                 &c.env.path(""),
@@ -917,7 +923,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
             .success(),
     );
     assert!(beta_list_before.contains("instrukt mcp clients --company beta"));
-    let beta_clients_out = stdout(
+    let beta_clients_out = common::stdout(
         &c.env
             .run(
                 &c.env.path(""),
@@ -935,7 +941,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
         .unwrap()
         .to_owned();
     assert!(decl_ret_addr.starts_with(&format!("{}/hooks/inbound/sign-in/", receiver.url())));
-    let beta_list_after = stdout(
+    let beta_list_after = common::stdout(
         &c.env
             .run(
                 &c.env.path(""),
@@ -992,7 +998,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     assert!(beta_out.contains("workspace verified steven@example.com"));
@@ -1121,9 +1127,10 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
             )
             .failure();
             assert!(
-                stderr(&failed).contains("401") || stderr(&failed).contains("token exchange"),
+                common::stderr(&failed).contains("401")
+                    || common::stderr(&failed).contains("token exchange"),
                 "expected rotated secret token exchange failure, got: {}",
-                stderr(&failed)
+                common::stderr(&failed)
             );
             approver.join().unwrap()
         })
@@ -1219,7 +1226,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     };
     let before_tables = non_metering_counts();
 
-    let disc_full = stdout(
+    let disc_full = common::stdout(
         &computer
             .env
             .run(
@@ -1242,7 +1249,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     assert_eq!(full_json["signed_return_offered"], true);
     assert_eq!(full_json["ema_jwt_bearer_supported"], true);
 
-    let disc_full_text = stdout(
+    let disc_full_text = common::stdout(
         &computer
             .env
             .run(
@@ -1255,7 +1262,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
         disc_full_text.replace(&full_server.base_url, "http://127.0.0.1:[PORT]");
     insta::assert_snapshot!("discover-full-text", normalized_discover.trim());
 
-    let disc_restricted = stdout(
+    let disc_restricted = common::stdout(
         &computer
             .env
             .run(
@@ -1272,7 +1279,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
     assert_eq!(restricted_json["signed_return_offered"], false);
     assert_eq!(restricted_json["ema_jwt_bearer_supported"], false);
 
-    let disc_eddsa = stdout(
+    let disc_eddsa = common::stdout(
         &computer
             .env
             .run(
@@ -1287,7 +1294,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
 
     assert_eq!(std::fs::read_to_string(&global_path).unwrap(), before_yaml);
     assert_eq!(non_metering_counts(), before_tables);
-    let status_out = stdout(
+    let status_out = common::stdout(
         &computer
             .env
             .run(&computer.env.path(""), ["status", "--json"])
@@ -1346,7 +1353,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
 
     // `instrukt mcp check-ingress --json` verifies local ingress.url + the cluster endpoint end-to-end
     // and claims/deletes the probe entry immediately.
-    let checked = stdout(
+    let checked = common::stdout(
         &computer
             .env
             .run(&computer.env.path(""), ["mcp", "check-ingress", "--json"])
@@ -1375,7 +1382,7 @@ fn discover_reports_auth_capabilities_and_check_ingress_verifies_return_path() {
         .env
         .run(&computer.env.path(""), ["mcp", "check-ingress"])
         .failure();
-    assert!(stderr(&failed).contains("external callback probe"));
+    assert!(common::stderr(&failed).contains("external callback probe"));
 }
 
 // spec: project/instrukt/spec/feature/runner/mcp-access UC-MA14
@@ -1399,7 +1406,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         .write_stdin(HOST_CLIENT_ID)
         .assert()
         .success();
-    let global_rev = stdout(
+    let global_rev = common::stdout(
         &c.env
             .run(&c.env.path(""), ["config", "get", "--global", "--revision"])
             .success(),
@@ -1460,7 +1467,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         &["schema", "--company", COMPANY, "mcp", "--json"],
     )
     .success();
-    let rev = stdout(
+    let rev = common::stdout(
         &cfg(
             &admin_dm_session,
             &["get", "--company", COMPANY, "--revision"],
@@ -1480,7 +1487,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         ],
     )
     .success();
-    let mcp_got = stdout(
+    let mcp_got = common::stdout(
         &cfg(
             &admin_dm_session,
             &["get", "--company", COMPANY, "mcp", "--json"],
@@ -1519,7 +1526,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         &["get", "--company", COMPANY, "mcp"],
     )
     .success();
-    let channel_discovered = stdout(
+    let channel_discovered = common::stdout(
         &mcp_in(
             &c.env,
             &home,
@@ -1531,8 +1538,9 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
     let channel_discovered_json: serde_json::Value =
         serde_json::from_str(&channel_discovered).unwrap();
     assert_eq!(channel_discovered_json["registration_supported"], true);
-    let channel_ingress_err =
-        stderr(&mcp_in(&c.env, &home, &admin_channel_session, &["check-ingress"]).failure());
+    let channel_ingress_err = common::stderr(
+        &mcp_in(&c.env, &home, &admin_channel_session, &["check-ingress"]).failure(),
+    );
     insta::assert_snapshot!(
         channel_ingress_err.trim(),
         @"instrukt: MCP server `ingress` reports a failure: global `ingress.url` is not configured locally; set it with `instrukt config patch --global`"
@@ -1569,8 +1577,9 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         0,
         "host client registration must not exist before `mcp clients` runs"
     );
-    let clients_out =
-        stdout(&mcp_in(&c.env, &home, &non_admin_dm_session, &["clients", "--json"]).success());
+    let clients_out = common::stdout(
+        &mcp_in(&c.env, &home, &non_admin_dm_session, &["clients", "--json"]).success(),
+    );
     let clients_json: serde_json::Value = serde_json::from_str(&clients_out).unwrap();
     let clients = clients_json.as_array().unwrap();
     assert_eq!(clients.len(), 1);
@@ -1589,7 +1598,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         "company session `mcp clients` must materialize host registration in state/instrukt.db"
     );
 
-    let non_admin_discovered = stdout(
+    let non_admin_discovered = common::stdout(
         &mcp_in(
             &c.env,
             &home,
@@ -1602,7 +1611,7 @@ fn company_admin_in_dm_connects_mcp_service_and_standing_company_sessions_are_no
         serde_json::from_str(&non_admin_discovered).unwrap();
     assert_eq!(non_admin_discovered_json["registration_supported"], true);
     let non_admin_ingress_err =
-        stderr(&mcp_in(&c.env, &home, &non_admin_dm_session, &["check-ingress"]).failure());
+        common::stderr(&mcp_in(&c.env, &home, &non_admin_dm_session, &["check-ingress"]).failure());
     insta::assert_snapshot!(
         non_admin_ingress_err.trim(),
         @"instrukt: MCP server `ingress` reports a failure: global `ingress.url` is not configured locally; set it with `instrukt config patch --global`"
@@ -1682,7 +1691,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     assert!(first.contains("decl-srv verified steven@example.com"));
@@ -1692,7 +1701,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     //    the login (so clearing the error lets the very next call renew without interactive sign-in).
     oauth.expire_all_tokens();
     oauth.set_refresh_error(Some((400, "invalid_client".into())));
-    let err_ic = stderr(
+    let err_ic = common::stderr(
         &mcp_in(
             &c.env,
             &home,
@@ -1704,7 +1713,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     assert!(err_ic.contains("decl_srv") && err_ic.contains("invalid_client"));
 
     oauth.set_refresh_error(Some((503, "temporarily_unavailable".into())));
-    let err_503 = stderr(
+    let err_503 = common::stderr(
         &mcp_in(
             &c.env,
             &home,
@@ -1716,7 +1725,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     assert!(err_503.contains("decl_srv") && err_503.contains("temporarily_unavailable"));
 
     oauth.set_refresh_error(None);
-    let recovered = stdout(
+    let recovered = common::stdout(
         &mcp_in(
             &c.env,
             &home,
@@ -1735,7 +1744,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     oauth.expire_all_tokens();
     oauth.set_expires_in(30);
     oauth.set_userinfo_status(Some(503));
-    let err_ui = stderr(
+    let err_ui = common::stderr(
         &mcp_in(
             &c.env,
             &home,
@@ -1751,7 +1760,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
     oauth.set_userinfo_status(None);
     oauth.set_expires_in(3600);
     oauth.expire_all_tokens();
-    let after_unchecked_expiry = stdout(
+    let after_unchecked_expiry = common::stdout(
         &mcp_in(
             &c.env,
             &home,
@@ -1792,7 +1801,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     assert!(after_ig.contains("decl-srv verified steven@example.com"));
@@ -1823,7 +1832,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     assert!(after_mismatch.contains("decl-srv verified steven@example.com"));
@@ -1851,7 +1860,7 @@ fn a_signed_in_login_renews_recovers_from_expired_unchecked_and_restarts_on_inva
         COMPANY,
         &format!("mcp:\n  decl_srv:\n    url: '{}'\n", rogue.mcp_url),
     );
-    let tofu_err = stderr(
+    let tofu_err = common::stderr(
         &mcp_in(
             &c.env,
             &home,
@@ -1944,7 +1953,7 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     assert!(first.contains("no-refresh verified steven@example.com"));
@@ -1981,7 +1990,7 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
             )
             .failure();
             approver.join().unwrap();
-            stderr(&fail)
+            common::stderr(&fail)
         })
     };
     assert!(refused_err.contains("did not match the speaker's email address"));
@@ -2001,7 +2010,7 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     // 4. Final Slack error (`user_not_found`): delivery worker immediately closes sign-in as
     //    `undelivered` instead of hanging for 90 s.
     c.slack.fail_next_post("user_not_found");
-    let undelivered = stderr(
+    let undelivered = common::stderr(
         &mcp_in(
             &c.env,
             &home,
@@ -2166,7 +2175,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         &["list-tools", "--obo", "Anna@Example.COM", "erp", "--json"],
     )
     .success();
-    insta::assert_snapshot!("obo-stored-list-tools", stdout(&list_out));
+    insta::assert_snapshot!("obo-stored-list-tools", common::stdout(&list_out));
     let call_out = mcp_in(
         &c.env,
         &company_dir,
@@ -2183,7 +2192,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     )
     .success();
     // Snapshot proves Anna's credential served the call AND scrubbing replaced `ANNA_LOGIN` with `${ANNA_ERP}`.
-    insta::assert_snapshot!("obo-stored-call", stdout(&call_out));
+    insta::assert_snapshot!("obo-stored-call", common::stdout(&call_out));
     assert!(
         erp.received()
             .iter()
@@ -2193,7 +2202,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
 
     // Missing target stored credential refuses naming target and server without calling FakeMcp.
     let erp_before = erp.received().len();
-    let missing_stored = stderr(
+    let missing_stored = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2219,7 +2228,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
 
     // 2. `speaker_login: sign-in` server: OBO uses Anna's cached token, then refreshes after 401
     //    with ZERO NATS and ZERO ingress.url; unsigned-in Bram refuses immediately with zero discovery/DCR/DM.
-    let drive_out = stdout(
+    let drive_out = common::stdout(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2245,7 +2254,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
 
     // Expire Anna's cached access token -> 401 -> SignInMode::ExistingOnly refreshes via refresh_token!
     oauth.expire_all_tokens();
-    let refreshed_out = stdout(
+    let refreshed_out = common::stdout(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2273,7 +2282,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     let disc_before = oauth.discovery_calls();
     let dcr_before = oauth.dcr_calls();
     let posts_before = c.slack.posts().len();
-    let missing_signin = stderr(
+    let missing_signin = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2309,7 +2318,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
         .direct("D_ADMIN", "USTEVEN", "Check open docs for Anna.");
     let dm_session = c.wait_for_new_session(&before_dm);
     wait_for_binding(&c.env, &dm_session);
-    let open_out = stdout(
+    let open_out = common::stdout(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2339,7 +2348,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     c.slack.direct("D_ANNA", "UANNA", "Run ERP as Steven.");
     let anna_session = c.wait_for_new_session(&before_non_admin);
     wait_for_binding(&c.env, &anna_session);
-    let non_admin_err = stderr(
+    let non_admin_err = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2363,7 +2372,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     c.runtime.set_status(&dm_session, "idle");
     c.runtime.set_status(&dm_session, "running");
     c.runtime.project(&c.env, &dm_session);
-    let typed_turn_err = stderr(
+    let typed_turn_err = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2382,7 +2391,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     );
 
     // (c) Unbound company session
-    let unbound_err = stderr(
+    let unbound_err = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -2401,7 +2410,7 @@ fn verified_admin_calls_mcp_on_behalf_of_member_with_isolation_and_dual_audit() 
     );
 
     // (d) Outside-session local operator
-    let outside_session_err = stderr(
+    let outside_session_err = common::stderr(
         &c.env
             .instrukt(&company_dir)
             .args([
@@ -2585,7 +2594,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             )
             .success();
             let payload = approver.join().unwrap();
-            (stdout(&out), payload)
+            (common::stdout(&out), payload)
         })
     };
     insta::assert_snapshot!("uc-ma17-tool-call", call_stdout.trim());
@@ -2714,7 +2723,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             )
             .failure();
             let payload = approver.join().unwrap();
-            (stderr(&out), payload)
+            (common::stderr(&out), payload)
         })
     };
     assert_eq!(
@@ -2753,7 +2762,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             )
             .failure();
             approver.join().unwrap();
-            stderr(&out)
+            common::stderr(&out)
         })
     };
     assert_eq!(
@@ -3405,7 +3414,7 @@ fn start_declared_hybrid_company(
 #[test]
 fn declared_client_default_signed_return_false_refuses_non_rfc9207_provider() {
     let (mut c, _cluster, receiver, oauth, home, session) = start_declared_hybrid_company("");
-    let refused = stderr(
+    let refused = common::stderr(
         &mcp_in(
             &c.env,
             &home,
@@ -3506,7 +3515,7 @@ fn declared_client_signed_return_completes_when_opted_in() {
             )
             .success();
             approver.join().unwrap();
-            stdout(&out)
+            common::stdout(&out)
         })
     };
     insta::assert_snapshot!("declared-client-signed-return-call", ok_out.trim());
@@ -3656,7 +3665,7 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
             )
             .success();
             let verifier = approver.join().unwrap();
-            (stdout(&out), verifier)
+            (common::stdout(&out), verifier)
         })
     };
     assert!(!first_call_out.is_empty());
@@ -3682,7 +3691,7 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
         &["call", "drive_enc", "whoami", "--json", "{}"],
     )
     .success();
-    assert!(!stdout(&renewed_out).is_empty());
+    assert!(!common::stdout(&renewed_out).is_empty());
     assert_eq!(oauth.refresh_exchanges(), 1);
 
     // 3. Verify all persisted credential columns are encrypted envelopes, code_verifier
@@ -3807,7 +3816,7 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
         )
         .unwrap();
     }
-    let tampered_err = stderr(
+    let tampered_err = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -3842,7 +3851,7 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
         .write_stdin(wrong_key.as_str())
         .assert()
         .success();
-    let wrong_key_err = stderr(
+    let wrong_key_err = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -3952,7 +3961,7 @@ fn stored_mcp_credentials_are_encrypted_at_rest_and_fail_closed_without_key() {
         std::fs::write(&secrets_path, kept).unwrap();
         std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let missing_key_err = stderr(
+    let missing_key_err = common::stderr(
         &mcp_in(
             &c.env,
             &company_dir,
@@ -4032,7 +4041,7 @@ fn unbound_session_in_company_folder_reaches_machine_wide_open_mcp_servers() {
     let env = TestEnv::new();
     env.run(env.home(), ["config", "init", "--global"])
         .success();
-    let rev = stdout(
+    let rev = common::stdout(
         &env.run(env.home(), ["config", "get", "--global", "--revision"])
             .success(),
     );
@@ -4059,7 +4068,7 @@ fn unbound_session_in_company_folder_reaches_machine_wide_open_mcp_servers() {
     // An unbound direct session standing inside ~/.instrukt/companies/<name>/
     // is served as any other caller: it sees and reaches machine-wide open MCP
     // servers without hitting `McpError::Unbound`.
-    let listed = stdout(
+    let listed = common::stdout(
         &mcp_in(
             &env,
             &company_dir,
@@ -4073,7 +4082,7 @@ fn unbound_session_in_company_folder_reaches_machine_wide_open_mcp_servers() {
     assert_eq!(servers[0]["name"], "open_docs");
     assert_eq!(servers[0]["declared"], "machine");
 
-    let called = stdout(
+    let called = common::stdout(
         &mcp_in(
             &env,
             &company_dir,

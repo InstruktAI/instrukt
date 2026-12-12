@@ -292,10 +292,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let compressed = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let compressed = shown(
-        &env,
-        &String::from_utf8_lossy(&compressed.get_output().stdout),
-    );
+    let compressed = env.normalized_stdout(&compressed);
 
     // Damage one published home unit on disk: that source degrades to prose
     // with a warning while the other baseline source stays compressed.
@@ -306,10 +303,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let degraded = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let degraded = shown(
-        &env,
-        &String::from_utf8_lossy(&degraded.get_output().stdout),
-    );
+    let degraded = env.normalized_stdout(&degraded);
 
     // Turn compression off, remove the now-orphaned units, and republish.
     repo.write(
@@ -331,7 +325,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let prose = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let prose = shown(&env, &String::from_utf8_lossy(&prose.get_output().stdout));
+    let prose = env.normalized_stdout(&prose);
     insta::assert_snapshot!(
         "domain_baseline",
         format!("COMPRESSED\n{compressed}\nDEGRADED\n{degraded}\nOFF\n{prose}")
@@ -516,14 +510,8 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let antigravity_sync_base_bytes = 33_681usize;
     let sync_over = format!(
         "{}{}",
-        shown(
-            &live,
-            &String::from_utf8_lossy(&refused.get_output().stdout)
-        ),
-        shown(
-            &live,
-            &String::from_utf8_lossy(&refused.get_output().stderr)
-        ),
+        live.normalized_stdout(&refused),
+        live.normalized_stderr(&refused),
     )
     .replace(&over_commit, "[COMMIT]")
     .replace(
@@ -566,12 +554,6 @@ fn requiring(text: &str, read: &str) -> String {
     format!("{head} — Policy\n\n## Required reads\n\n- {read}\n{rest}")
 }
 
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, text: &str) -> String {
-    let base = env.path("").display().to_string();
-    text.replace(base.trim_end_matches('/'), "[TMP]")
-}
-
 /// Each of `paths` with its text, for one snapshot.
 fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
     paths
@@ -579,8 +561,8 @@ fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
         .map(|path| {
             format!(
                 "== {}\n{}",
-                shown(env, &path.display().to_string()),
-                shown(env, &std::fs::read_to_string(path).unwrap())
+                env.normalized_text(&path.display().to_string()),
+                env.normalized_text(&std::fs::read_to_string(path).unwrap())
             )
         })
         .collect::<Vec<_>>()
@@ -829,8 +811,8 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let combined = |assert: &assert_cmd::assert::Assert, commit: &str| {
         format!(
             "{}{}",
-            shown(&env, &String::from_utf8_lossy(&assert.get_output().stdout)),
-            shown(&env, &String::from_utf8_lossy(&assert.get_output().stderr)),
+            env.normalized_stdout(assert),
+            env.normalized_stderr(assert),
         )
         .replace(commit, "[COMMIT]")
     };

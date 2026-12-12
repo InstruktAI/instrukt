@@ -13,6 +13,7 @@ use assert_cmd::assert::Assert;
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 
 use crate::common::github::FakeGitHub;
+pub use crate::common::stdout;
 use crate::common::{Repo, TestEnv};
 
 /// The GitHub repository the project's work is reflected to.
@@ -227,10 +228,6 @@ fn machine(github: &FakeGitHub, session_env: Option<&str>) -> (TestEnv, Repo) {
     repo.write("README.md", "# demo\n");
     repo.commit("the developer's project");
     (env, repo)
-}
-
-pub fn stdout(assert: &Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
 }
 
 /// `text` with what changes from run to run replaced: every time by

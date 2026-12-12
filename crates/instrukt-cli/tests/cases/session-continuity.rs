@@ -9,12 +9,6 @@ use flavor::{Tracked, change};
 use instrukt_core::config::TODO_ORCHESTRATOR_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
-fn shown(project: &Tracked, bytes: &[u8]) -> String {
-    support::redact(&String::from_utf8_lossy(bytes).replace(
-        project.env.path("").to_str().unwrap().trim_end_matches('/'),
-        "[TMP]",
-    ))
-}
 /// The state database of `project`'s instrukt home, opened directly.
 fn state_db(project: &Tracked) -> instrukt_core::state_db::rusqlite::Connection {
     instrukt_core::state_db::rusqlite::Connection::open(
@@ -32,7 +26,7 @@ fn role_help(project: &Tracked, cwd: &std::path::Path, native: &str) -> String {
         .args(["--help"])
         .assert()
         .success();
-    let help = shown(project, &output.get_output().stdout);
+    let help = support::redact(&project.env.normalized_stdout(&output));
     help.split_once("\nRole:")
         .map_or(help.clone(), |(_, role)| format!("Role:{role}"))
 }
@@ -243,7 +237,7 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     let refused = call(&worktree, &["todo", "show", "parser"]).failure();
     insta::assert_snapshot!(
         "unrelated-binding-start-refused",
-        shown(&p, &refused.get_output().stderr)
+        support::redact(&p.env.normalized_stderr(&refused))
     );
 }
 
@@ -330,7 +324,7 @@ fn operational_listing_filters_only_known_settled_activity_and_keeps_unknown_tim
     assert_eq!(items.len(), 3);
     insta::assert_snapshot!(
         "recent-active-and-settled-sessions",
-        shown(&p, &list.get_output().stdout)
+        support::redact(&p.env.normalized_stdout(&list))
     );
     let all = p
         .env
@@ -941,13 +935,14 @@ fn renamed_target_retrieval_reads_the_retained_preparation_assignment() {
         .success();
     insta::assert_snapshot!(
         "renamed-target-retained-source",
-        shown(
-            &p,
-            &[
-                index.get_output().stdout.clone(),
-                read.get_output().stdout.clone()
-            ]
-            .concat()
+        support::redact(
+            &p.env.normalized_bytes(
+                &[
+                    index.get_output().stdout.clone(),
+                    read.get_output().stdout.clone()
+                ]
+                .concat()
+            )
         )
     );
 }

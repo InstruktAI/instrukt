@@ -9,22 +9,8 @@
 use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::t3;
-use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
-
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.home().parent().unwrap().display().to_string();
-    common::mask_published_commits(&String::from_utf8_lossy(bytes).replace(&base, "[TMP]"))
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stdout)
-}
-
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stderr)
-}
 
 /// Configured values inside the todos' planned blocks. `build-it`'s
 /// resolves (the GitHub API address); `other-work`'s names nothing configured, so
@@ -154,7 +140,10 @@ fn a_reader_of_the_current_contract_is_told_pending_changes_exist_and_who_owns_t
     let demo = published_demo(&env);
 
     let listed = env.run(demo.path(), ["docs", "index"]).success();
-    insta::assert_snapshot!("index-marks-pending", stdout(&env, &listed));
+    insta::assert_snapshot!(
+        "index-marks-pending",
+        common::mask_published_commits(&env.normalized_stdout(&listed))
+    );
 
     let current = env
         .run(
@@ -162,14 +151,20 @@ fn a_reader_of_the_current_contract_is_told_pending_changes_exist_and_who_owns_t
             ["docs", "get", "acme/spec/live", "acme/policy/reworked"],
         )
         .success();
-    insta::assert_snapshot!("current-with-awareness", stdout(&env, &current));
+    insta::assert_snapshot!(
+        "current-with-awareness",
+        common::mask_published_commits(&env.normalized_stdout(&current))
+    );
     // Hidden pending content is never resolved: the read succeeds with no
     // refusal notice (the snapshot).
 
     let withheld = env
         .run(demo.path(), ["docs", "get", "acme/spec/fresh"])
         .success();
-    insta::assert_snapshot!("pending-withheld", stdout(&env, &withheld));
+    insta::assert_snapshot!(
+        "pending-withheld",
+        common::mask_published_commits(&env.normalized_stdout(&withheld))
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/pending-documentation UC-PD2
@@ -192,7 +187,10 @@ fn a_builder_reads_the_documentation_as_its_todo_will_deliver_it() {
     let listed = env
         .run(demo.path(), ["docs", "index", "--target", "build-it"])
         .success();
-    insta::assert_snapshot!("index-for-a-todo", stdout(&env, &listed));
+    insta::assert_snapshot!(
+        "index-for-a-todo",
+        common::mask_published_commits(&env.normalized_stdout(&listed))
+    );
 
     let lens = env
         .run(
@@ -211,7 +209,8 @@ fn a_builder_reads_the_documentation_as_its_todo_will_deliver_it() {
         .success();
     insta::assert_snapshot!(
         "todo-lens",
-        stdout(&env, &lens).replace(&github.url(), "[GITHUB_API]")
+        common::mask_published_commits(&env.normalized_stdout(&lens))
+            .replace(&github.url(), "[GITHUB_API]")
     );
     // The lens's own material is read and its value resolved; another
     // todo's is never resolved, so the read succeeds without its refusal.
@@ -222,7 +221,10 @@ fn a_builder_reads_the_documentation_as_its_todo_will_deliver_it() {
             ["docs", "get", "--target", "build-it", "acme/spec/later"],
         )
         .success();
-    insta::assert_snapshot!("other-todos-snippet-withheld", stdout(&env, &not_mine));
+    insta::assert_snapshot!(
+        "other-todos-snippet-withheld",
+        common::mask_published_commits(&env.normalized_stdout(&not_mine))
+    );
     assert!(runtime.calls().is_empty());
 }
 
@@ -239,8 +241,14 @@ fn a_lens_of_an_undelivered_todo_without_a_worktree_is_refused() {
             ["docs", "get", "--target", "build-it", "acme/spec/live"],
         )
         .failure();
-    insta::assert_snapshot!("unresolved-workspace-refused", stderr(&env, &refused));
+    insta::assert_snapshot!(
+        "unresolved-workspace-refused",
+        common::mask_published_commits(&env.normalized_stderr(&refused))
+    );
     // The live snippet's current text in the main checkout is not shown in
     // the lens's place.
-    assert_eq!(stdout(&env, &refused), "");
+    assert_eq!(
+        common::mask_published_commits(&env.normalized_stdout(&refused)),
+        ""
+    );
 }

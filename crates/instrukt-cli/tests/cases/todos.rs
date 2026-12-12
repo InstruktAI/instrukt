@@ -264,13 +264,6 @@ fn recorded(project: &Project) {
 }
 
 /// What a command printed on stderr, the test's directory shown as `[TMP]`.
-fn stderr(project: &Project, assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8_lossy(&assert.get_output().stderr).replace(
-        project.env.path("").to_str().unwrap().trim_end_matches('/'),
-        "[TMP]",
-    )
-}
-
 // spec: project/instrukt/spec/feature/work/todos UC-TD9
 #[test]
 fn a_report_without_approval_shows_the_questions_and_files_nothing() {
@@ -282,7 +275,10 @@ fn a_report_without_approval_shows_the_questions_and_files_nothing() {
     )
     .success();
     assert!(stdout(&shown).is_empty());
-    insta::assert_snapshot!("bug-report-questions", stderr(&project, &shown));
+    insta::assert_snapshot!(
+        "bug-report-questions",
+        project.env.normalized_stderr(&shown)
+    );
     insta::assert_snapshot!(project.ok(["list"]), @"no todos");
 }
 
@@ -327,7 +323,7 @@ fn a_faced_report_is_filed_as_a_bug_in_the_project_it_names() {
     )
     .failure()
     .code(1);
-    insta::assert_snapshot!(stderr(&project, &refused), @"instrukt: this computer records no project `elsewhere`; name the owning project with `--project <slug>`: this computer records demo");
+    insta::assert_snapshot!(project.env.normalized_stderr(&refused), @"instrukt: this computer records no project `elsewhere`; name the owning project with `--project <slug>`: this computer records demo");
     insta::assert_snapshot!(
         redact(&project.ok(["list"])),
         @"fix-sync-drops-the-ops-domain · bug · active · reflection pending"
@@ -406,7 +402,7 @@ fn a_bug_filed_as_ordinary_work_is_sent_to_the_front_door() {
         }
         let refused = project.todo(args).failure().code(1);
         insta::allow_duplicates! {
-            insta::assert_snapshot!(stderr(&project, &refused), @"instrukt: bug records are created by `instrukt bugs report '<description>'`");
+            insta::assert_snapshot!(project.env.normalized_stderr(&refused), @"instrukt: bug records are created by `instrukt bugs report '<description>'`");
         }
     }
     insta::assert_snapshot!(project.ok(["list"]), @"no todos");

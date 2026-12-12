@@ -89,6 +89,63 @@ pub fn mask_published_commits(text: &str) -> String {
     out
 }
 
+pub fn stdout(assert: &Assert) -> String {
+    std::str::from_utf8(&assert.get_output().stdout)
+        .unwrap()
+        .to_owned()
+}
+
+pub fn stderr(assert: &Assert) -> String {
+    std::str::from_utf8(&assert.get_output().stderr)
+        .unwrap()
+        .to_owned()
+}
+
+pub fn lossy_stdout(assert: &Assert) -> String {
+    String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
+}
+
+pub fn lossy_stderr(assert: &Assert) -> String {
+    String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
+}
+
+pub struct Run {
+    pub out: String,
+    pub err: String,
+    pub success: bool,
+}
+
+impl TestEnv {
+    pub fn capture<I, S>(&self, cwd: &Path, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = self.instrukt(cwd).args(args).output().unwrap();
+        Run {
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+            success: output.status.success(),
+        }
+    }
+
+    pub fn normalized_text(&self, text: &str) -> String {
+        text.replace(self.base().to_string_lossy().trim_end_matches('/'), "[TMP]")
+    }
+
+    pub fn normalized_bytes(&self, bytes: &[u8]) -> String {
+        self.normalized_text(&String::from_utf8_lossy(bytes))
+    }
+
+    pub fn normalized_stdout(&self, assert: &Assert) -> String {
+        self.normalized_bytes(&assert.get_output().stdout)
+    }
+
+    pub fn normalized_stderr(&self, assert: &Assert) -> String {
+        self.normalized_bytes(&assert.get_output().stderr)
+    }
+}
+
 /// The repository root of the published position `domain` addresses:
 /// `docs/system` for `system`, `docs/domain/<domain>` for any other.
 pub fn position_dir(domain: &str) -> String {

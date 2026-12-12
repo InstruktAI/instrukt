@@ -33,19 +33,8 @@ fn project(env: &TestEnv) -> Repo {
     repo
 }
 
-struct Run {
-    out: String,
-    err: String,
-    success: bool,
-}
-
-fn instrukt(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
-    let output = env.instrukt(repo.path()).args(args).output().unwrap();
-    Run {
-        out: String::from_utf8(output.stdout).unwrap(),
-        err: String::from_utf8(output.stderr).unwrap(),
-        success: output.status.success(),
-    }
+fn instrukt(env: &TestEnv, repo: &Repo, args: &[&str]) -> common::Run {
+    env.capture(repo.path(), args)
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-schema UC-SH1

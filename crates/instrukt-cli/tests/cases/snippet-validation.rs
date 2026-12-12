@@ -167,24 +167,11 @@ fn valid_tree(repo: &Repo) {
     );
 }
 
-struct Run {
-    out: String,
-    err: String,
-    success: bool,
-}
-
-fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
-    let output = env
-        .instrukt(repo.path())
-        .args(["docs", "validate"])
-        .args(args)
-        .output()
-        .unwrap();
-    Run {
-        out: String::from_utf8(output.stdout).unwrap(),
-        err: String::from_utf8(output.stderr).unwrap(),
-        success: output.status.success(),
-    }
+fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> common::Run {
+    env.capture(
+        repo.path(),
+        ["docs", "validate"].into_iter().chain(args.iter().copied()),
+    )
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
