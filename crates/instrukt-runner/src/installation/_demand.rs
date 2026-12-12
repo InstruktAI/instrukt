@@ -1,9 +1,59 @@
 use super::Report;
+use crate::runner::{self, RunnerError};
+use instrukt_core::config::Admitted;
 use instrukt_core::{config::Feature, publication::PublishedRecord};
 use instrukt_core::{
     config::{Configuration, Module},
     home::Home,
 };
+use std::path::Path;
+/// Command admission shares installation's demand sources, without inspecting
+/// resources or updating project registrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandDemand {
+    Run,
+    Tick,
+    Sessions,
+}
+
+impl CommandDemand {
+    pub fn require(
+        self,
+        home: &Home,
+        cwd: &Path,
+        conversations: impl FnOnce(&Admitted) -> bool,
+    ) -> Result<Configuration, RunnerError> {
+        let config = Configuration::load_at(home, cwd)?;
+        let admitted = Admitted::load(home)
+            .map_err(|error| match self {
+                Self::Sessions => RunnerError::from(error),
+                // Both wake commands read history first. Keep its failure context.
+                _ => crate::history::HistoryError::Source(error.to_string()).into(),
+            })?
+            .generation;
+        if (self != Self::Sessions
+            && (admitted.history_enabled()? || admitted.thread_retention().is_some()))
+            || (self != Self::Tick && conversations(&admitted))
+            || config.module_enabled(Module::Todos)?
+            || Configuration::load_global(home)?.runner_runtime_configured()?
+            || !runner::considered(&admitted).is_empty()
+        {
+            return Ok(config);
+        }
+        Err(RunnerError::NoDemand(match self {
+            Self::Run => {
+                "`instrukt run` serves runner events (`runner.runtime`), the todos and history modules, configured retention and conversations, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, configure `runner.purge_finished_after`, or declare a connector in a company home"
+            }
+            Self::Sessions => {
+                "`instrukt sessions` serves runner events (`runner.runtime`), the todos module and the sessions conversations start, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project, or declare a connector in a company home"
+            }
+            Self::Tick => {
+                "`instrukt tick` serves runner events (`runner.runtime`), the todos and history modules and configured retention, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, or configure `runner.purge_finished_after`"
+            }
+        }))
+    }
+}
+
 /// One home declaring a nonempty source map: a project or a company home.
 pub(super) struct SourceDemand {
     /// The home's kind as its source paths name it: `project` or `company`.
@@ -440,6 +490,31 @@ mod tests {
         assert!(report.findings.is_empty(), "{:?}", report.findings);
         assert_eq!(demand.events, vec!["platform"]);
         assert!(demand.runtime_projects.is_empty());
+        assert!(matches!(
+            CommandDemand::Run.require(&home, home.root(), |_| false),
+            Err(RunnerError::NoDemand(_))
+        ));
+    }
+
+    #[test]
+    fn history_alone_does_not_admit_sessions() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: true}}\n"
+        ));
+        assert!(matches!(
+            CommandDemand::Sessions.require(&home, home.root(), |_| false),
+            Err(RunnerError::NoDemand(_))
+        ));
+    }
+    #[test]
+    fn a_connector_does_not_give_a_tick_work() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        assert!(matches!(
+            CommandDemand::Tick.require(&home, home.root(), |_| true),
+            Err(RunnerError::NoDemand(_))
+        ));
     }
 
     #[test]

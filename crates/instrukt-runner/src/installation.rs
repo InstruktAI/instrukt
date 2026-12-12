@@ -14,6 +14,7 @@ mod _services;
 mod _transcription;
 pub(crate) mod _upgrade;
 use crate::install::{Scheduler, WakeUp};
+pub use _demand::CommandDemand;
 use _demand::Demand;
 pub use _event_status::events_status;
 pub use _upgrade::{BackupStep, MigrationError, UnsafePath, Upgraded};
@@ -258,6 +259,38 @@ pub struct Request<'a> {
     pub defer_runner_restart: bool,
     /// Host-made outside-call meter for installation downloads (such as `nats-server`).
     pub meter: &'a instrukt_outside::CallMeter,
+}
+
+/// Upgrade and convergence acquire independent locks. Rebuild the request
+/// after entering writing so it uses the current home and clock.
+pub fn install<C, E>(
+    context: &mut C,
+    check: bool,
+    defer_runner_restart: bool,
+    upgrade_home: impl FnOnce(&C) -> Result<Upgraded, E>,
+    enter_writing: impl FnOnce(&mut C) -> Result<(), E>,
+    apply: impl FnOnce(
+        &C,
+        &dyn Fn(&Request<'_>) -> Result<Report, InstallationError>,
+    ) -> Result<Report, E>,
+) -> Result<Report, E> {
+    let upgraded = if check {
+        Upgraded::default()
+    } else {
+        let upgraded = upgrade_home(context)?;
+        enter_writing(context)?;
+        upgraded
+    };
+    let mut report = apply(context, &|request| {
+        converge(&Request {
+            check,
+            migrated: upgraded.migrated,
+            defer_runner_restart,
+            ..request.clone()
+        })
+    })?;
+    report.notices.splice(0..0, upgraded.notices);
+    Ok(report)
 }
 
 /// The upgrade boundary of an existing home: backs up, then migrates,

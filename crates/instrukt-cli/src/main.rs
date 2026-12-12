@@ -409,7 +409,12 @@ fn run() -> ExitCode {
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
         Command::Fleet(args) => fleet::run(args, &mut ctx),
-        Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
+        Command::Sessions(args) => runner::run_sessions(
+            args,
+            &mut ctx,
+            caller_session.as_ref(),
+            caller_recorded.as_ref().map(|(_, caps)| caps),
+        ),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
