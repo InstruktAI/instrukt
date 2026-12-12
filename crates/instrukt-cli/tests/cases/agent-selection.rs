@@ -6,7 +6,10 @@ use instrukt_core::config::Agents;
 
 const CONFIG: &str = r#"
 schema_version: 5
-default: {candidates: [{profile: personal, model: ordinary, effort: high}]}
+default:
+  candidates:
+    - {profile: personal, model: ordinary, effort: high}
+    - {profile: work, model: spare, effort: low, serviceTier: flex}
 roles:
   inherited: {}
   builder:
@@ -40,17 +43,22 @@ fn role_choices_interleave_accounts_and_inherit_default() {
         source["default"]["candidates"]
     );
     let agents = Agents::parse(CONFIG).unwrap();
-    let picks = agents.select(Some("builder"), None).unwrap();
-    assert_eq!(picks.len(), 3);
-    for (pick, choice) in picks.iter().zip(expected.as_array().unwrap()) {
-        assert_eq!(choice["profile"], pick.profile.as_str());
-        assert_eq!(choice["model"], pick.model);
-        assert_eq!(choice["effort"], serde_json::to_value(pick.effort).unwrap());
-    }
-    assert_eq!(
-        agents.select(Some("unknown"), None).unwrap()[0].model,
-        source["default"]["candidates"][0]["model"]
-    );
+    let check_choices = |role: &str, choices: &serde_json::Value| {
+        let picks = agents.select(Some(role), None).unwrap();
+        let choices = choices.as_array().unwrap();
+        assert_eq!(picks.len(), choices.len());
+        for (pick, choice) in picks.iter().zip(choices) {
+            let profile = &source["profiles"][choice["profile"].as_str().unwrap()];
+            assert_eq!(choice["profile"], pick.profile.as_str());
+            assert_eq!(profile["instance"], pick.instance.as_str());
+            assert_eq!(profile["kind"], serde_json::to_value(pick.kind).unwrap());
+            assert_eq!(choice["model"], pick.model);
+            assert_eq!(choice["effort"], serde_json::to_value(pick.effort).unwrap());
+            assert_eq!(choice.get("serviceTier"), pick.options.get("serviceTier"));
+        }
+    };
+    check_choices("builder", expected);
+    check_choices("unknown", &source["default"]["candidates"]);
 }
 
 #[test]
