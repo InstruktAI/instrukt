@@ -4327,3 +4327,45 @@ fn company_cannot_reach_private_machine_servers() {
     mcp(env, &thread, &["call", "shadow", "whoami", "--json", "{}"]).success();
     assert!(private.received().is_empty());
 }
+
+#[test]
+fn listing_a_machine_client_only_reads_public_registration_facts() {
+    let op = Operator::new(false);
+    let env = &op.computer.env;
+    let secrets = env.instrukt_home().join("secrets.env");
+    let values = std::fs::read_to_string(&secrets).unwrap();
+    let without_client = values
+        .lines()
+        .filter(|line| !line.starts_with("FILES_"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&secrets, &without_client).unwrap();
+    let list = || stdout(&mcp(env, "reader", &["list", "--json"]).success());
+    insta::assert_snapshot!(list(), @r#"
+    [
+      {
+        "name": "files",
+        "description": "Personal files",
+        "declared": "machine",
+        "registration_status": "host client `files` not initialized yet; run `instrukt mcp clients`"
+      }
+    ]
+    "#);
+    std::fs::write(&secrets, values).unwrap();
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(
+        &mcp(env, "operator", &["clients", "--json"]).success(),
+    ))
+    .unwrap();
+    std::fs::write(&secrets, without_client).unwrap();
+    let shown: serde_json::Value = serde_json::from_str(&list()).unwrap();
+    assert!(shown[0]["return_address"].is_string());
+    assert_eq!(shown[0]["return_address"], initialized[0]["return_address"]);
+    assert_eq!(shown[0]["client_id"], initialized[0]["client_id"]);
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
+    doc.as_mapping_mut().unwrap().remove("ingress");
+    std::fs::write(global, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    insta::assert_snapshot!(stdout(&mcp(env,"reader",&["list"]).success()),@"files: Personal files (declared for this computer) [client_id=files-id]");
+    assert_eq!(op.oauth.discovery_calls(), 0);
+}

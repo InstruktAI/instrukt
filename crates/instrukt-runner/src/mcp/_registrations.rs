@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use instrukt_core::config::{
-    Configuration, LayerKind, McpClient, McpServer, SecretSource, SignInClient, resolve_secret_from,
+    Configuration, LayerKind, McpClient, SecretSource, SignInClient, resolve_secret_from,
 };
 use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
@@ -884,9 +884,9 @@ fn retire_registration(
 /// when a server uses `sign_in.client_ref` or `sign_in.client`.
 pub fn server_registration_hint(
     home: &Home,
-    company: &ProjectSlug,
-    server: &McpServer,
+    visible: &super::Visible,
 ) -> Result<Option<ServerRegistrationHint>, McpError> {
+    let server = &visible.server;
     let Some(sign_in) = server.sign_in.as_ref() else {
         return Ok(None);
     };
@@ -923,7 +923,9 @@ pub fn server_registration_hint(
             })),
         };
     }
-    if sign_in.client.is_some() {
+    if let super::Origin::Company(company) = &visible.origin
+        && sign_in.client.is_some()
+    {
         return match query_company_row(
             db.conn(),
             db.path(),

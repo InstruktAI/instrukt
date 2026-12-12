@@ -582,22 +582,20 @@ fn list(ctx: &mut Ctx, view: &View, json: bool) -> anyhow::Result<ExitCode> {
             });
             if let Origin::Company(company) = &visible.origin {
                 entry["company"] = company.as_str().into();
-                if let Some(hint) =
-                    mcp::server_registration_hint(&ctx.home, company, &visible.server)?
-                {
-                    match hint {
-                        mcp::ServerRegistrationHint::Initialized {
-                            client_id,
-                            return_address,
-                        } => {
-                            entry["client_id"] = client_id.into();
-                            if let Some(addr) = return_address {
-                                entry["return_address"] = addr.into();
-                            }
+            }
+            if let Some(hint) = mcp::server_registration_hint(&ctx.home, visible)? {
+                match hint {
+                    mcp::ServerRegistrationHint::Initialized {
+                        client_id,
+                        return_address,
+                    } => {
+                        entry["client_id"] = client_id.into();
+                        if let Some(addr) = return_address {
+                            entry["return_address"] = addr.into();
                         }
-                        mcp::ServerRegistrationHint::Uninitialized { message } => {
-                            entry["registration_status"] = message.into();
-                        }
+                    }
+                    mcp::ServerRegistrationHint::Uninitialized { message } => {
+                        entry["registration_status"] = message.into();
                     }
                 }
             }
@@ -608,24 +606,19 @@ fn list(ctx: &mut Ctx, view: &View, json: bool) -> anyhow::Result<ExitCode> {
         ctx.out.line("No MCP server is declared for this caller.")?;
     } else {
         for visible in view.servers.values() {
-            let extra = match &visible.origin {
-                Origin::Company(company) => {
-                    match mcp::server_registration_hint(&ctx.home, company, &visible.server)? {
-                        Some(mcp::ServerRegistrationHint::Initialized {
-                            client_id,
-                            return_address: Some(addr),
-                        }) => format!(" [client_id={client_id}, return={addr}]"),
-                        Some(mcp::ServerRegistrationHint::Initialized {
-                            client_id,
-                            return_address: None,
-                        }) => format!(" [client_id={client_id}]"),
-                        Some(mcp::ServerRegistrationHint::Uninitialized { message }) => {
-                            format!(" [{message}]")
-                        }
-                        None => String::new(),
-                    }
+            let extra = match mcp::server_registration_hint(&ctx.home, visible)? {
+                Some(mcp::ServerRegistrationHint::Initialized {
+                    client_id,
+                    return_address: Some(addr),
+                }) => format!(" [client_id={client_id}, return={addr}]"),
+                Some(mcp::ServerRegistrationHint::Initialized {
+                    client_id,
+                    return_address: None,
+                }) => format!(" [client_id={client_id}]"),
+                Some(mcp::ServerRegistrationHint::Uninitialized { message }) => {
+                    format!(" [{message}]")
                 }
-                Origin::Machine => String::new(),
+                None => String::new(),
             };
             ctx.out.line(&format!(
                 "{}: {} (declared for {}){extra}",
