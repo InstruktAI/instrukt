@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_core::config::{AgentPreference, AgentSelection, Agents, HarnessKind};
+use instrukt_core::config::{AgentSelection, HarnessKind};
 use instrukt_core::ids::{InputId, ProviderInstanceId, RunId, SessionRef};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -217,8 +217,6 @@ pub struct RuntimeStart {
     pub launch_modes: Option<ResolvedLaunchModes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_launch: Option<NativeLaunch>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preferences: Vec<AgentPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<AgentSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,24 +226,11 @@ pub struct RuntimeStart {
     pub title: String,
     pub brief: String,
     pub worktree: Option<WorktreeRequest>,
-    /// The agent profiles of the admitted generation the start was prepared in;
-    /// a request without them reads `agents.yaml` when it is started.
+    /// Current role choices for a possible fresh launch. Only the chosen
+    /// model is part of the durable capture.
     #[serde(skip)]
-    pub profiles: Profiles,
+    pub candidates: Option<Vec<AgentSelection>>,
 }
-
-/// The agent profiles a start carries in memory. They are never stored, so
-/// they take no part in comparing two requests.
-#[derive(Debug, Clone, Default)]
-pub struct Profiles(pub Option<Arc<Agents>>);
-
-impl PartialEq for Profiles {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Profiles {}
 
 /// Readable labels are presentation, independent of durable object identity.
 pub fn thread_title(label: &str, _key: &str) -> String {
@@ -466,8 +451,6 @@ pub enum SelectionOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_core::config::Tier;
-    use instrukt_core::ids::ProfileName;
 
     #[test]
     fn opening_input_rejects_none_and_whitespace_only_text() {
@@ -565,32 +548,5 @@ mod tests {
             let json = serde_json::to_string(&state).unwrap();
             assert_eq!(serde_json::from_str::<TurnState>(&json).unwrap(), state);
         }
-    }
-
-    #[test]
-    fn runtime_start_deserializes_with_legacy_extra_keys_and_agent_preference_wire_shape() {
-        let legacy = serde_json::json!({
-            "checkout": "/repo",
-            "key": "instrukt:conversation:acme:slack:C1",
-            "title": "Acme",
-            "brief": "Hello",
-            "worktree": null,
-            "preferences": [{"agent": "claude", "tier": "strong"}],
-            "observed_session": "t3:legacy-1",
-            "replaced_session": "t3:legacy-0"
-        });
-        let decoded: RuntimeStart = serde_json::from_value(legacy).unwrap();
-        assert_eq!(
-            decoded.preferences,
-            vec![AgentPreference {
-                agent: ProfileName::parse("claude").unwrap(),
-                tier: Some(Tier::Strong),
-            }]
-        );
-        let round_trip = serde_json::to_value(&decoded).unwrap();
-        assert_eq!(
-            round_trip["preferences"],
-            serde_json::json!([{"agent": "claude", "tier": "strong"}])
-        );
     }
 }

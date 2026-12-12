@@ -23,7 +23,6 @@ use instrukt_core::state_db::rusqlite::{Transaction, params};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::agents::role_order;
 use crate::anomaly;
 use crate::events::{Event, StalledCause};
 use crate::executions::{Execution, Executions};
@@ -373,18 +372,6 @@ fn dispatch_one(
             return None;
         }
     };
-    let order = match role_order(
-        config,
-        candidate.agent.as_ref(),
-        prepared.role.as_ref().map(|r| r.as_str()),
-        None,
-    ) {
-        Ok(order) => order,
-        Err(error) => {
-            tracing::warn!(event="selection_invalid",error=%error);
-            return None;
-        }
-    };
     let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
     let runtime = match sessions.runner_runtime() {
         Ok(runtime) => runtime,
@@ -431,14 +418,14 @@ fn dispatch_one(
     };
     let started = match existing {
         Some(binding) => sessions.followup(
-            &order,
+            bind_role.as_str(),
             work.bindings.as_ref(),
             &binding.session,
             binding.worktree.as_deref(),
             binding.title.as_deref(),
             &request,
         ),
-        None => sessions.start(&order, work.bindings.as_ref(), &request),
+        None => sessions.start(bind_role.as_str(), work.bindings.as_ref(), &request),
     };
     let started = match started {
         Ok(started) => started,

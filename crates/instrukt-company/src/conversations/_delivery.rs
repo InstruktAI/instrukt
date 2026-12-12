@@ -338,6 +338,21 @@ pub(super) struct DeliveryContext<'a> {
     pub session_attribution: Option<&'a dyn instrukt_runner::interfaces::SessionAttribution>,
 }
 
+fn role_choices(
+    admitted: &Admitted,
+    c: &Conversation,
+) -> Result<Vec<instrukt_core::config::AgentSelection>, ConversationError> {
+    let company = &admitted
+        .company(&c.company)
+        .ok_or_else(|| {
+            ConversationError::Refused(format!("company {} is not admitted", c.company))
+        })?
+        .config;
+    Ok(admitted
+        .agents()
+        .select(Some(c.role.as_str()), company.profiles()?.as_deref())?)
+}
+
 /// Start a brand-new keyed conversation session for `incoming` (the opening
 /// turn of binding `c`). Persists `conversation_turns` with `attempt_status =
 /// 'dispatched'` before runtime I/O and backfills `dispatch_command_id` and
@@ -359,7 +374,8 @@ pub(super) fn start_conversation_session(
     } = *ctx;
     let state = RunnerState::new(home);
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
-    let request = match &c.request {
+    let choices = role_choices(admitted, c)?;
+    let mut request = match &c.request {
         Some(raw) => serde_json::from_str::<RuntimeStart>(raw)?,
         None => {
             let index = GlobalIndex::load_readable(home)?.unwrap_or_default();
@@ -367,32 +383,18 @@ pub(super) fn start_conversation_session(
                 .id
                 .clone();
             let checkout: PathBuf = home.company_dir(&c.company);
-            let company = &admitted
-                .company(&c.company)
-                .ok_or_else(|| {
-                    ConversationError::Refused(format!(
-                        "company `{}` is not admitted; `instrukt config validate --company {}` names why",
-                        c.company, c.company
-                    ))
-                })?
-                .config;
-            let config = admitted.global();
-            let preferences = instrukt_runner::agents::role_order(
-                config,
-                None,
-                Some(c.role.as_str()),
-                company.profiles()?.as_deref(),
-            )?;
-            let selection = instrukt_runner::agents::selections(config, home, &preferences, now)?
-                .into_iter()
-                .next();
+            let selection = Some(instrukt_runner::agents::select(
+                home,
+                &choices,
+                adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+                now,
+            )?);
             let brief = format!(
                 "{}\n{}",
                 assignment(admitted, c, &procedure)?,
                 framed.content
             );
             let request = RuntimeStart {
-                preferences,
                 selection,
                 selection_evidence: Some(
                     adapter.selection_realization(SelectionOperation::ThreadStart),
@@ -404,7 +406,7 @@ pub(super) fn start_conversation_session(
                 worktree: None,
                 launch_modes: None,
                 native_launch: None,
-                profiles: instrukt_runner::runtime::Profiles(Some(admitted.shared_agents())),
+                candidates: None,
             };
             let request_json = serde_json::to_string(&request)?;
             set_binding_request(
@@ -418,6 +420,7 @@ pub(super) fn start_conversation_session(
         }
     };
 
+    request.candidates = Some(choices);
     let packet_ref =
         packet_for(&request.brief, &framed.boundary).or_else(|| framed.packet_ref.clone());
     let turn_key = TurnKey {
@@ -442,7 +445,7 @@ pub(super) fn start_conversation_session(
         },
     )?;
 
-    let thread = keyed::start(
+    let keyed::Launch { thread, selection } = keyed::start(
         adapter,
         &RuntimeAssignment {
             bindings: None,
@@ -464,7 +467,7 @@ pub(super) fn start_conversation_session(
         home,
         thread.session.clone(),
         c.role.clone(),
-        request.selection.as_ref(),
+        selection.as_ref(),
         instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
         now,
     );
@@ -653,6 +656,7 @@ pub(super) fn execute_succeed(
         None => keyed::request(home, adapter, &c.semantic_key)?,
     };
     let original = request.clone();
+    request.candidates = Some(role_choices(admitted, c)?);
     request.title = display_title_for(state, c)?;
     let replace_brief = if c.needs_explicit_rollover {
         request.brief = fresh_rollover_brief(home, admitted, c)?;
@@ -663,7 +667,7 @@ pub(super) fn execute_succeed(
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("successor has no owner-retained native ID".into())
     })?;
-    let thread = keyed::succeed(
+    let keyed::Launch { thread, selection } = keyed::succeed(
         adapter,
         &FollowupAssignment {
             bindings: None,
@@ -682,7 +686,7 @@ pub(super) fn execute_succeed(
         home,
         thread.session,
         c.role.clone(),
-        request.selection.as_ref(),
+        selection.as_ref(),
         instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
         now,
     );
@@ -705,12 +709,13 @@ pub(super) fn execute_rollover(
         None => keyed::request(home, adapter, &c.semantic_key)?,
     };
     let original = request.clone();
+    request.candidates = Some(role_choices(admitted, c)?);
     request.title = display_title_for(state, c)?;
     request.brief = fresh_rollover_brief(home, admitted, c)?;
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("rollover has no owner-retained native ID".into())
     })?;
-    let thread = keyed::rollover_present_idle(
+    let keyed::Launch { thread, selection } = keyed::rollover_present_idle(
         adapter,
         &FollowupAssignment {
             bindings: None,
@@ -729,7 +734,7 @@ pub(super) fn execute_rollover(
         home,
         thread.session,
         c.role.clone(),
-        request.selection.as_ref(),
+        selection.as_ref(),
         instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
         now,
     );

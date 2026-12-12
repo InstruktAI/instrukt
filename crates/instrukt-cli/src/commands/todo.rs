@@ -16,9 +16,7 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
 use instrukt_core::ids::{CommitSha, RoleName, SessionRef, SnippetId, TodoSlug};
-use instrukt_runner::interfaces::{
-    AgentPreference, CatchUp, ProjectRef, TaskSchedule, Tier, TodoKind,
-};
+use instrukt_runner::interfaces::{CatchUp, ProjectRef, TaskSchedule, TodoKind};
 use instrukt_todos::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactName, BuildVerdict, DriftClass, HoldSource,
     ModelProvenance, PreparationReview, ReviewVerdict, StampFact, TaskResult, TodoStatus,
@@ -205,12 +203,6 @@ struct CreateArgs {
     /// A task's missed-run policy.
     #[arg(long, value_name = "once|skip")]
     catch_up: Option<CatchUpArg>,
-    /// A task's preferred agent.
-    #[arg(long, value_name = "NAME")]
-    agent: Option<instrukt_core::ids::ProfileName>,
-    /// The preferred profile's model-chain tier.
-    #[arg(long, value_name = "light|standard|strong|premium", requires = "agent")]
-    tier: Option<TierArg>,
     /// Audit-only: whether a human was involved in filing.
     #[arg(
         long,
@@ -269,12 +261,6 @@ struct UpdateArgs {
     /// Release the execution claim.
     #[arg(long)]
     unclaim: bool,
-    /// A task's preferred agent.
-    #[arg(long, value_name = "NAME")]
-    agent: Option<instrukt_core::ids::ProfileName>,
-    /// The preferred profile's model-chain tier.
-    #[arg(long, value_name = "light|standard|strong|premium", requires = "agent")]
-    tier: Option<TierArg>,
     /// Permit orphaning artifacts in a kind change.
     #[arg(long)]
     force: bool,
@@ -460,15 +446,6 @@ enum ArtifactsCommand {
 enum CatchUpArg {
     Once,
     Skip,
-}
-
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-#[value(rename_all = "snake_case")]
-enum TierArg {
-    Strong,
-    Premium,
-    Standard,
-    Light,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -845,10 +822,6 @@ impl Session<'_> {
                 CatchUpArg::Once => CatchUp::Once,
                 CatchUpArg::Skip => CatchUp::Skip,
             }),
-            agent: args.agent.map(|agent| AgentPreference {
-                agent,
-                tier: args.tier.map(tier),
-            }),
             human_involved: args.human_involved,
             hold: args.hold.then(|| args.reason.unwrap_or_default()),
         };
@@ -909,10 +882,6 @@ impl Session<'_> {
             hold: args.hold.then(|| args.reason.unwrap_or_default()),
             release: args.release,
             unclaim: args.unclaim,
-            agent: args.agent.map(|agent| AgentPreference {
-                agent,
-                tier: args.tier.map(tier),
-            }),
             force: args.force,
         };
         let events = crate::wiring::event_log(ctx)?;
@@ -1258,15 +1227,6 @@ fn slugs(list: Option<&str>) -> anyhow::Result<Vec<TodoSlug>> {
         .collect()
 }
 
-fn tier(arg: TierArg) -> Tier {
-    match arg {
-        TierArg::Strong => Tier::Strong,
-        TierArg::Premium => Tier::Premium,
-        TierArg::Standard => Tier::Standard,
-        TierArg::Light => Tier::Light,
-    }
-}
-
 /// The reflection line every change prints.
 pub(crate) fn reflection<T>(ctx: &mut Ctx, outcome: &Outcome<T>) -> anyhow::Result<ExitCode> {
     for path in &outcome.docs_changed {
@@ -1409,24 +1369,6 @@ fn render_view(
                 CatchUp::Once => "once",
                 CatchUp::Skip => "skip",
             }
-        ));
-    }
-    if let Some(agent) = &record.agent {
-        out.push(format!(
-            "agent: {}{}",
-            agent.agent,
-            agent
-                .tier
-                .map(|t| format!(
-                    " ({})",
-                    match t {
-                        Tier::Strong => "strong",
-                        Tier::Premium => "premium",
-                        Tier::Standard => "standard",
-                        Tier::Light => "light",
-                    }
-                ))
-                .unwrap_or_default()
         ));
     }
     if let Some(delivery) = &record.delivery {

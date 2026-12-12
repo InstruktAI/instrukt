@@ -618,8 +618,8 @@ fn inherited_builder(agents: &mut serde_yaml_ng::Value) {
         .as_mapping_mut()
         .unwrap()
         .remove("can");
-    agents["roles"]["builder"]["order"] = serde_yaml_ng::from_str("[codex]").unwrap();
-    agents["roles"]["builder"]["tier"] = "light".into();
+    agents["roles"]["builder"]["candidates"] =
+        serde_yaml_ng::from_str("[{profile: codex, model: gpt-6-luna, effort: high}]").unwrap();
 }
 fn native_selection(h: &handler::Handler, name: &str) {
     let shown = h
@@ -872,11 +872,18 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert!(!backups.exists());
 
     // Its help and its validation are what its own role permits.
+    let agents = env.instrukt_home().join("agents.yaml");
+    let previous = "schema_version: 4\nroles: {knowledge-author: {order: [codex]}}";
+    std::fs::write(&agents, previous).unwrap();
     let help_behind = run("author", &["--help"]);
     assert!(help_behind.status.success());
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
-    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it");
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
+    insta::assert_snapshot!(shown(&validated.stderr).replace(agents.to_str().unwrap(),"[AGENTS]"), @"
+    instrukt: [AGENTS]: schema_version 4 inspected as 5; instrukt install converts it
+    instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it
+    ");
 
     // A focused agent holding installation-write is admitted.
     let admitted = run("assessor", &["install", "--module", "conversations"]);

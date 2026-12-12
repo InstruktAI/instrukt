@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_runner::interfaces::{
-    AgentPreference, ProjectRef, SessionBinding, TaskTiming, TodoKind, WorkInterfaceError,
+    ProjectRef, SessionBinding, TaskTiming, TodoKind, WorkInterfaceError,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -101,8 +101,6 @@ pub struct TodoEvidence {
     pub delivery: Option<CommitSha>,
     /// A task's schedule and last firing.
     pub timing: Option<TaskTiming>,
-    /// A task's agent/model preference.
-    pub agent: Option<AgentPreference>,
     /// Raw pull-request owner-gate facts from `state/instrukt.db` and
     /// `review.owner_approval`, when applicable.
     pub owner_gate: Option<PullRequestOwnerGate>,

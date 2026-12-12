@@ -159,6 +159,16 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
         )
         .unwrap();
     assert!(!accepted);
+    // A migrated unresolved launch keeps its original options, identity and
+    // storage-only evidence through same-generation reconciliation.
+    db.execute_batch("ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
+        UPDATE runtime_bindings SET request=json_set(request,'$.preferences',json('[{\"agent\":\"claude\"}]'));
+        PRAGMA user_version=56;").unwrap();
+    drop(db);
+    p.env.upgrade().success();
+    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {todo-orchestrator: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}").unwrap();
+    let db = state_db(&p);
     let call = |cwd: &std::path::Path, args: &[&str]| {
         p.env
             .instrukt(cwd)
@@ -171,6 +181,8 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     call(p.repo.path(), &["docs", "index"]).success();
     p.tick();
     p.tick();
+    let preserved:bool=db.query_row("SELECT json_extract(request,'$.retired_preferences[0].agent')='claude' AND json_type(request,'$.preferences') IS NULL AND json_extract(request,'$.selection.model')=?2 FROM runtime_bindings WHERE semantic_key=?1", instrukt_core::state_db::rusqlite::params![key,fake.model("s1")],|row|row.get(0)).unwrap();
+    assert!(preserved);
     assert_eq!(p.rt.started_count(), 1);
     assert_eq!(fake.threads(), vec![native.clone()]);
     assert_eq!(fake.key("s1"), key);
@@ -257,6 +269,8 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
     let old = fake.native_id("s1");
     let key = fake.key("s1");
     let predecessor = role_help(&p, p.repo.path(), &old);
+    let initial_model = fake.model("s1");
+    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {task-runner: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}}").unwrap();
     fake.delete("s1");
     p.rt.kill_runner_on_next_start();
     p.env.set_env("INSTRUKT_NOW", "2030-01-06T09:01:20Z");
@@ -265,6 +279,7 @@ fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
     // The successor T3 already runs reads the task's assignment before work
     // moves the attempt and claim from the deleted thread to it.
     let successor = fake.native_id("s2");
+    assert_ne!(fake.model("s2"), initial_model);
     let first_turn = role_help(&p, p.repo.path(), &successor);
     assert_eq!(first_turn, predecessor);
     insta::assert_snapshot!("successor-task-role", first_turn);
@@ -987,7 +1002,7 @@ fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     let slug = "native-selection";
     common::agent_profiles(
         &crew.project.env,
-        "default: {order: [claude], tier: standard}\nprofiles:\n  claude:\n    standard: [{model: claude-opus-5-5, effort: high, fastMode: false}]\n",
+        "default: {candidates: [{profile: claude, model: claude-opus-5-5, effort: high, fastMode: false}]}\n",
     );
     crew.project
         .create(slug, "change", "Carry resolved native inputs.");
@@ -1003,7 +1018,7 @@ fn proven_native_no_start_retries_with_the_next_available_model() {
     let slug = "native-fallback";
     common::agent_profiles(
         &crew.project.env,
-        "default: {order: [codex, claude], tier: strong}\nprofiles:\n  codex:\n    strong: [{model: gpt-6-astra, effort: high}, {model: gpt-6.1-sol, effort: high}]\n",
+        "default: {candidates: [{profile: codex, model: gpt-6-astra, effort: high}, {profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
     );
     crew.project
         .create(slug, "change", "Retry only after proof of no native start.");

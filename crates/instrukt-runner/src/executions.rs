@@ -506,6 +506,11 @@ impl<'a> Executions<'a> {
                 match sessions.adapter().and_then(|adapter| {
                     let mut request =
                         crate::keyed::request(self.state.home(), adapter.as_ref(), &key)?;
+                    request.candidates = Some(
+                        config
+                            .agents()?
+                            .select(Some(execution.role.as_str()), None)?,
+                    );
                     request.title = if key.starts_with("instrukt:task:") {
                         format!("task · {}", execution.todo)
                     } else {
@@ -526,8 +531,17 @@ impl<'a> Executions<'a> {
                         },
                     )
                 }) {
-                    Ok(thread) => {
-                        execution.session = thread.session;
+                    Ok(launch) => {
+                        crate::interfaces::record_session_attribution(
+                            cx.invocation.attribution(),
+                            self.state.home(),
+                            launch.thread.session.clone(),
+                            execution.role.clone(),
+                            launch.selection.as_ref(),
+                            crate::interfaces::AttributionScope::Project(project.slug.clone()),
+                            cx.now,
+                        );
+                        execution.session = launch.thread.session;
                         execution.recovery_sent = false;
                         execution.anomaly_raised = false;
                     }
