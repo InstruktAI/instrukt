@@ -485,7 +485,7 @@ enum VerdictArg {
     clippy::enum_variant_names,
     reason = "the values are the phase names `--phase` takes"
 )]
-enum PhaseArg {
+pub(crate) enum PhaseArg {
     PrdReview,
     ArchitectureReview,
     PlanReview,
