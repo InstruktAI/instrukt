@@ -977,6 +977,7 @@ is a retired row so its earliest surviving member (`event`, `approval`,
 `github_mention`, or `recovery`) inherits the group's `selected_content`,
 `waiting` slot, `retry_blocked` flag, acceptance/entry evidence, and `group_id`
 without violating `runtime_input_waiting` or stranding surviving active inputs.
+<!-- planned-change:platform-mcp-sign-in -->
 **MCP sign-in tables** — what signing in to a company's MCP servers keeps,
 under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
 email address in lower case. These tables hold credentials; they are written
@@ -999,9 +1000,41 @@ lock waits or busy timeouts. On schema 56 or newer, any non-`NULL` value in an
 encrypted column lacking the `enc:v1:` envelope, failing AEAD or AAD
 verification, or read without a valid 256-bit `INSTRUKT_STATE_KEY` fails
 closed without disclosing ciphertext or key material.
+<!-- change:platform-mcp-sign-in -->
+
+**MCP sign-in tables** — The login owner in
+`project/instrukt/spec/domain/runner` supplies the same `(company, person)`
+pair for generations, logins and pending sign-ins. Both fields are empty
+strings for the machine operator. For a company speaker they hold the
+company slug and the lower-case email address. Token encryption authenticates
+that pair together with the server. Sharing a client registration never
+merges those keys.
+
+These tables hold credentials. They are written to no file other than this
+database, and their values appear in no log, status or recorded cause.
+Every stored credential column in this database —
+`mcp_logins.access_token`, `mcp_logins.refresh_token`,
+`mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier` — is
+encrypted at rest before SQLite writes it using authenticated encryption
+(`AES-256-GCM`, fresh 96-bit random nonce per write, encoded as
+`enc:v1:<base64url-no-pad(nonce || ciphertext || tag)>`) with length-prefixed
+Associated Authenticated Data binding the table name, column name, and
+canonical row primary key. The 256-bit key (`INSTRUKT_STATE_KEY`, 64 hex
+characters) lives outside this database in machine-local
+`<selected INSTRUKT_HOME>/secrets.env`
+(`project/instrukt/spec/feature/configuration/owned-files`), never in SQLite
+or any company home. Key loading/provisioning and encryption run outside
+`state/writer.lock` (or in memory using a pre-loaded key during migration and
+compare-and-swap renewal) so runtime credential encryption adds zero SQLite
+lock waits or busy timeouts. On schema 56 or newer, any non-`NULL` value in an
+encrypted column lacking the `enc:v1:` envelope, failing AEAD or AAD
+verification, or read without a valid 256-bit `INSTRUKT_STATE_KEY` fails
+closed without disclosing ciphertext or key material.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 **`mcp_registrations`** — one registration of a client. Key: `return_id`.
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Column | Meaning |
 | --- | --- |
 | `company`, `server`, `issuer` | The company home, the server and the authorization server it was made for; `company` and `server` are `NULL` for a host-level shared OAuth client (`mcp_clients.<name>`), which shares one `return_id` across every company referencing it. |
@@ -1012,15 +1045,33 @@ closed without disclosing ciphertext or key material.
 | `return_address` | The return address the client was registered with. |
 | `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
+<!-- change:platform-mcp-sign-in -->
+| Column | Meaning |
+| --- | --- |
+| `company`, `server`, `issuer` | The company and server for a local registration and the authorization server it belongs to. A host registration has `NULL` company and server and one `return_id` shared by all machine and company declarations referencing that client. |
+| `host_client` | The global `mcp_clients.<name>` key for a shared host client registration; `NULL` for a company-scoped registration. |
+| `declared` | `1` for a client declared under `sign_in.client` or global `mcp_clients.<name>`, whose secret is read from its owning secrets file; `0` for a client instrukt registered dynamically. |
+| `client_id` | The client's identifier, for a declared client as it was declared when the registration was made. |
+| `client_secret`, `secret_digest` | A dynamically registered confidential client's secret encrypted at rest (`enc:v1:...`, AAD bound to `return_id`), `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
+| `return_address` | The return address the client was registered with. |
+| `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
+| `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 **`company_issuers`** — dropped by version 46.
 
+<!-- planned-change:platform-mcp-sign-in -->
 **`mcp_generations`** — Key: `(company, person, server)`. Column:
 `generation`, raised by every removal of that person's login or open sign-ins
 for that server.
+<!-- change:platform-mcp-sign-in -->
+**`mcp_generations`** — The `generation` watermark for `(company, person, server)`
+advances on removal and survives deletion of the login.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 **`mcp_logins`** — one signed-in login. Key: `(company, person, server)`.
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Column | Meaning |
 | --- | --- |
 | `resource` | The server's `url` the login was issued for. |
@@ -1032,11 +1083,25 @@ for that server.
 | `scopes` | The scopes granted, as the server gave them. |
 | `signed_in_at`, `renewed_at` | When the person signed in, and when instrukt last renewed it. |
 | `renewing_until` | While a renewal runs, when its claim lapses; `NULL` otherwise. |
+<!-- change:platform-mcp-sign-in -->
+| Column | Meaning |
+| --- | --- |
+| `resource` | The server's `url` the login was issued for. |
+| `subject` | The verified OpenID Connect `sub` when available, otherwise `NULL`. It identifies the provider account independently of the local login key. |
+| `return_id` | The registration it was issued to (`mcp_registrations.return_id`, naming its authorization server and client). |
+| `access_token`, `expires_at` | The access token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`) and when it runs out; `expires_at` is `NULL` when the server gave no lifetime, which means unknown. |
+| `checked` | `1` when the token has passed the checks for its login owner under `project/instrukt/spec/feature/runner/mcp-access`. An accepted machine token has this value on storage. `0` keeps a renewed company token unusable pending its identity check. |
+| `refresh_token` | The refresh token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`); `NULL` when the server issued none. |
+| `scopes` | The scopes granted, as the server gave them. |
+| `signed_in_at`, `renewed_at` | When the person signed in, and when instrukt last renewed it. |
+| `renewing_until` | While a renewal runs, when its claim lapses; `NULL` otherwise. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
 **`mcp_sign_ins`** — one sign-in. Key: `state_digest`, the SHA-256 digest of
 the state. At most one row per company, person and server is `open` or
 `exchanging`.
 
+<!-- planned-change:platform-mcp-sign-in -->
 | Column | Meaning |
 | --- | --- |
 | `company`, `person`, `server` | Whose sign-in it is, and to which server. |
@@ -1052,7 +1117,25 @@ the state. At most one row per company, person and server is `open` or
 | `link_sent_at`, `told_at` | When the connector accepted the link, and the closing direct message; `NULL` while outstanding. |
 | `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
 | `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+<!-- change:platform-mcp-sign-in -->
+| Column | Meaning |
+| --- | --- |
+| `company`, `person`, `server` | Whose sign-in it is, and to which server. |
+| `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
+| `generation` | The generation of that company, person and server when it was made. |
+| `connector`, `conversation`, `message`, `recipient` | The originating company message and the speaker's connector identity. All four are empty strings for the machine operator. |
+| `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
+| `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
+| `code_verifier`, `nonce` | The PKCE verifier encrypted at rest (`enc:v1:...`, AAD bound to `state_digest`) and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
+| `link` | The company link until the connector accepts it. Always `NULL` for the machine operator. |
+| `created_at`, `expires_at` | When it was made, and ten minutes after. |
+| `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
+| `link_sent_at`, `told_at` | When the connector accepted the link and closing message respectively. `NULL` while outstanding and for all machine sign-ins. |
+| `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
+| `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+<!-- /planned-change:platform-mcp-sign-in -->
 
+<!-- planned-change:platform-mcp-sign-in -->
 **`mcp_sign_in_waiters`** — the calls waiting on a sign-in. Key:
 `(state_digest, waiter)`. Column: `waiting_until`, the end of that call's own
 wait. A call removes only its own row when it stops waiting.
@@ -1067,6 +1150,25 @@ renewal writes its new access token, lifetime and refresh token in one
 transaction, only when the generation is unchanged. A removal raises the
 generation, deletes the login and cancels the sign-ins that are open or being
 exchanged in one transaction.
+<!-- change:platform-mcp-sign-in -->
+**`mcp_sign_in_waiters`** — Only company calls wait. Each owns one
+`(state_digest, waiter)` row with its deadline in `waiting_until` and
+removes only its own row when it stops waiting.
+
+A start checks the captured generation and current registration and writes
+the sign-in and any initial waiter in one transaction. A change to a host
+registration's return address cancels its pending machine sign-ins in the
+same transaction. Claiming a return moves an unexpired `open` row to
+`exchanging` before code exchange. Completion installs the login and
+closes that row atomically while it is still exchanging under the same
+generation and active registration. Only company completion consults the
+waiters to decide whether to tell the speaker to ask again.
+
+A renewal replaces the tokens and lifetime together while it still holds
+the claim on the same login and generation. Removal advances the generation,
+deletes the login and cancels open and exchanging sign-ins for the selected
+key in one transaction.
+<!-- /planned-change:platform-mcp-sign-in -->
 
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
