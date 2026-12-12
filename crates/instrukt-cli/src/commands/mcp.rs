@@ -3,12 +3,9 @@
 //! login the rules select.
 use std::process::ExitCode;
 
-use crate::{authorization, context::Ctx, wiring};
-use instrukt_core::config::{Configuration, SpeakerLogin};
+use crate::{context::Ctx, wiring};
 use instrukt_core::ids::ProjectSlug;
-use instrukt_runner::mcp::{
-    self, Caller, McpError, OboContext, Origin, Scrub, SignInMode, Speaker, Target, View, Visible,
-};
+use instrukt_runner::mcp::{self, Caller, Origin, Visible};
 use jiff::Timestamp;
 
 #[derive(Debug, clap::Args)]
@@ -80,13 +77,19 @@ enum Command {
     },
 }
 
-pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitCode> {
     let asked = args
         .company
         .as_deref()
         .map(ProjectSlug::parse)
         .transpose()?;
-    let caller = caller(ctx)?;
+    let access = mcp::Access {
+        home: &ctx.home,
+        caller: &caller,
+        company: asked.as_ref(),
+        meter: &ctx.meter,
+        speaker: &|session| wiring::active_speaker(ctx, session),
+    };
 
     match args.command {
         Command::Clients { json } => {
@@ -199,107 +202,16 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         Command::SignOut { name, email } => {
             let server = name.as_deref().map(ProjectSlug::parse).transpose()?;
-            if caller.session.is_some() {
-                if email.is_some() {
-                    anyhow::bail!(
-                        "`--email` is for the local operator outside any session; a session signs out only its active speaker"
-                    );
-                }
-                let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
-                speak(ctx, &caller, &mut view)?;
-                let company = view.company.ok_or_else(|| {
-                    anyhow::anyhow!("sign-out is refused in a session with no company")
-                })?;
-                let speaker = view.speaker.ok_or_else(|| {
-                    anyhow::anyhow!("sign-out is refused in a session with no speaker")
-                })?;
-                let addr = speaker.email.ok_or_else(|| {
-                    anyhow::anyhow!("speaker has no recorded email address to sign out")
-                })?;
-                mcp::sign_out(
-                    &ctx.home,
-                    &company,
-                    &addr,
-                    server.as_ref(),
-                    Timestamp::now(),
-                    Some(&ctx.meter),
-                )?;
-            } else {
-                let company = asked.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "`instrukt mcp sign-out` outside a session requires `--company <name>` and `--email <address>`"
-                    )
-                })?;
-                let addr = email.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "`instrukt mcp sign-out` outside a session requires `--email <address>`"
-                    )
-                })?;
-                mcp::sign_out(
-                    &ctx.home,
-                    &company,
-                    &addr,
-                    server.as_ref(),
-                    Timestamp::now(),
-                    Some(&ctx.meter),
-                )?;
-            }
+            access.sign_out(server.as_ref(), email)?;
             ctx.out.line("Signed out.")?;
             Ok(ExitCode::SUCCESS)
         }
         Command::List { json } => {
-            let view = mcp::view(&ctx.home, &caller, asked.as_ref())?;
-            list(ctx, &view, json)
+            let servers = access.servers()?;
+            list(ctx, servers, json)
         }
         Command::ListTools { obo, name, json } => {
-            const CALLER: &str = "mcp.list-tools";
-            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?
-                .with_meter(ctx.meter.clone(), CALLER);
-            // The speaker comes first: a session whose speaker cannot be
-            // established is refused before its server is resolved.
-            speak(ctx, &caller, &mut view)?;
-            let obo_resolved =
-                resolve_obo(&caller, &view, obo.as_deref(), &name, "tools/list", None)?;
-            let visible = view.server(&name)?.clone();
-            let started = std::time::Instant::now();
-            let (target_speaker, sign_in_mode) = match &obo_resolved {
-                Some((_, speaker)) => (Some(speaker), SignInMode::ExistingOnly),
-                None => (view.speaker.as_ref(), SignInMode::Interactive),
-            };
-            let meter = ctx.meter.clone();
-            let (scrub, tools) = match with_sign_in_retry(
-                ctx,
-                &view,
-                &visible,
-                target_speaker,
-                sign_in_mode,
-                |auth| mcp::list_tools(&target(&visible, auth, &meter, CALLER)),
-            ) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    if let Some((obo_ctx, _)) = &obo_resolved {
-                        audit_obo_refusal(
-                            obo_ctx.company.as_str(),
-                            visible.server.name.as_str(),
-                            "tools/list",
-                            None,
-                            obo_ctx.caller_id.as_str(),
-                            obo_ctx.target_email.as_str(),
-                            &error.to_string(),
-                        );
-                    }
-                    return Err(error);
-                }
-            };
-            completed(
-                &visible,
-                "tools/list",
-                None,
-                obo_resolved.as_ref().map(|(ctx, _)| ctx),
-                started,
-                tools.is_ok(),
-            );
-            let tools = tools.map_err(|error| scrubbed(&scrub, &error))?;
+            let (scrub, tools) = access.list_tools(&name, obo.as_deref())?;
             if json {
                 ctx.out.json(&scrub.json(serde_json::to_value(&tools)?))?;
             } else if tools.is_empty() {
@@ -324,254 +236,31 @@ pub fn run(args: McpArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             tool,
             arguments,
         } => {
-            const CALLER: &str = "mcp.call";
             let arguments: serde_json::Value = serde_json::from_str(&arguments)
                 .ok()
                 .filter(serde_json::Value::is_object)
                 .ok_or_else(|| {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
-            let mut view = mcp::view(&ctx.home, &caller, asked.as_ref())?
-                .with_meter(ctx.meter.clone(), CALLER);
-            // The speaker comes first: a session whose speaker cannot be
-            // established is refused before its server is resolved.
-            speak(ctx, &caller, &mut view)?;
-            let obo_resolved = resolve_obo(
-                &caller,
-                &view,
-                obo.as_deref(),
-                &name,
-                "tools/call",
-                Some(&tool),
-            )?;
-            let visible = view.server(&name)?.clone();
-            let started = std::time::Instant::now();
-            let (target_speaker, sign_in_mode) = match &obo_resolved {
-                Some((_, speaker)) => (Some(speaker), SignInMode::ExistingOnly),
-                None => (view.speaker.as_ref(), SignInMode::Interactive),
-            };
-            let meter = ctx.meter.clone();
-            let (scrub, result) = match with_sign_in_retry(
-                ctx,
-                &view,
-                &visible,
-                target_speaker,
-                sign_in_mode,
-                |auth| {
-                    mcp::call(
-                        &target(&visible, auth, &meter, CALLER),
-                        &tool,
-                        arguments.clone(),
-                    )
-                },
-            ) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    if let Some((obo_ctx, _)) = &obo_resolved {
-                        audit_obo_refusal(
-                            obo_ctx.company.as_str(),
-                            visible.server.name.as_str(),
-                            "tools/call",
-                            Some(&tool),
-                            obo_ctx.caller_id.as_str(),
-                            obo_ctx.target_email.as_str(),
-                            &error.to_string(),
-                        );
-                    }
-                    return Err(error);
-                }
-            };
-            completed(
-                &visible,
-                "tools/call",
-                Some(&tool),
-                obo_resolved.as_ref().map(|(ctx, _)| ctx),
-                started,
-                result.is_ok(),
-            );
-            let result = result.map_err(|error| scrubbed(&scrub, &error))?;
-            ctx.out.json(&scrub.json(result))?;
+            let result = access.call(&name, obo.as_deref(), &tool, arguments)?;
+            ctx.out.json(&result)?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn resolve_obo(
-    caller: &Caller,
-    view: &View,
-    obo: Option<&str>,
-    server: &str,
-    operation: &str,
-    tool: Option<&str>,
-) -> anyhow::Result<Option<(OboContext, Speaker)>> {
-    let Some(raw_email) = obo else {
-        return Ok(None);
-    };
-    match mcp::authorize_obo(caller, view, raw_email) {
-        Ok(pair) => Ok(Some(pair)),
-        Err(error) => {
-            let caller_label = view
-                .speaker
-                .as_ref()
-                .and_then(|s| s.email.as_deref())
-                .map(|e| e.trim().to_lowercase())
-                .filter(|e| !e.is_empty())
-                .or_else(|| view.speaker.as_ref().map(|s| s.name.clone()))
-                .or_else(|| caller.session.as_ref().map(ToString::to_string))
-                .unwrap_or_else(|| "local-operator".into());
-            let company = view.company.as_ref().map(ProjectSlug::as_str).unwrap_or("");
-            audit_obo_refusal(
-                company,
-                server,
-                operation,
-                tool,
-                &caller_label,
-                &raw_email.trim().to_lowercase(),
-                &error.to_string(),
-            );
-            Err(error.into())
-        }
-    }
-}
-
-fn audit_obo_refusal(
-    company: &str,
-    server: &str,
-    operation: &str,
-    tool: Option<&str>,
-    caller: &str,
-    on_behalf_of: &str,
-    reason: &str,
-) {
-    tracing::warn!(
-        event = "mcp_obo_refused",
-        company,
-        server,
-        operation,
-        tool = tool.unwrap_or_default(),
-        caller,
-        on_behalf_of,
-        reason,
-    );
-}
-
-/// Execute an MCP network operation, renewing a `speaker_login: sign-in` Bearer
-/// token at most once if the server answers HTTP 401. The retry names the
-/// login the server refused, so a renewal another call already made is reused.
-fn with_sign_in_retry<T>(
-    ctx: &Ctx,
-    view: &View,
-    visible: &Visible,
-    target_speaker: Option<&Speaker>,
-    mode: SignInMode,
-    mut op: impl FnMut(Option<&str>) -> Result<T, McpError>,
-) -> anyhow::Result<(Scrub, Result<T, McpError>)> {
-    let (scrub, login) = view.resolve_call_login_for(
-        &ctx.home,
-        visible,
-        target_speaker,
-        mode,
-        None,
-        Timestamp::now(),
-    )?;
-    let outcome = op(login.as_deref());
-    if let Err(McpError::Unauthorized { .. }) = &outcome
-        && visible.server.speaker_login == SpeakerLogin::SignIn
-        && target_speaker.is_some()
-    {
-        let (scrub2, login2) = view.resolve_call_login_for(
-            &ctx.home,
-            visible,
-            target_speaker,
-            mode,
-            login.as_deref(),
-            Timestamp::now(),
-        )?;
-        let retried = op(login2.as_deref());
-        return Ok((scrub2, retried));
-    }
-    Ok((scrub, outcome))
-}
-
-/// The caller the selected runtime's caller identity names, with the
-/// company its recorded assignment works for.
-fn caller(ctx: &Ctx) -> anyhow::Result<Caller> {
-    let inspection = ctx.home.clone();
-    let config = Configuration::load_global(&inspection)?;
-    let session = config.caller(&wiring::environment(ctx)?)?;
-    let company = authorization::caller(ctx)?.and_then(|(assignment, _)| assignment.company);
-    Ok(Caller { session, company })
-}
-
-/// Establishes the speaker of the calling session's current turn, for a
-/// session working for its own company.
-fn speak(ctx: &Ctx, caller: &Caller, view: &mut View) -> anyhow::Result<()> {
-    let (Some(session), Some(_)) = (&caller.session, &caller.company) else {
-        return Ok(());
-    };
-    let env = wiring::environment(ctx)?;
-    let runtime = Configuration::load_global(&ctx.home)?.runner_runtime()?;
-    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
-    view.speaker = instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
-        .map_err(map_speaker_error)?;
-    Ok(())
-}
-
-fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> McpError {
-    match error {
-        instrukt_company::conversations::SpeakerError::Unbound { company } => {
-            McpError::Unbound { company }
-        }
-        other => McpError::Turn {
-            cause: other.to_string(),
-        },
-    }
-}
-
-/// One completion record per catalog or tool operation, naming no credential
-/// value. On-behalf-of operations emit at production `INFO` level with dual
-/// attribution (`caller` and `on_behalf_of`); non-OBO operations stay `DEBUG`.
-fn completed(
-    visible: &Visible,
-    operation: &str,
-    tool: Option<&str>,
-    obo: Option<&OboContext>,
-    started: std::time::Instant,
-    succeeded: bool,
-) {
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if let Some(obo) = obo {
-        tracing::info!(
-            event = "mcp_operation_completed",
-            company = obo.company.as_str(),
-            server = visible.server.name.as_str(),
-            operation,
-            tool = tool.unwrap_or_default(),
-            caller = obo.caller_id.as_str(),
-            on_behalf_of = obo.target_email.as_str(),
-            succeeded,
-            duration_ms,
-        );
-    } else {
-        tracing::debug!(
-            event = "mcp_operation_completed",
-            server = visible.server.name.as_str(),
-            operation,
-            tool = tool.unwrap_or_default(),
-            succeeded,
-            duration_ms,
-        );
-    }
-}
-
-fn list(ctx: &mut Ctx, view: &View, json: bool) -> anyhow::Result<ExitCode> {
+fn list(
+    ctx: &mut Ctx,
+    entries: Vec<(Visible, Option<mcp::ServerRegistrationHint>)>,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
     let declared = |visible: &Visible| match &visible.origin {
         Origin::Machine => "this computer".to_owned(),
         Origin::Company(company) => format!("company {company}"),
     };
     if json {
-        let mut servers = Vec::with_capacity(view.servers.len());
-        for visible in view.servers.values() {
+        let mut servers = Vec::with_capacity(entries.len());
+        for (visible, hint) in entries {
             let mut entry = serde_json::json!({
                 "name": visible.server.name.as_str(),
                 "description": visible.server.description,
@@ -582,9 +271,7 @@ fn list(ctx: &mut Ctx, view: &View, json: bool) -> anyhow::Result<ExitCode> {
             });
             if let Origin::Company(company) = &visible.origin {
                 entry["company"] = company.as_str().into();
-                if let Some(hint) =
-                    mcp::server_registration_hint(&ctx.home, company, &visible.server)?
-                {
+                if let Some(hint) = hint {
                     match hint {
                         mcp::ServerRegistrationHint::Initialized {
                             client_id,
@@ -604,57 +291,31 @@ fn list(ctx: &mut Ctx, view: &View, json: bool) -> anyhow::Result<ExitCode> {
             servers.push(entry);
         }
         ctx.out.json(&servers)?;
-    } else if view.servers.is_empty() {
+    } else if entries.is_empty() {
         ctx.out.line("No MCP server is declared for this caller.")?;
     } else {
-        for visible in view.servers.values() {
-            let extra = match &visible.origin {
-                Origin::Company(company) => {
-                    match mcp::server_registration_hint(&ctx.home, company, &visible.server)? {
-                        Some(mcp::ServerRegistrationHint::Initialized {
-                            client_id,
-                            return_address: Some(addr),
-                        }) => format!(" [client_id={client_id}, return={addr}]"),
-                        Some(mcp::ServerRegistrationHint::Initialized {
-                            client_id,
-                            return_address: None,
-                        }) => format!(" [client_id={client_id}]"),
-                        Some(mcp::ServerRegistrationHint::Uninitialized { message }) => {
-                            format!(" [{message}]")
-                        }
-                        None => String::new(),
-                    }
+        for (visible, hint) in entries {
+            let extra = match hint {
+                Some(mcp::ServerRegistrationHint::Initialized {
+                    client_id,
+                    return_address: Some(addr),
+                }) => format!(" [client_id={client_id}, return={addr}]"),
+                Some(mcp::ServerRegistrationHint::Initialized {
+                    client_id,
+                    return_address: None,
+                }) => format!(" [client_id={client_id}]"),
+                Some(mcp::ServerRegistrationHint::Uninitialized { message }) => {
+                    format!(" [{message}]")
                 }
-                Origin::Machine => String::new(),
+                None => String::new(),
             };
             ctx.out.line(&format!(
                 "{}: {} (declared for {}){extra}",
                 visible.server.name,
                 visible.server.description,
-                declared(visible)
+                declared(&visible)
             ))?;
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn target<'a>(
-    visible: &'a Visible,
-    authorization: Option<&'a str>,
-    meter: &'a instrukt_outside::CallMeter,
-    caller: &'a str,
-) -> Target<'a> {
-    Target {
-        name: visible.server.name.as_str(),
-        url: &visible.server.url,
-        authorization,
-        meter: Some(meter),
-        caller,
-    }
-}
-
-/// A failure with every resolved login value removed before it is printed
-/// or logged.
-fn scrubbed(scrub: &Scrub, error: &mcp::McpError) -> anyhow::Error {
-    anyhow::anyhow!(scrub.text(&error.to_string()))
 }

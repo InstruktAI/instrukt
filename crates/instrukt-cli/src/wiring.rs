@@ -37,6 +37,7 @@ use instrukt_todos::evidence::WorkEvidence;
 use instrukt_todos::workflow::WorkflowSchema;
 
 use crate::context::Ctx;
+use instrukt_runner::mcp::{McpError, Speaker};
 
 /// Caller context is resolved once at the composition root. No runtime is
 /// inferred from native variables, and no runtime command is executed here.
@@ -378,4 +379,27 @@ fn start_maintenance(ctx: &Ctx, maintenance: Maintenance) -> anyhow::Result<()> 
             Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
         })?;
     Ok(())
+}
+
+pub fn active_speaker(
+    ctx: &Ctx,
+    session: &instrukt_core::ids::SessionRef,
+) -> Result<Option<Speaker>, McpError> {
+    let env = environment(ctx).map_err(|error| McpError::Operation(error.to_string()))?;
+    let runtime = instrukt_core::config::Configuration::load_global(&ctx.home)?.runner_runtime()?;
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)
+        .map_err(|error| McpError::Operation(error.to_string()))?;
+    instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
+        .map_err(map_speaker_error)
+}
+
+fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> McpError {
+    match error {
+        instrukt_company::conversations::SpeakerError::Unbound { company } => {
+            McpError::Unbound { company }
+        }
+        other => McpError::Turn {
+            cause: other.to_string(),
+        },
+    }
 }

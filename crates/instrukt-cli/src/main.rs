@@ -384,7 +384,16 @@ fn run() -> ExitCode {
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
         Command::Company(args) => company::run(args, &mut ctx),
-        Command::Mcp(args) => mcp::run(args, &mut ctx),
+        Command::Mcp(args) => mcp::run(
+            args,
+            &mut ctx,
+            instrukt_runner::mcp::Caller {
+                session: caller_session.clone(),
+                company: caller_recorded
+                    .as_ref()
+                    .and_then(|(assignment, _)| assignment.company.clone()),
+            },
+        ),
         Command::Agents(args) => agents::run(args, &mut ctx),
         Command::Secrets(args) => secrets::run(args, &mut ctx),
         Command::Config(args) => config::run(args, &mut ctx),
