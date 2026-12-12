@@ -3372,7 +3372,14 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     assert!(legacy_lock.exists());
     assert!(std::fs::symlink_metadata(&legacy_symlink).is_ok());
 
-    c.env.run(&home, ["install"]).success();
+    // A history-only install restarts the registered runner only after a
+    // migration. Removing retired company files alone must leave it running.
+    assert!(manager.registered());
+    let pid = manager.pid().unwrap();
+    c.env
+        .run(&home, ["install", "--module", "history"])
+        .success();
+    assert_eq!(manager.pid(), Some(pid));
     assert!(!legacy_db.exists());
     assert!(!legacy_lock.exists());
     assert!(db_file.exists());
