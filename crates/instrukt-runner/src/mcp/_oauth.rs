@@ -56,24 +56,6 @@ pub struct IngressCheckReport {
     pub callback_verified: bool,
 }
 
-fn current_generation(
-    conn: &Connection,
-    path: &Path,
-    company: &str,
-    person: &str,
-    server: &str,
-) -> Result<i64, StateDbError> {
-    Ok(conn
-        .query_row(
-            "SELECT generation FROM mcp_generations WHERE company = ?1 AND person = ?2 AND server = ?3",
-            params![company, person, server],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(path))?
-        .unwrap_or(0))
-}
-
 struct RawStoredLogin {
     resource: String,
     subject: Option<String>,
@@ -98,107 +80,115 @@ struct StoredLogin {
     renewing_until: Option<String>,
 }
 
-fn query_raw_login(
-    conn: &Connection,
-    path: &Path,
-    company: &str,
-    person: &str,
-    server: &str,
-) -> Result<Option<RawStoredLogin>, StateDbError> {
-    conn.query_row(
-        "SELECT resource, subject, return_id, access_token, expires_at, checked, refresh_token, renewing_until
-         FROM mcp_logins
-         WHERE company = ?1 AND person = ?2 AND server = ?3",
-        params![company, person, server],
-        |r| {
-            Ok(RawStoredLogin {
-                resource: r.get(0)?,
-                subject: r.get(1)?,
-                return_id: r.get(2)?,
-                raw_access_token: r.get(3)?,
-                expires_at: r.get(4)?,
-                checked: r.get(5)?,
-                raw_refresh_token: r.get(6)?,
-                renewing_until: r.get(7)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(StateDbError::sqlite(path))
+/// The database key and both token contexts must identify the same login.
+#[derive(Clone, Copy)]
+struct LoginKey<'a> {
+    company: &'a str,
+    person: &'a str,
+    server: &'a str,
 }
 
-fn decrypt_login(
-    raw: RawStoredLogin,
-    key: &StateCredentialKey,
-    company: &str,
-    person: &str,
-    server: &str,
-) -> Result<StoredLogin, StateDbError> {
-    let access_token = key.decrypt(
-        CredentialAad::McpLoginAccessToken {
-            company,
+impl<'a> LoginKey<'a> {
+    fn new(company: &'a ProjectSlug, person: &'a str, server: &'a str) -> Self {
+        Self {
+            company: company.as_str(),
             person,
             server,
-        },
-        &raw.raw_access_token,
-    )?;
-    let refresh_token = raw
-        .raw_refresh_token
-        .as_deref()
-        .map(|stored| {
-            key.decrypt(
-                CredentialAad::McpLoginRefreshToken {
-                    company,
-                    person,
-                    server,
-                },
-                stored,
-            )
-        })
-        .transpose()?;
-    Ok(StoredLogin {
-        resource: raw.resource,
-        subject: raw.subject,
-        return_id: raw.return_id,
-        access_token,
-        raw_access_token: raw.raw_access_token,
-        expires_at: raw.expires_at,
-        checked: raw.checked,
-        refresh_token,
-        raw_refresh_token: raw.raw_refresh_token,
-        renewing_until: raw.renewing_until,
-    })
-}
+        }
+    }
 
-fn encrypt_login_tokens(
-    key: &StateCredentialKey,
-    company: &str,
-    person: &str,
-    server: &str,
-    access_token: &str,
-    refresh_token: Option<&str>,
-) -> Result<(String, Option<String>), StateDbError> {
-    let enc_access = key.encrypt(
+    fn access_aad(self) -> CredentialAad<'a> {
         CredentialAad::McpLoginAccessToken {
-            company,
-            person,
-            server,
-        },
-        access_token,
-    )?;
-    let enc_refresh = refresh_token
-        .map(|rt| {
-            key.encrypt(
-                CredentialAad::McpLoginRefreshToken {
-                    company,
-                    person,
-                    server,
-                },
-                rt,
+            company: self.company,
+            person: self.person,
+            server: self.server,
+        }
+    }
+
+    fn refresh_aad(self) -> CredentialAad<'a> {
+        CredentialAad::McpLoginRefreshToken {
+            company: self.company,
+            person: self.person,
+            server: self.server,
+        }
+    }
+
+    fn current_generation(self, conn: &Connection, path: &Path) -> Result<i64, StateDbError> {
+        Ok(conn
+            .query_row(
+                "SELECT generation FROM mcp_generations WHERE company = ?1 AND person = ?2 AND server = ?3",
+                params![self.company, self.person, self.server],
+                |r| r.get(0),
             )
+            .optional()
+            .map_err(StateDbError::sqlite(path))?
+            .unwrap_or(0))
+    }
+
+    fn query_raw_login(
+        self,
+        conn: &Connection,
+        path: &Path,
+    ) -> Result<Option<RawStoredLogin>, StateDbError> {
+        conn.query_row(
+            "SELECT resource, subject, return_id, access_token, expires_at, checked, refresh_token, renewing_until
+             FROM mcp_logins
+             WHERE company = ?1 AND person = ?2 AND server = ?3",
+            params![self.company, self.person, self.server],
+            |r| {
+                Ok(RawStoredLogin {
+                    resource: r.get(0)?,
+                    subject: r.get(1)?,
+                    return_id: r.get(2)?,
+                    raw_access_token: r.get(3)?,
+                    expires_at: r.get(4)?,
+                    checked: r.get(5)?,
+                    raw_refresh_token: r.get(6)?,
+                    renewing_until: r.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(StateDbError::sqlite(path))
+    }
+
+    fn decrypt_login(
+        self,
+        raw: RawStoredLogin,
+        key: &StateCredentialKey,
+    ) -> Result<StoredLogin, StateDbError> {
+        let access_token = key.decrypt(self.access_aad(), &raw.raw_access_token)?;
+        let refresh_token = raw
+            .raw_refresh_token
+            .as_deref()
+            .map(|stored| key.decrypt(self.refresh_aad(), stored))
+            .transpose()?;
+        Ok(StoredLogin {
+            resource: raw.resource,
+            subject: raw.subject,
+            return_id: raw.return_id,
+            access_token,
+            raw_access_token: raw.raw_access_token,
+            expires_at: raw.expires_at,
+            checked: raw.checked,
+            refresh_token,
+            raw_refresh_token: raw.raw_refresh_token,
+            renewing_until: raw.renewing_until,
         })
-        .transpose()?;
-    Ok((enc_access, enc_refresh))
+    }
+
+    fn encrypt_login_tokens(
+        self,
+        key: &StateCredentialKey,
+        access_token: &str,
+        refresh_token: Option<&str>,
+    ) -> Result<(String, Option<String>), StateDbError> {
+        let enc_access = key.encrypt(self.access_aad(), access_token)?;
+        let enc_refresh = refresh_token
+            .map(|rt| key.encrypt(self.refresh_aad(), rt))
+            .transpose()?;
+        Ok((enc_access, enc_refresh))
+    }
 }
 
 /// Verify local `ingress.url`, local cluster NATS endpoint reachability, and one real
@@ -324,7 +314,7 @@ pub fn sign_out(
             let mut revoke_list: Vec<(String, RawStoredLogin)> = Vec::new();
             let mut affected = 0usize;
             for srv in &servers {
-                if let Some(login) = query_raw_login(tx, &path, company.as_str(), &person, srv)? {
+                if let Some(login) = LoginKey::new(company, &person, srv).query_raw_login(tx, &path)? {
                     revoke_list.push((srv.clone(), login));
                 }
                 tx.execute(
@@ -358,7 +348,9 @@ pub fn sign_out(
         match StateCredentialKey::load(home) {
             Ok(key) => {
                 for (server_name, raw_item) in to_revoke {
-                    match decrypt_login(raw_item, &key, company.as_str(), &person, &server_name) {
+                    match LoginKey::new(company, &person, &server_name)
+                        .decrypt_login(raw_item, &key)
+                    {
                         Ok(item) => best_effort_revoke_token(RevokeTokenRequest {
                             home,
                             company,
@@ -656,6 +648,7 @@ pub(crate) fn resolve_sign_in_login(
             ),
         })?;
     let person = email.to_lowercase();
+    let login_key = LoginKey::new(company, &person, server.name.as_str());
     let sign_in_cfg = server.sign_in.clone().unwrap_or_default();
     let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
@@ -703,26 +696,14 @@ pub(crate) fn resolve_sign_in_login(
 
     // 2. Check cached login in mcp_logins (decrypting outside StateRead).
     let raw_cached = if let Some(db) = StateRead::open(&inspection)? {
-        query_raw_login(
-            db.conn(),
-            db.path(),
-            company.as_str(),
-            &person,
-            server.name.as_str(),
-        )?
+        login_key.query_raw_login(db.conn(), db.path())?
     } else {
         None
     };
     let cached = match raw_cached {
         Some(raw) => {
             let key = StateCredentialKey::load(&inspection)?;
-            Some(decrypt_login(
-                raw,
-                &key,
-                company.as_str(),
-                &person,
-                server.name.as_str(),
-            )?)
+            Some(login_key.decrypt_login(raw, &key)?)
         }
         None => None,
     };
@@ -1031,7 +1012,7 @@ pub(crate) fn resolve_sign_in_login(
         let path = db.path().to_path_buf();
         let outcome: Result<PendingSignIn, String> = db.write::<_, StateDbError>(|tx| {
             let current_gen =
-                current_generation(tx, &path, company.as_str(), &person, server.name.as_str())?;
+                login_key.current_generation(tx, &path)?;
             tx.execute(
                 "UPDATE mcp_sign_ins
                  SET state = 'expired', closed_at = ?1, code_verifier = NULL, nonce = NULL, link = NULL
@@ -1136,6 +1117,7 @@ fn wait_and_complete(
     pending: &PendingSignIn,
     deadline: Instant,
 ) -> Result<(Login, Vec<Login>), McpError> {
+    let login_key = LoginKey::new(company, person, server.name.as_str());
     loop {
         if let Ok(Some(entry)) = store.claim(&pending.state_digest) {
             return complete_claimed_return(
@@ -1167,14 +1149,9 @@ fn wait_and_complete(
                 .optional()
                 .map_err(StateDbError::sqlite(read.path()))?;
             let token = if status.as_ref().is_some_and(|(s, _, _)| s == "completed") {
-                query_raw_login(
-                    read.conn(),
-                    read.path(),
-                    company.as_str(),
-                    person,
-                    server.name.as_str(),
-                )?
-                .map(|row| row.raw_access_token)
+                login_key
+                    .query_raw_login(read.conn(), read.path())?
+                    .map(|row| row.raw_access_token)
             } else {
                 None
             };
@@ -1190,14 +1167,7 @@ fn wait_and_complete(
             "completed" => {
                 if let Some(raw_access) = completed_raw_token {
                     let key = StateCredentialKey::load(home)?;
-                    let access_token = key.decrypt(
-                        CredentialAad::McpLoginAccessToken {
-                            company: company.as_str(),
-                            person,
-                            server: server.name.as_str(),
-                        },
-                        &raw_access,
-                    )?;
+                    let access_token = key.decrypt(login_key.access_aad(), &raw_access)?;
                     return Ok(bearer_logins(&server.name, access_token));
                 }
             }
@@ -1315,6 +1285,7 @@ fn complete_claimed_return(
     pending: &PendingSignIn,
     entry: SignInReturnEntry,
 ) -> Result<(Login, Vec<Login>), McpError> {
+    let login_key = LoginKey::new(company, person, server.name.as_str());
     let state_digest = pending.state_digest.as_str();
     let now = Timestamp::now();
     let claimed = {
@@ -1461,21 +1432,15 @@ fn complete_claimed_return(
 
     // Encrypt access and refresh tokens outside state/writer.lock before opening StateDb.
     let state_key = StateCredentialKey::ensure(home)?;
-    let (encrypted_access_token, encrypted_refresh_token) = encrypt_login_tokens(
-        &state_key,
-        company.as_str(),
-        person,
-        server.name.as_str(),
-        &access_token,
-        refresh_token.as_deref(),
-    )?;
+    let (encrypted_access_token, encrypted_refresh_token) =
+        login_key.encrypt_login_tokens(&state_key, &access_token, refresh_token.as_deref())?;
 
     let now_str = now.to_string();
     let saved = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
-            if current_generation(tx, &path, company.as_str(), person, server.name.as_str())?
+            if login_key.current_generation(tx, &path)?
                 != pending.generation
             {
                 return Ok(false);
@@ -1918,6 +1883,7 @@ fn try_refresh_login(
     identity_cfg: Option<&SignInIdentity>,
     failed_access_token: Option<&str>,
 ) -> Result<Option<(Login, Vec<Login>)>, McpError> {
+    let login_key = LoginKey::new(company, person, server.name.as_str());
     let token_endpoint = auth.token_endpoint().ok_or_else(|| McpError::Server {
         server: server.name.to_string(),
         cause: "authorization server metadata omits `token_endpoint`".into(),
@@ -1964,24 +1930,12 @@ fn try_refresh_login(
         let now_str = now.to_string();
 
         if let Some(read) = StateRead::open(&inspection)? {
-            let peek = query_raw_login(
-                read.conn(),
-                read.path(),
-                company.as_str(),
-                person,
-                server.name.as_str(),
-            )?;
+            let peek = login_key.query_raw_login(read.conn(), read.path())?;
             drop(read);
             let Some(peek) = peek else {
                 return Ok(None);
             };
-            let peek = decrypt_login(
-                peek,
-                &state_key,
-                company.as_str(),
-                person,
-                server.name.as_str(),
-            )?;
+            let peek = login_key.decrypt_login(peek, &state_key)?;
             if peek.resource != server.url || peek.return_id != registration.return_id {
                 return Ok(None);
             }
@@ -2016,17 +1970,11 @@ fn try_refresh_login(
             let path = db.path().to_path_buf();
             db.write::<_, StateDbError>(|tx| {
                 let Some(raw_row) =
-                    query_raw_login(tx, &path, company.as_str(), person, server.name.as_str())?
+                    login_key.query_raw_login(tx, &path)?
                 else {
                     return Ok(LeaseStep::StartSignIn);
                 };
-                let row = decrypt_login(
-                    raw_row,
-                    &state_key,
-                    company.as_str(),
-                    person,
-                    server.name.as_str(),
-                )?;
+                let row = login_key.decrypt_login(raw_row, &state_key)?;
                 if row.resource != server.url || row.return_id != registration.return_id {
                     return Ok(LeaseStep::StartSignIn);
                 }
@@ -2062,7 +2010,7 @@ fn try_refresh_login(
                 }
 
                 let gen_val =
-                    current_generation(tx, &path, company.as_str(), person, server.name.as_str())?;
+                    login_key.current_generation(tx, &path)?;
                 let acquired = tx
                     .execute(
                         "UPDATE mcp_logins SET renewing_until = ?4
@@ -2199,22 +2147,14 @@ fn try_refresh_login(
         let new_refresh = parsed.refresh_token.unwrap_or(refresh_token);
 
         // Encrypt renewed credentials outside state/writer.lock.
-        let (encrypted_access, encrypted_refresh) = encrypt_login_tokens(
-            &state_key,
-            company.as_str(),
-            person,
-            server.name.as_str(),
-            &access_token,
-            Some(&new_refresh),
-        )?;
+        let (encrypted_access, encrypted_refresh) =
+            login_key.encrypt_login_tokens(&state_key, &access_token, Some(&new_refresh))?;
 
         let saved = {
             let mut db = StateDb::open(home)?;
             let path = db.path().to_path_buf();
             db.write::<_, StateDbError>(|tx| {
-                if current_generation(tx, &path, company.as_str(), person, server.name.as_str())?
-                    != generation
-                {
+                if login_key.current_generation(tx, &path)? != generation {
                     return Ok(false);
                 }
                 let updated = tx
@@ -2268,13 +2208,7 @@ fn try_refresh_login(
                 let mut db = StateDb::open(home)?;
                 let path = db.path().to_path_buf();
                 db.write::<_, StateDbError>(|tx| {
-                    if current_generation(
-                        tx,
-                        &path,
-                        company.as_str(),
-                        person,
-                        server.name.as_str(),
-                    )? != generation
+                    if login_key.current_generation(tx, &path)? != generation
                     {
                         return Ok(false);
                     }
@@ -2317,9 +2251,7 @@ fn try_refresh_login(
             let mut db = StateDb::open(home)?;
             let path = db.path().to_path_buf();
             db.write::<_, StateDbError>(|tx| {
-                if current_generation(tx, &path, company.as_str(), person, server.name.as_str())?
-                    == generation
-                {
+                if login_key.current_generation(tx, &path)? == generation {
                     tx.execute(
                         "DELETE FROM mcp_logins
                          WHERE company = ?1 AND person = ?2 AND server = ?3 AND return_id = ?4",
