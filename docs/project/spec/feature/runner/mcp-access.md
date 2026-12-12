@@ -512,11 +512,12 @@ never read or messaged by any company connector worker):
   operator and no speaker email address to match against, exchange and renewal
   perform no speaker-email matching (when a signed return is taken, full
   signed-return ID token validation still runs before and after code exchange).
-  Once stored, the login is reused transparently by the local operator and all
-  platform sessions, renewed proactively before expiry and once on HTTP `401`
-  (single-flight across concurrent callers), and removed to start a fresh
-  sign-in when renewal is refused with `invalid_grant` or no refresh token was
-  issued. If the state key is unavailable or cannot decrypt the login, access
+  The local operator and platform sessions authorized to use that server
+  share the stored login. Instrukt renews it proactively before expiry and
+  once on HTTP `401`, with one renewal at a time across concurrent callers.
+  When renewal is needed but no refresh token was issued or the provider
+  returns `invalid_grant`, instrukt removes the login and starts a fresh sign-in.
+  If the state key is unavailable or cannot decrypt the login, access
   fails closed. The operator can clear the affected server's login even when
   unreadable and sign in again with a working key.
 <!-- /planned:platform-mcp-sign-in -->
@@ -1207,11 +1208,11 @@ Then the call is refused without exposing the server or the machine operator's l
   return: its sign-ins are refused unless it names itself on the return or
   the operator accepts returns without an issuer.
 <!-- planned:platform-mcp-sign-in -->
-- A machine-wide sign-in serves the single machine operator: once completed,
-  every platform and unbound session on this computer can call that server
-  under the operator's granted scopes until sign-out or revocation, and no
-  speaker-email matching applies because the machine home has no per-speaker
-  identity.
+- A machine-wide sign-in grants no additional MCP access. Platform and
+  unbound sessions already permitted to call the server under
+  `project/instrukt/spec/feature/configuration/roles-and-capabilities`
+  use the operator's scopes until sign-out or revocation. The machine home
+  has one operator, so there is no speaker email to match.
 <!-- /planned:platform-mcp-sign-in -->
 
 ## See Also
