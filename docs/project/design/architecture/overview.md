@@ -335,10 +335,12 @@ and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
 `instrukt company reply` committing only a short post-effect settlement write
 in `state/instrukt.db` after connector acceptance (never holding
-`state/writer.lock` across external network I/O). Synchronous read-only or
-single-file company commands (`instrukt company targets`,
-`instrukt company message`, `instrukt company status`, `instrukt mcp`, and
-`post-commit` knowledge proposals) never acquire `state/writer.lock`. Legacy
+`state/writer.lock` across external network I/O). The binding reads for
+`instrukt company targets`, `instrukt company message`, `instrukt company status`,
+`instrukt mcp`, and `post-commit` knowledge proposals take no writer lock.
+Discovery also runs connector calls without that lock. After output, the CLI
+hands off any outside-call counts in a short transaction that can wait for the
+shared writer lock (`project/instrukt/design/architecture/outside-gate`). Legacy
 `state/company-turn-status/*.json` currently remains on disk as a fenced
 divergence tracked in `project/instrukt/design/architecture/homes` (not a
 pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
@@ -349,11 +351,13 @@ and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
 `instrukt company reply` committing only a short post-effect settlement write
 in `state/instrukt.db` after connector acceptance (never holding
-`state/writer.lock` across external network I/O). Synchronous read-only or
-single-file company commands (`instrukt company members`,
-`instrukt company channels`, `instrukt company message`,
-`instrukt company status`, `instrukt mcp`, and `post-commit` knowledge
-proposals) never acquire `state/writer.lock`. Legacy
+`state/writer.lock` across external network I/O). The binding reads for
+`instrukt company members`, `instrukt company channels`, `instrukt company message`,
+`instrukt company status`, `instrukt mcp`, and `post-commit` knowledge proposals
+take no writer lock. Discovery also runs connector calls without that lock.
+After output, the CLI hands off any outside-call counts in a short transaction
+that can wait for the shared writer lock
+(`project/instrukt/design/architecture/outside-gate`). Legacy
 `state/company-turn-status/*.json` currently remains on disk as a fenced
 divergence tracked in `project/instrukt/design/architecture/homes` (not a
 pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
