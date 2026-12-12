@@ -2,6 +2,68 @@
 
 ## 0.1.0
 
+### Breaking edge transition to explicit role models
+
+**Before release.** Publish this deprecation and migration notice in the
+delivery PR. Serve the existing flags and format from that notice through
+the last compatible green edge build. Before merging, the release owner
+records that build identity and confirms in the release communication that
+known script, editor and agent consumers have migrated or handle both
+formats. Extend the window on the old build if consumers need longer.
+Green main can reach unattended edge installations immediately. If a
+stable version ships the old interface first, keep serving it for a
+documented deprecation window and reserve removal for a major release.
+
+1. Remove `--agent` and `--tier` from `todo create` and `todo update` now.
+   After cutover either flag fails. Drop the optional agent line and agent
+   preference field from todo display parsers. There is no replacement
+   task flag. Previously pinned tasks, including scheduled work whose
+   instructions name a provider, use the applicable role for new starts,
+   worker assignments and future firings. Instructions stay intact. Review
+   scheduled work and company routes before deliberate rollout. A role edit
+   affects every user of that role.
+2. Follow the normal installer and `instrukt install` path. On deliberate
+   upgrades use `instrukt install --check` to inspect pending work first.
+   Installation backs up the old agents document, deployment record when
+   present and database under `backups/pre-migrate-*` before conversion.
+   Agents schema 4 becomes 5. The converter resolves both inherited axes
+   against the earlier defaults, preserves distinct choices in order and
+   keeps accounts outside that order available only to explicitly routed
+   companies. Unused catalogue entries remain recoverable in the backup.
+   Recognized unedited copies and empty overrides can disappear.
+   Database version 57 preserves old pins and request preferences as
+   inactive evidence. Existing sessions and unresolved launches keep their
+   captured selections. Only an authorized fresh retry selects again.
+3. Branch automation on `schema_version` from `instrukt config get --agents
+   --json`. In `config show agents` and `agents list`, replace `default.order`,
+   `default.tier`, `roles.<role>.order`, `roles.<role>.tier` and
+   `profiles.<profile>.<light|standard|strong|premium>` lookups with
+   `default.candidates` and `roles.<role>.candidates`. Each item carries
+   `profile`, `model`, optional `effort`, native settings and optional
+   `company_only`. Profiles retain `kind` and `instance`. Read literal
+   dotted paths such as `roles.builder.candidates.0.model`, fetch
+   `config get --agents --revision` and replace complete lists via
+   `config patch --agents --revision <rev> --from-file <patch>`.
+   Confirm inherited lists with `config show agents`. Refresh both
+   `instrukt` and `instrukt-configure` skills and the agents editor schema
+   from the matching release before editing.
+4. For `events bind --reserve --json`, retain the token and key, respect
+   `start_allowed` and read `selection` instead of `preferences`. The
+   selection fields are unchanged on reservations and native attempts.
+   Historical captures may lack a selection. Never infer permission to
+   start from that absence.
+
+**Recovery.** If backup or validation fails, repair the reported cause and
+rerun installation. A committed database migration can precede a failure
+converting a file. Keep the backup and completed-step notices and prefer
+forward repair. For rollback, stop dispatch, preserve newer work separately
+and restore a matching pre-upgrade home, protected secrets and compatible
+release together. Reconcile later work, claims, outstanding native keys and
+role routes before restarting. Never run the earlier reader against the new
+database, downgrade encrypted records in place or replay an uncertain start.
+An alternate-directory archive extraction checks bytes only. Restoring to
+the live home runs the upgrade boundary.
+
 ### Workspace source records (`.meta.yaml` schema v2) and retirement of `--promoted`
 
 Living-workspace envelopes (`~/.instrukt/workspaces/{global,project/<slug>}/<name>/.meta.yaml`,
