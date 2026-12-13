@@ -2,6 +2,26 @@
 
 ## 0.1.0
 
+### MCP requests use the speaker's own access
+
+The `--obo` option is retired from `mcp list-tools` and `mcp call`. Both
+commands reject it before contacting the service, including for workspace
+administrators. Existing audit records and saved logins remain in place.
+
+1. Announce the change to script and agent maintainers in the delivery PR
+   and release notes. The deprecation window runs from that notice through
+   the last compatible edge build. Confirm affected callers have migrated
+   before cutover. If a stable release exposes the option, keep the old
+   release available through the announced window and remove the option
+   in the next major release.
+2. Stop requests that depend on a colleague's connection. Have that person
+   make a fresh request with their own access. Simply dropping the option
+   can run the action under the wrong login. For role checks, sign in with
+   a dedicated test account and sample data.
+3. If rollback is necessary, pause affected automation first. The previous
+   release can use another member's connection again. Keep those requests
+   disabled until the corrected release is in place.
+
 ### Machine MCP access for custom focused roles
 
 Before upgrading, review the effective grants in `instrukt agents list`,

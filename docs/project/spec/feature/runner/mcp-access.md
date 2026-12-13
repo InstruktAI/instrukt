@@ -139,9 +139,17 @@ fail-closed active-speaker lookup (`project/instrukt/spec/domain/company`,
   per the table below without inheriting any prior member's identity or
   credentials.
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 Except for an authenticated workspace administrator invoking `list-tools` or
 `call` with `--obo <email>` (see On-behalf-of access below), no argument and no
 value the agent passes selects a speaker or a member.
+<!-- change:remove-mcp-on-behalf-of-access -->
+The active speaker determines whose member login `list-tools` and `call`
+use, including when a workspace administrator asks. Neither command accepts
+a member selector. An invocation that supplies one fails before credential
+lookup or server contact, so it cannot run under a different login. Tool
+arguments are data for the service and never select the connection.
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 
 A speaker's stored logins are those of the one member entry of that company
 (`project/instrukt/spec/feature/configuration/company-homes`) whose email
@@ -175,6 +183,7 @@ or by where the message came from: what the person may do is decided by the
 server's own permissions for the login they signed in with. The server's
 answer, a refusal included, reaches the caller as it does for any call.
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 #### On-behalf-of access (`--obo <email>`)
 
 During an active company conversation turn whose verified speaker is a workspace
@@ -207,6 +216,8 @@ before any credential is read or any server is contacted:
   out another person remains the local operator's outside-session `sign-out`
   command.
 
+<!-- change:remove-mcp-on-behalf-of-access -->
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 ### Sign-in
 
 A sign-in follows the MCP authorization specification: the authorization code
@@ -737,6 +748,7 @@ the local operator's.
 
 ### Commands
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 | Command | Does |
 | --- | --- |
 | `instrukt mcp list` | Names each visible server with its description and origin. Shows available registration details for declared and host-referenced clients as described in Registrations. Contacts no server, initializes no registration and reads no secret. |
@@ -748,6 +760,19 @@ the local operator's.
 | `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
 | `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+<!-- change:remove-mcp-on-behalf-of-access -->
+| Command | Does |
+| --- | --- |
+| `instrukt mcp list` | Names each visible server with its description and origin. Shows available registration details for declared and host-referenced clients as described in Registrations. Contacts no server, initializes no registration and reads no secret. |
+| `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in, never disclosing secrets, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp list-tools <name>` | Returns that server's tool catalog with each tool's name, description and input shape. |
+| `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
+| `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
+| `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
+| `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 
 - `list` and `list-tools` accept `--json`.
 - `list-tools` carries the login a call to that server would carry and is
@@ -784,6 +809,7 @@ the local operator's.
 
 ## Use cases
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 ### UC-MA1: An agent uses a tool as the person who asked
 
 ```gherkin
@@ -795,6 +821,21 @@ But when that member has no stored login for the server
 Then the call is refused naming the member and the missing login
 And no other login is used
 ```
+<!-- change:remove-mcp-on-behalf-of-access -->
+### UC-MA1: An agent uses a tool as the person who asked
+
+```gherkin
+Given a company member asks the company's agent for work that needs a server the company declares with stored logins
+When the agent lists the server's tools and calls one of them
+Then both requests reach the server under that member's own login, including when the member is a workspace administrator
+And the agent supplied no credential
+But when that member has no stored login for the server
+Then the call is refused naming the member and the missing login
+And no other login is used
+But when the agent requests either operation under another member's login
+Then the request fails without contacting the server
+```
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 
 ### UC-MA2: Run a company's unattended work under the company's own login
 
@@ -926,6 +967,7 @@ Then the patch is accepted and validated
 
 ### UC-MA15
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 ### UC-MA16: Administrator calls an MCP server on behalf of another company member
 
 ```gherkin
@@ -939,6 +981,9 @@ Then the call is refused naming the target member and neither the administrator'
 But when a non-administrator speaker attempts to act on behalf of another member
 Then the call is refused before contacting the server
 ```
+<!-- change:remove-mcp-on-behalf-of-access -->
+### UC-MA16
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 
 ### UC-MA17: Sign in to a server whose provider proves its return by signature
 

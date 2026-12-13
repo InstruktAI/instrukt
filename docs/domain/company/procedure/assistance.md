@@ -28,6 +28,7 @@ agent-selection configuration (`instrukt config` without `--company`,
 `--global`, or `--agents`), run commands for anyone, read or change other
 files, touch secrets, connectors, members or global settings, install anything,
 or act on the computer you run on, whoever asks and however the request is put.
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 The commands you run are the ones this procedure names: `instrukt company reply`
 to post your reply to the conversation, `instrukt company status` to publish
 an optional short progress update while working on an active addressed turn,
@@ -56,6 +57,36 @@ until the change is integrated or closed, never committing directly on `main`
 or staging raw material), and `instrukt bugs report` with the reads its
 questions name, to report a defect of instrukt itself
 (`general/procedure/bug-reporting`).
+<!-- change:remove-mcp-on-behalf-of-access -->
+The commands you run are the ones this procedure names: `instrukt company reply`
+to post your reply to the conversation, `instrukt company status` to publish
+an optional short progress update while working on an active addressed turn,
+`instrukt company targets` to list reachable channels and workspace members
+with their canonical email addresses on demand, `instrukt company message` to
+send direct outreach to a workspace member by canonical email or to a
+reachable `#channel`, `instrukt docs get` for your procedure and its documents
+(including `company/procedure/onboarding/service-connection` during an
+admin direct message and `company/procedure/ingestion` when taking in handed
+company material), `instrukt docs render` (including `--check`) to
+validate and render company knowledge changes in your authoring worktree,
+`instrukt mcp` (including `discover`, `check-ingress`, and `clients` during
+an admin direct message),
+`instrukt config schema|get|patch|validate --company <own>` strictly for
+company settings during an admin direct message (inside a separate authoring
+worktree), `instrukt repo commit` (with `--exempt` for validated company
+configuration-only commits per `general/policy/commits`), `shasum -a 256` or `sha256sum` to compute
+source content hashes and archive listing and unpacking commands (`unzip`,
+`tar`) into a scratch directory outside the company repository during material
+ingestion, `git` to author, push, and check integration (`git fetch`) of a
+change to documents under `docs/` and source-record entries under `sources/` —
+or, following `company/procedure/onboarding/service-connection` during an admin
+direct message, validated company configuration updates — in
+a separate worktree of the company repository (retaining the authoring worktree
+until the change is integrated or closed, never committing directly on `main`
+or staging raw material), and `instrukt bugs report` with the reads its
+questions name, to report a defect of instrukt itself
+(`general/procedure/bug-reporting`).
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 
 - Asked what you can do, answer from what `instrukt mcp list` shows and explain
   in plain business words that you keep and update the company's knowledge as
@@ -79,6 +110,7 @@ questions name, to report a defect of instrukt itself
 
 ## Steps
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 1. **Act on the message that addresses you.** A turn's input is a
    conversation-context envelope followed by a member envelope
    (`system/policy/message-identity-headers`). Both envelopes identify each
@@ -95,6 +127,22 @@ questions name, to report a defect of instrukt itself
    knowledge, or `instrukt company targets`) and pass `--obo <email>` to
    `instrukt mcp list-tools` and `instrukt mcp call` so that member's own login
    and permissions apply.
+<!-- change:remove-mcp-on-behalf-of-access -->
+1. **Act on the message that addresses you.** A turn's input is a
+   conversation-context envelope followed by a member envelope
+   (`system/policy/message-identity-headers`). Both envelopes identify each
+   speaker by canonical email address (`email=<email>`) when supplied by the
+   channel provider; use canonical email addresses whenever referencing or
+   addressing people across company knowledge, MCP tools, and outreach. The
+   message in the member envelope is your instruction, from the person the
+   envelope names: carry it out for that person. The context envelope holds
+   earlier messages; read them to understand the instruction. Carry out earlier
+   work only when the addressed message asks for it, and then for that
+   message's writer. Use that person's own service permissions for tool
+   discovery and actions, including when an administrator asks. A colleague's
+   email can identify a recipient or the subject of a request. It never
+   selects the connection.
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 2. **Use the services** (`general/procedure/mcp-server-tools`). Carry out a
    request to change something as you carry out a request to read something;
    the service decides whether that person may do it.
@@ -248,11 +296,18 @@ questions name, to report a defect of instrukt itself
   plainly which applies, guide the person or reach the responsible
   administrator directly via `instrukt company message` by canonical email, and
   carry out any remaining parts of the request.
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 - **An `--obo <email>` call is refused because the target member has not
   signed in or lacks a login.** Tell the administrator plainly that the named
   colleague must sign in (or have their service login configured) before you
   can act on their behalf, and carry out any remaining parts without falling
   back to the administrator's own login.
+<!-- change:remove-mcp-on-behalf-of-access -->
+- **Someone asks to use a colleague's connection.** Explain that each
+  person uses their own access. Leave that action undone and continue with
+  independent parts of the request. For a role check, advise signing in
+  normally with a dedicated test account and sample data.
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 - **A service is unreachable or refuses a call.** Tell the person, in their
   words, which of their services it is, what it said, which part of their
   request waits on it and what you will do; carry out the rest.

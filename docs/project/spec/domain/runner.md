@@ -327,6 +327,7 @@ ingress path. Each invocation authorizes and executes only its own request.
 The pending sign-in retains the proof needed to finish authorization,
 without retaining the link or a tool invocation to replay.
 
+<!-- planned-change:remove-mcp-on-behalf-of-access -->
 MCP administrator on-behalf-of execution (`--obo <email>` on
 `instrukt mcp list-tools` and `instrukt mcp call`) is the runner's
 (`project/instrukt/spec/feature/runner/mcp-access`). The runner's MCP core
@@ -342,6 +343,8 @@ login exists, and emits production `INFO`-level dual-attribution audit records
 `project/instrukt/spec/feature/configuration/logging`.
 
 
+<!-- change:remove-mcp-on-behalf-of-access -->
+<!-- /planned-change:remove-mcp-on-behalf-of-access -->
 Fleet attention is the runner's: which facts of a project's active work are
 attention conditions, the `runner.attention.*` vocabulary, each condition's
 occurrence identity, a project's attention episode, the fleet-attention
