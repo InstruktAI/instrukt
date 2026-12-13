@@ -4500,11 +4500,20 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
         failure.as_deref(),
         Some("failed-turn retries exhausted without a reply")
     );
-    let dlq_out = c
-        .env
-        .run(c.env.home(), ["events", "dead-letters", "--json"])
-        .success();
-    let dlq_json = String::from_utf8(dlq_out.get_output().stdout.clone()).unwrap();
+    let mut dlq_json = String::new();
+    wait("exhausted delivery parked on dead-letter stream", || {
+        let out = c
+            .env
+            .run(c.env.home(), ["events", "dead-letters", "--json"])
+            .success();
+        let json = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        if entries.is_empty() {
+            return false;
+        }
+        dlq_json = json;
+        true
+    });
     insta::assert_snapshot!(crate::fixtures::work::redact(
             &dlq_json.replace("Generate the quarterly rollup.", "[EXPOSED QUESTION]")
         ), @r#"
