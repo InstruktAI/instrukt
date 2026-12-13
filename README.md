@@ -428,7 +428,7 @@ sequenceDiagram
 1. **The message arrives over a connection instrukt opened.** The Slack connector connects outward, so the computer needs no public address for chat.
 2. **It is marked as Sarah's.** instrukt records who spoke and passes the message to the session bound to that conversation, which runs in Acme's folder with Acme's knowledge.
 3. **The right procedure loads.** The agent's instruction file names the `erpnext` domain, and the domain's index has a line that says when to record work hours. The agent fetches that procedure and learns Acme's rules: log once, on Sarah's own employee record, against the named job.
-4. **It calls ERPNext as Sarah.** The agent runs `instrukt mcp call erpnext …`, and instrukt attaches the login of the person being answered. The agent cannot choose whose login a call carries. The one exception is a workspace administrator, who can have the agent act for another member with that member's own login. The first time, Sarah gets a private sign-in link, signs in with her own ERPNext account, and the waiting call finishes. After that instrukt renews her login itself.
+4. **It calls ERPNext as Sarah.** When the agent lists tools or runs `instrukt mcp call erpnext …`, instrukt uses the login of the person being answered. Workspace administrators also use their own login. The first time, Sarah gets a private sign-in link, signs in with her own ERPNext account, and the waiting call finishes. After that instrukt renews her login itself.
 5. **ERPNext applies her permissions.** There is no second permission system to keep in step.
 6. **The agent checks before it answers.** The procedure has it look for a duplicate, submit the timesheet, read the record back and reply in one sentence.
 
