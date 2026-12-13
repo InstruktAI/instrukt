@@ -347,7 +347,7 @@ same **Critical** finding.
 
 #### Security review
 
-**Authority:** `sdlc/policy/definition-of-done` on security, `sdlc/policy/security-awareness`.
+**Authority:** `sdlc/policy/definition-of-done` on security, `sdlc/policy/security-awareness`, `system/policy/public-surface-privacy`.
 
 Check the diff for security issues against the Definition of Done security gates:
 
@@ -357,16 +357,18 @@ Check the diff for security issues against the Definition of Done security gates
 4. **Injection**: No untrusted data interpolated into shell commands, SQL, templates, or another executable language.
 5. **Authorization**: Access control checks present where required.
 6. **Error messages**: Stack traces and internal paths not exposed to end users.
-7. **Repository privacy**: Inspect every changed text surface — including documentation,
-   comments, examples, tests, fixtures, configuration samples, artifacts, and
-   generated-looking files — for environment-derived computer or host names, usernames,
-   internal addresses, absolute machine-local paths, session or transcript exports, debug
-   dumps, or private topology. Operational documentation uses placeholders and points to
-   the runtime discovery surface instead of copying current values.
+7. **Public-surface privacy**: Inspect every changed text surface (including
+   documentation, comments, examples, tests, fixtures, snapshots, configuration
+   samples, artifacts, and generated-looking files) and every introduced commit's
+   message, effective author and committer identities, and intermediate changes
+   for secrets, environment-derived operational state, PII, customer identity,
+   or live external identifiers (`system/policy/public-surface-privacy`). Record
+   any finding by location and disclosed category without reproducing the private
+   value in the published report.
 
-Repository privacy is semantic reviewer judgment. Do not automate it with regex, keyword,
-denylist, or other prose scanning; credential secret scanning remains a separate mechanical
-control. Security violations are **Critical** findings.
+Public-surface privacy is semantic reviewer judgment (`system/policy/public-surface-privacy`).
+Do not automate it with regex, keyword, denylist, or other prose scanning; credential secret
+scanning remains a separate mechanical control. Security violations are **Critical** findings.
 
 #### Test coverage check
 

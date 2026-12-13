@@ -46,9 +46,11 @@ main.
 2. **Author and verify.** Make the change there and run the checks the
    repository's own instructions name, `instrukt docs validate` for snippets
    included.
-3. **Commit through instrukt.** Commit with `instrukt repo commit`, declaring
-   human involvement, and with `--todo <slug>` when the change carries pending
-   documentation for that todo.
+3. **Commit through instrukt.** Verify that staged files, the commit subject
+   and body, and both effective git identities (author and committer) satisfy
+   `system/policy/public-surface-privacy`, then commit with
+   `instrukt repo commit`, declaring human involvement, and with
+   `--todo <slug>` when the change carries pending documentation for that todo.
 4. **Route review.** Decide by the routing rule of `general/policy/commits`
    whether independent review is owed. When it is, pick the `commit-reviewer`
    role's provider/model order and options from `instrukt agents list` (honoring

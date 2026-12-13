@@ -1,5 +1,5 @@
 ---
-source_sha256: ea84d1fb3e0d8cd8fd4fba791fd4688f31349f716687a2b1427ff5fddb730c70
+source_sha256: 7a113b70402658d2ceeea9f4e194464b4d48e9d8788a8582b5c78aa569745d6f
 model: gemini-4-neon
 ---
 - owner = authorized recurring `task` todo (`sdlc/spec/todo-kind-task`), dispatched by runner when due in target project; `task-plan` names procedure, slug identifies task, task record supplies slug/schedule/project. Bug lifecycle owns diagnosis/implementation.
@@ -25,7 +25,7 @@ model: gemini-4-neon
 ### 4. File every remaining error signal
 - MUST via `general/procedure/bug-reporting` report one mechanism, subject = observed attempted operation, state supported consequence distinguishing outcome from its reporting (`sdlc/policy/todo-creation-discipline`). Only established relationships across operations; temporal/session proximity recorded as correlation, never causal sequence (`general/principle/grounding`). Establish deliberate/operator action before attributing downstream outcome to upstream failure.
 - MUST state expected outcome with contradicting current contract located via `instrukt docs index` and how operation breaks it. Preserve unknown operation/outcome explicitly; never infer from signature. No current contract for expectation -> neither file nor checkpoint; transcript retains observation. Reporting defect -> describe discrepancy without asserting underlying failure.
-- MUST submit observed error summary and representative excerpt through todos module as kind `bug`; filing grants task no coding authority. Confirm creation from result, record returned slug; failed filing -> retain signal/error/evidence outstanding, continue remaining signals, re-evaluate before retry.
+- MUST submit publishable observed error summary and non-disclosing resolvable occurrence reference through todos module as kind `bug`, keeping raw log excerpts with customer/PII/external-ID/host/local-path details out of public filings (`system/policy/public-surface-privacy`); filing grants task no coding authority. Confirm creation from result, record returned slug; failed filing -> retain signal/error/evidence outstanding, continue remaining signals, re-evaluate before retry.
 
 ### 5. Prepare the complete replacement checkpoint
 - complete scan = successful collection, causal classification, deduplication; every eligible signal filed, excluded, matched to existing/in-flight work or carried only for Step 3 recurrence check. Empty successful collection qualifies.

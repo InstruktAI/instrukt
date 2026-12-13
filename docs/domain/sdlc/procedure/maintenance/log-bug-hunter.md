@@ -129,8 +129,12 @@ suppressions are consulted before filing; the scan checkpoint is not their store
      A
      reporting defect is stated as the discrepancy in reporting, without
      asserting that the underlying operation failed.
-   - Submit the observed error summary and a representative log excerpt through
-     the todos module as a todo of kind `bug`. Filing supplies no coding authority to a task.
+   - Submit the publishable observed error summary and a non-disclosing
+     resolvable occurrence reference through the todos module as a todo of kind
+     `bug`, keeping raw log excerpts with customer, PII, external-ID, host, or
+     local-path details out of public filings
+     (`system/policy/public-surface-privacy`). Filing supplies no coding
+     authority to a task.
    - Record the returned bug slug and confirm creation from the result.
    - If filing fails, record the signal and error as outstanding, then continue
      with the remaining signals.

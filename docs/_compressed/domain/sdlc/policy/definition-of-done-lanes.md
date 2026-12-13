@@ -1,5 +1,5 @@
 ---
-source_sha256: e181988df315b93625d665c729e9cb67cd7eecd2bda85c7ec093abed4ea4d179
+source_sha256: 7265bde136bd36950ea48bda3bb66b38739c7f9d5d12cbf25b101ff9641cab36
 model: gemini-4-neon
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
@@ -63,10 +63,10 @@ model: gemini-4-neon
 - Critical = code policing coordination (`general/principle/trust-and-guardrails`, `general/principle/intelligence-boundaries`): hardcoded role names gating steps, live turn/transcript inspection to decide coordination, choreography prose in CLI responses/help, fabricated logical provenance; same for `docs/project/spec/feature/*` prescribing agent coordination/handoffs rather than software state/observable tool behavior.
 
 ## security
-- authority = `sdlc/policy/definition-of-done`, `sdlc/policy/security-awareness`; all security findings Critical.
+- authority = `sdlc/policy/definition-of-done`, `sdlc/policy/security-awareness`, `system/policy/public-surface-privacy`; all security findings Critical.
 - MUST check diff: no hardcoded credentials/API keys/tokens/passwords, no PII/tokens/credentials logged, boundary validation of user/external data, no untrusted interpolation into shell/SQL/templates/other executable language, required access controls, no stack traces/internal paths exposed to end users.
-- MUST inspect every changed text surface (docs/comments/examples/tests/fixtures/config samples/artifacts/generated-looking files) for environment-derived host/computer names, usernames, internal addresses, absolute machine-local paths, session/transcript exports, debug dumps/private topology; operational docs use placeholders and runtime discovery surface, not copied values.
-- NEVER automate privacy judgment by regex/keyword/denylist/prose scanning; credential scanning separate mechanical control.
+- MUST inspect every changed text surface (docs/comments/examples/tests/fixtures/snapshots/config samples/artifacts/generated-looking files) and every introduced commit's message, effective author/committer identities and intermediate changes for secrets, environment-derived operational state, PII, customer identity or live external identifiers (`system/policy/public-surface-privacy`); record findings by location and disclosed category without reproducing private value in published report.
+- NEVER automate privacy judgment by regex/keyword/denylist/prose scanning (`system/policy/public-surface-privacy`); credential scanning separate mechanical control.
 
 ## tests
 - authority = `sdlc/policy/definition-of-done`, `sdlc/policy/testing`, per-language testing policy; MUST read/apply `sdlc/policy/quality-predicate-registry` (owns rejection predicates/evidence) and testing/language doctrine (behavioral model/idioms), not rederive/restate.

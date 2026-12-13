@@ -1,6 +1,6 @@
 ---
-source_sha256: a766d571831fb6d93de36ded09a29893a7ceb68e4938b827479a2638d3ff4cd0
-model: claude-fable-5-2
+source_sha256: 81ea5ee7e58217edbb2231753ed664029be8cc1fba1a01cb3e54790b812e981d
+model: gemini-4-neon
 ---
 - invoking procedure = exact target resolution, contextual scope contract, result destination; shared review = lanes, evidence, citation, severity, verdict arithmetic, separation.
 - preconditions = exact target resolved, applicable intent/contract named, complete changed-file surface available.
@@ -64,12 +64,13 @@ model: claude-fable-5-2
 - MUST use exact finding fields:
 ```text
 Severity -- Policy: <citation>
-Location: <file:line>
+Location: <file:line | commit-sha:metadata-field>
 Violation: <one sentence stating what the target does that the cited rule forbids>
 Method: <how the finding was discovered or reproduced -- e.g. direct source or document comparison, concrete deliberate-misuse path, or real-use producer / unassisted ordinary-use steps -- explicitly disclosing any constructed inputs, synthetic setup, state tampering, environment modification, or timing control>
 Evidence: <each factual premise of the violation, with the observation that shows it>
 Closure: <the state of the target that resolves it, within the frozen scope, stated without prescribing implementation>
 ```
+- MUST privacy findings (`system/policy/public-surface-privacy`) name location and disclosed category in `Evidence:` without reproducing private value in published report.
 - MUST every finding include `Method:` unprompted -- reviewer checks admissibility before filing, author/orchestrator independently audit.
 - severity = exactly three tiers: Requirement-Violation (success criterion absent/narrowed/partial/weakly verified); Critical (bug/fallback violation/security/significant unrequested behavior/weakened prepared assertion); Important (scope gold-plating/missing non-requirement coverage/paradigm or policy violation/maintainability violation of cited rule).
 - NEVER fourth tier or non-blocking/accepted/deferred/suggestion/nit/polish categories.

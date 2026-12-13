@@ -328,12 +328,16 @@ Use this format:
 
 ```text
 Severity — Policy: <citation>
-Location: <file:line>
+Location: <file:line | commit-sha:metadata-field>
 Violation: <one sentence stating what the target does that the cited rule forbids>
 Method: <how the finding was discovered or reproduced — e.g. direct source or document comparison, concrete deliberate-misuse path, or real-use producer / unassisted ordinary-use steps — explicitly disclosing any constructed inputs, synthetic setup, state tampering, environment modification, or timing control>
 Evidence: <each factual premise of the violation, with the observation that shows it>
 Closure: <the state of the target that resolves it, within the frozen scope, stated without prescribing implementation>
 ```
+
+For privacy findings (`system/policy/public-surface-privacy`), name the
+location and disclosed category in `Evidence:` without reproducing the private
+value in the published report.
 
 Every finding states its `Method:` by default without being asked, so the
 reviewer checks admissibility before filing and the receiving author and

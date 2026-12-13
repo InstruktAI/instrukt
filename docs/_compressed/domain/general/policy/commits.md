@@ -1,5 +1,5 @@
 ---
-source_sha256: ee34df88495e72fa1e5fbc02fb3b9d22c3660c89f2ec6b3a3fd508c907664e5d
+source_sha256: 69b44838e6742d25fdb3bf22e657aec32e26b20fefe838232ca764253403ac80
 model: gemini-4-neon
 ---
 - adopted project with `modules.todos` = `true` (default): integrator only writer of main; all other authoring/commits in exclusive placements below.
@@ -10,6 +10,7 @@ model: gemini-4-neon
 - canonical owner of commit behavior and authoring placement = this policy; other docs MAY reference, NEVER redefine.
 - MUST author Commitizen `type(scope): subject` and when useful explanatory body only; sealed interface owns attribution/provenance; describe work not who performed/authorized (`general/concept/lineage-vs-authorship`).
 - MUST declare human involvement through command's action-scoped option (`general/policy/human-involvement-recording`).
+- MUST keep staged files, commit subject/body and both effective git identities (author and committer) compliant with `system/policy/public-surface-privacy` on every commit (reviewed | exempt); misconfigured git identity exposing private host/address -> route config fix to owner before committing, NEVER bypass `instrukt repo commit` or fabricate attribution.
 - MUST when `modules.todos` = `true` create todo before first committing preparation; associate worktree commits via `instrukt repo commit --todo <slug>`.
 - MUST in ordinary adopted project with `modules.todos: true` submit clean committed ad hoc head to standing integrator via `instrukt repo submit`; runner reclaims declared build output while waiting, removes worktree/branches once merged (`general/policy/shared-machine-resources`); NEVER submit in company home (`modules.todos` = `false`, knowledge proposals enter via PR review + automatic proposal handoff).
 - MAY use all Commitizen types; scope = affected component/area, optional but recommended; subject = clear concise imperative.

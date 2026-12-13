@@ -1,6 +1,6 @@
 ---
-source_sha256: 2e87b7e184ec3d7796caefe3f8d0d7dae167a415d577a774cb3e54d5418c1f22
-model: gpt-6.3-astra
+source_sha256: f3edbde408a58e17179e2076919f3111e58cb100a3b24245e5cc245fb41411de
+model: gemini-4-neon
 ---
 - MUST apply configured action values to identified assignment and session.
 
@@ -62,6 +62,7 @@ model: gpt-6.3-astra
 - defect = observed contradiction of current contract (snippet without pending ownership | declared outcome of misbehaving surface); fix restores contract and corrects contradictory lower text; bug report names contract and contradiction; no current expected-behavior contract -> not defect even if real failure, `change` via `instrukt todo create --kind change --approved` only if wanted, otherwise no filing; evidence shows occurrence, contract shows wrongness.
 - MUST any filed defect or defense premise cite occurrence | dangerous path, file by kind: defect via `general/procedure/bug-reporting`, defense as work it is; neither -> observation remains with holder.
 - MUST bug report separate observations/addresses first from causal account (each transition/evidence, alternatives checked, unknowns | cause not established); completed diagnosis not required; existing account -> preparation confirms sources, no peer for already settled facts (`sdlc/procedure/lifecycle/prepare/diagnose`).
+- MUST every durable todo record (slugs, titles, `input`, observations, comments, artifacts) on public or cross-customer shared tracker honor `system/policy/public-surface-privacy` from first write -- reflected revisions preserve earlier versions; keep raw private evidence in authorized private source, write publishable observations and non-disclosing resolvable addresses, route privately when none exists.
 - human's own-word request = authorized intent, not defect claim; file by content, preparation recovers from creating session, never retire for missing defect evidence; human acknowledgment of agent filing proposal stays agent-originated, owes evidence.
 - MUST filer establish evidence exists, not classify; preparation judges before further work (bug diagnose triage `sdlc/procedure/lifecycle/prepare/diagnose`, other kinds entry audit): open occurrence address and confirm claimed defect in real use | confirm each dangerous path step against current sources (actor has access, surface permits act, any real-use input shown, consequence meets bar); evidence holds -> process, absent/fails check -> retire; preparation confirms cited evidence, never supplies missing filing evidence.
 

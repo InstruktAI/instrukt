@@ -29,6 +29,12 @@ type(scope): subject
   performed or authorized it (`general/concept/lineage-vs-authorship`).
 - Declare human involvement through the command's action-scoped option under
   `general/policy/human-involvement-recording`.
+- Keep staged files, the commit subject and body, and both effective git
+  identities (author and committer) compliant with
+  `system/policy/public-surface-privacy` on every commit (reviewed or exempt);
+  if a configured git identity exposes a private hostname or address, route
+  configuration correction to its owner before committing rather than
+  bypassing `instrukt repo commit` or fabricating attribution.
 
 **Todo association and ad-hoc handoff:**
 

@@ -3,6 +3,7 @@ compression: everything
 expanded:
   - system/policy/context-retrieval
   - system/policy/message-identity-headers
+  - system/policy/public-surface-privacy
 agents:
   claude:
     - system/policy/agents/claude

@@ -1,6 +1,6 @@
 ---
-source_sha256: 0c39e8a134dc7e837c45ac9a258963b72e941366d8fd4d81256d788745538848
-model: claude-fable-5-2
+source_sha256: 437042526dbe207acfbfd5855c42ec4d2f4db1c35f829230d154a3b139a3cf5d
+model: gemini-4-neon
 ---
 - MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
 - Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`general/policy/commits`).
@@ -12,7 +12,7 @@ model: claude-fable-5-2
 ## 2. Author/verify
 - MUST make change there, run repository-instructed checks including `instrukt docs validate` for snippets.
 ## 3. Commit
-- MUST use `instrukt repo commit` declaring human involvement; `--todo <slug>` when carrying pending docs for that todo.
+- MUST verify staged files, commit subject/body and both effective git identities (author and committer) satisfy `system/policy/public-surface-privacy`, then commit via `instrukt repo commit` declaring human involvement; `--todo <slug>` when carrying pending docs for that todo.
 ## 4. Review
 - MUST decide independent review owed by `general/policy/commits` routing rule.
 - MUST when owed pick `commit-reviewer` provider/model order and options from `instrukt agents list` (honoring local availability under `instrukt agents availability`) and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.

@@ -72,17 +72,16 @@ Be aware of and actively guard against:
 
 ### Repository privacy
 
-- Durable repository content contains no environment-derived identity or runtime state:
-  concrete computer or host names, usernames, internal addresses, absolute machine-local
-  paths, session or transcript exports, debug dumps, or private topology.
-- The rule applies to every committed text surface, including documentation, comments,
-  examples, tests, fixtures, configuration samples, artifacts, and generated-looking files.
-- Operational documentation uses semantic placeholders such as `<computer>`, `<user>`,
-  `<host>`, and `<project-path>`, then points readers to the runtime discovery surface that
-  owns the current values.
-- Repository privacy is reviewer judgment over meaning and context. Regex, keyword,
-  denylist, and other prose scanners do not enforce it; credential secret scanners remain
-  a separate mechanical control.
+- Keep every durable repository surface free of secrets and environment-derived
+  operational state, and keep public or cross-customer shared surfaces —
+  including files, tests, fixtures, snapshots, commit messages, effective git
+  identities, bug reports, todos, and review reports — free of PII, customer
+  identity, and live external identifiers from the first write
+  (`system/policy/public-surface-privacy`).
+- Judge repository privacy semantically over meaning and context rather than
+  with regex, keyword, denylist, or other prose scanners; credential secret
+  scanners remain a separate mechanical control
+  (`system/policy/public-surface-privacy`).
 
 ### Least privilege & blast radius
 
@@ -152,8 +151,10 @@ call for is a scope finding. Build, review, and fix never escalate them
 ## Enforcement
 
 - Security-sensitive changes require explicit review and documented approval.
-- Build and commit reviews inspect every changed text surface for repository-privacy
-  violations; doc-only commits receive the same check through their independent review.
+- Build and commit reviews inspect every changed text surface, every introduced
+  commit message, and effective git author and committer identities for
+  public-surface privacy violations (`system/policy/public-surface-privacy`);
+  doc-only commits receive the same check through their independent review.
 - Automated secret scanning, dependency auditing, and linting must pass before merge.
 - OWASP-relevant patterns are flagged during code review.
 

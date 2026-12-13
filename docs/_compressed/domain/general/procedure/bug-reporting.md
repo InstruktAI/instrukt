@@ -1,6 +1,6 @@
 ---
-source_sha256: 87aba51bf8cb868453b4d0a74e136beeba2c51faa357058f3117de7a64bb73f7
-model: claude-fable-5-2
+source_sha256: c771eba6d04d19357c5b8b34f35386416fa81d034c46ff26d864e3cf53c7a9fa
+model: gemini-4-neon
 ---
 - scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
 - MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript) | dangerous path if filer's contract admits it; otherwise observation in session only, no filing.
@@ -11,12 +11,12 @@ model: claude-fable-5-2
 - MUST if procedure routes outside-job observations to governing session, report there and stop; it decides/files.
 - MUST otherwise fix documentation-only or bounded code repair of about five minutes at once in short-lived one-off worktree, file nothing (`general/policy/commits`); company agent never repair authority, always report.
 3. Open front door
-- MUST run `instrukt bugs report '<description>'` (files nothing), answer printed questions against named sources: fix in context or file, bug or change, validity, evidence, duplication, ordering, owning project.
+- MUST start with publishable `<description>` satisfying `system/policy/public-surface-privacy` (command derives default slug from it) and run `instrukt bugs report '<description>'` (files nothing), answer printed questions against named sources: fix in context or file, bug or change, validity, evidence, duplication, ordering, owning project.
 - MUST read `instrukt todo list --project <slug>`, `instrukt bugs list --project <slug>`, `instrukt bugs suppressions --project <slug>` in owning project; already reported, being fixed or known issue -> add occurrence to existing work | nothing.
 - MUST route to in-flight work owning defect or on which defect depends instead of new filing.
 - MUST name owning project on this computer with `--project <slug>`; symptom resolved by observing project's configuration matching instrukt default belongs to observing project.
 4. File
-- MUST only after every question faced run printed approved form with `--approved` and owning project; observations and addresses first, causal account separate with unknowns | cause not established.
+- MUST only after every question faced run printed approved form with `--approved` and owning project; keep description, explicit `--slug`, `--body` and any amendment within `system/policy/public-surface-privacy`: publishable observations and non-disclosing resolvable addresses first (keep raw customer/PII/external-ID/host/local-path evidence in private source, or route to governing session instead of filing when no safe resolvable address exists), causal account separate with unknowns | cause not established.
 5. Carry on
 - MUST return to own work; report authorizes neither out-of-assignment repair nor system-changing workaround.
 6. Keep report out of served conversation

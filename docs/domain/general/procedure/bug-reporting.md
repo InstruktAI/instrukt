@@ -41,7 +41,9 @@ not this system: its errors are relayed to the person it belongs to.
    (`general/policy/commits`).
    A company's agent never holds repair authority: for it the answer is always
    to report.
-3. **Open the front door.** Run `instrukt bugs report '<description>'`. It
+3. **Open the front door.** Start with a publishable `<description>` that
+   satisfies `system/policy/public-surface-privacy` (the command derives the
+   default slug from it), and run `instrukt bugs report '<description>'`. It
    files nothing and prints the questions to face: fix in context or file, bug or change,
    validity, evidence, duplication, ordering, owning project.
    Answer each against the sources it names:
@@ -57,10 +59,14 @@ not this system: its errors are relayed to the person it belongs to.
      project's own configuration matches an instrukt default is that project's
      to fix, there.
 4. **File.** Only once every question is faced, run the approved form the
-   command printed, with `--approved` and the owning project. Put the
-   observations and their addresses first; keep any causal account apart
-   from them, with what remains unknown, or the statement that the cause is
-   not established.
+   command printed, with `--approved` and the owning project. Keep the
+   description, explicit `--slug`, `--body`, and any amendment to existing work
+   within `system/policy/public-surface-privacy`: put the publishable
+   observations and their non-disclosing resolvable addresses first (retaining
+   raw customer, PII, external-ID, host, or local-path evidence in its private
+   source, or routing to the governing session instead of filing when no safe
+   resolvable address exists); keep any causal account apart from them, with
+   what remains unknown, or the statement that the cause is not established.
 5. **Carry on.** Return to your own work. The report authorizes neither a
    repair outside your assignment nor a workaround that changes the system.
 6. **Keep the report out of the conversation you serve.** A person you serve
