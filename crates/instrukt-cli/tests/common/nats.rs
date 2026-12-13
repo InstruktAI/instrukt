@@ -720,6 +720,19 @@ fn start_fixed(args: &[String], port: u16) -> Result<Child, StartFailure> {
     .map(|(child, _)| child)
 }
 
+fn spawn_process(program: &Path, args: &[String]) -> (Child, File) {
+    let stderr_capture = tempfile::tempfile().unwrap();
+    let child_stderr = stderr_capture.try_clone().unwrap();
+    let child = Command::new(program)
+        .env_clear()
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(child_stderr))
+        .spawn()
+        .unwrap();
+    (child, stderr_capture)
+}
+
 /// Starts `program` with `args` and waits for it to greet with NATS `INFO` on
 /// either a fixed port or the loopback port published in `--ports_file_dir`.
 /// Every socket probe is bounded by `probe_timeout` (capped by remaining
@@ -733,15 +746,23 @@ fn start_process(
     startup_timeout: Duration,
     probe_timeout: Duration,
 ) -> Result<(Child, u16), StartFailure> {
-    let mut stderr_capture = tempfile::tempfile().unwrap();
-    let child_stderr = stderr_capture.try_clone().unwrap();
-    let mut child = Command::new(program)
-        .env_clear()
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(child_stderr))
-        .spawn()
-        .unwrap();
+    let (child, stderr_capture) = spawn_process(program, args);
+    wait_for_startup(
+        child,
+        stderr_capture,
+        discovery,
+        startup_timeout,
+        probe_timeout,
+    )
+}
+
+fn wait_for_startup(
+    mut child: Child,
+    mut stderr_capture: File,
+    discovery: PortDiscovery<'_>,
+    startup_timeout: Duration,
+    probe_timeout: Duration,
+) -> Result<(Child, u16), StartFailure> {
     let pid = child.id();
     let probe_deadline = Instant::now() + startup_timeout;
     let mut resolved_port = match discovery {
@@ -930,8 +951,11 @@ fn read_captured_stderr(file: &mut File) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PortDiscovery, StartFailureKind, start_process};
-    use crate::common::tool_executable;
+    use super::{
+        PROBE_TIMEOUT, PortDiscovery, STARTUP_TIMEOUT, StartFailureKind, spawn_process,
+        wait_for_startup,
+    };
+    use crate::common::{tool_executable, wait_until};
     use std::net::TcpListener;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -944,6 +968,7 @@ mod tests {
             .prefix("instrukt-nats-silent-peer-")
             .tempdir()
             .unwrap();
+        let started_marker = dir.path().join("started");
         let accepted_marker = dir.path().join("accepted");
         let marker_for_peer = accepted_marker.clone();
         let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -959,16 +984,21 @@ mod tests {
 
         let args = vec![
             "-c".into(),
-            "until [ -e \"$1\" ]; do :; done; echo 'address already in use' >&2; exit 1".into(),
+            "echo started > \"$1\"; until [ -e \"$2\" ]; do :; done; echo 'address already in use' >&2; exit 1".into(),
             "sh".into(),
+            started_marker.display().to_string(),
             accepted_marker.display().to_string(),
         ];
-        let outcome = start_process(
-            &tool_executable("sh"),
-            &args,
+        let (child, stderr_capture) = spawn_process(&tool_executable("sh"), &args);
+        wait_until("colliding child started", STARTUP_TIMEOUT, || {
+            started_marker.exists()
+        });
+        let outcome = wait_for_startup(
+            child,
+            stderr_capture,
             PortDiscovery::Fixed(port),
-            Duration::from_secs(2),
-            Duration::from_millis(100),
+            STARTUP_TIMEOUT,
+            PROBE_TIMEOUT,
         );
 
         release_tx.send(()).unwrap();
@@ -995,19 +1025,27 @@ mod tests {
             .prefix("instrukt-nats-timeout-")
             .tempdir()
             .unwrap();
+        let ready_marker = dir.path().join("stderr-written");
         let args = vec![
             "-c".into(),
-            "echo 'broker startup stalled' >&2; exec \"$1\" 30".into(),
+            "echo 'broker startup stalled' >&2; echo ready > \"$1\"; exec \"$2\" 30".into(),
             "sh".into(),
+            ready_marker.display().to_string(),
             tool_executable("sleep").display().to_string(),
         ];
+        let (child, stderr_capture) = spawn_process(&tool_executable("sh"), &args);
+        // Wait for the child to flush stderr and enter sleep before starting
+        // the bounded timeout wait so child progress cannot race the deadline.
+        wait_until("stalled child stderr written", STARTUP_TIMEOUT, || {
+            ready_marker.exists()
+        });
 
-        let outcome = start_process(
-            &tool_executable("sh"),
-            &args,
+        let outcome = wait_for_startup(
+            child,
+            stderr_capture,
             PortDiscovery::PortsFileDir(dir.path()),
-            Duration::from_millis(400),
             Duration::from_millis(50),
+            Duration::from_millis(20),
         );
 
         match outcome {
