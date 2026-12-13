@@ -114,12 +114,7 @@ fn people() -> std::collections::BTreeMap<String, Person> {
     stranger.guest = true;
     [
         agent,
-        Person::member(
-            "USTEVEN",
-            "Steven",
-            "Steven Example",
-            "steven@example.com",
-        ),
+        Person::member("USTEVEN", "Steven", "Steven Example", "steven@example.com"),
         Person::member("UANNA", "", "Anna", "anna@example.com"),
         Person::member("UBRAM", "", "", "bram@example.com"),
         stranger,
