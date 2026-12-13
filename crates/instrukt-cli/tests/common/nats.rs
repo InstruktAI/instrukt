@@ -13,7 +13,6 @@ use tempfile::TempDir;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STDERR_CAPTURE_LIMIT: usize = 8 * 1024;
 
 pub struct NatsServer {
@@ -744,89 +743,88 @@ fn start_process(
         .spawn()
         .unwrap();
     let pid = child.id();
-    let deadline = Instant::now() + startup_timeout;
+    let probe_deadline = Instant::now() + startup_timeout;
     let mut resolved_port = match discovery {
         PortDiscovery::Fixed(port) => Some(port),
         PortDiscovery::PortsFileDir(_) => None,
     };
     let mut last_probe_error: Option<String> = None;
+    let mut exited: Option<ExitStatus> = None;
+    let mut ready = false;
 
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return Err(StartFailure {
-                pid,
-                kind: StartFailureKind::Exited(status),
-                port: resolved_port,
-                last_probe_error,
-                stderr: read_captured_stderr(&mut stderr_capture),
-            });
-        }
-
-        if resolved_port.is_none()
-            && let PortDiscovery::PortsFileDir(dir) = discovery
-        {
-            resolved_port = read_ports_file(dir, pid);
-            if resolved_port.is_none() {
-                last_probe_error = Some("waiting for nats-server ports file".to_owned());
+    let wait_result =
+        instrukt_test_support::wait::wait_until("disposable NATS startup", startup_timeout, || {
+            if let Some(status) = child.try_wait().unwrap() {
+                exited = Some(status);
+                return true;
             }
-        }
 
-        if let Some(port) = resolved_port {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if !remaining.is_zero() {
-                match probe_nats_greeting(port, probe_timeout.min(remaining)) {
-                    Ok(()) => {
-                        if let Some(status) = child.try_wait().unwrap() {
-                            return Err(StartFailure {
-                                pid,
-                                kind: StartFailureKind::Exited(status),
-                                port: Some(port),
-                                last_probe_error: Some(
+            if resolved_port.is_none()
+                && let PortDiscovery::PortsFileDir(dir) = discovery
+            {
+                resolved_port = read_ports_file(dir, pid);
+                if resolved_port.is_none() {
+                    last_probe_error = Some("waiting for nats-server ports file".to_owned());
+                }
+            }
+
+            if let Some(port) = resolved_port {
+                let remaining = probe_deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    match probe_nats_greeting(port, probe_timeout.min(remaining)) {
+                        Ok(()) => {
+                            if let Some(status) = child.try_wait().unwrap() {
+                                last_probe_error = Some(
                                     "peer greeted on target port, but child exited".to_owned(),
-                                ),
-                                stderr: read_captured_stderr(&mut stderr_capture),
-                            });
+                                );
+                                exited = Some(status);
+                            } else {
+                                ready = true;
+                            }
+                            return true;
                         }
-                        return Ok((child, port));
-                    }
-                    Err(err) => {
-                        last_probe_error = Some(err.to_string());
-                        if let Some(status) = child.try_wait().unwrap() {
-                            return Err(StartFailure {
-                                pid,
-                                kind: StartFailureKind::Exited(status),
-                                port: Some(port),
-                                last_probe_error,
-                                stderr: read_captured_stderr(&mut stderr_capture),
-                            });
+                        Err(err) => {
+                            last_probe_error = Some(err.to_string());
+                            if let Some(status) = child.try_wait().unwrap() {
+                                exited = Some(status);
+                                return true;
+                            }
                         }
                     }
                 }
             }
-        }
+            false
+        });
 
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            if let Some(status) = child.try_wait().unwrap() {
-                return Err(StartFailure {
-                    pid,
-                    kind: StartFailureKind::Exited(status),
-                    port: resolved_port,
-                    last_probe_error,
-                    stderr: read_captured_stderr(&mut stderr_capture),
-                });
-            }
-            kill_and_reap(&mut child);
-            return Err(StartFailure {
-                pid,
-                kind: StartFailureKind::TimedOut,
-                port: resolved_port,
-                last_probe_error,
-                stderr: read_captured_stderr(&mut stderr_capture),
-            });
-        }
-        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    if let Some(status) = exited {
+        return Err(StartFailure {
+            pid,
+            kind: StartFailureKind::Exited(status),
+            port: resolved_port,
+            last_probe_error,
+            stderr: read_captured_stderr(&mut stderr_capture),
+        });
     }
+    if ready && wait_result.is_ok() {
+        return Ok((child, resolved_port.expect("ready implies resolved port")));
+    }
+    if let Some(status) = child.try_wait().unwrap() {
+        return Err(StartFailure {
+            pid,
+            kind: StartFailureKind::Exited(status),
+            port: resolved_port,
+            last_probe_error,
+            stderr: read_captured_stderr(&mut stderr_capture),
+        });
+    }
+    kill_and_reap(&mut child);
+    Err(StartFailure {
+        pid,
+        kind: StartFailureKind::TimedOut,
+        port: resolved_port,
+        last_probe_error,
+        stderr: read_captured_stderr(&mut stderr_capture),
+    })
 }
 
 fn probe_nats_greeting(port: u16, timeout: Duration) -> io::Result<()> {
