@@ -34,11 +34,10 @@ use super::_issuer_proof::{
     self, ClaimedReturnAction, IssuerProofKind, IssuerProofPin, NewSignInRow, PendingSignIn,
     PreRegistrationPlan,
 };
-use super::_obo::SignInMode;
 use super::_registrations::{
     DynamicRegistrationRequest, Registration, ensure_company_client_registration,
-    ensure_dynamic_registration, ensure_host_client_registration, find_active_dynamic_registration,
-    random_base64url_256, random_hex_128,
+    ensure_dynamic_registration, ensure_host_client_registration, random_base64url_256,
+    random_hex_128,
 };
 use super::_sign_in_store::{SignInReturnEntry, SignInStore};
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
@@ -840,7 +839,6 @@ pub(super) struct ResolveSignInRequest<'a> {
     pub home: &'a Home,
     pub owner: Owner<'a>,
     pub server: &'a McpServer,
-    pub mode: SignInMode,
     pub rejected: Option<&'a ReadyLogin>,
     pub now: Timestamp,
     pub meter: Option<&'a instrukt_outside::CallMeter>,
@@ -852,7 +850,6 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         home,
         owner,
         server,
-        mode,
         rejected,
         now,
         meter,
@@ -981,26 +978,6 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         ));
     }
 
-    // Under ExistingOnly (--obo), short-circuit immediately when there is no
-    // refreshable cached login for this resource and registration: zero
-    // discovery, zero NATS/SignInStore, zero ingress.url, zero DCR, zero fallback.
-    if mode == SignInMode::ExistingOnly {
-        let can_refresh = cached.as_ref().is_some_and(|row| {
-            row.resource == server.url
-                && prechecked_reg
-                    .as_ref()
-                    .is_none_or(|reg| reg.return_id == row.return_id)
-                && row.refresh_token.is_some()
-        });
-        if !can_refresh {
-            return Err(McpError::OboMissingLogin {
-                target: person.clone(),
-                server: server.name.to_string(),
-                company: login_key.company.to_owned(),
-            });
-        }
-    }
-
     // 3. Discover AS metadata and enforce security gates before resolving any client secret.
     let auth = discover_auth(&server.url, server.name.as_str(), caller, meter)?;
     if !auth.report.pkce_s256_supported {
@@ -1101,29 +1078,6 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             .map(|r| resolve_secret_from(home, &SecretSource::Company(company.clone()), r))
             .transpose()?;
         (reg, secret)
-    } else if mode == SignInMode::ExistingOnly {
-        let return_id = cached
-            .as_ref()
-            .map(|row| row.return_id.as_str())
-            .ok_or_else(|| McpError::OboMissingLogin {
-                target: person.clone(),
-                server: server.name.to_string(),
-                company: login_key.company.to_owned(),
-            })?;
-        let reg = find_active_dynamic_registration(
-            home,
-            require_company()?,
-            &server.name,
-            return_id,
-            &auth.issuer,
-        )?
-        .ok_or_else(|| McpError::OboMissingLogin {
-            target: person.clone(),
-            server: server.name.to_string(),
-            company: login_key.company.to_owned(),
-        })?;
-        let secret = reg.client_secret.clone();
-        (reg, secret)
     } else {
         let ingress_url = ingress_url_opt.as_deref().ok_or_else(|| McpError::Server {
             server: server.name.to_string(),
@@ -1206,13 +1160,6 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         }
     }
 
-    if mode == SignInMode::ExistingOnly {
-        return Err(McpError::OboMissingLogin {
-            target: person.clone(),
-            server: server.name.to_string(),
-            company: login_key.company.to_owned(),
-        });
-    };
     if ingress_url_opt.is_none() {
         return Err(login_key.error("global `ingress.url` must be configured for MCP sign-in"));
     }

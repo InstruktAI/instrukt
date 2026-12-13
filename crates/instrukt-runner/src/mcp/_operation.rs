@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::{
-    self as mcp, CALL_TOOL, Caller, LIST_TOOLS, McpError, OboContext, Scrub,
-    ServerRegistrationHint, SignInMode, Speaker, Target, Tool, View, Visible,
+    self as mcp, CALL_TOOL, Caller, LIST_TOOLS, McpError, Scrub, ServerRegistrationHint, Speaker,
+    Target, Tool, View, Visible,
 };
 
 // Preserve the command audit target for existing log filters across both attempts.
@@ -115,22 +115,17 @@ impl Access<'_> {
         Ok(())
     }
 
-    pub fn list_tools(
-        &self,
-        name: &str,
-        obo: Option<&str>,
-    ) -> Result<Operation<(Scrub, Vec<Tool>)>, McpError> {
-        self.execute(name, obo, None, mcp::list_tools)
+    pub fn list_tools(&self, name: &str) -> Result<Operation<(Scrub, Vec<Tool>)>, McpError> {
+        self.execute(name, None, mcp::list_tools)
     }
 
     pub fn call(
         &self,
         name: &str,
-        obo: Option<&str>,
         tool: &str,
         arguments: Value,
     ) -> Result<Operation<Value>, McpError> {
-        match self.execute(name, obo, Some(tool), |target| {
+        match self.execute(name, Some(tool), |target| {
             mcp::call(target, tool, arguments.clone())
         })? {
             Operation::Done((scrub, result)) => Ok(Operation::Done(scrub.json(result))),
@@ -141,7 +136,6 @@ impl Access<'_> {
     fn execute<T>(
         &self,
         name: &str,
-        obo: Option<&str>,
         tool: Option<&str>,
         operation: impl Fn(&Target<'_>) -> Result<T, McpError>,
     ) -> Result<Operation<(Scrub, T)>, McpError> {
@@ -150,26 +144,11 @@ impl Access<'_> {
             None => (LIST_TOOLS, "mcp.list-tools"),
         };
         let view = self.active_view()?.with_meter(self.meter.clone(), caller);
-        let delegated = resolve_obo(self.caller, &view, obo, name, method, tool)?;
         let visible = view.server(name)?;
         let started = std::time::Instant::now();
-        let (speaker, mode) = match &delegated {
-            Some((_, speaker)) => (Some(speaker), SignInMode::ExistingOnly),
-            None => (view.speaker.as_ref(), SignInMode::Interactive),
-        };
-        let attribution = delegated.as_ref().map(|(ctx, _)| ctx);
         let attempt = with_sign_in_retry(
             |login| Ok((login.authorization(self.home)?, login.signed_in())),
-            |rejected| {
-                view.resolve_call_login_for(
-                    self.home,
-                    visible,
-                    speaker,
-                    mode,
-                    rejected,
-                    Timestamp::now(),
-                )
-            },
+            |rejected| view.resolve_call_login(self.home, visible, rejected, Timestamp::now()),
             |authorization| {
                 operation(&Target {
                     name: visible.server.name.as_str(),
@@ -179,25 +158,12 @@ impl Access<'_> {
                     caller,
                 })
             },
-        )
-        .inspect_err(|error| {
-            if let Some(ctx) = attribution {
-                audit_obo_refusal(
-                    ctx.company.as_str(),
-                    visible.server.name.as_str(),
-                    method,
-                    tool,
-                    &ctx.caller_id,
-                    &ctx.target_email,
-                    &error.to_string(),
-                );
-            }
-        })?;
+        )?;
         let (scrub, outcome) = match attempt {
             Operation::Done(value) => value,
             Operation::Consent(consent) => return Ok(Operation::Consent(consent)),
         };
-        completed(visible, method, tool, attribution, started, outcome.is_ok());
+        completed(visible, method, tool, started, outcome.is_ok());
         let value = outcome.map_err(|error| McpError::Operation(scrub.text(&error.to_string())))?;
         Ok(Operation::Done((scrub, value)))
     }
@@ -233,99 +199,24 @@ fn with_sign_in_retry<T>(
     Ok(Operation::Done((ready.scrub, outcome)))
 }
 
-fn resolve_obo(
-    caller: &Caller,
-    view: &View,
-    obo: Option<&str>,
-    server: &str,
-    operation: &str,
-    tool: Option<&str>,
-) -> Result<Option<(OboContext, Speaker)>, McpError> {
-    let Some(raw_email) = obo else {
-        return Ok(None);
-    };
-    match mcp::authorize_obo(caller, view, raw_email) {
-        Ok(pair) => Ok(Some(pair)),
-        Err(error) => {
-            let caller_label = view
-                .speaker
-                .as_ref()
-                .and_then(|s| s.email.as_deref())
-                .map(|e| e.trim().to_lowercase())
-                .filter(|e| !e.is_empty())
-                .or_else(|| view.speaker.as_ref().map(|s| s.name.clone()))
-                .or_else(|| caller.session.as_ref().map(ToString::to_string))
-                .unwrap_or_else(|| "local-operator".into());
-            let company = view.company.as_ref().map(ProjectSlug::as_str).unwrap_or("");
-            audit_obo_refusal(
-                company,
-                server,
-                operation,
-                tool,
-                &caller_label,
-                &raw_email.trim().to_lowercase(),
-                &error.to_string(),
-            );
-            Err(error)
-        }
-    }
-}
-
-fn audit_obo_refusal(
-    company: &str,
-    server: &str,
-    operation: &str,
-    tool: Option<&str>,
-    caller: &str,
-    on_behalf_of: &str,
-    reason: &str,
-) {
-    tracing::warn!(target: AUDIT_TARGET,
-        event = "mcp_obo_refused",
-        company,
-        server,
-        operation,
-        tool = tool.unwrap_or_default(),
-        caller,
-        on_behalf_of,
-        reason,
-    );
-}
-
 /// One completion record per catalog or tool operation, naming no credential
-/// value. On-behalf-of operations emit at production `INFO` level with dual
-/// attribution (`caller` and `on_behalf_of`); non-OBO operations stay `DEBUG`.
+/// value.
 fn completed(
     visible: &Visible,
     operation: &str,
     tool: Option<&str>,
-    obo: Option<&OboContext>,
     started: std::time::Instant,
     succeeded: bool,
 ) {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if let Some(obo) = obo {
-        tracing::info!(target: AUDIT_TARGET,
-            event = "mcp_operation_completed",
-            company = obo.company.as_str(),
-            server = visible.server.name.as_str(),
-            operation,
-            tool = tool.unwrap_or_default(),
-            caller = obo.caller_id.as_str(),
-            on_behalf_of = obo.target_email.as_str(),
-            succeeded,
-            duration_ms,
-        );
-    } else {
-        tracing::debug!(target: AUDIT_TARGET,
-            event = "mcp_operation_completed",
-            server = visible.server.name.as_str(),
-            operation,
-            tool = tool.unwrap_or_default(),
-            succeeded,
-            duration_ms,
-        );
-    }
+    tracing::debug!(target: AUDIT_TARGET,
+        event = "mcp_operation_completed",
+        server = visible.server.name.as_str(),
+        operation,
+        tool = tool.unwrap_or_default(),
+        succeeded,
+        duration_ms,
+    );
 }
 
 #[cfg(test)]
