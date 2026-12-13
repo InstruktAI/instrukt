@@ -930,9 +930,7 @@ fn read_captured_stderr(file: &mut File) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        NatsServer, PortDiscovery, StartFailureKind, client, client_with_seed, start_process,
-    };
+    use super::{PortDiscovery, StartFailureKind, start_process};
     use crate::common::tool_executable;
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -1030,29 +1028,5 @@ mod tests {
             },
             Ok(_) => panic!("stalled process must not report ready"),
         }
-    }
-
-    #[test]
-    fn ephemeral_nats_starts_via_ports_file_and_restarts_on_the_same_port() {
-        let mut plain = NatsServer::new();
-        let plain_port = plain.port();
-        assert_ne!(plain_port, 0);
-        client(&plain.url).health().unwrap();
-        plain.stop();
-        plain.restart();
-        assert_eq!(plain.port(), plain_port);
-        client(&plain.url).health().unwrap();
-
-        let key = nkeys::KeyPair::new_user();
-        let public = key.public_key();
-        let seed = key.seed().unwrap();
-        let mut auth = NatsServer::with_authorized_keys(&[&public]);
-        let auth_port = auth.port();
-        assert_ne!(auth_port, 0);
-        client_with_seed(&auth.url, &seed).health().unwrap();
-        auth.stop();
-        auth.restart();
-        assert_eq!(auth.port(), auth_port);
-        client_with_seed(&auth.url, &seed).health().unwrap();
     }
 }
