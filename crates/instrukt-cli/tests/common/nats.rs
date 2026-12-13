@@ -655,9 +655,14 @@ enum PortDiscovery<'a> {
     PortsFileDir(&'a Path),
 }
 
+enum StartFailureKind {
+    Exited(ExitStatus),
+    TimedOut,
+}
+
 struct StartFailure {
     pid: u32,
-    exit_status: Option<ExitStatus>,
+    kind: StartFailureKind,
     port: Option<u16>,
     last_probe_error: Option<String>,
     stderr: String,
@@ -665,9 +670,13 @@ struct StartFailure {
 
 impl fmt::Display for StartFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.exit_status {
-            Some(status) => write!(f, "pid {} exited during startup ({status})", self.pid)?,
-            None => write!(f, "pid {} timed out waiting for startup", self.pid)?,
+        match self.kind {
+            StartFailureKind::Exited(status) => {
+                write!(f, "pid {} exited during startup ({status})", self.pid)?;
+            }
+            StartFailureKind::TimedOut => {
+                write!(f, "pid {} timed out waiting for startup", self.pid)?;
+            }
         }
         if let Some(port) = self.port {
             write!(f, " on 127.0.0.1:{port}")?;
@@ -682,12 +691,6 @@ impl fmt::Display for StartFailure {
     }
 }
 
-enum StartOutcome {
-    Ready { child: Child, port: u16 },
-    Exited(StartFailure),
-    TimedOut(StartFailure),
-}
-
 fn start_ephemeral(launch_args: &[String]) -> Result<(Child, u16), StartFailure> {
     let program = super::tool_executable("nats-server");
     let ports_dir = tempfile::Builder::new()
@@ -697,30 +700,25 @@ fn start_ephemeral(launch_args: &[String]) -> Result<(Child, u16), StartFailure>
     let mut args = launch_args.to_vec();
     args.push("--ports_file_dir".into());
     args.push(ports_dir.path().display().to_string());
-    match start_process(
+    start_process(
         &program,
         &args,
         PortDiscovery::PortsFileDir(ports_dir.path()),
         STARTUP_TIMEOUT,
         PROBE_TIMEOUT,
-    ) {
-        StartOutcome::Ready { child, port } => Ok((child, port)),
-        StartOutcome::Exited(failure) | StartOutcome::TimedOut(failure) => Err(failure),
-    }
+    )
 }
 
 fn start_fixed(args: &[String], port: u16) -> Result<Child, StartFailure> {
     let program = super::tool_executable("nats-server");
-    match start_process(
+    start_process(
         &program,
         args,
         PortDiscovery::Fixed(port),
         STARTUP_TIMEOUT,
         PROBE_TIMEOUT,
-    ) {
-        StartOutcome::Ready { child, .. } => Ok(child),
-        StartOutcome::Exited(failure) | StartOutcome::TimedOut(failure) => Err(failure),
-    }
+    )
+    .map(|(child, _)| child)
 }
 
 /// Starts `program` with `args` and waits for it to greet with NATS `INFO` on
@@ -735,7 +733,7 @@ fn start_process(
     discovery: PortDiscovery<'_>,
     startup_timeout: Duration,
     probe_timeout: Duration,
-) -> StartOutcome {
+) -> Result<(Child, u16), StartFailure> {
     let mut stderr_capture = tempfile::tempfile().unwrap();
     let child_stderr = stderr_capture.try_clone().unwrap();
     let mut child = Command::new(program)
@@ -755,9 +753,9 @@ fn start_process(
 
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            return StartOutcome::Exited(StartFailure {
+            return Err(StartFailure {
                 pid,
-                exit_status: Some(status),
+                kind: StartFailureKind::Exited(status),
                 port: resolved_port,
                 last_probe_error,
                 stderr: read_captured_stderr(&mut stderr_capture),
@@ -779,9 +777,9 @@ fn start_process(
                 match probe_nats_greeting(port, probe_timeout.min(remaining)) {
                     Ok(()) => {
                         if let Some(status) = child.try_wait().unwrap() {
-                            return StartOutcome::Exited(StartFailure {
+                            return Err(StartFailure {
                                 pid,
-                                exit_status: Some(status),
+                                kind: StartFailureKind::Exited(status),
                                 port: Some(port),
                                 last_probe_error: Some(
                                     "peer greeted on target port, but child exited".to_owned(),
@@ -789,14 +787,14 @@ fn start_process(
                                 stderr: read_captured_stderr(&mut stderr_capture),
                             });
                         }
-                        return StartOutcome::Ready { child, port };
+                        return Ok((child, port));
                     }
                     Err(err) => {
                         last_probe_error = Some(err.to_string());
                         if let Some(status) = child.try_wait().unwrap() {
-                            return StartOutcome::Exited(StartFailure {
+                            return Err(StartFailure {
                                 pid,
-                                exit_status: Some(status),
+                                kind: StartFailureKind::Exited(status),
                                 port: Some(port),
                                 last_probe_error,
                                 stderr: read_captured_stderr(&mut stderr_capture),
@@ -810,18 +808,18 @@ fn start_process(
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             if let Some(status) = child.try_wait().unwrap() {
-                return StartOutcome::Exited(StartFailure {
+                return Err(StartFailure {
                     pid,
-                    exit_status: Some(status),
+                    kind: StartFailureKind::Exited(status),
                     port: resolved_port,
                     last_probe_error,
                     stderr: read_captured_stderr(&mut stderr_capture),
                 });
             }
             kill_and_reap(&mut child);
-            return StartOutcome::TimedOut(StartFailure {
+            return Err(StartFailure {
                 pid,
-                exit_status: None,
+                kind: StartFailureKind::TimedOut,
                 port: resolved_port,
                 last_probe_error,
                 stderr: read_captured_stderr(&mut stderr_capture),
@@ -934,7 +932,9 @@ fn read_captured_stderr(file: &mut File) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{NatsServer, PortDiscovery, StartOutcome, client, client_with_seed, start_process};
+    use super::{
+        NatsServer, PortDiscovery, StartFailureKind, client, client_with_seed, start_process,
+    };
     use crate::common::tool_executable;
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -979,20 +979,17 @@ mod tests {
         peer.join().unwrap();
 
         match outcome {
-            StartOutcome::Exited(failure) => {
-                assert_eq!(
-                    failure.exit_status.and_then(|status| status.code()),
-                    Some(1)
-                );
-                assert_eq!(failure.port, Some(port));
-                insta::assert_snapshot!(failure.stderr, @"address already in use");
-            }
-            StartOutcome::Ready { .. } => {
-                panic!("silent peer must not satisfy NATS INFO greeting")
-            }
-            StartOutcome::TimedOut(failure) => {
-                panic!("silent peer masked child exit until timeout: {failure}")
-            }
+            Err(failure) => match failure.kind {
+                StartFailureKind::Exited(status) => {
+                    assert_eq!(status.code(), Some(1));
+                    assert_eq!(failure.port, Some(port));
+                    insta::assert_snapshot!(failure.stderr, @"address already in use");
+                }
+                StartFailureKind::TimedOut => {
+                    panic!("silent peer masked child exit until timeout: {failure}")
+                }
+            },
+            Ok(_) => panic!("silent peer must not satisfy NATS INFO greeting"),
         }
     }
 
@@ -1018,21 +1015,22 @@ mod tests {
         );
 
         match outcome {
-            StartOutcome::TimedOut(failure) => {
-                assert_eq!(failure.exit_status, None);
-                assert_eq!(failure.port, None);
-                // Signal 0 returns ESRCH only after the process is both dead and reaped.
-                let pid = nix::unistd::Pid::from_raw(i32::try_from(failure.pid).unwrap());
-                assert_eq!(
-                    nix::sys::signal::kill(pid, None),
-                    Err(nix::errno::Errno::ESRCH)
-                );
-                insta::assert_snapshot!(failure.stderr, @"broker startup stalled");
-            }
-            StartOutcome::Ready { .. } => panic!("stalled process must not report ready"),
-            StartOutcome::Exited(failure) => {
-                panic!("stalled process should time out rather than exit: {failure}")
-            }
+            Err(failure) => match failure.kind {
+                StartFailureKind::TimedOut => {
+                    assert_eq!(failure.port, None);
+                    // Signal 0 returns ESRCH only after the process is both dead and reaped.
+                    let pid = nix::unistd::Pid::from_raw(i32::try_from(failure.pid).unwrap());
+                    assert_eq!(
+                        nix::sys::signal::kill(pid, None),
+                        Err(nix::errno::Errno::ESRCH)
+                    );
+                    insta::assert_snapshot!(failure.stderr, @"broker startup stalled");
+                }
+                StartFailureKind::Exited(_) => {
+                    panic!("stalled process should time out rather than exit: {failure}")
+                }
+            },
+            Ok(_) => panic!("stalled process must not report ready"),
         }
     }
 
