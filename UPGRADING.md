@@ -8,12 +8,12 @@ The `--obo` option is retired from `mcp list-tools` and `mcp call`. Both
 commands reject it before contacting the service, including for workspace
 administrators. Existing audit records and saved logins remain in place.
 
-1. Announce the change to script and agent maintainers in the delivery PR
-   and release notes. The deprecation window runs from that notice through
-   the last compatible edge build. Confirm affected callers have migrated
-   before cutover. If a stable release exposes the option, keep the old
-   release available through the announced window and remove the option
-   in the next major release.
+1. At workspace version `0.1.0`, `edge` is the only release tag. No stable
+   release has exposed `--obo`. Announce the removal to script and agent
+   maintainers in the delivery PR and release notes. Keep the option
+   available from that notice through the last compatible edge build.
+   Confirm affected callers have migrated before shipping this removal
+   in the next edge build.
 2. Stop requests that depend on a colleague's connection. Have that person
    make a fresh request with their own access. Simply dropping the option
    can run the action under the wrong login. For role checks, sign in with
