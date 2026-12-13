@@ -314,14 +314,9 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   filing already settles (`sdlc/procedure/lifecycle/prepare/diagnose`).
 
 - **Every durable todo record honors public-surface privacy from its first
-  write.** Slugs, titles, `input`, observations, comments, and artifacts
-  written to a public or cross-customer shared tracker carry no secrets,
-  environment-derived operational state, PII, customer identity, or live
-  external identifiers (`system/policy/public-surface-privacy`). Because
-  reflected revisions preserve earlier versions, keep raw private evidence in
-  its authorized private source and write only publishable observations with
-  non-disclosing resolvable addresses; when no safe resolvable address exists,
-  route privately instead of disclosing on a public tracker.
+  write.** Keep slugs, titles, `input`, observations, comments, and artifacts
+  within the destination's privacy boundary
+  (`system/policy/public-surface-privacy`).
 
 - **What a human asks for in their own words is authorized intent, not a defect
   claim.** It is filed by its content under the rest of this policy, and

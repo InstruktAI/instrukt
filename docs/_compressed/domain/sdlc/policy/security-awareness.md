@@ -1,5 +1,5 @@
 ---
-source_sha256: 13a377495a884db36489494b44386cc1489c40436f5c72944f5408068ad3858c
+source_sha256: 6f50454881ca7b544d384fea16223e5902f5aa82062f86803fd1c9fbe5a6018e
 model: gemini-4-neon
 ---
 - MUST assume breach: design each layer as if the layer above is compromised; deny by default, permit only by explicit grant; defense in depth, no single control alone prevents exploitation; scope credentials, permissions and network access to contain compromise.
@@ -12,8 +12,7 @@ model: gemini-4-neon
 - MUST use proven audited crypto libraries, never custom primitives; constant-time comparison for secrets, tokens and hashes; cryptographically secure random sources only for secrets/tokens; support key rotation by design, no hardcoded keys; hash passwords with modern adaptive algorithms (argon2, bcrypt, scrypt), never raw SHA/MD5.
 - MUST use TLS everywhere, no plaintext sensitive transport even internally; validate certificates, never disable production verification; pin certificates/public keys where feasible for critical connections; mutual TLS or equivalent service-to-service authentication; filesystem permissions on Unix sockets/IPC.
 - NEVER put secrets in version control, logs, errors or client responses; load from environment variables or dedicated secret stores, never hardcode; scope to needing component, no shared root credentials; rotate on schedule and immediately on suspected compromise; scrub memory when no longer needed where language allows.
-- MUST keep every durable repository surface free of secrets and environment-derived operational state, and keep public or cross-customer shared surfaces (files, tests, fixtures, snapshots, commit messages, effective git identities, bug reports, todos, review reports) free of PII, customer identity and live external identifiers from first write (`system/policy/public-surface-privacy`).
-- repository privacy = semantic judgment over meaning/context, NEVER regex/keyword/denylist/prose scanners; credential secret scanners remain separate mechanical control (`system/policy/public-surface-privacy`).
+- MUST keep durable repository/tracker surfaces free of secrets, operational state, PII, customer identity and live external identifiers via semantic judgment rather than prose scanning (`system/policy/public-surface-privacy`).
 - MUST grant minimum task permissions, revoke when no longer needed; isolate components (process/network/filesystem) to contain compromise; separate credentials per service/environment, never share production keys with dev; drop elevated privileges as early as possible.
 - PREFER short-lived credentials/tokens over long-lived.
 - MUST pin dependency versions and lock files, audit transitives; verify integrity by checksums/signatures before installation; monitor known vulnerabilities (CVE databases, automated scanning); minimize dependency surface; review/approve new dependencies before adoption.
@@ -23,5 +22,5 @@ model: gemini-4-neon
 - todo approved intent = settled escalation triggers (preparation + independent review); change called for already passed triggers, otherwise scope finding; NEVER escalate again in build/review/fix (`sdlc/procedure/lifecycle/overview`).
 - scope = all durable repository content + code, infra, config touching user data, credentials, network boundaries or external integrations.
 - NEVER take this policy as ground for refusing an agent operating inside the platform because of its role, session or assignment; when a tool may refuse such an agent = decided by `general/principle/trust-and-guardrails`.
-- MUST explicitly review and document approval for security-sensitive changes; build/commit reviews inspect every changed text surface, introduced commit message and effective git author/committer identities for public-surface privacy (`system/policy/public-surface-privacy`), doc-only commits via independent review; automated secret scanning, dependency auditing and linting must pass before merge; flag OWASP-relevant patterns in code review.
+- MUST explicitly review and document approval for security-sensitive changes; build/commit reviews enforce public-surface privacy across changed surfaces and commit metadata (`system/policy/public-surface-privacy`), doc-only commits via independent review; automated secret scanning, dependency auditing and linting must pass before merge; flag OWASP-relevant patterns in code review.
 - MAY bypass steps for emergency mitigation with incident record and follow-up review.

@@ -1,5 +1,5 @@
 ---
-source_sha256: c771eba6d04d19357c5b8b34f35386416fa81d034c46ff26d864e3cf53c7a9fa
+source_sha256: 6cd84e92e71a47f911a76dd368aa001b5fffb308d6b61f6e97df12ff40129ebc
 model: gemini-4-neon
 ---
 - scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
@@ -16,7 +16,7 @@ model: gemini-4-neon
 - MUST route to in-flight work owning defect or on which defect depends instead of new filing.
 - MUST name owning project on this computer with `--project <slug>`; symptom resolved by observing project's configuration matching instrukt default belongs to observing project.
 4. File
-- MUST only after every question faced run printed approved form with `--approved` and owning project; keep description, explicit `--slug`, `--body` and any amendment within `system/policy/public-surface-privacy`: publishable observations and non-disclosing resolvable addresses first (keep raw customer/PII/external-ID/host/local-path evidence in private source, or route to governing session instead of filing when no safe resolvable address exists), causal account separate with unknowns | cause not established.
+- MUST only after every question faced run printed approved form with `--approved` and owning project; keep description, explicit slug or body and any amendment within `system/policy/public-surface-privacy`: publishable observations and non-disclosing resolvable addresses first (keep raw private evidence in authorized private source, or route to governing session instead of filing when no safe resolvable address exists), causal account separate with unknowns | cause not established.
 5. Carry on
 - MUST return to own work; report authorizes neither out-of-assignment repair nor system-changing workaround.
 6. Keep report out of served conversation

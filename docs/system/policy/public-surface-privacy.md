@@ -41,8 +41,7 @@ visibility: local
   Before every commit (reviewed or exempt), verify staged files, the commit
   subject and body, and both effective git identities (author and committer);
   if a configured git identity exposes a private hostname or address, route
-  configuration correction to its owner before committing rather than
-  fabricating attribution or bypassing the commit interface. Before filing or
+  configuration correction to its owner before committing. Before filing or
   amending any bug report, todo, issue, pull request, or review comment, verify
   the slug, title, description, observations, and body against the destination
   audience.

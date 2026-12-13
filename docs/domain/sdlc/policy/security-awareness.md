@@ -72,16 +72,9 @@ Be aware of and actively guard against:
 
 ### Repository privacy
 
-- Keep every durable repository surface free of secrets and environment-derived
-  operational state, and keep public or cross-customer shared surfaces —
-  including files, tests, fixtures, snapshots, commit messages, effective git
-  identities, bug reports, todos, and review reports — free of PII, customer
-  identity, and live external identifiers from the first write
-  (`system/policy/public-surface-privacy`).
-- Judge repository privacy semantically over meaning and context rather than
-  with regex, keyword, denylist, or other prose scanners; credential secret
-  scanners remain a separate mechanical control
-  (`system/policy/public-surface-privacy`).
+- Keep durable repository and tracker surfaces free of secrets, operational
+  state, PII, customer identity, and live external identifiers through semantic
+  judgment rather than prose scanning (`system/policy/public-surface-privacy`).
 
 ### Least privilege & blast radius
 
@@ -151,9 +144,8 @@ call for is a scope finding. Build, review, and fix never escalate them
 ## Enforcement
 
 - Security-sensitive changes require explicit review and documented approval.
-- Build and commit reviews inspect every changed text surface, every introduced
-  commit message, and effective git author and committer identities for
-  public-surface privacy violations (`system/policy/public-surface-privacy`);
+- Build and commit reviews enforce public-surface privacy across changed
+  surfaces and commit metadata (`system/policy/public-surface-privacy`);
   doc-only commits receive the same check through their independent review.
 - Automated secret scanning, dependency auditing, and linting must pass before merge.
 - OWASP-relevant patterns are flagged during code review.

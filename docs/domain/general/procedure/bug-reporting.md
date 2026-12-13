@@ -60,13 +60,13 @@ not this system: its errors are relayed to the person it belongs to.
      to fix, there.
 4. **File.** Only once every question is faced, run the approved form the
    command printed, with `--approved` and the owning project. Keep the
-   description, explicit `--slug`, `--body`, and any amendment to existing work
+   description, any explicit slug or body, and any amendment to existing work
    within `system/policy/public-surface-privacy`: put the publishable
    observations and their non-disclosing resolvable addresses first (retaining
-   raw customer, PII, external-ID, host, or local-path evidence in its private
-   source, or routing to the governing session instead of filing when no safe
-   resolvable address exists); keep any causal account apart from them, with
-   what remains unknown, or the statement that the cause is not established.
+   raw private evidence in its authorized private source, or routing to the
+   governing session instead of filing when no safe resolvable address exists);
+   keep any causal account apart from them, with what remains unknown, or the
+   statement that the cause is not established.
 5. **Carry on.** Return to your own work. The report authorizes neither a
    repair outside your assignment nor a workaround that changes the system.
 6. **Keep the report out of the conversation you serve.** A person you serve
