@@ -15,7 +15,6 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STDERR_CAPTURE_LIMIT: usize = 8 * 1024;
-const EPHEMERAL_START_ATTEMPTS: usize = 3;
 
 pub struct NatsServer {
     pub url: String,
@@ -691,28 +690,23 @@ enum StartOutcome {
 
 fn start_ephemeral(launch_args: &[String]) -> Result<(Child, u16), StartFailure> {
     let program = super::tool_executable("nats-server");
-    let mut last_failure = None;
-    for _ in 0..EPHEMERAL_START_ATTEMPTS {
-        let ports_dir = tempfile::Builder::new()
-            .prefix("instrukt-nats-ports-")
-            .tempdir()
-            .unwrap();
-        let mut args = launch_args.to_vec();
-        args.push("--ports_file_dir".into());
-        args.push(ports_dir.path().display().to_string());
-        match start_process(
-            &program,
-            &args,
-            PortDiscovery::PortsFileDir(ports_dir.path()),
-            STARTUP_TIMEOUT,
-            PROBE_TIMEOUT,
-        ) {
-            StartOutcome::Ready { child, port } => return Ok((child, port)),
-            StartOutcome::Exited(failure) => last_failure = Some(failure),
-            StartOutcome::TimedOut(failure) => return Err(failure),
-        }
+    let ports_dir = tempfile::Builder::new()
+        .prefix("instrukt-nats-ports-")
+        .tempdir()
+        .unwrap();
+    let mut args = launch_args.to_vec();
+    args.push("--ports_file_dir".into());
+    args.push(ports_dir.path().display().to_string());
+    match start_process(
+        &program,
+        &args,
+        PortDiscovery::PortsFileDir(ports_dir.path()),
+        STARTUP_TIMEOUT,
+        PROBE_TIMEOUT,
+    ) {
+        StartOutcome::Ready { child, port } => Ok((child, port)),
+        StartOutcome::Exited(failure) | StartOutcome::TimedOut(failure) => Err(failure),
     }
-    Err(last_failure.expect("ephemeral start attempts is non-zero"))
 }
 
 fn start_fixed(args: &[String], port: u16) -> Result<Child, StartFailure> {
