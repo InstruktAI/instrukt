@@ -28,10 +28,6 @@ enum Command {
     },
     /// Show the tools and their inputs. If prompted, open the sign-in link and repeat.
     ListTools {
-        /// Verified workspace administrators only: run under another company
-        /// member's canonical email login and dual-audit both caller and target.
-        #[arg(long, value_name = "EMAIL")]
-        obo: Option<String>,
         name: String,
         #[arg(long)]
         json: bool,
@@ -39,10 +35,6 @@ enum Command {
     /// Call one tool with a JSON object of arguments and print its result as
     /// JSON. If prompted, open the sign-in link and repeat.
     Call {
-        /// Verified workspace administrators only: run under another company
-        /// member's canonical email login and dual-audit both caller and target.
-        #[arg(long, value_name = "EMAIL")]
-        obo: Option<String>,
         name: String,
         tool: String,
         #[arg(long = "json", value_name = "ARGUMENTS", allow_hyphen_values = true)]
@@ -210,8 +202,8 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
             let servers = access.servers()?;
             list(ctx, servers, json)
         }
-        Command::ListTools { obo, name, json } => {
-            let (scrub, tools) = match access.list_tools(&name, obo.as_deref())? {
+        Command::ListTools { name, json } => {
+            let (scrub, tools) = match access.list_tools(&name)? {
                 mcp::Operation::Done(value) => value,
                 mcp::Operation::Consent(consent) => return prompt(ctx, consent, json),
             };
@@ -234,7 +226,6 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
             Ok(ExitCode::SUCCESS)
         }
         Command::Call {
-            obo,
             name,
             tool,
             arguments,
@@ -245,7 +236,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
                 .ok_or_else(|| {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
-            let result = match access.call(&name, obo.as_deref(), &tool, arguments)? {
+            let result = match access.call(&name, &tool, arguments)? {
                 mcp::Operation::Done(value) => value,
                 mcp::Operation::Consent(consent) => return prompt(ctx, consent, true),
             };
