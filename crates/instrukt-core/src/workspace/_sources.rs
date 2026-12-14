@@ -612,9 +612,9 @@ struct WireV1 {
 
 impl WireV1 {
     fn into_v2(self) -> Result<Metadata, Error> {
-        if self.schema_version != 1 {
+        if self.schema_version != LEGACY_SCHEMA {
             return Err(Error::Input(format!(
-                "expected schema_version 1 for workspace migration, found {}",
+                "expected schema_version {LEGACY_SCHEMA} for workspace migration, found {}",
                 self.schema_version
             )));
         }
@@ -645,11 +645,30 @@ impl WireV1 {
     }
 }
 
+const LEGACY_SCHEMA: u32 = 1;
+
+/// Workspace documents and the version transition they require.
+pub struct EnvelopeMigration {
+    pub paths: Vec<PathBuf>,
+    pub from: u32,
+    pub to: u32,
+}
+
+impl EnvelopeMigration {
+    pub fn inspect(home: &Home) -> Result<Self, Error> {
+        Ok(Self {
+            paths: pending_v1_envelopes(home)?,
+            from: LEGACY_SCHEMA,
+            to: super::_model::SCHEMA_VERSION,
+        })
+    }
+}
+
 /// Lock-free scan for workspace `.meta.yaml` envelopes still at
 /// `schema_version: 1` across live scopes (`global/*`, `project/*/*`) and
 /// retained removals (`.removed/global/*/content`, `.removed/project/*/*/content`,
 /// including interrupted `.staging-*` and `.rollback-*` slots). Refuses symlinks.
-pub fn pending_v1_envelopes(home: &Home) -> Result<Vec<PathBuf>, Error> {
+fn pending_v1_envelopes(home: &Home) -> Result<Vec<PathBuf>, Error> {
     let ws_root_rel = PathBuf::from(WORKSPACES_DIR_NAME);
     let ws_root = home.root().join(&ws_root_rel);
     if exists(&ws_root)?.is_none() {
@@ -748,7 +767,7 @@ fn collect_v1_in_dir(
         }
         let confined_meta = fsx::confined(home.root(), &target_rel)?;
         let bytes = read_bounded_envelope(&confined_meta)?;
-        if probe_schema_version(&bytes) == Some(1) {
+        if probe_schema_version(&bytes) == Some(LEGACY_SCHEMA) {
             // Return the path anchored at `home.root()` so the upgrade boundary's
             // `strip_prefix(home.root())` maps each file to its exact relative backup slot.
             out.push(meta_abs);

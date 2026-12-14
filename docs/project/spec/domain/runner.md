@@ -91,13 +91,17 @@ and stamps; workflow owns authorization and derived workflow state.
 : A failure requiring attention that waits in no agent thread.
 
 **Sign-in**
-: A speaker's one-time authorization, in their own browser, of instrukt's
-  calls to an MCP server under their own login; started by the first call
-  that needs it and completed through the receiver's sign-in return.
+: Browser authorization by the person whose login an MCP call needs.
+  The computer that started the sign-in claims the browser return from
+  the receiver through the cluster messaging endpoint.
+
+**Login owner**
+: The machine operator in the issuing home, or a person identified by
+  their canonical email address within a particular company.
 
 **Signed-in login**
-: The login a sign-in yields, kept per company, person and server in the
-  state database and renewed by instrukt until it ends.
+: The authorization the runner keeps and renews for one login owner and
+  one server. A client registration can serve many login owners.
 
 **Issuer proof**
 : How a sign-in's return must show which authorization server issued its
@@ -298,6 +302,30 @@ the upkeep outcomes publication, repository, work and the company context
 report to it, are maintenance obstructions, their stuck-state identities and
 the `instrukt.upkeep.*` families (Maintenance attention). The underlying facts
 stay their owners'.
+
+The runner binds an interactive MCP call to its login owner from the
+selected declaration and the caller's effective view
+(`project/instrukt/spec/feature/runner/mcp-access`). A machine declaration
+in a company view can only be open. Absence of a speaker in that view
+never selects the operator.
+
+The login owner and server together identify the login, its renewal claim
+and its cancellation generation. In the runner's state rows the empty
+company and person pair denotes the operator. A company speaker has a
+valid, nonempty company slug and a nonempty address. The same owner and
+server identify the login for credential encryption
+(`project/instrukt/spec/feature/work/state-database`). A pending sign-in
+binds its state digest to this owner and server. Sharing a return address
+shares neither a login nor authority to cancel one. A return can complete
+only the original, still current sign-in for that owner, resource,
+registration and generation.
+
+Only a company sign-in has a message destination and waiting calls. For
+the operator the initiating command returns the link and ends. A subsequent
+request for the same login can claim the return through the existing
+ingress path. Each invocation authorizes and executes only its own request.
+The pending sign-in retains the proof needed to finish authorization,
+without retaining the link or a tool invocation to replay.
 
 MCP administrator on-behalf-of execution (`--obo <email>` on
 `instrukt mcp list-tools` and `instrukt mcp call`) is the runner's
@@ -1823,6 +1851,20 @@ received the answer, and the callers that spent most of that allowance in its
 window. Every process hands its counts over through the runner's published
 count contract and never writes the record otherwise.
 
+MCP tool operations and connector alerts spend no calls while idle.
+Each tool operation pays for session setup, one request per catalog page
+or one tool call, and any stream opens and session teardown. Count only
+requests sent, including authentication and any replay after renewal.
+Cost grows with requested operations and pages, independent
+of the number of unused servers
+(`project/instrukt/spec/feature/runner/mcp-access`).
+
+Each alert delivery attempt pays for the connector requests to resolve
+and reach its configured destination (`project/instrukt/spec/domain/company`).
+Cost grows with delivered parts, resolution pages and attempts. Repeating
+a recorded episode adds no delivery attempt. The caller counts include
+requests sent on failed attempts (`sdlc/policy/outside-call-cost`).
+
 | Aspect | Declaration |
 | --- | --- |
 | Nature | Authoritative: which caller spent what is held nowhere else; the service knows only its own totals per allowance. |
@@ -1954,12 +1996,20 @@ todo subject, or the project's canonical main ref for
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
-Operator attention for standing-agent human waits is an occurrence on the local
-event spine (`project/instrukt/spec/feature/runner/anomaly-notification`):
+Operator attention travels as a local occurrence through the retained
+`operator-alert` consumer. Delivery and episode identity follow
+`project/instrukt/spec/feature/runner/anomaly-notification`.
 
-| Event | Emitted when | Payload | Idempotency key | Consumer |
-| --- | --- | --- | --- | --- |
-| `runner.operator_attention_needed` | A bound standing procedure session calls `instrukt events alert --episode <key> --summary <text>` while parking on a human-only operator decision/blocker, or a runner wake observes a bound standing procedure session parked in runtime `needs-input` on a run that has not already alerted | `session`, `role`, optional `procedure`, exact `home`, `episode`, sanitized single-line `summary`, optional `run_id`, optional `deep_link` | Computer machine ID, `session`, and `episode` (with automatic `needs-input` suppressed when `events` already holds a `runner.operator_attention_needed` row for that `(session, run_id)`) | Retained local-scope NATS `operator-alert` consumer (delivering once via `runner.notify` — shell command or company connector through `CompanyPorts::send_operator_alert` — and retrying/dead-lettering on configured delivery failure; no shipped procedure subscribes to this event, while the generic activation matcher retains its ordinary subscription contract) |
+| Event | Producer and subject | Origin and facts |
+| --- | --- | --- |
+| `runner.operator_attention_needed` | A bound standing procedure signals a wait or the runner observes one. The subject is the session. | The standing home supplies the origin. The fact carries the session, role, home, episode, summary and available procedure, run and link. |
+| `instrukt.operator.attention_requested` | An explicit alert outside a bound standing procedure concerns the calling session, or the emitting computer when there is no session. | The recorded home supplies the origin when available. Otherwise the origin is none. The fact carries the episode and summary, with session, role, home, run and link only as available. |
+
+The two declarations share the standing alert's occurrence key for a session.
+A change of binding during an episode cannot turn a repeat into a new alert.
+A computer subject uses a distinct key space. Both declarations participate
+in same-run suppression when a session and run are known
+(`project/instrukt/spec/feature/runner/event-envelope`).
 
 The hold, repeated-failure and episode-end types are appended through the
 fleet-attention contract in the transaction of work's record change. A stopped
@@ -2057,9 +2107,10 @@ their typed subjects (`project/instrukt/spec/feature/runner/event-envelope`).
 `instrukt.system.event.lost` the lost stream range; neither has an origin, as
 declared in Canonical fields.
 
-The `runner.attention.*` events concern a todo in its project origin; a
-condition between todos names the others, and a raise its raising session, as
-related references.
+The `runner.attention.*` events concern a todo in its project origin, apart
+from the canonical ref for a main advance. A condition between todos names
+the others as related references. A raise includes its caller session only
+when present (`project/instrukt/spec/feature/runner/fleet-attention`).
 
 `instrukt.installation.release_held` concerns this computer's installation
 (`install:<computer>/instrukt`) with `origin: none` (`EventScope::Local`,
@@ -2090,7 +2141,9 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 - **Anomaly notification** — `project/instrukt/spec/feature/runner/anomaly-notification`
   — notice unattended failures while keeping questions in their threads.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
-  — use a declared server's tools under the right login and load them only when needed; sign in once, in your own browser, and be answered in the same turn.
+  — load a server's tools on demand under the right login. The operator
+  receives a sign-in link on the command surface. A company speaker
+  receives it privately and can get the result in the same turn.
 
 - **Pull-request review** — [project/instrukt/spec/feature/runner/pull-request-review](../feature/runner/pull-request-review.md)
   — have trusted authors' pull-request heads reviewed independently without anyone asking.

@@ -10,11 +10,14 @@ use std::sync::{Mutex, PoisonError};
 use instrukt_connector::{RefusalReason, Status};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
+use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 use tokio::sync::Notify;
 
-use super::_availability::{NOTICE_AFTER, Notice, NoticeStep, Unfinished};
+use super::_availability::{NOTICE_AFTER, Notice, NoticeStep, Unfinished, curated_status};
+use super::_store::{TurnKey, load_turn};
 use super::_turn_status::{TurnStatusIdentity, read_turn_status};
+use super::{ConversationError, LOG_TARGET};
 
 type MessageKey = (ProjectSlug, String, String, String);
 type SenderKey = (ProjectSlug, String, String, String);
@@ -268,9 +271,31 @@ impl EphemeralTracker {
                 .map(|((_, _, conv, msg), entry)| (conv.clone(), msg.clone(), entry.clone()))
                 .collect()
         };
-        snapshot
+        let mut invalid_records = 0;
+        let mut read_failures = 0;
+        // Check completion after sampling the text. An earlier read can miss
+        // a reply posted before the update but still unseen by the tracker.
+        let mut checked_progress = |conversation: &str, message: &str, text| {
+            let key = TurnKey {
+                company,
+                connector,
+                conversation,
+                message,
+            };
+            match load_turn(&RunnerState::new(home), &key) {
+                Ok(turn) => curated_status(text, turn.as_ref()),
+                Err(error) => {
+                    match error {
+                        ConversationError::Refused(_) => invalid_records += 1,
+                        _ => read_failures += 1,
+                    }
+                    None
+                }
+            }
+        };
+        let unfinished = snapshot
             .into_iter()
-            .map(|(conversation, message, entry)| {
+            .filter_map(|(conversation, message, entry)| {
                 let status = if entry.unavailable_since.is_some() {
                     Status::Unavailable
                 } else if let (Some(binding_conv), Some(session), Some(input_id)) = (
@@ -287,21 +312,32 @@ impl EphemeralTracker {
                         &message,
                         TurnStatusIdentity { session, input_id },
                     ) {
-                        Some(curated) => Status::Update(curated),
+                        Some(curated) => checked_progress(&conversation, &message, curated)?,
                         None => Status::Working,
                     }
                 } else {
                     Status::Working
                 };
-                Unfinished {
+                Some(Unfinished {
                     conversation,
                     message,
                     sender: entry.sender,
                     since: entry.unavailable_since,
                     status,
-                }
+                })
             })
-            .collect()
+            .collect();
+        if invalid_records > 0 || read_failures > 0 {
+            tracing::warn!(
+                target: LOG_TARGET,
+                event = "company_turn_status_skipped",
+                company = %company,
+                connector,
+                invalid_records,
+                read_failures,
+            );
+        }
+        unfinished
     }
 
     /// Return overdue unavailable notices for `(company, connector)` after

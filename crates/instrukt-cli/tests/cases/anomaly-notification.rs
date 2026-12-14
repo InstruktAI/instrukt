@@ -363,10 +363,17 @@ fn unattended_anomalies_deliver_through_company_slack_connector() {
 }
 
 fn snapshot_dm(message: &serde_json::Value, session_id: &str) -> serde_json::Value {
+    redacted_dm(message, session_id, "[SESSION]")
+}
+fn redacted_dm(
+    message: &serde_json::Value,
+    session_id: &str,
+    placeholder: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "channel": message["channel"],
         "metadata": message["metadata"],
-        "text": message["text"].as_str().unwrap().replace(session_id, "[SESSION]"),
+        "text": message["text"].as_str().unwrap().replace(session_id,placeholder),
     })
 }
 
@@ -433,30 +440,138 @@ impl StandingAlertEnv {
     }
 }
 
-// spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN3
-#[test]
-fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_callers() {
-    let env = StandingAlertEnv::start();
-    let cwd = env.computer.project.path();
-
-    // (a) Bound standing session (standing role `installation-inspector` with `operator-alert:own`)
-    // emits an explicit operator alert delivered via retained `operator-alert` consumer.
-    let first = env
-        .computer
-        .env
-        .instrukt(cwd)
-        .env("T3CODE_THREAD_ID", &env.session_id)
+fn explicit(
+    env: &crate::common::TestEnv,
+    cwd: &std::path::Path,
+    session: Option<&str>,
+    episode: &str,
+    summary: &str,
+) -> String {
+    let mut command = env.instrukt(cwd);
+    if let Some(session) = session {
+        command.env("T3CODE_THREAD_ID", session);
+    }
+    let result = command
         .args([
             "events",
             "alert",
             "--episode",
-            "host-upgrade:0.1.0",
+            episode,
             "--summary",
-            "Host binary upgrade required",
+            summary,
         ])
         .assert()
         .success();
-    let first_stdout = String::from_utf8_lossy(&first.get_output().stdout);
+    String::from_utf8(result.get_output().stdout.clone()).unwrap()
+}
+
+// spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN3
+#[test]
+fn explicit_operator_attention_reaches_the_operator_once_per_episode() {
+    let env = StandingAlertEnv::start();
+    let send = || {
+        explicit(
+            &env.computer.env,
+            env.computer.project.path(),
+            None,
+            "backup",
+            "  Review backup  ",
+        )
+    };
+    send();
+    assert!(env.slack.stored_messages().is_empty());
+    env.computer.tick();
+    let messages = env.slack.stored_messages();
+    assert_eq!(messages.len(), 1);
+    insta::assert_json_snapshot!(redacted_dm(&messages[0], &env.computer.computer(), "[COMPUTER]"), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt operator attention needed\nReview backup\nRef: computer:[COMPUTER]"
+    }
+    "#);
+    send();
+    env.computer.tick();
+    assert_eq!(env.slack.stored_messages(), messages);
+}
+
+#[test]
+fn an_unassigned_session_delivers_its_own_reference_and_link() {
+    let env = StandingAlertEnv::start();
+    let runtime = crate::fixtures::runtime::FakeRuntime::new(&env.computer.env, "rt", false);
+    runtime.open_session("unassigned");
+    env.t3.change(
+        "unassigned",
+        "link",
+        "https://example.test/threads/unassigned".into(),
+    );
+    explicit(
+        &env.computer.env,
+        env.computer.project.path(),
+        Some("unassigned"),
+        "review",
+        "Review required",
+    );
+    env.computer.tick();
+    let messages = env.slack.stored_messages();
+    assert_eq!(messages.len(), 1);
+    insta::assert_snapshot!(messages[0]["text"].as_str().unwrap(), @"
+    Instrukt operator attention needed
+    Review required
+    Ref: t3:unassigned
+    Link: https://example.test/threads/unassigned
+    ");
+}
+
+#[test]
+fn without_event_transport_a_repeated_request_remains_pending() {
+    let mut env = crate::common::TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let slack = setup_slack_alert_company(&mut env, "operator@example.test");
+    let send = || explicit(&env, &env.path(""), None, "offline", "Review needed");
+    let first = send();
+    let repeated = send();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let (id, count): (String, usize) = db.query_row(
+        "SELECT id,count(*) FROM events WHERE publication_state='pending' AND json_extract(payload,'$.episode')='offline'",
+        [],
+        |row| Ok((row.get(0)?,row.get(1)?)),
+    ).unwrap();
+    assert_eq!(count, 1);
+    insta::assert_snapshot!(first.replace(&id, "[ID]"), @"alerted [ID]");
+    insta::assert_snapshot!(repeated.replace(&id, "[ID]"), @"already alerted [ID]");
+    assert!(slack.stored_messages().is_empty());
+}
+
+#[test]
+fn a_bound_standing_session_preserves_its_link_and_episode() {
+    let env = StandingAlertEnv::start();
+    let cwd = env.computer.project.path();
+
+    let send = || {
+        explicit(
+            &env.computer.env,
+            cwd,
+            Some(&env.session_id),
+            "host-upgrade:0.1.0",
+            "Host binary upgrade required",
+        )
+    };
+    let first_stdout = send();
     let event_id: String = env
         .computer
         .db()
@@ -485,62 +600,45 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
     }
     "#);
 
-    // (b) Repeating the same `(session, episode)` deduplicates with zero duplicate Slack posts.
-    let repeat = env
-        .computer
-        .env
-        .instrukt(cwd)
-        .env("T3CODE_THREAD_ID", &env.session_id)
-        .args([
-            "events",
-            "alert",
-            "--episode",
-            "host-upgrade:0.1.0",
-            "--summary",
-            "Host binary upgrade required",
-        ])
-        .assert()
-        .success();
-    let repeat_stdout = String::from_utf8_lossy(&repeat.get_output().stdout);
+    let repeat_stdout = send();
     insta::assert_snapshot!(
         repeat_stdout.replace(&event_id, "[EVENT_ID]"),
         @"already alerted [EVENT_ID]"
     );
     env.computer.tick();
     assert_eq!(env.slack.stored_messages().len(), 1);
+}
 
-    // (c) An agent outside a standing session (a focused todo `builder`) is refused and
-    // records no event or Slack alert.
-    {
-        let db = env.computer.db();
-        let todo_id = "11112222333344445555666677778888";
-        db.execute(
-            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES (?1, 'fork', 'sample', 'work', 'active', '2030-01-06T09:00:00Z', 'human', 1, 'none', 1)",
-            [todo_id],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, worktree, evidence)
-             VALUES (?1, 'builder', 1, 't3', 'k-builder', 't3:worker-builder', ?2, '{}')",
-            instrukt_core::state_db::rusqlite::params![todo_id, cwd.to_string_lossy()],
-        )
-        .unwrap();
-    }
-
-    let event_count_before: i64 = env
-        .computer
-        .db()
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE name = 'runner.operator_attention_needed'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-
-    env.computer
+#[test]
+fn a_focused_builder_cannot_record_or_deliver_an_alert() {
+    let mut project = Tracked::new(false);
+    project.todo([
+        "create",
+        "sample",
+        "Improve parser.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project
         .env
-        .instrukt(cwd)
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "lead")
+        .args(["todo", "work", "sample"])
+        .assert()
+        .success();
+    project.native_worker(
+        "sample",
+        "builder",
+        "acme/procedure/build",
+        "lead",
+        "worker-builder",
+    );
+    let slack = setup_slack_alert_company(&mut project.env, "operator@example.test");
+    project.tick();
+    project
+        .env
+        .instrukt(project.repo.path())
         .env("T3CODE_THREAD_ID", "worker-builder")
         .args([
             "events",
@@ -552,19 +650,20 @@ fn standing_agent_explicit_alert_delivers_dedups_and_refuses_non_standing_caller
         ])
         .assert()
         .failure();
-
-    env.computer.tick();
-    let event_count_after: i64 = env
-        .computer
-        .db()
+    project.tick();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let count: i64 = db
         .query_row(
-            "SELECT COUNT(*) FROM events WHERE name = 'runner.operator_attention_needed'",
+            "SELECT COUNT(*) FROM events WHERE json_extract(payload,'$.episode')='refused-builder'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(event_count_after, event_count_before);
-    assert_eq!(env.slack.stored_messages().len(), 1);
+    assert_eq!(count, 0);
+    assert!(slack.stored_messages().is_empty());
 }
 
 // spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN4

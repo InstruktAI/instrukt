@@ -1,6 +1,6 @@
 ---
-source_sha256: 7a3c2493f9c87dce5407bebc909e04b426661f4d9f8f0e32bdf1cb93129e1083
-model: gemini-4-neon
+source_sha256: 96559576bb32a96a489abb18d4504ad8923cf0a470661a66561ee6af75bb7801
+model: gpt-6.3-astra
 ---
 - entry = `kind == bug`, non-obvious cause routed by `todo-orchestrator`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.
 - `diagnosis` = symptom, reproduction, avenues walked, re-verifiable observations and mechanism tracing wrong behavior to specific code originating bad value/state; investigation and conclusion have one author.
@@ -30,7 +30,7 @@ model: gemini-4-neon
 
 ### 2. Dispatch peer
 - MUST reserve one diagnoser attempt via `instrukt todo attempt`, delegate returned assignment natively per configured instruction, record native child id with `todo bind` before peer records work; driver retains execution claim across revisions.
-- MUST use procedure role mapping in `~/.instrukt/agents.yaml`, per-task overrides first, exhaust each ready profile's tier chain before next; retry another entry only after proven pre-creation rejection, retain attempt on ambiguous start; exhaustion = anomaly.
+- MUST use procedure ordered role candidates in `~/.instrukt/agents.yaml`; retry another entry only after proven pre-creation rejection, retain attempt on ambiguous start; exhaustion = anomaly.
 - MUST record/reuse peer session id with configured inspection/message instructions, read conversation as needed; never redispatch for silence. Brief only symptom, evidence and creation context, never suspected mechanism or candidate commits -- independent frame.
 
 ### 3. Interrogate written mechanism in order

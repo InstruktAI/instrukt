@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::common::clock::OperatorClock;
 use crate::fixtures::conversing::{Company, TranscriptionStub, patch_global, wait};
-use instrukt_company::conversations::{ConnectionState, Status};
+use instrukt_company::conversations::ConnectionState;
 use instrukt_connector_slack::{TURN_AWAY, UNAVAILABLE};
 use instrukt_core::state_db::rusqlite::Connection;
 use serde_json::json;
@@ -334,14 +334,16 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     std::fs::write(&global_cfg, broken_yaml)?;
     c.run();
 
-    let status_after_withhold: Status =
-        serde_json::from_value(c.status()["conversations"].clone())?;
-    assert!(
-        status_after_withhold
-            .connectors
-            .iter()
-            .any(|entry| entry.company == "acme" && entry.state == ConnectionState::Connected),
-        "invalid llm.transcription must not block Slack connector: {status_after_withhold:?}"
+    wait(
+        "Slack connector publishes connected state after invalid llm.transcription",
+        || {
+            c.conversations().connectors.iter().any(|entry| {
+                entry.company == "acme"
+                    && entry.connector == "slack"
+                    && entry.state == ConnectionState::Connected
+                    && entry.failure.is_none()
+            })
+        },
     );
 
     let downloads_before_withheld = c.slack.file_downloads();

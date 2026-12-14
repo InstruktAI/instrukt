@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use instrukt_core::home::{Home, Opening};
+use instrukt_core::ids::ProjectSlug;
 
 use crate::clock::Clock;
 use crate::output::Output;
@@ -21,6 +22,8 @@ pub struct Ctx {
     /// The clock every command takes its time from.
     pub clock: Clock,
     pub receiver: Option<instrukt_runner::webhooks::PreparedReceiver>,
+    /// Project the operation resolved, even when it later failed.
+    pub activity_project: Option<ProjectSlug>,
     /// Optional pointer-only acted-on subject resolved during execution
     /// (for example, the canonical snippet ids actually delivered by
     /// `docs get --domain` or `docs get --closure`).
@@ -54,6 +57,7 @@ impl Ctx {
             out: Output::stdout(),
             clock,
             receiver: None,
+            activity_project: None,
             activity_subject: None,
             activity_ref: None,
         })

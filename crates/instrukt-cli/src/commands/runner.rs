@@ -1,28 +1,18 @@
 //! Runner commands: `run`, `tick`, `ticks status`, `sessions …`, `install`.
-//!
-//! This module is the runner's composition root: it reads the clock, the
-//! machine's time zone and the process environment, and hands them to
-//! `instrukt_runner`.
-
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
-use instrukt_core::config::{Configuration, Module};
-use instrukt_runner::install::{Scheduler, WakeUp};
-use instrukt_runner::installation::InstallScope;
-use instrukt_runner::runner::{self, RunnerContext, TickOutcome};
+use anyhow::bail;
 use instrukt_runner::sessions::Sessions;
+use instrukt_runner::{
+    installation::{CommandDemand, InstallScope},
+    runner::{Command, TickOutcome},
+};
 
-use jiff::tz::TimeZone;
+use crate::wiring::with_installation;
 
 use crate::context::Ctx;
 use crate::wiring;
-
-/// The interval of `instrukt run`'s wake-ups, the same minute the OS
-/// scheduler's wake-up uses.
-const RUN_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, clap::Args)]
 pub struct RunArgs {
@@ -35,21 +25,12 @@ pub struct RunArgs {
 /// Runs the runner until stopped: a wake-up every minute, holding the
 /// runner lock.
 pub fn run_run(args: RunArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    require_runner_modules(ctx, "run")?;
-    let env = crate::wiring::environment(ctx)?;
-    let tz = TimeZone::system();
-    let wiring = wiring::runner_wiring(ctx)?;
-    let reports = instrukt_runner::review::ProposalReports::default();
-    let cx = RunnerContext {
-        home: &ctx.home,
-        env: &env,
-        tz: &tz,
-        wiring: &wiring,
-        reports: &reports,
-        meter: &ctx.meter,
-    };
-    let clock = ctx.clock.clone();
-    runner::run(&cx, move || clock.now(), RUN_INTERVAL, args.service)?;
+    wiring::execute_runner(
+        ctx,
+        Command::Run {
+            service: args.service,
+        },
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -64,65 +45,17 @@ pub struct TickArgs {
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
 pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    if args.activity_capture {
-        let candidate = instrukt_core::config::Admitted::load(&ctx.home)?;
-        let env = wiring::environment(ctx)?;
-        let wiring = wiring::runner_wiring(ctx)?;
-        runner::run_activity_capture(&ctx.home, &env, &candidate.generation, &wiring);
-        return Ok(ExitCode::SUCCESS);
-    }
-    if args.retention_maintenance {
-        let candidate = instrukt_core::config::Admitted::load(&ctx.home)?;
-        let env = wiring::environment(ctx)?;
-        let wiring = wiring::runner_wiring(ctx)?;
-        if let Some(pass) = instrukt_runner::thread_retention::Pass::prepare(
-            &ctx.home,
-            &env,
-            &candidate.generation,
-            &wiring,
-        ) {
-            pass.run(
-                ctx.clock.now(),
-                &mut instrukt_runner::thread_retention::Reported::default(),
-            );
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-    require_runner_modules(ctx, "tick")?;
-    let env = crate::wiring::environment(ctx)?;
-    let tz = TimeZone::system();
-    let wiring = wiring::runner_wiring(ctx)?;
-    let reports = instrukt_runner::review::ProposalReports::default();
-    let cx = RunnerContext {
-        home: &ctx.home,
-        env: &env,
-        tz: &tz,
-        wiring: &wiring,
-        reports: &reports,
-        meter: &ctx.meter,
+    // The hidden switches may be combined. Capture takes precedence.
+    let command = if args.activity_capture {
+        Command::CaptureActivity
+    } else if args.retention_maintenance {
+        Command::MaintainRetention
+    } else {
+        Command::Tick
     };
-    let clock = ctx.clock.clone();
-    match runner::tick(&cx, &move || clock.now())? {
-        // `instrukt run` maintains its owners in process while it holds the
-        // runner lock; only a wake-up it did not skip arranges them here.
-        TickOutcome::Done => {
-            super::history::arrange(ctx)?;
-            start_maintenance(ctx, &["tick", "--activity-capture"], "activity-capture")?;
-            if instrukt_core::config::Admitted::load(&ctx.home)?
-                .generation
-                .thread_retention()
-                .is_some()
-            {
-                start_maintenance(
-                    ctx,
-                    &["tick", "--retention-maintenance"],
-                    "thread-retention",
-                )?;
-            }
-        }
-        TickOutcome::Busy => ctx
-            .out
-            .line("the runner is busy; this wake-up was skipped")?,
+    if wiring::execute_runner(ctx, command)? == TickOutcome::Busy {
+        ctx.out
+            .line("the runner is busy; this wake-up was skipped")?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -220,13 +153,18 @@ fn parse_since(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| "duration is too large".into())
 }
 
-pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    require_runner_modules(ctx, "sessions")?;
-    let env = crate::wiring::environment(ctx)?;
-    let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
-    let home = ctx.home.clone();
+pub fn run_sessions(
+    args: SessionsArgs,
+    ctx: &mut Ctx,
+    caller: Option<&instrukt_core::ids::SessionRef>,
+    capabilities: Option<&instrukt_core::capabilities::Capabilities>,
+) -> anyhow::Result<ExitCode> {
+    let config = CommandDemand::Sessions.require(&ctx.home, &ctx.cwd, |generation| {
+        wiring::company(&ctx.meter).demand(generation)
+    })?;
+    let env = wiring::environment(ctx)?;
     let runtimes = crate::runtimes::registry();
-    let sessions = Sessions::new(&home, &config, &env, &runtimes);
+    let sessions = Sessions::new(&ctx.home, &config, &env, &runtimes);
     match args.command {
         SessionsCommand::List(args) => {
             let since = if args.all {
@@ -234,15 +172,7 @@ pub fn run_sessions(args: SessionsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCod
             } else {
                 Some(args.since.unwrap_or(Duration::from_secs(3 * 86400)))
             };
-            let mut threads = sessions.list(&ctx.cwd, since, ctx.clock.now())?;
-            if let Some((_, capabilities)) = crate::authorization::caller(ctx)?
-                && capabilities.class == instrukt_core::capabilities::RoleClass::Focused
-                && capabilities.scope(instrukt_core::capabilities::Action::SessionObserve)
-                    == Some(instrukt_core::capabilities::Scope::Own)
-            {
-                let caller = config.caller(&env)?;
-                threads.retain(|thread| Some(&thread.session) == caller.as_ref());
-            }
+            let threads = sessions.list(&ctx.cwd, since, ctx.clock.now(), caller, capabilities)?;
             if args.json {
                 ctx.out.json(&threads)?;
             } else {
@@ -295,26 +225,7 @@ pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode>
         Some("conversations") => InstallScope::Conversations,
         Some(other) => bail!("unknown install scope `{other}`"),
     };
-    // The upgrade boundary, admitted before anything was written: it backs
-    // up and migrates first, then enters writing on a current home, and
-    // convergence restarts a registered runner service onto it.
-    let upgraded = if args.check {
-        instrukt_runner::installation::Upgraded::default()
-    } else {
-        let upgraded = with_installation(ctx, false, scope, |request| {
-            instrukt_runner::installation::upgrade(request)
-        })?;
-        ctx.turn_writing()?;
-        upgraded
-    };
-    let mut report = with_installation(ctx, args.check, scope, |request| {
-        instrukt_runner::installation::converge(&instrukt_runner::installation::Request {
-            migrated: upgraded.migrated,
-            defer_runner_restart: args.self_update_from_service,
-            ..request.clone()
-        })
-    })?;
-    report.notices.splice(0..0, upgraded.notices);
+    let report = wiring::install(ctx, scope, args.check, args.self_update_from_service)?;
     let healthy = report.healthy();
     if args.json {
         ctx.out.json(&report)?;
@@ -356,142 +267,4 @@ pub fn run_install(args: InstallArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode>
             "the installation is incomplete; resolve each `unmet:` line above and run `instrukt install` again"
         })
     }
-}
-
-pub fn with_installation<T, E>(
-    ctx: &Ctx,
-    check: bool,
-    scope: InstallScope,
-    action: impl FnOnce(&instrukt_runner::installation::Request<'_>) -> Result<T, E>,
-) -> anyhow::Result<T>
-where
-    E: Into<anyhow::Error>,
-{
-    let path_env = std::env::var("PATH").unwrap_or_default();
-    let executable = executable()?;
-    let company = crate::wiring::company(&ctx.meter);
-    // An inspection reports what it can read: a machine layer that cannot
-    // be read leaves it without the caller's identity, and the inspection
-    // names what it could not read.
-    let env = match crate::wiring::environment(ctx) {
-        Ok(env) => env,
-        Err(error) if check => {
-            tracing::debug!(event = "inspection_without_caller", %error);
-            instrukt_core::config::Env::from_process()
-        }
-        Err(error) => return Err(error),
-    };
-    let runtimes = crate::runtimes::registry();
-    action(&instrukt_runner::installation::Request {
-        home: &ctx.home,
-        cwd: &ctx.cwd,
-        env: &env,
-        runtimes: &runtimes,
-        scheduler: Scheduler::detect(Some(&path_env)),
-        wake: WakeUp {
-            home: &ctx.home,
-            locations: instrukt_runner::install::SchedulerLocations::resolve(&ctx.home, &env)?,
-            executable: &executable,
-            path_env: &path_env,
-        },
-        check,
-        scope,
-        github: ctx.github.as_ref(),
-        now: ctx.clock.now(),
-        company: Some(company.as_ref()),
-        module_stores: crate::wiring::module_stores(&ctx.home)?,
-        migrated: false,
-        defer_runner_restart: false,
-        meter: &ctx.meter,
-    })
-    .map_err(Into::into)
-}
-
-/// `sessions` refuses only when `runner.runtime` is not configured, project
-/// `modules.todos` is off (locally and across published projects), and no
-/// company home declares a connector; `run` and `tick` also serve global
-/// `modules.history` and configured retention
-/// (`project/instrukt/spec/feature/runner/work-dispatch`).
-fn require_runner_modules(ctx: &Ctx, command: &str) -> anyhow::Result<()> {
-    let config = Configuration::load_at(&ctx.home, &ctx.cwd)?;
-    if matches!(command, "run" | "tick")
-        && (instrukt_runner::history::enabled(&ctx.home)?
-            || instrukt_core::config::Admitted::load(&ctx.home)?
-                .generation
-                .thread_retention()
-                .is_some())
-    {
-        return Ok(());
-    }
-    // Conversations are `run`'s alone: a company home's declared connector
-    // admits it; no tick hosts a connector. The sessions conversations start
-    // are resolved through `sessions`.
-    if matches!(command, "run" | "sessions")
-        && crate::wiring::company(&ctx.meter)
-            .demand(&instrukt_core::config::Admitted::load(&ctx.home)?.generation)
-    {
-        return Ok(());
-    }
-    if config.module_enabled(Module::Todos)? {
-        return Ok(());
-    }
-    let global = Configuration::load_global(&ctx.home)?;
-    if global.runner_runtime_configured()? {
-        return Ok(());
-    }
-    if !runner::considered_projects(&ctx.home)?.is_empty() {
-        return Ok(());
-    }
-    if command == "run" {
-        bail!(
-            "`instrukt run` serves runner events (`runner.runtime`), the todos and history modules, configured retention and conversations, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, configure `runner.purge_finished_after`, or declare a connector in a company home"
-        );
-    }
-    if command == "sessions" {
-        bail!(
-            "`instrukt sessions` serves runner events (`runner.runtime`), the todos module and the sessions conversations start, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project, or declare a connector in a company home"
-        );
-    }
-    bail!(
-        "`instrukt {command}` serves runner events (`runner.runtime`), the todos and history modules and configured retention, and none is enabled; configure `runner.runtime` globally, enable `modules.todos` in a project or `modules.history` globally, or configure `runner.purge_finished_after`"
-    )
-}
-
-/// This `instrukt` binary.
-fn executable() -> anyhow::Result<PathBuf> {
-    let exe = std::env::current_exe().context("cannot locate the instrukt binary")?;
-    std::fs::canonicalize(&exe)
-        .with_context(|| format!("cannot resolve the instrukt binary {}", exe.display()))
-}
-
-/// Finite owner work follows the established hook-worker process pattern;
-/// the foreground caller and unrelated commands wait on no maintenance lock.
-pub(super) fn start_maintenance(
-    ctx: &Ctx,
-    arguments: &[&str],
-    owner: &'static str,
-) -> anyhow::Result<()> {
-    use std::{
-        os::unix::process::CommandExt as _,
-        process::{Command, Stdio},
-    };
-    let executable = std::env::current_exe()?;
-    let mut command = Command::new(&executable);
-    instrukt_core::git::strip_repository_env(&mut command)
-        .args(arguments)
-        .env("INSTRUKT_HOME", ctx.home.root())
-        .current_dir(&ctx.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = command.spawn()?;
-    std::thread::Builder::new()
-        .name(format!("{owner}-maintenance-reaper"))
-        .spawn(move || match child.wait() {
-            Ok(status) if status.success() => {}
-            Ok(status) => tracing::warn!(event="maintenance_process_failed",owner,%status),
-            Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
-        })?;
-    Ok(())
 }

@@ -58,13 +58,14 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   everything a crate is built from and everything its unit tests read: its
   sources and manifests, the files compiled into the program, the unit tests'
   snapshots, and the inputs that live outside the crates' folders: the
-  shared test support under `tests/support/`, which is compiled into unit
-  tests, and the workflow flavor under `docs/domain/sdlc/workflow/`, which the
+  workflow flavor under `docs/domain/sdlc/workflow/`, which the
   `instrukt-todos` unit tests run against, and the release-authored source
   assets consumed by `instrukt-core` under
   `project/instrukt/spec/domain/publication` and
-  `project/instrukt/spec/domain/configuration`. The Rust check patterns and
-  `scripts/rust-crates.py` reader map include those source assets; the CI
+  `project/instrukt/spec/domain/configuration`. Shared cross-crate test
+  support lives as a workspace-internal dev-only crate under `crates/`, so
+  Cargo metadata discovers its dependents directly. The Rust check patterns and
+  `scripts/rust-crates.py` reader map include the outside source assets; the CI
   classification includes them as Rust inputs too. No commit runs the functional
   tests. These are project tooling, not quality hooks installed by instrukt in
   adopting repositories.

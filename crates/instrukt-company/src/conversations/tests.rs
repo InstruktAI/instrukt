@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use super::_availability::curated_status;
 use super::_cold_history::{membership, packet_for};
 use super::_delivery::{opening_procedure, opening_procedure_for_role};
 use super::_ephemeral::EphemeralTracker;
@@ -215,6 +216,19 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         replied_at,
         updated_at: t0,
     }
+}
+
+#[test]
+fn answered_turn_contributes_no_curated_status_while_still_dispatched() {
+    let mut turn = sample_turn("dispatch", None);
+    let progress = || "Finishing the checks".to_owned();
+    assert!(matches!(
+        curated_status(progress(), Some(&turn)),
+        Some(Status::Update(_))
+    ));
+
+    turn.replied_at = Some(turn.updated_at + SignedDuration::from_secs(1));
+    assert!(curated_status(progress(), Some(&turn)).is_none());
 }
 
 #[test]
@@ -936,7 +950,6 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     let state = RunnerState::new(&home);
     let mut db = StateDb::open(&home).unwrap();
     let start_req = serde_json::to_string(&RuntimeStart {
-        preferences: Vec::new(),
         selection: None,
         selection_evidence: None,
         checkout: std::path::PathBuf::from("/tmp/acme"),
@@ -951,7 +964,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             command_id: "cmd-open".into(),
             existing_worktree: None,
         }),
-        profiles: Default::default(),
+        candidates: None,
     })
     .unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {

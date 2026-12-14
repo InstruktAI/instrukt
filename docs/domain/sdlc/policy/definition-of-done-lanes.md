@@ -53,7 +53,7 @@ this catalog applies in full.
 | paradigm                | § Paradigm-fit assessment                                                                         | Check data flow, component reuse, pattern consistency, forward-migration of owned data                                                                                           |
 | principles              | § Principle violation hunt; `sdlc/procedure/lifecycle/work/principle-violation-hunt`              | Structural violation hunt against design principles                                                                                                                              |
 | intelligence-boundaries | `general/principle/intelligence-boundaries`                                                       | Find code or staged checks that grade free-text content, and contracts that make prose a test subject                                                                            |
-| security                | § Security review                                                                                 | Check for secrets, injection, auth gaps, and repository-privacy leakage                                                                                                          |
+| security                | § Security review                                                                                 | Trace changes in exposure, protection, CI and publication                                                                                                          |
 | tests                   | § Test coverage check; `sdlc/policy/quality-predicate-registry`                                   | Evaluate behavioral value, weak-test anti-patterns, and coverage                                                                                                                 |
 | errors                  | § Error handling review; `sdlc/procedure/lifecycle/work/silent-failure-audit`                     | Find silent failures and inadequate error handling                                                                                                                               |
 | types                   | § Type design review (when types added/modified)                                                  | Validate type invariants, encapsulation, and enforcement                                                                                                                         |
@@ -347,9 +347,17 @@ same **Critical** finding.
 
 #### Security review
 
-**Authority:** `sdlc/policy/definition-of-done` on security, `sdlc/policy/security-awareness`.
+**Authority:** `sdlc/policy/definition-of-done` on security, `sdlc/policy/security-awareness`, `system/policy/public-surface-privacy`.
 
-Check the diff for security issues against the Definition of Done security gates:
+Trace any change in exposure, including the effects of directive text on
+existing downstream recipients. For preparation judge the proposed path
+at the artifact's level. For build and commit review follow the actual
+change through its callers and outputs. For changed exposure name
+the affected boundary, the protection and its basis, including what still
+protects the asset after a failure. Apply the static review boundary in
+`sdlc/procedure/lifecycle/review`.
+
+Check the applicable security gates:
 
 1. **Secrets**: No hardcoded credentials, API keys, tokens, or passwords in the diff.
 2. **Sensitive data in logs**: Log statements must not emit PII, tokens, or credentials.
@@ -357,16 +365,22 @@ Check the diff for security issues against the Definition of Done security gates
 4. **Injection**: No untrusted data interpolated into shell commands, SQL, templates, or another executable language.
 5. **Authorization**: Access control checks present where required.
 6. **Error messages**: Stack traces and internal paths not exposed to end users.
-7. **Repository privacy**: Inspect every changed text surface — including documentation,
-   comments, examples, tests, fixtures, configuration samples, artifacts, and
-   generated-looking files — for environment-derived computer or host names, usernames,
-   internal addresses, absolute machine-local paths, session or transcript exports, debug
-   dumps, or private topology. Operational documentation uses placeholders and points to
-   the runtime discovery surface instead of copying current values.
+7. **Public-surface privacy**: Inspect changed text surfaces, introduced commit
+   messages, effective author and committer identities, and intermediate changes
+   semantically against `system/policy/public-surface-privacy`.
+8. **Agent input and disclosure** — Follow outside content into a decision
+   and information through secondary destinations. Check that authority
+   and audience are preserved and legitimate delegated work remains possible
+   (`system/policy/information-boundaries`).
+9. **Supply chain and CI** — For a changed workflow or relied-on control,
+   check third-party reference integrity, credential scope, permissions,
+   recipients and what the check actually covers. Distinguish selection,
+   execution and enforcement. Apply `sdlc/policy/ci-pipeline-conventions`
+   and verify any relaxation follows `sdlc/policy/process-change-authority`.
 
-Repository privacy is semantic reviewer judgment. Do not automate it with regex, keyword,
-denylist, or other prose scanning; credential secret scanning remains a separate mechanical
-control. Security violations are **Critical** findings.
+Security violations are **Critical** findings. Apply the existing finding
+standard to a missing obligation. A hypothetical compromise alone supplies
+no defect evidence (`sdlc/concept/defect-evidence`).
 
 #### Test coverage check
 

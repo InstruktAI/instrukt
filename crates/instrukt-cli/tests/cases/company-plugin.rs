@@ -9,6 +9,7 @@
 )]
 
 use assert_cmd::assert::Assert;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use serde_json::Value;
 
 use crate::common::{self, Repo, TestEnv};
@@ -47,7 +48,7 @@ fn company(env: &TestEnv) -> Repo {
     let repo = env.git_repo("acme");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write(
@@ -481,7 +482,7 @@ fn company_skill_excludes_local_snippets_and_ships_knowledge_source_of_truth_pri
     };
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write(

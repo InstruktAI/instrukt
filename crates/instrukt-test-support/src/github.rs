@@ -56,10 +56,44 @@ mod _front;
 mod _model;
 mod _projects;
 mod _routes;
+mod _routes_pulls;
 mod _serve;
+mod _types;
 
 pub use _apps::{configure_apps_at, sync_auth_clock};
-pub use _fake::{
-    CannedResponse, CheckRun, Conclusion, FakeGitHub, IssueSeed, IssueView, PullSeed,
-    RecordedRequest, ReleaseAssetSeed, ReleaseSeed, RequestPause, StatusState,
+pub use _fake::FakeGitHub;
+pub use _types::{
+    CannedResponse, CheckRun, Conclusion, IssueSeed, IssueView, PullSeed, RecordedRequest,
+    ReleaseAssetSeed, ReleaseSeed, RequestPause, StatusState,
 };
+
+/// Issue node and the field/option pairs visible on its project card.
+pub type ProjectCard = (String, Vec<(String, String)>);
+
+/// A failure in the fixture itself, distinct from a simulated GitHub refusal.
+#[derive(Debug, thiserror::Error)]
+pub enum FixtureError {
+    #[error("fake GitHub {operation}: {source}")]
+    Operation {
+        operation: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("fake GitHub: {0}")]
+    Invalid(&'static str),
+    #[error("fake GitHub: missing repository {0}")]
+    MissingRepo(String),
+    #[error("fake GitHub transport: {0}")]
+    Transport(String),
+}
+
+type Result<T> = std::result::Result<T, FixtureError>;
+
+fn failure<E: Into<Box<dyn std::error::Error + Send + Sync>>>(
+    operation: &'static str,
+) -> impl FnOnce(E) -> FixtureError {
+    move |cause| FixtureError::Operation {
+        operation,
+        source: std::io::Error::other(cause),
+    }
+}

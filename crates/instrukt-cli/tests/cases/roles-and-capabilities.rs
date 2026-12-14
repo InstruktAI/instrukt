@@ -169,6 +169,40 @@ fn focused_help_and_execution_use_the_recorded_binding() {
     );
 }
 
+// spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP6
+#[test]
+fn focused_mcp_ownership_follows_recorded_home() {
+    let env = focused_reviewer();
+    let mut agents: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(instrukt_core::config::SHIPPED_AGENTS).unwrap();
+    agents["roles"]["build-reviewer"]["can"] =
+        serde_yaml_ng::from_str("[{action: mcp-access, scope: own}]").unwrap();
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        serde_yaml_ng::to_string(&agents).unwrap(),
+    )
+    .unwrap();
+    state_db(&env).execute(
+        "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+         SELECT 'project-handler',procedure,'project:demo',generation,'project-handler',checkout,declaration,request,'t3:project-handler'
+         FROM procedure_responsibilities WHERE responsibility='handler'", []
+    ).unwrap();
+    let list = |thread: &str, selectors: &[&str]| {
+        env.instrukt(env.home())
+            .env("T3CODE_THREAD_ID", thread)
+            .arg("mcp")
+            .args(selectors)
+            .args(["list", "--json"])
+            .assert()
+    };
+    list("focused", &[]).success();
+    let selected = list("focused", &["--company", "absent"]).failure();
+    let project = list("project-handler", &[]).failure();
+    assert_eq!(selected.get_output().stderr, project.get_output().stderr);
+    insta::assert_snapshot!(String::from_utf8_lossy(&project.get_output().stderr),
+        @"instrukt: role `build-reviewer` (focused) cannot perform mcp-access on mcp list with its own scope; return the required action to the dispatcher in your own output or assigned artifact");
+}
+
 // spec: project/instrukt/spec/feature/configuration/roles-and-capabilities UC-RCAP1
 #[test]
 fn a_delegated_builder_can_inspect_and_record_its_work_without_releasing_anothers_claim() {
@@ -618,8 +652,8 @@ fn inherited_builder(agents: &mut serde_yaml_ng::Value) {
         .as_mapping_mut()
         .unwrap()
         .remove("can");
-    agents["roles"]["builder"]["order"] = serde_yaml_ng::from_str("[codex]").unwrap();
-    agents["roles"]["builder"]["tier"] = "light".into();
+    agents["roles"]["builder"]["candidates"] =
+        serde_yaml_ng::from_str("[{profile: codex, model: gpt-6-luna, effort: high}]").unwrap();
 }
 fn native_selection(h: &handler::Handler, name: &str) {
     let shown = h
@@ -873,11 +907,18 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert!(!backups.exists());
 
     // Its help and its validation are what its own role permits.
+    let agents = env.instrukt_home().join("agents.yaml");
+    let previous = "schema_version: 4\nroles: {knowledge-author: {order: [codex]}}";
+    std::fs::write(&agents, previous).unwrap();
     let help_behind = run("author", &["--help"]);
     assert!(help_behind.status.success());
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
-    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it");
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
+    insta::assert_snapshot!(shown(&validated.stderr).replace(agents.to_str().unwrap(),"[AGENTS]"), @"
+    instrukt: [AGENTS]: schema_version 4 inspected as 5; instrukt install converts it
+    instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it
+    ");
 
     // A focused agent holding installation-write is admitted.
     let admitted = run("assessor", &["install", "--module", "conversations"]);

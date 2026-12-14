@@ -1,32 +1,30 @@
-//! Standing-session operator alerting (`anomaly-notification`, `UC-AN3` & `UC-AN4`):
-//! owns both explicit `instrukt events alert` recording and the automatic
-//! `SessionState::NeedsInput` waiting-session safety net for bound standing
-//! sessions, sharing one `runner.operator_attention_needed` emission boundary.
-
+//! Explicit requests and automatically observed standing waits share a local recorder.
+use super::BindingHome;
+use instrukt_core::capabilities::Assignment;
 use instrukt_core::config::{Configuration, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{RoleName, SessionRef};
 use jiff::Timestamp;
 
-use crate::events::{AppendOutcome, EmissionContext, EventHomeOwner, OperatorAttentionNeeded};
+use crate::events::{
+    AppendOutcome, EmissionContext, EventEnvelope, EventHomeOwner, OperatorAttentionNeeded,
+    OperatorAttentionRequested,
+};
 use crate::runtime::{RuntimeAdapter, RuntimeRegistry};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
 use crate::transport::EventScope;
 
-/// Maximum length in ASCII graphic characters for a standing alert episode key.
+/// Maximum length in ASCII graphic characters for an alert episode key.
 const MAX_EPISODE_CHARS: usize = 128;
 
 /// Concise summary emitted when the runner detects a waiting standing session
 /// that did not emit an explicit alert during its current turn.
 const WAITING_SUMMARY: &str = "Standing session is waiting for operator input.";
 
-/// Caller identity and raw arguments for an explicit standing operator alert.
-pub struct StandingAlertRequest<'a> {
-    pub session: SessionRef,
-    pub role: RoleName,
-    pub procedure: String,
-    pub home: super::BindingHome,
+/// The admitted caller and raw arguments for an explicit operator alert.
+pub struct AlertRequest<'a> {
+    pub caller: crate::events::SignalCaller<'a>,
     pub episode: &'a str,
     pub summary: &'a str,
 }
@@ -59,29 +57,71 @@ fn validate_summary(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_owned())
 }
 
+/// Choose the occurrence from the actual assignment. A work attempt may name
+/// a procedure too, but only a standing responsibility owns a standing wait.
+fn explicit_envelope(
+    context: &EmissionContext,
+    session: Option<&SessionRef>,
+    assignment: Option<&Assignment>,
+    episode: String,
+    summary: String,
+    run_id: Option<String>,
+    deep_link: Option<String>,
+) -> Result<EventEnvelope, SessionsError> {
+    let home = assignment
+        .map(|a| {
+            if a.platform {
+                Ok(BindingHome::Platform)
+            } else if let Some(project) = &a.project {
+                Ok(BindingHome::Project(project.clone()))
+            } else if let Some(company) = &a.company {
+                Ok(BindingHome::Company(company.clone()))
+            } else {
+                Err(SessionsError::Refused(
+                    "the assignment records no execution home".into(),
+                ))
+            }
+        })
+        .transpose()?;
+    let result = if let (Some(session), Some(a), Some(home)) = (session, assignment, home.as_ref())
+        && a.todo.is_none()
+        && let Some(procedure) = &a.procedure
+    {
+        OperatorAttentionNeeded {
+            session: session.clone(),
+            role: a.role.clone(),
+            procedure: Some(procedure.to_string()),
+            home: home.clone(),
+            episode,
+            summary,
+            run_id,
+            deep_link,
+        }
+        .envelope(context)
+    } else {
+        OperatorAttentionRequested {
+            session: session.cloned(),
+            role: assignment.map(|a| a.role.clone()),
+            home,
+            episode,
+            summary,
+            run_id,
+            deep_link,
+        }
+        .envelope(context)
+    };
+    result.map_err(|error| SessionsError::Refused(error.to_string()))
+}
+
 fn record_attention_fact(
     state: &RunnerState,
-    source: String,
+    envelope: EventEnvelope,
     now: Timestamp,
-    caller_session: Option<String>,
-    fact: OperatorAttentionNeeded,
-    suppress_same_run: bool,
+    automatic_run: Option<(&SessionRef, &str)>,
 ) -> Result<(String, AppendOutcome), SessionsError> {
-    let session = fact.session.clone();
-    let run_id = fact.run_id.clone();
-    let context = EmissionContext {
-        source,
-        time: now,
-        project_owner: EventHomeOwner::Unresolved,
-        caller_session,
-    };
-    let envelope = fact
-        .envelope(&context)
-        .map_err(|error| SessionsError::Refused(error.to_string()))?;
     let outcome = state.write::<_, StateError>(|tx| {
-        if suppress_same_run
-            && let Some(run_id) = run_id.as_deref()
-            && crate::event_log::has_operator_alert_for_run(tx, &session, run_id)?
+        if let Some((session, run_id)) = automatic_run
+            && crate::event_log::has_operator_alert_for_run(tx, session, run_id)?
         {
             return Ok(AppendOutcome::AlreadyLogged);
         }
@@ -90,34 +130,63 @@ fn record_attention_fact(
     Ok((envelope.id, outcome))
 }
 
-/// Record an explicit `runner.operator_attention_needed` fact from a bound
-/// standing session: validates episode and summary, best-effort enriches
-/// `deep_link` and `run_id` from the runtime adapter, and appends once per
-/// `(session, episode)` to the local event log.
+/// Record the caller's request locally, announcing only a fresh occurrence.
 pub fn alert(
     home: &Home,
     env: &Env,
     runtimes: &RuntimeRegistry,
-    request: StandingAlertRequest<'_>,
+    request: AlertRequest<'_>,
     now: Timestamp,
 ) -> Result<(String, AppendOutcome), SessionsError> {
     let episode =
-        validate_episode(request.episode).map_err(|msg| SessionsError::Refused(msg.into()))?;
+        validate_episode(request.episode).map_err(|why| SessionsError::Refused(why.into()))?;
     let summary =
-        validate_summary(request.summary).map_err(|msg| SessionsError::Refused(msg.into()))?;
-    let (deep_link, run_id) = match runtimes.adapter(request.session.runtime.as_str(), env) {
+        validate_summary(request.summary).map_err(|why| SessionsError::Refused(why.into()))?;
+    let session = request.caller.session;
+    let (deep_link, run_id) = session
+        .map(|session| enrich(session, runtimes, env))
+        .unwrap_or_default();
+    let context = EmissionContext {
+        source: instrukt_core::machine::machine_id(home)
+            .map_err(|error| SessionsError::Refused(error.to_string()))?
+            .to_string(),
+        time: now,
+        project_owner: EventHomeOwner::Unresolved,
+        caller_session: session.map(ToString::to_string),
+    };
+    let envelope = explicit_envelope(
+        &context,
+        session,
+        request.caller.recorded.map(|(a, _)| a),
+        episode,
+        summary,
+        run_id,
+        deep_link,
+    )?;
+    let result = record_attention_fact(&RunnerState::new(home), envelope, now, None)?;
+    if result.1 == AppendOutcome::Appended {
+        crate::transport::announce(home, now);
+    }
+    Ok(result)
+}
+
+fn enrich(
+    session: &SessionRef,
+    runtimes: &RuntimeRegistry,
+    env: &Env,
+) -> (Option<String>, Option<String>) {
+    match runtimes.adapter(session.runtime.as_str(), env) {
         Ok(adapter) => {
-            let deep_link =
-                crate::anomaly::best_effort_thread_link(adapter.as_ref(), &request.session);
+            let deep_link = crate::anomaly::best_effort_thread_link(adapter.as_ref(), session);
             // Proceeding without run_id: operator alert delivery must not be
             // blocked when runtime state cannot be read to populate same-run
             // suppression metadata.
-            let run_id = match adapter.read_state(&request.session) {
+            let run_id = match adapter.read_state(session) {
                 Ok(thread) => thread.run_id.filter(|id| !id.trim().is_empty()),
                 Err(error) => {
                     tracing::warn!(
                         event = "operator_alert_run_id_lookup_failed",
-                        session = %request.session,
+                        session = %session,
                         error = %error,
                         "continuing operator alert without runtime run_id"
                     );
@@ -129,35 +198,13 @@ pub fn alert(
         Err(error) => {
             tracing::warn!(
                 event = "operator_alert_run_id_lookup_failed",
-                session = %request.session,
+                session = %session,
                 error = %error,
                 "runtime adapter unavailable while enriching operator alert"
             );
             (None, None)
         }
-    };
-    let source = instrukt_core::machine::machine_id(home)
-        .map_err(|error| SessionsError::Refused(error.to_string()))?
-        .to_string();
-    let caller_session = Some(request.session.to_string());
-    let fact = OperatorAttentionNeeded {
-        session: request.session,
-        role: request.role,
-        procedure: Some(request.procedure),
-        home: request.home,
-        episode,
-        summary,
-        run_id,
-        deep_link,
-    };
-    record_attention_fact(
-        &RunnerState::new(home),
-        source,
-        now,
-        caller_session,
-        fact,
-        false,
-    )
+    }
 }
 
 struct BoundStanding {
@@ -302,7 +349,21 @@ fn observe_waiting_with_adapter(
             run_id,
             deep_link,
         };
-        let (_, outcome) = record_attention_fact(state, source, now, None, fact, true)?;
+        let context = EmissionContext {
+            source,
+            time: now,
+            project_owner: EventHomeOwner::Unresolved,
+            caller_session: None,
+        };
+        let envelope = fact
+            .envelope(&context)
+            .map_err(|error| SessionsError::Refused(error.to_string()))?;
+        let (_, outcome) = record_attention_fact(
+            state,
+            envelope,
+            now,
+            fact.run_id.as_deref().map(|run| (&fact.session, run)),
+        )?;
         if outcome == AppendOutcome::Appended {
             appended += 1;
         }
@@ -312,7 +373,11 @@ fn observe_waiting_with_adapter(
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_episode, validate_summary, waiting_episode};
+    use super::{BindingHome, validate_episode, validate_summary, waiting_episode};
+    use instrukt_core::{
+        capabilities::Assignment,
+        ids::{ProjectSlug, RoleName, SessionRef, SnippetId},
+    };
 
     #[test]
     fn waiting_episode_uses_run_id_when_present() {
@@ -368,5 +433,168 @@ mod tests {
     #[test]
     fn validate_summary_rejects_over_max_chars() {
         assert!(validate_summary(&"x".repeat(241)).is_err());
+    }
+
+    fn assigned(project: Option<&str>) -> anyhow::Result<Assignment> {
+        Ok(Assignment {
+            worker: false,
+            role: RoleName::parse("sdlc-coordinator")?,
+            project: project.map(ProjectSlug::parse).transpose()?,
+            procedure: None,
+            todo: None,
+            workspace: None,
+            key: "standing".into(),
+            platform: false,
+            company: None,
+            dispatcher: None,
+        })
+    }
+
+    fn emit(
+        session: Option<&str>,
+        assignment: Option<&Assignment>,
+    ) -> anyhow::Result<crate::events::EventEnvelope> {
+        let session = session.map(SessionRef::parse).transpose()?;
+        let context = super::EmissionContext {
+            source: "computer-1".into(),
+            time: "2030-01-06T09:00:00Z".parse()?,
+            project_owner: super::EventHomeOwner::Unresolved,
+            caller_session: session.as_ref().map(ToString::to_string),
+        };
+        Ok(super::explicit_envelope(
+            &context,
+            session.as_ref(),
+            assignment,
+            "review".into(),
+            "Review required".into(),
+            None,
+            None,
+        )?)
+    }
+
+    fn standing(mut assignment: Assignment, expected: BindingHome) -> anyhow::Result<()> {
+        assignment.procedure = Some(SnippetId::parse("project/demo/procedure/inspect")?);
+        let envelope = emit(Some("t3:s1"), Some(&assignment))?;
+        assert_eq!(
+            envelope.event_type,
+            super::OperatorAttentionNeeded::EVENT_TYPE
+        );
+        let fact: super::OperatorAttentionNeeded = serde_json::from_value(envelope.data.into())?;
+        assert_eq!(fact.role, assignment.role);
+        assert_eq!(fact.session, SessionRef::parse("t3:s1")?);
+        assert_eq!(
+            fact.procedure,
+            assignment.procedure.as_ref().map(ToString::to_string)
+        );
+        assert_eq!(fact.home, expected);
+        assert_eq!(envelope.home, expected.event_home());
+        Ok(())
+    }
+
+    #[test]
+    fn platform_wait_retains_the_standing_identity() -> anyhow::Result<()> {
+        let mut a = assigned(None)?;
+        a.platform = true;
+        standing(a, BindingHome::Platform)
+    }
+    #[test]
+    fn project_wait_retains_the_standing_identity() -> anyhow::Result<()> {
+        standing(
+            assigned(Some("demo"))?,
+            BindingHome::Project(ProjectSlug::parse("demo")?),
+        )
+    }
+    #[test]
+    fn company_wait_retains_the_standing_identity() -> anyhow::Result<()> {
+        let mut a = assigned(None)?;
+        a.company = Some(ProjectSlug::parse("acme")?);
+        standing(a, BindingHome::Company(ProjectSlug::parse("acme")?))
+    }
+
+    fn requested(a: &Assignment) -> anyhow::Result<BindingHome> {
+        let event = emit(Some("t3:s1"), Some(a))?;
+        assert_eq!(
+            event.event_type,
+            super::OperatorAttentionRequested::EVENT_TYPE
+        );
+        let fact: super::OperatorAttentionRequested = serde_json::from_value(event.data.into())?;
+        assert_eq!(fact.role.as_ref(), Some(&a.role));
+        assert_eq!(fact.session, Some(SessionRef::parse("t3:s1")?));
+        let home = fact
+            .home
+            .ok_or_else(|| anyhow::anyhow!("lost assignment home"))?;
+        assert_eq!(event.home, home.event_home());
+        Ok(home)
+    }
+
+    #[test]
+    fn a_todo_procedure_is_still_work_and_keeps_its_episode_on_rebinding() -> anyhow::Result<()> {
+        let mut a = assigned(Some("demo"))?;
+        a.todo = Some("a".repeat(32));
+        a.procedure = Some(SnippetId::parse("project/demo/procedure/inspect")?);
+        assert_eq!(
+            requested(&a)?,
+            BindingHome::Project(ProjectSlug::parse("demo")?)
+        );
+        let work = emit(Some("t3:s1"), Some(&a))?;
+        a.todo = None;
+        let bound = emit(Some("t3:s1"), Some(&a))?;
+        assert_eq!(work.id, bound.id);
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_work_keeps_its_project() -> anyhow::Result<()> {
+        let mut a = assigned(Some("demo"))?;
+        a.todo = Some("a".repeat(32));
+        assert_eq!(
+            requested(&a)?,
+            BindingHome::Project(ProjectSlug::parse("demo")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_alerts_keep_their_company() -> anyhow::Result<()> {
+        let mut a = assigned(None)?;
+        a.company = Some(ProjectSlug::parse("acme")?);
+        assert_eq!(
+            requested(&a)?,
+            BindingHome::Company(ProjectSlug::parse("acme")?)
+        );
+        Ok(())
+    }
+    #[test]
+    fn native_sessions_have_distinct_episodes_without_a_binding() -> anyhow::Result<()> {
+        let event = emit(Some("t3:s1"), None)?;
+        assert_eq!(
+            event.event_type,
+            super::OperatorAttentionRequested::EVENT_TYPE
+        );
+        assert_eq!(event.home, crate::events::EventHome::None);
+        assert_eq!(
+            event.related,
+            vec![crate::events::EventRef::new(
+                crate::events::ReferenceKind::Session,
+                "t3:s1"
+            )?]
+        );
+        assert_ne!(event.id, emit(Some("t3:s2"), None)?.id);
+        Ok(())
+    }
+    #[test]
+    fn command_line_requests_belong_to_the_emitting_computer() -> anyhow::Result<()> {
+        let event = emit(None, None)?;
+        assert_eq!(
+            event.event_type,
+            super::OperatorAttentionRequested::EVENT_TYPE
+        );
+        assert_eq!(
+            event.subject,
+            crate::events::EventRef::new(crate::events::ReferenceKind::Computer, &event.source)?
+        );
+        assert!(event.related.is_empty());
+        assert_ne!(event.id, emit(Some("t3:s1"), None)?.id);
+        Ok(())
     }
 }

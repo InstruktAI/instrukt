@@ -92,10 +92,11 @@ Gates (all required):
 6. **Security awareness (when applicable)**
    - If the change introduces or modifies API endpoints, authentication or
      authorization boundaries, data handling, user input paths, or credential
-     management: requirements must identify security implications and the
+     management, or changes the protection a delivery relies on, requirements
+     must identify security implications and the
      implementation plan must include specific tasks to address them.
    - If the change has no security surface, this gate is automatically satisfied.
-   - Triggered when the change touches trust boundaries or data flows.
+   - Triggered by changes to trust boundaries, data flows or security controls.
 7. **Performance sensitivity (when applicable)**
    - If the change touches hot paths, large dataset operations, latency-critical
      flows, or resource-intensive operations: requirements must note the

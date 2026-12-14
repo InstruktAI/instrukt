@@ -7,6 +7,7 @@
 )]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +30,7 @@ fn policy(title: &str, extra: &str) -> String {
 
 /// A project layer declaring `slug`.
 fn layer(slug: &str) -> String {
-    format!("schema_version: 6\nproject: {slug}\n")
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\n")
 }
 
 /// A repository `name` declaring project `name`, publishing `domains`, with
@@ -356,7 +357,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     repo.commit("retired");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
     sync(&env, &repo).success();
-    assert!(repo.read("AGENTS.md").starts_with(GENERATED_LINE));
+    assert_eq!(repo.read("AGENTS.md").lines().next(), Some(GENERATED_LINE));
     let kept_instructions = repo.read("AGENTS.md");
     let global_file = env.home().join(".claude/CLAUDE.md");
     let global_text = std::fs::read(&global_file).unwrap();
@@ -899,8 +900,7 @@ fn project_positions_publish_committed_files_and_pending_companions() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
         ),
     )
     .write("docs/project/policy/house.md", &current)

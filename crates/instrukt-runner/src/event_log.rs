@@ -171,10 +171,7 @@ pub(crate) fn record(
         .map(|_| ())
 }
 
-/// Whether a `runner.operator_attention_needed` event was already recorded for
-/// `session` and `run_id`, used by the standing-wait safety net to suppress a
-/// duplicate automatic alert when the standing agent already alerted during
-/// the same turn.
+/// Either form of operator attention suppresses an automatic repeat for this run.
 pub(crate) fn has_operator_alert_for_run(
     tx: &Connection,
     session: &instrukt_core::ids::SessionRef,
@@ -184,12 +181,13 @@ pub(crate) fn has_operator_alert_for_run(
     let found: Option<u64> = tx
         .query_row(
             "SELECT seq FROM events
-             WHERE name = ?1
-               AND json_extract(payload, '$.session') = ?2
-               AND json_extract(payload, '$.run_id') = ?3
+             WHERE name IN (?1, ?2)
+               AND json_extract(payload, '$.session') = ?3
+               AND json_extract(payload, '$.run_id') = ?4
              LIMIT 1",
             params![
                 crate::events::OperatorAttentionNeeded::EVENT_TYPE,
+                crate::events::OperatorAttentionRequested::EVENT_TYPE,
                 session.to_string(),
                 run_id
             ],

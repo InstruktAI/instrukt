@@ -8,6 +8,7 @@ members = [
     "crates/instrukt-runtime-t3",
     "crates/instrukt-runner",
     "crates/instrukt-todos",
+    "crates/instrukt-test-support",
     "crates/instrukt-connector",
     "crates/instrukt-company",
     "crates/instrukt-connector-slack",
@@ -95,6 +96,7 @@ tracing = "0.1"
 walkdir = "2"
 
 # test-only
+instrukt-test-support = { path = "crates/instrukt-test-support", version = "0.1.0" }
 assert_cmd = "2"
 insta = { version = "1", features = ["yaml", "json", "filters"] }
 multer = "3"

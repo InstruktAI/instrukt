@@ -550,11 +550,12 @@ mod tests {
         let publication = std::thread::spawn(move || publisher.publish(&sha('c'), &graph("c")));
 
         // The swap is not held up by readers: `c` becomes the latest graph.
-        crate::test_support::wait_until(
+        instrukt_test_support::wait::wait_until(
             "the publication to swap to c",
             std::time::Duration::from_secs(10),
             || store.latest().unwrap().map(|latest| latest.sha) == Some(sha('c')),
-        );
+        )
+        .unwrap();
         // Pruning waits behind the reader: `a` is still a complete graph.
         assert!(store.has_graph(&sha('a')).unwrap());
         assert!(!publication.is_finished());

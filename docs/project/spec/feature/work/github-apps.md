@@ -32,8 +32,7 @@ The actual recorded session role selects `roles.<role>.github_app` in
 (`prepare-orchestrator`, `work-orchestrator`) selects the current mapping of
 `todo-orchestrator`, which stands for both split roles.
 An omitted mapping uses `github.project_app`, including an unknown role resolved
-through `default`. No per-task model override,
-command argument or profile order selects the GitHub actor. Background issue,
+through `default`. The GitHub actor is independent of model selection and command arguments. Background issue,
 artifact, bug and board maintenance uses the project identity. Role-driven pull
 request authoring and reviews use the selected role identity. Human work
 performed directly on GitHub keeps its human identity; instrukt's issue and
