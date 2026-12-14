@@ -1,13 +1,13 @@
 ---
-source_sha256: e4334d47893b0c0c5ccee15983d304f49b093aa308d98da3cc884a5e92ac3fca
-model: gpt-6.2-sol
+source_sha256: ae56d502bce240dccdcd68b66e7bbd7f212513e880e185bd248dae4c2b9d5e6f
+model: gpt-6.3-astra
 ---
 - defect evidence = shared terms governing every defect claim in filing, triage, building and review.
 - occurrence (organic trigger in diagnosis) = defect in real use, with triggering input/state produced by person or system acting for its own purpose, evidenced by openable address (log, delivered message, transcript, person's account).
 - test/probe/smoke/reproduction inputs or state = synthetic regardless of intent; MAY reproduce occurrence, NEVER constitute one.
 - required CI check failing on main or dependency update = occurrence of that revision failing the check; pipeline admits revisions for its own purpose, run is address; not evidence of which change/component is at fault.
 - dangerous path = concrete path to not-yet-occurred defect, naming actor, surface, access, act and consequence meeting `general/policy/leadership` safety gate (material hard-to-reverse exposure of human-owned asset).
-- MUST judge hard-to-reverse by what is lost, leaked or done in someone's name before intervention; NEVER count transient, self-clearing, cosmetic or lossless waiting-until-undone outcomes; "someone could" names no actor.
+- MUST judge hard-to-reverse by consequences after restoration (`system/principle/security-under-compromise`); NEVER count transient, self-clearing, cosmetic or lossless waiting-until-undone outcomes; "someone could" names no actor.
 - ordinary-use path = every step ordinary surface operation with real-use inputs; artificial failure sequences, persisted-state tampering, runtime permission/environment sabotage or injected timing controls = synthetic fault injection even with real dependencies.
 - deliberate-misuse path = actor whose relationships grant no reach to exposed asset constructs inputs reaching or impairing asset; only this form admits constructed inputs; agent acting on input is surface, not actor; agents and parties within granted reach otherwise trusted and never this actor (`general/principle/trust-and-guardrails`).
 - family site = recorded lead matching settled diagnosis mechanism in census (`sdlc/procedure/lifecycle/prepare/diagnose-peer`), carries no evidence; occurrence/path stays at original site.

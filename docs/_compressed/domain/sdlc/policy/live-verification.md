@@ -1,6 +1,6 @@
 ---
-source_sha256: c08da361cc6a51faf7163eb2f330da3468bba3a7ddd0114827aa265927bc541d
-model: claude-opus-5-5
+source_sha256: b4862dbb2fa2500fd059fd8c61e492b2c07c1cf8f4f02c2bdcec09fac512958e
+model: gpt-6.3-astra
 ---
 ## Three orthogonal layers
 - Layer 1 = persistent Verification Substrate (`project/<project>/spec/verification-substrate`): archetype(s), real observable surfaces, execution host, isolation primitive, concurrency cap, deterministic boot/state seed entrypoints, content-addressed verification image contract for isolated container-stack archetypes, org sandbox credential-pool references (secret/proxy names only, no values), explicit blind spots.
@@ -31,6 +31,7 @@ model: claude-opus-5-5
 ## Two planning moments
 - MUST in Prepare before implementation compare planned surfaces to Layer 1, include required Layer 1 pending update, stack/seeder update or declared blind spot in implementation plan.
 - MUST Post-Build after candidate commit derive Layer 3 from approved intent, actual git diff, Layers 1/2.
+- MUST admitted live check of changed security boundary distinguish protection from blanket refusal: confirm intended operation succeeds, independently check recipient/effect where approved scope permits, isolated synthetic data, record unobservable limits (`sdlc/policy/security-awareness`, `general/principle/verification-independence`).
 ## Orthogonal dual verification
 - MUST run live `verifier` as black-box dual to static white-box `build-reviewer` on exact committed candidate HEAD before finalization, three separate stages.
 - Setup = deterministic, white-box permitted; boot isolated slot on declared host, deterministic seed shortcuts to precondition state.

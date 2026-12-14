@@ -28,6 +28,12 @@ not this system: its errors are relayed to the person it belongs to.
 
 ## Steps
 
+For credible exposure or a report that could materially enable abuse, follow
+`general/procedure/exposure-response` first. Continue here only with a
+publishable account and safe evidence reference. Otherwise return the
+observation privately to the governing session and stop before filing
+(`system/policy/public-surface-privacy`).
+
 1. **Bug or wish.** Name the current contract the behaviour breaks: a
    snippet, or the declared outcome of the surface that misbehaved. A failure
    shows that something happened, not that it is wrong. Where no current
@@ -35,10 +41,10 @@ not this system: its errors are relayed to the person it belongs to.
    behaviour is wanted, and otherwise nothing.
 2. **Report or fix in context.** When your procedure routes what you notice
    outside your job to a governing session, report the observation there and
-   stop: that session decides it and files. Otherwise, when the repair is
+   stop: that session decides it and files. Otherwise, within the repair
+   authority of `general/policy/commits`, when the repair is
    documentation-only or a bounded code change of about five minutes, make it
-   yourself at once in a short-lived one-off worktree and file nothing
-   (`general/policy/commits`).
+   yourself at once in a short-lived one-off worktree and file nothing.
    A company's agent never holds repair authority: for it the answer is always
    to report.
 3. **Open the front door.** Start with a publishable `<description>` that
@@ -87,3 +93,7 @@ not this system: its errors are relayed to the person it belongs to.
 - **The front door itself fails.** Keep the occurrence and the refusal in your
   session, and carry on with your work; the failure is itself an occurrence
   for the operator.
+
+## See Also
+
+- [general/procedure/exposure-response](exposure-response.md)

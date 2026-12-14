@@ -1,6 +1,6 @@
 ---
-source_sha256: e55c8c3b86cf9cd3a0a2b702ed95933e1e828f8c207f7a6008bf43f137d75fdb
-model: gemini-4-neon
+source_sha256: 990c24e827ae72604a8d4f2ef2bd39b278940307fce794d2ee07b04d036b883d
+model: gpt-6.3-astra
 ---
 - MUST apply configured action values to identified assignment and session.
 
@@ -63,6 +63,7 @@ model: gemini-4-neon
 - MUST any filed defect or defense premise cite occurrence | dangerous path, file by kind: defect via `general/procedure/bug-reporting`, defense as work it is; neither -> observation remains with holder.
 - MUST bug report separate observations/addresses first from causal account (each transition/evidence, alternatives checked, unknowns | cause not established); completed diagnosis not required; existing account -> preparation confirms sources, no peer for already settled facts (`sdlc/procedure/lifecycle/prepare/diagnose`).
 - MUST every durable todo record (slugs, titles, `input`, observations, comments, artifacts) stay within destination privacy boundary from first write (`system/policy/public-surface-privacy`).
+- MUST consider eventual reflection before creating even held record; unsafe disclosures -> `general/procedure/exposure-response` before filing.
 - human's own-word request = authorized intent, not defect claim; file by content, preparation recovers from creating session, never retire for missing defect evidence; human acknowledgment of agent filing proposal stays agent-originated, owes evidence.
 - MUST filer establish evidence exists, not classify; preparation judges before further work (bug diagnose triage `sdlc/procedure/lifecycle/prepare/diagnose`, other kinds entry audit): open occurrence address and confirm claimed defect in real use | confirm each dangerous path step against current sources (actor has access, surface permits act, any real-use input shown, consequence meets bar); evidence holds -> process, absent/fails check -> retire; preparation confirms cited evidence, never supplies missing filing evidence.
 

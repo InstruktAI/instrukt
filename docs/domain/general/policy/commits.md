@@ -75,7 +75,9 @@ All Committizen types are allowed.
   (approach known, edit bounded, needing neither a plan, a builder nor a
   handoff), makes it itself at once as ad hoc work and files nothing; finding
   it supplies the authority. Importance does not decide this boundary;
-  remaining judgment does. A change whose correctness is genuinely contested
+  remaining judgment does. A repair that still requires an exposure decision
+  under `general/policy/leadership` is outside that authority.
+  A change whose correctness is genuinely contested
   goes through a todo. A company's agent never holds repair authority and
   reports instead.
 - **Automation reports commit state; it never creates commit authority.** A
@@ -113,7 +115,10 @@ All Committizen types are allowed.
   intent does not establish its effect on the rest of the system. Which paths
   the diff touches never decides that review is owed. Review is technical
   stewardship, never a human ratification step. Removing a live check or branch
-  changes logic and owes review. Mechanical changes require green CI only.
+  changes logic and owes review. Judge the content and audience of regenerated
+  fixtures, snapshots and validated configuration. A change to who receives
+  information or what a credential permits carries a security consequence
+  even when the file passes its schema. Mechanical changes require green CI only.
   This author-decided routing is listed in the general baseline (loaded on demand or through procedure required reads);
   beyond the choice the commit command asks for, it adds no checkpoint gate.
   Where `modules.todos` is `true`, a worktree whose change owes independent review retains the report and approving verdict bound to its exact head before integration; changes after review require current review, and no stamp on an individual direct-main commit substitutes for it.

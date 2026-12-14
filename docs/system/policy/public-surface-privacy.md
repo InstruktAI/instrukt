@@ -10,7 +10,8 @@ visibility: local
 - **Keep every durable repository surface free of secrets and operational state.**
   Every durable surface of a repository — committed files (code, documentation,
   comments, examples, tests, fixtures, snapshots, configuration samples,
-  artifacts, and generated-looking files), git commit subjects and bodies,
+  artifacts, and generated-looking files), CI logs, job summaries and uploaded
+  artifacts, git commit subjects and bodies,
   effective git author and committer identities, pull requests, review reports
   and comments, bug reports, and todo records (slugs, titles, inputs,
   observations, and revisions) — carries no secrets, credentials, tokens,
@@ -54,6 +55,13 @@ visibility: local
   publishable address exists for an occurrence, retain the raw observation in
   its private source and route it to the governing session rather than
   disclosing private material on a public tracker.
+- **Protect the response itself.** Where details would materially enable
+  abuse of a released or deployed system or direct readers to a live leak,
+  keep those details private. Apply this to findings, leads and proposed
+  fixes from their first write. Use a safe reference an authorized reader
+  can resolve. If even a reference would expose the harm, return the matter
+  privately to the governing session before publication. Ordinary review
+  of an unshipped change continues within the same privacy rules.
 
 ## Rationale
 
@@ -66,6 +74,7 @@ visibility: local
 - Runtime identity belongs to the live discovery surface; copying hostnames,
   paths, or topology into durable repository content leaks private
   infrastructure and produces stale guidance.
+- A report can broaden exposure even when it quotes no private value.
 - Semantic judgment over meaning and context catches real disclosures across
   prose, fixtures, commit messages, and issue text without the drift or blind
   spots of keyword scanners.
@@ -84,9 +93,9 @@ tracker write on computers that adopt the system instructions.
   or other prose scanners; credential secret scanners remain a separate
   mechanical control.
 - Any violation in a diff, commit message, commit identity, review report, or
-  public record is a Critical finding. The finding identifies the location and
-  disclosed category without reproducing the private value in the published
-  report.
+  public record is a Critical finding. Identify the location and disclosed
+  category without reproducing the private value. Where the location itself
+  is sensitive, give it through the protected evidence route above.
 
 ## Exceptions
 

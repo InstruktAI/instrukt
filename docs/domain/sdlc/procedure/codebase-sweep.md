@@ -50,6 +50,11 @@ Surface cumulative, cross-cutting drift across any adopted repository at `HEAD` 
      * **Doctrine or exception reconciliation** — tension where the codebase and doctrine disagree and a human or spec owner must decide whether to record an exception, update a known-divergences map, or change code.
      * **Accepted or deferred debt** — known, bounded debt already documented or explicitly deferred (e.g., waiting on fleet compatibility before pruning a legacy migration), recorded so subsequent sweeps do not re-file it.
 5. **Write the baseline report, emit actionable handoffs, and stop.**
+   * Apply `system/policy/public-surface-privacy` before recording findings,
+     leads or briefs. Route sensitive discoveries via
+     `general/procedure/exposure-response`. Retain a safe reference or mark
+     the affected scope unresolved when a reference would expose it. Exclude
+     unresolved scope from verified-clean claims.
    * Write the durable sweep report to `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` recording: Snapshot & Prior Baseline, Project Focus Fill Used (or Absence), Verified-Clean Invariants, Findings (Code Drift / Doctrine Reconciliation / Deferred Debt), Investigation Leads, and Uncovered Tier 2 Blind Spots.
    * Format each new code-drift cluster as a self-contained, single-owner brief ready for `instrukt todo create` (under `sdlc/policy/todo-creation-discipline`) or single-module interface redesign via `sdlc/procedure/deepening-discovery`.
    * Stop with production code, tests, and tracked documentation untouched.

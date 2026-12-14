@@ -1,6 +1,6 @@
 ---
-source_sha256: 5d44717e49d31b1f62cc000b389d871c7a5f61550a05b68b72dcf50b237a1e42
-model: gemini-4-neon
+source_sha256: ca8f10192b7f596c5d683234d2936a4cc26ee8ff117c98b2af93d9793ef5bd13
+model: gpt-6.3-astra
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and situation-specific shaping, preparation quality not DoD lane.
@@ -68,7 +68,7 @@ model: gemini-4-neon
 ### 6. Review lane anticipation
 - MUST write `Lane anticipation` in `plan-review-findings.md`, every catalog lane (`sdlc/policy/definition-of-done-lanes`) one line satisfied (how), triggered-but-unmet (finding), or `N/A` (reason); deliverable lanes name artifact and producing phase, task only when work produces it.
 - MUST assess planned test evidence under project ruling and `sdlc/policy/testing`: scenario bindings, internal test eligibility and owner, reason for any task adding no test.
-- security = validation point, auth check and adding task.
+- MUST apply shared security lane (`sdlc/policy/definition-of-done-lanes`); locate applicable validation and authorization, tasks delivering changed protections and planned evidence for affected path.
 - documentation hard gate = prepare-authored pending snippet/section or `doc_impact_none` | `doc_deferred` (`sdlc/procedure/lifecycle/prepare/plan-draft`); no work-phase doc task required; change has no PRD, behavioral delta without update or explicit `doc_impact_none: <reason>` -> blocking Requirement-Violation until reflected/justified.
 - MUST owner-local check each pending feature-spec region per `sdlc/policy/preparation-artifact-quality`; other context decides predicate -> Important, remove or one-sentence owner pointer.
 - MUST accept `doc_deferred: <holding-slug> -- <inline-snippet-reference>#<section>` only if region in target `<slug>/work` enclosed by holder's pending marker, holder already in todo `after`, inline reference per `general/policy/referencing-doc-snippets` points to held snippet and populates referenced-snippet provenance (holder fold -> upstream drift -> redraft), replacement text directly beneath; any failed condition Requirement-Violation; never undeclared collision/nested marker/untracked wait.
