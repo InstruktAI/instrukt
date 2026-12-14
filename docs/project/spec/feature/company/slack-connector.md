@@ -366,28 +366,6 @@ and one read again after a restart, before what accompanies a message is
 captured and framed. The connector also keeps the channel and the time Slack
 gives each such message it posted.
 
-<!-- planned-change:company-members-and-channels-split -->
-### Reachable targets and direct outreach
-
-The Slack connector implements the provider-neutral target listing and target
-resolution contract of `project/instrukt/spec/domain/company` exclusively under
-the existing bot scopes declared in `### The Slack app` — requiring no
-additional scope (`im:write` is not added) and no reinstall of existing Slack
-apps:
-
-- **Target listing (`list_targets`):**
-  - Lists reachable channels by paginating `users.conversations`
-    (`types=public_channel,private_channel`, `exclude_archived=true`,
-    `limit=200`, with a hard page bound) under `channels:read` and
-    `groups:read`, returning every non-archived channel the bot belongs to with
-    `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
-  - Lists full workspace members by paginating `users.list` (`limit=200`, with
-    a hard page bound) under `users:read` and `users:read.email`, filtering
-    every user object through the exact full-member admission predicate of
-    `### Who is answered` (excluding deactivated accounts, bots, Slackbot,
-    guests, and external workspace users) and normalizing each supplied email
-    address to lowercase.
-<!-- change:company-members-and-channels-split -->
 ### Reachable members, channels, and direct outreach
 
 The Slack connector implements the provider-neutral member listing, channel
@@ -426,7 +404,6 @@ and filtering can discard even a whole page. The number of displayed members
 or channels therefore cannot predict the cost. Each invocation repeats the
 lookup, so the total grows linearly with requests for the same pages.
 
-<!-- /planned-change:company-members-and-channels-split -->
 - **Target resolution (`resolve_target`):**
   - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
     `users:read.email`, and verifies the returned user record through the

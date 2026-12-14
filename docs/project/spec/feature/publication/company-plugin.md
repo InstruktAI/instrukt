@@ -102,26 +102,6 @@ committed root entrypoint (`project/instrukt/spec/feature/publication/agent-entr
 render one shared **Company Capabilities** section strictly as a deterministic
 projection of the repository's committed `company.yaml`:
 
-<!-- planned-change:company-members-and-channels-split -->
-- **Live agents and channels** (from `connectors`): `handle`, `kind`,
-  `purpose` / role, and `admit` (`members` vs `admins_only`). Token
-  placeholders and `${VAR}` secret references, and transport/session settings
-  (`session_scope`, `context_messages`) are excluded.
-- **Connected services** (from `mcp`): service name and endpoint / purpose.
-  OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
-  and `${VAR}` secret references are excluded.
-- **Company people** (from `members`): display `name` (or member key when
-  omitted) and `email`. Per-member `credentials` `${VAR}` mappings are
-  excluded.
-
-Company webhooks, agent profiles, companion skills, and ephemeral live runtime
-status (online/offline state, OAuth token state) never appear in this section.
-Empty capability groups are omitted, and the section is omitted when a valid
-committed `company.yaml` declares none of the three groups. Every company
-repository carries a committed, schema-valid `company.yaml`; an absent,
-malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
-leaving existing outputs untouched.
-<!-- change:company-members-and-channels-split -->
 - **Live agents and channels** (from `connectors`): `handle`, `kind`,
   `purpose` / role, and `admit` (`members` vs `admins_only`). Token
   placeholders and `${VAR}` secret references, and transport/session settings
@@ -140,7 +120,6 @@ section is omitted when a valid committed `company.yaml` declares neither
 connectors nor services. Every company repository carries a committed,
 schema-valid `company.yaml`; an absent, malformed, schema-invalid, or symlinked
 `company.yaml` is a rendering finding leaving existing outputs untouched.
-<!-- /planned-change:company-members-and-channels-split -->
 
 ### Company output
 
@@ -274,22 +253,6 @@ Then the check fails naming each file of the plugin that is behind the documents
 And no file is changed
 ```
 
-<!-- planned-change:company-members-and-channels-split -->
-### UC-CP5: An operator publishes live company capabilities into the company skill within the published-surface boundary
-
-```gherkin
-Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
-When the operator has the company's plugin rendered
-Then the published company skill includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
-And the published company skill contains no secret references, transport or session settings, OAuth plumbing, companion skills, live runtime status, host paths, or platform CLI commands
-When a projected capability in the committed company configuration changes and the plugin is rendered again
-Then the published company skill reflects the change and its plugin version increments by one
-But when only an excluded setting in the committed company configuration changes and the plugin is rendered again
-Then no file is changed and the plugin version stays as it was
-But when the company configuration is absent, invalid, or a symbolic link
-Then rendering reports the finding and leaves the existing skill and catalog unchanged
-```
-<!-- change:company-members-and-channels-split -->
 ### UC-CP5: An operator publishes live company capabilities into the company skill within the published-surface boundary
 
 ```gherkin
@@ -304,7 +267,6 @@ Then no file is changed and the plugin version stays as it was
 But when the company configuration is absent, invalid, or a symbolic link
 Then rendering reports the finding and leaves the existing skill and catalog unchanged
 ```
-<!-- /planned-change:company-members-and-channels-split -->
 
 ### UC-CP6: A company skill excludes local snippets and ships the company knowledge source-of-truth principle
 
