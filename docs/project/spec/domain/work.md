@@ -338,8 +338,7 @@ installation credentials under
   completion evidence, per-role attempt bindings (runtime, native id, semantic key, captured and completed
   heads) and the todo's single `<slug>/work` workspace path retained
   through integration and cleanup, task
-  schedule (`at`/`cron`, `catch_up`), optional agent/model preference consulted
-  before the role mapping in `~/.instrukt/agents.yaml`, and reflected revision.
+  schedule (`at`/`cron`, `catch_up`), and reflected revision.
 - **Invariants:** every change, creation included, commits in one
   transaction of the state database; identity survives rename and
   recovery; workflow facts bind the evidence they concern. The detailed

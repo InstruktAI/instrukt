@@ -1,9 +1,9 @@
 ---
-source_sha256: 33e9f60d614b14f27f71f93a2682b8f61e70d1902571d6b140163b2f8d4d9615
-model: gpt-6.2-sol
+source_sha256: a041c7279afdb87671ce68d4fe85534dd83dee1d8f486fc7371de02cd33f037b
+model: gpt-6.3-astra
 ---
 - snippet = atomic markdown file, one principle | concept | policy | procedure | design | spec | ADR; type/scope from path, section shape from folder schema, MAY declare hard snippet dependencies.
-- System = `docs/system/`, minimal bootstrap policies and per-runtime `agents` entries published from committed main, rendered into every agent CLI user-scope instruction file, always on.
+- System = `docs/system/`, minimal bootstrap principles, policies and per-runtime `agents` entries published from committed main, rendered into every agent CLI user-scope instruction file, always on.
 - Domain = `docs/domain/<x>/`, published from committed main (incl. shared operating doctrine in `docs/domain/general/`), one line in every global agent file; complete rendering on demand via `instrukt docs get --domain <x>`.
 - Project = `docs/project/`, beside what it describes, committed main published to `~/.instrukt/docs/project/<slug>/...`, rendered into root `AGENTS.md`; retrieval reads published copy.
 - position's `index.yaml` = rendering selection.

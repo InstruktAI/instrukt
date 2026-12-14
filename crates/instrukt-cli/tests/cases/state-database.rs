@@ -207,10 +207,13 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     symlink(&outside, &sidecar).unwrap();
     let refused = launch(&b, "linked-sidecar").wait_with_output().unwrap();
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("link the instrukt home or state/ directory instead")
-    );
+    let linked_error = |stderr: &[u8]| {
+        let canonical = state.canonicalize().unwrap();
+        env.normalized_text(
+            &String::from_utf8_lossy(stderr).replace(canonical.to_str().unwrap(), "[STATE]"),
+        )
+    };
+    insta::assert_snapshot!(linked_error(&refused.stderr), @"instrukt: [STATE]/instrukt.db-shm is a symbolic link; link the instrukt home or state/ directory instead");
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
     std::fs::rename(sidecar, state.join("rejected-sidecar")).unwrap();
 
@@ -220,23 +223,7 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     symlink(original, &db).unwrap();
     let refused = launch(&b, "linked-file").wait_with_output().unwrap();
     assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains(
-            db.canonicalize()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("instrukt.db")
-                .to_str()
-                .unwrap()
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("link the instrukt home or state/ directory instead"),
-        "{stderr}"
-    );
+    insta::assert_snapshot!(linked_error(&refused.stderr), @"instrukt: [STATE]/instrukt.db is a symbolic link; link the instrukt home or state/ directory instead");
 }
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD4
@@ -351,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 56);
+    assert_eq!(current, 57);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -408,6 +395,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          ALTER TABLE stamps ADD COLUMN source_comment INTEGER;
          ALTER TABLE stamps DROP COLUMN source_comment_key;
          CREATE UNIQUE INDEX stamps_decision_source ON stamps(todo_id, source_comment) WHERE source_comment IS NOT NULL;
+         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
          PRAGMA user_version=48;",
     )
     .unwrap();
@@ -420,7 +409,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     assert_eq!(
         db.query_row(
@@ -558,6 +547,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          INSERT INTO conversation_answers(company, connector, conversation, turn, piece, source_message, posted_at, provider_post_id) VALUES ('acme', 'settled-conn', 'D1', 't1', 0, 'm1', '2026-11-18T00:01:00Z', 'p1');
          INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, failed_turns)
          VALUES ('acme', 'unsettled-conn', 'D2', 'm2', 'USTEVEN', 'Steven', 'steven@example.com', 0, 1, 1699999500000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'pending', 'Still waiting', 1);
+         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
          PRAGMA user_version=50;",
     )
     .unwrap();
@@ -595,7 +586,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     for retired in [
         "conversation_messages",
@@ -738,18 +729,21 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let read = || finished_within(todo(&["artifacts", "read", "list-depth", "log"]), UNBLOCKED);
 
     // Record the first local change; it returns locally without contacting GitHub.
-    let requests_before = project.github.requests().len();
+    let requests_before = project.github.requests().unwrap().len();
     project.ok(["artifacts", "write", "list-depth", "log", FIRST]);
     assert_eq!(
-        project.github.requests().len(),
+        project.github.requests().unwrap().len(),
         requests_before,
         "artifacts write must not contact GitHub"
     );
 
     // The runner's reflection pass stops at its artifact upload, and again at
     // the issue fields once GitHub holds the artifact version.
-    let upload = project.github.pause_once("POST", "/issues/1/artifacts");
-    let fields = project.github.pause_once("PATCH", "/issues/1");
+    let upload = project
+        .github
+        .pause_once("POST", "/issues/1/artifacts")
+        .unwrap();
+    let fields = project.github.pause_once("PATCH", "/issues/1").unwrap();
     let first = project
         .tick_command()
         .stdout(Stdio::piped())
@@ -878,6 +872,7 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let on_github: Vec<String> = project
         .github
         .artifacts(support::REPOSITORY, 1)
+        .unwrap()
         .iter()
         .filter(|a| a["artifact"]["name"] == "log")
         .flat_map(|a| a["versions"].as_array().unwrap().clone())
@@ -1303,7 +1298,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 56; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 57; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
@@ -1341,7 +1336,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         live_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     let retained_count: i64 = live_conn
         .query_row(
@@ -1553,7 +1548,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         restored_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        56
+        57
     );
     let (restored_access, restored_refresh): (String, String) = restored_conn
         .query_row(

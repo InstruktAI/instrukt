@@ -3,12 +3,12 @@ mod _platform;
 mod _wait;
 use crate::inputs::{self, Entry, InputKind, InputOutcome, Intent};
 use crate::keyed::{self, RuntimeInvocation};
-use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
+use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
 pub(crate) use _platform::{ensure_platform_dir, prepare_platform_dir};
 pub(crate) use _wait::observe_waiting;
-pub use _wait::{StandingAlertRequest, alert};
+pub use _wait::{AlertRequest, alert};
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
@@ -424,7 +424,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             }
         }
         let thread = match keyed::start_owned(adapter.as_ref(), &assignment, &guard) {
-            Ok(thread) => thread,
+            Ok(launch) => launch.thread,
             Err(SessionsError::Gone(_) | SessionsError::ThreadMisplaced { idle: true, .. }) => {
                 replace_deleted(
                     &guard,
@@ -469,14 +469,17 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             return Ok(());
         }
         let home_order = crate::agents::home_order(state.home(), &first.home)?;
-        let preferences =
-            crate::agents::role_order(&config, None, fixed.role.as_deref(), home_order.as_deref())?;
-        let selection = crate::agents::selections(&config, invocation.home(), &preferences, now)?
-            .into_iter()
-            .next();
+        let candidates = config
+            .agents()?
+            .select(fixed.role.as_deref(), home_order.as_deref())?;
+        let selection = crate::agents::select(
+            invocation.home(),
+            &candidates,
+            adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+            now,
+        )?;
         let request = RuntimeStart {
-            preferences,
-            selection,
+            selection: Some(selection),
             selection_evidence: Some(
                 adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart),
             ),
@@ -492,7 +495,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             worktree: None,
             launch_modes: None,
             native_launch: None,
-            profiles: crate::runtime::Profiles::default(),
+            candidates: None,
         };
         state.write::<_,StateError>(|tx|{tx.execute("INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,subject,generation,semantic_key,checkout,declaration,request) VALUES (?1,?2,?3,?4,1,?1,?5,?6,?7)",params![responsibility,first.procedure,first.home,subject,root.to_string_lossy(),serde_json::to_string(&fixed).map_err(|e|state::invalid(&state::db_path(tx),e))?,serde_json::to_string(&request).map_err(|e|state::invalid(&state::db_path(tx),e))?]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
         state.write::<_,StateError>(|tx|{for p in &selected{tx.execute("UPDATE standing_deliveries SET state='selected',input_id=?4 WHERE event_id=?1 AND procedure=?2 AND exact_home=?3",params![p.event,p.procedure,p.home,format!("assignment:{}",request.key)]).map_err(state::sql(&state::db_path(tx)))?;}Ok(())})?;
@@ -574,8 +577,9 @@ fn start_and_bind(
     responsibility: &str,
     selected: &[Pending],
     assignment: &RuntimeAssignment<'_>,
-) -> Result<Thread, SessionsError> {
-    let thread = keyed::start_owned(adapter, assignment, guard)?;
+) -> Result<keyed::Launch, SessionsError> {
+    let launch = keyed::start_owned(adapter, assignment, guard)?;
+    let thread = &launch.thread;
     state.write::<_,StateError>(|tx|{tx.execute("UPDATE procedure_responsibilities SET session=?2 WHERE responsibility=?1",params![responsibility,thread.session.to_string()]).map_err(state::sql(&state::db_path(tx)))?;for p in selected{tx.execute("UPDATE standing_deliveries SET target=?4,state='delivered' WHERE event_id=?1 AND procedure=?2 AND exact_home=?3",params![p.event,p.procedure,p.home,thread.session.to_string()]).map_err(state::sql(&state::db_path(tx)))?;tx.execute("UPDATE procedure_activations SET state='delivered',failure=NULL WHERE event_id=?1 AND procedure=?2 AND exact_home=?3",params![p.event,p.procedure,p.home]).map_err(state::sql(&state::db_path(tx)))?;}Ok(())})?;
     keyed::note(
         state,
@@ -584,8 +588,14 @@ fn start_and_bind(
         assignment.now,
         Ok(()),
     );
-    record_standing_attribution(state, responsibility, &thread.session, assignment);
-    Ok(thread)
+    record_standing_attribution(
+        state,
+        responsibility,
+        &thread.session,
+        assignment,
+        launch.selection.as_ref(),
+    );
+    Ok(launch)
 }
 
 fn record_standing_attribution(
@@ -593,6 +603,7 @@ fn record_standing_attribution(
     responsibility: &str,
     session: &SessionRef,
     assignment: &RuntimeAssignment<'_>,
+    selection: Option<&instrukt_core::config::AgentSelection>,
 ) {
     let Some(attribution) = assignment.invocation.attribution() else {
         return;
@@ -702,7 +713,7 @@ fn record_standing_attribution(
         state.home(),
         session.clone(),
         role,
-        assignment.request.selection.as_ref(),
+        selection,
         scope,
         assignment.now,
     );
@@ -855,8 +866,6 @@ pub fn binding_home(
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ManualReservation {
     #[serde(default)]
-    pub preferences: Vec<instrukt_core::config::AgentPreference>,
-    #[serde(default)]
     pub selection: Option<instrukt_core::config::AgentSelection>,
     pub title: String,
     pub reservation: String,
@@ -872,31 +881,107 @@ pub struct ManualEvidence {
     pub title: String,
     pub assignment: String,
 }
-pub struct ManualEntry<'a> {
-    pub now: Timestamp,
-    pub config: &'a Configuration,
-    pub env: &'a instrukt_core::config::Env,
-    pub runtimes: &'a crate::runtime::RuntimeRegistry,
-    pub entry: &'a IndexEntry,
-    /// The company home a company-home procedure is entered in.
+pub struct ManualRequest<'a> {
+    pub home: &'a instrukt_core::home::Home,
+    pub cwd: &'a std::path::Path,
+    pub procedure: &'a instrukt_core::ids::SnippetId,
     pub company: Option<&'a ProjectSlug>,
-    pub args: Option<&'a str>,
-    pub brief: Option<&'a str>,
 }
-pub fn reserve_manual(
+
+pub enum ManualAction<'a> {
+    Reserve {
+        args: Option<&'a str>,
+        brief: Option<String>,
+    },
+    Resolve {
+        token: &'a str,
+        evidence: Option<ManualEvidence>,
+        stopped: Option<&'a SessionRef>,
+        reason: Option<&'a str>,
+    },
+}
+
+/// The admission gate is released before either operation takes the standing key.
+pub fn manual(
+    request: ManualRequest<'_>,
+    env: &instrukt_core::config::Env,
+    runtimes: &crate::runtime::RuntimeRegistry,
+    clock: impl Fn() -> Timestamp,
+    action: ManualAction<'_>,
+) -> Result<Option<ManualReservation>, SessionsError> {
+    let ManualRequest {
+        home,
+        cwd,
+        procedure,
+        company,
+    } = request;
+    let config = if company.is_some() {
+        Configuration::load_global(home)?
+    } else {
+        Configuration::load_at(home, cwd)?
+    };
+    let invocation = RuntimeInvocation::acquire(home, std::time::Duration::from_secs(120))?;
+    let context = ManualContext {
+        config: &config,
+        env,
+        runtimes,
+        now: clock(),
+    };
+    match action {
+        ManualAction::Reserve { args, brief } => {
+            let entry = crate::launch::procedure(home, procedure)
+                .map_err(|error| SessionsError::Refused(error.to_string()))?;
+            reserve_manual(
+                &invocation,
+                context,
+                &entry,
+                company,
+                args,
+                brief.as_deref(),
+            )
+            .map(Some)
+        }
+        ManualAction::Resolve {
+            token,
+            evidence,
+            stopped,
+            reason,
+        } => {
+            bind_manual(
+                &invocation,
+                context,
+                procedure.as_str(),
+                token,
+                evidence.as_ref(),
+                reason,
+                stopped,
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+struct ManualContext<'a> {
+    now: Timestamp,
+    config: &'a Configuration,
+    env: &'a instrukt_core::config::Env,
+    runtimes: &'a crate::runtime::RuntimeRegistry,
+}
+
+fn reserve_manual(
     invocation: &RuntimeInvocation,
-    request: &ManualEntry<'_>,
+    context: ManualContext<'_>,
+    entry: &IndexEntry,
+    company: Option<&ProjectSlug>,
+    args: Option<&str>,
+    brief: Option<&str>,
 ) -> Result<ManualReservation, SessionsError> {
-    let ManualEntry {
+    let ManualContext {
         now,
         config,
         env,
         runtimes,
-        entry,
-        company,
-        args,
-        brief,
-    } = *request;
+    } = context;
     let runtime = config.runner_runtime()?;
     let caller = config.caller(env)?.ok_or(SessionsError::NoActiveRuntime)?;
     if entry.subscriptions.is_empty()
@@ -948,6 +1033,19 @@ pub fn reserve_manual(
         )));
     }
     let old=state.read(|conn,path|conn.query_row("SELECT request,caller,retry_allowed FROM manual_standing_reservations WHERE responsibility=?1",[&key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?))).optional().map_err(state::sql(path)))?.flatten();
+    let select = || -> Result<_, SessionsError> {
+        let home_order = crate::agents::home_order(invocation.home(), &home)?;
+        let candidates = config
+            .agents()?
+            .select(entry.role.as_deref(), home_order.as_deref())?;
+        let selected = crate::agents::select(
+            invocation.home(),
+            &candidates,
+            adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+            now,
+        )?;
+        Ok(adapter.native_selection(&selected))
+    };
     if let Some((request, owner, retry)) = old {
         let mut request: ManualReservation =
             serde_json::from_str(&request).map_err(|e| SessionsError::Refused(e.to_string()))?;
@@ -956,26 +1054,22 @@ pub fn reserve_manual(
                 "manual reservation for `{key}` is still open"
             )));
         }
-        request.selection = request
-            .selection
-            .as_ref()
-            .map(|selection| adapter.native_selection(selection));
         request.start_allowed = retry;
         if retry {
-            state.write::<_,StateError>(|tx|{tx.execute("UPDATE manual_standing_reservations SET retry_allowed=0 WHERE responsibility=?1",[&key]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
+            request.selection = Some(select()?);
+            let selected = serde_json::to_string(&request.selection)
+                .map_err(|e| SessionsError::Refused(e.to_string()))?;
+            state.write::<_,SessionsError>(|tx|{
+                let updated=tx.execute("UPDATE manual_standing_reservations SET retry_allowed=0,no_start_reason=NULL,request=json_set(request,'$.selection',json(?2)) WHERE responsibility=?1 AND retry_allowed=1 AND session IS NULL",params![key,selected]).map_err(state::sql(&state::db_path(tx)))?;
+                if updated!=1{return Err(SessionsError::Refused("manual retry permission changed".into()));}
+                Ok(())
+            })?;
         }
         return Ok(request);
     }
     let (root, _) = checkout(&state, &home)?;
-    let home_order = crate::agents::home_order(invocation.home(), &home)?;
-    let order =
-        crate::agents::role_order(config, None, entry.role.as_deref(), home_order.as_deref())?;
     let request = ManualReservation {
-        preferences: order.clone(),
-        selection: crate::agents::selections(config, invocation.home(), &order, now)?
-            .into_iter()
-            .next()
-            .map(|selection| adapter.native_selection(&selection)),
+        selection: Some(select()?),
         title: standing_title(entry.id.as_str(), entry.role.as_deref(), None, &key),
         reservation: keyed::request_id()?,
         key: key.clone(),
@@ -994,7 +1088,6 @@ fn manual_thread_exists(key: &str, session: &SessionRef, command: &str) -> Sessi
 
 fn manual_start(request: &ManualReservation, adapter: &dyn RuntimeAdapter) -> RuntimeStart {
     RuntimeStart {
-        preferences: request.preferences.clone(),
         selection: request.selection.clone(),
         selection_evidence: Some(
             adapter.selection_realization(crate::runtime::SelectionOperation::NativeDelegation),
@@ -1006,36 +1099,25 @@ fn manual_start(request: &ManualReservation, adapter: &dyn RuntimeAdapter) -> Ru
         worktree: None,
         launch_modes: None,
         native_launch: None,
-        profiles: crate::runtime::Profiles::default(),
+        candidates: None,
     }
 }
 
-pub struct ManualBinding<'a> {
-    pub config: &'a Configuration,
-    pub env: &'a instrukt_core::config::Env,
-    pub runtimes: &'a crate::runtime::RuntimeRegistry,
-    pub procedure: &'a str,
-    pub token: &'a str,
-    pub evidence: Option<&'a ManualEvidence>,
-    pub reason: Option<&'a str>,
-    pub stopped: Option<&'a SessionRef>,
-    pub now: Timestamp,
-}
-pub fn bind_manual(
+fn bind_manual(
     invocation: &RuntimeInvocation,
-    request: &ManualBinding<'_>,
+    context: ManualContext<'_>,
+    procedure: &str,
+    token: &str,
+    evidence: Option<&ManualEvidence>,
+    reason: Option<&str>,
+    stopped: Option<&SessionRef>,
 ) -> Result<(), SessionsError> {
-    let ManualBinding {
+    let ManualContext {
+        now,
         config,
         env,
         runtimes,
-        procedure,
-        token,
-        evidence,
-        reason,
-        stopped,
-        now,
-    } = *request;
+    } = context;
     let runtime = config.runner_runtime()?;
     let caller = config.caller(env)?.ok_or(SessionsError::NoActiveRuntime)?;
     let state = RunnerState::new(invocation.home());
@@ -1303,7 +1385,7 @@ pub(crate) fn replace_deleted(
     key: &str,
     stopped: &SessionRef,
     now: Timestamp,
-) -> Result<Thread, SessionsError> {
+) -> Result<keyed::Launch, SessionsError> {
     let state = RunnerState::new(invocation.home());
     let resuming = keyed::replacement_started(&state, adapter.runtime_name(), key, stopped)?;
     let found = state
@@ -1458,15 +1540,15 @@ fn prepare_successor(
     let prefix = loader(state.home(), cx.current, cx.home, cx.subject)?;
     let config = execution_config(state.home(), cx.home, cx.root)?;
     let home_order = crate::agents::home_order(state.home(), cx.home)?;
-    let order = crate::agents::role_order(
-        &config,
-        None,
-        cx.current.role.as_deref(),
-        home_order.as_deref(),
-    )?;
-    let selection = crate::agents::selections(&config, state.home(), &order, cx.now)?
-        .into_iter()
-        .next();
+    let candidates = config
+        .agents()?
+        .select(cx.current.role.as_deref(), home_order.as_deref())?;
+    let selection = Some(crate::agents::select(
+        state.home(),
+        &candidates,
+        adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+        cx.now,
+    )?);
     let realization =
         adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart);
     state.write::<_,SessionsError>(|tx|{
@@ -1498,7 +1580,7 @@ fn prepare_successor(
         let mut pending=Vec::new();for item in pending_on(tx,&path)? {if responsibility(&item)?.0==cx.responsibility{pending.push(item);}}
         let newest=pending.iter().map(|p|p.position).max().unwrap_or(0);
         let content=compose_opening(tx,cx.now,&prefix,&mut pending)?;
-        let request=RuntimeStart{preferences:order,selection,selection_evidence:Some(realization),checkout:cx.root.into(),title:standing_title(cx.current.id.as_str(), cx.current.role.as_deref(), cx.subject, &next_key),key:next_key.clone(),brief:content,worktree:None,launch_modes:None,native_launch:None,profiles:crate::runtime::Profiles::default()};
+        let request=RuntimeStart{selection,selection_evidence:Some(realization),checkout:cx.root.into(),title:standing_title(cx.current.id.as_str(), cx.current.role.as_deref(), cx.subject, &next_key),key:next_key.clone(),brief:content,worktree:None,launch_modes:None,native_launch:None,candidates:None};
         let encoded=serde_json::to_string(&request).map_err(|e|SessionsError::Refused(e.to_string()))?;
         let declaration=serde_json::to_string(cx.current).map_err(|e|SessionsError::Refused(e.to_string()))?;
         tx.execute("UPDATE procedure_responsibilities SET generation=?2,semantic_key=?3,session=NULL,request=?4,declaration=?5,terminal=NULL,seen_position=?6 WHERE responsibility=?1",params![cx.responsibility,next,next_key,encoded,declaration,newest]).map_err(state::sql(&path))?;

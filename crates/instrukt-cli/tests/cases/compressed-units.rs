@@ -6,13 +6,16 @@
     reason = "test: a failed step fails the test"
 )]
 
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::common;
 use common::{Repo, TestEnv};
 use sha2::{Digest, Sha256};
 
-const LAYER: &str = "schema_version: 6\nproject: demo\n";
+fn project_layer() -> String {
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n")
+}
 
 /// A general policy titled `title` whose one rule is `rule`.
 fn policy(title: &str, rule: &str) -> String {
@@ -90,7 +93,7 @@ fn a_pipeline_learns_offline_exactly_which_units_to_write() {
     let beta = policy("Beta", "Do beta.");
     let gone = policy("Gone", "Do what is gone.");
     origin
-        .write("instrukt.yaml", LAYER)
+        .write("instrukt.yaml", &project_layer())
         .write(
             "docs/system/index.yaml",
             "expanded:\n  - system/policy/alpha\n  - system/policy/beta\n",
@@ -272,7 +275,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let repo = env.git_repo("demo");
     let alpha = requiring(&policy("Alpha", "Do alpha."), "acme/policy/beta");
     let beta = policy("Beta", "Do beta.");
-    repo.write("instrukt.yaml", LAYER)
+    repo.write("instrukt.yaml", &project_layer())
         .write(
             "docs/domain/acme/index.yaml",
             "description: Acme.\ncompression: baseline\nexpanded: [acme/policy/alpha]\n",
@@ -292,10 +295,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let compressed = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let compressed = shown(
-        &env,
-        &String::from_utf8_lossy(&compressed.get_output().stdout),
-    );
+    let compressed = env.normalized_stdout(&compressed);
 
     // Damage one published home unit on disk: that source degrades to prose
     // with a warning while the other baseline source stays compressed.
@@ -306,10 +306,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let degraded = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let degraded = shown(
-        &env,
-        &String::from_utf8_lossy(&degraded.get_output().stdout),
-    );
+    let degraded = env.normalized_stdout(&degraded);
 
     // Turn compression off, remove the now-orphaned units, and republish.
     repo.write(
@@ -331,7 +328,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let prose = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let prose = shown(&env, &String::from_utf8_lossy(&prose.get_output().stdout));
+    let prose = env.normalized_stdout(&prose);
     insta::assert_snapshot!(
         "domain_baseline",
         format!("COMPRESSED\n{compressed}\nDEGRADED\n{degraded}\nOFF\n{prose}")
@@ -469,7 +466,10 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let platform = live.git_repo("platform");
     let small_care = policy("Care", "Take care.");
     platform
-        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: platform\n"),
+        )
         .write("docs/system/index.yaml", "expanded: [system/policy/care]\n")
         .write("docs/system/policy/care.md", &small_care)
         .write(
@@ -516,14 +516,8 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let antigravity_sync_base_bytes = 33_681usize;
     let sync_over = format!(
         "{}{}",
-        shown(
-            &live,
-            &String::from_utf8_lossy(&refused.get_output().stdout)
-        ),
-        shown(
-            &live,
-            &String::from_utf8_lossy(&refused.get_output().stderr)
-        ),
+        live.normalized_stdout(&refused),
+        live.normalized_stderr(&refused),
     )
     .replace(&over_commit, "[COMMIT]")
     .replace(
@@ -566,12 +560,6 @@ fn requiring(text: &str, read: &str) -> String {
     format!("{head} — Policy\n\n## Required reads\n\n- {read}\n{rest}")
 }
 
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, text: &str) -> String {
-    let base = env.path("").display().to_string();
-    text.replace(base.trim_end_matches('/'), "[TMP]")
-}
-
 /// Each of `paths` with its text, for one snapshot.
 fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
     paths
@@ -579,8 +567,8 @@ fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
         .map(|path| {
             format!(
                 "== {}\n{}",
-                shown(env, &path.display().to_string()),
-                shown(env, &std::fs::read_to_string(path).unwrap())
+                env.normalized_text(&path.display().to_string()),
+                env.normalized_text(&std::fs::read_to_string(path).unwrap())
             )
         })
         .collect::<Vec<_>>()
@@ -612,7 +600,7 @@ fn a_developers_agents_receive_the_always_on_doctrine_compressed() {
     let claude = policy("Claude", "Claude: write plainly.");
     let platform = env.git_repo("platform");
     platform
-        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
+        .write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: platform\n"))
         .write(
             "docs/system/index.yaml",
             "expanded:\n  - system/policy/care\nagents:\n  claudeAgent:\n    - system/policy/agents/claude\n",
@@ -661,7 +649,10 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let foreign = env.git_repo("other");
     let foreign_rule = policy("Foreign", "Stay prose.");
     foreign
-        .write("instrukt.yaml", "schema_version: 6\nproject: other\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\n"),
+        )
         .write(
             "docs/domain/other/index.yaml",
             "description: Foreign domain.\ncompression: off\nexpanded: [other/policy/foreign]\n",
@@ -677,7 +668,7 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
         &requiring(&policy("House", "Keep the house."), "system/policy/care"),
         "other/policy/foreign",
     );
-    repo.write("instrukt.yaml", LAYER)
+    repo.write("instrukt.yaml", &project_layer())
         .write(
             "docs/system/index.yaml",
             "expanded:\n  - system/policy/care\n  - system/policy/kind\n",
@@ -829,8 +820,8 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let combined = |assert: &assert_cmd::assert::Assert, commit: &str| {
         format!(
             "{}{}",
-            shown(&env, &String::from_utf8_lossy(&assert.get_output().stdout)),
-            shown(&env, &String::from_utf8_lossy(&assert.get_output().stderr)),
+            env.normalized_stdout(assert),
+            env.normalized_stderr(assert),
         )
         .replace(commit, "[COMMIT]")
     };
@@ -867,7 +858,7 @@ fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_dec
     };
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write("docs/project/index.yaml", &index("baseline"))
@@ -963,7 +954,7 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
 
     let origin = env.git_repo("origin");
     origin
-        .write("instrukt.yaml", LAYER)
+        .write("instrukt.yaml", &project_layer())
         .write("docs/system/index.yaml", "expanded: [system/policy/wide]\n")
         .write("docs/system/policy/wide.md", &wide)
         .write(

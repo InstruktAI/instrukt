@@ -7,6 +7,7 @@ use crate::common::{TestEnv, t3_readiness};
 use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use instrukt_todos::activity::{ActivityStore, RuntimeActKind};
 
@@ -19,7 +20,9 @@ fn setup_retaining_env() -> std::io::Result<(TestEnv, std::path::PathBuf, FakeT3
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules:\n  todos: false\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
     );
     repo.commit("init demo");
     let root = repo.path().to_path_buf();
@@ -273,8 +276,14 @@ fn stale_revision_defers_purge_and_deleted_fork_ancestor_unblocks_purge() {
         .join("\n");
     insta::assert_snapshot!("stale-revision-deferral-tick-log", redacted_log);
 
-    // Re-capture updates examined_revisions to the new revision; purge now succeeds.
-    env.run(&root, ["tick", "--activity-capture"]).success();
+    // With both switches, capture updates the stale revision and leaves
+    // deletion to the next retention pass.
+    env.run(
+        &root,
+        ["tick", "--retention-maintenance", "--activity-capture"],
+    )
+    .success();
+    assert!(t3.listed(&root).contains(&stale_thread));
     env.run(&root, ["tick", "--retention-maintenance"])
         .success();
     assert!(

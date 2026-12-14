@@ -4,33 +4,9 @@ mod _capacity;
 pub use _capacity::observe as observe_capacity;
 
 const QUOTA_DEFAULT_SECONDS: i64 = 3600;
-use crate::interfaces::{AgentPreference, Tier};
-pub use instrukt_core::config::AgentPreference as AgentChoice;
-use instrukt_core::config::Configuration;
+use instrukt_core::config::{AgentSelection, Configuration};
 use instrukt_core::ids::ProfileName;
 use serde::{Deserialize, Serialize};
-
-pub fn role_order(
-    config: &Configuration,
-    task: Option<&AgentPreference>,
-    role: Option<&str>,
-    home_order: Option<&[instrukt_core::ids::ProfileName]>,
-) -> Result<Vec<AgentChoice>, crate::sessions::SessionsError> {
-    Ok(config
-        .agents()?
-        .order(
-            role,
-            task.map(|t| &t.agent),
-            task.and_then(|t| t.tier),
-            home_order,
-        )?
-        .into_iter()
-        .map(|(agent, tier)| AgentChoice {
-            agent,
-            tier: Some(tier),
-        })
-        .collect())
-}
 
 /// The order a session that runs in `exact_home` is started on in place of
 /// its role mapping's: a company home's `profiles`, when it names them.
@@ -182,23 +158,14 @@ pub fn mark_availability(
     Ok(())
 }
 
-/// Walk each profile's model chain in order, reporting capacity restrictions.
-pub fn selections(
-    config: &Configuration,
+/// Walk the configured sequence once. Native worker commands may have no
+/// cached readiness, but still observe all persisted capacity restrictions.
+pub fn select(
     home: &instrukt_core::home::Home,
-    order: &[AgentChoice],
+    candidates: &[AgentSelection],
+    observed: Option<&crate::runtime::ProviderSnapshot>,
     now: jiff::Timestamp,
-) -> Result<Vec<instrukt_core::config::AgentSelection>, crate::sessions::SessionsError> {
-    selections_with(&config.agents()?, home, order, now)
-}
-
-/// [`selections`] over the profiles `agents`.
-fn selections_with(
-    agents: &instrukt_core::config::Agents,
-    home: &instrukt_core::home::Home,
-    order: &[AgentChoice],
-    now: jiff::Timestamp,
-) -> Result<Vec<instrukt_core::config::AgentSelection>, crate::sessions::SessionsError> {
+) -> Result<AgentSelection, crate::sessions::SessionsError> {
     let marks = availability(home, now)?;
     let restriction = |profile: &ProfileName, model: Option<&str>| {
         marks.iter().find(|mark| {
@@ -207,33 +174,53 @@ fn selections_with(
                 && mark.status != AvailabilityStatus::Available
         })
     };
-    let mut result = Vec::new();
-    for choice in order {
-        if let Some(mark) = restriction(&choice.agent, None) {
-            tracing::warn!(event="agent_selection_skip",profile=%choice.agent,status=%mark.status.as_str(),until=?mark.until,reason=%mark.reason.as_deref().unwrap_or("local profile capacity restriction"));
+    let mut tried = Vec::new();
+    for selection in candidates {
+        if let Some(mark) = restriction(&selection.profile, None)
+            .or_else(|| restriction(&selection.profile, Some(&selection.model)))
+        {
+            tracing::warn!(event="agent_selection_skip",profile=%selection.profile,model=%selection.model,status=%mark.status.as_str(),until=?mark.until,reason=%mark.reason.as_deref().unwrap_or("local capacity restriction"));
+            tried.push(format!("{} / {}", selection.profile, selection.model));
             continue;
         }
-        let tier = choice.tier.or(agents.default.tier).ok_or_else(|| {
-            crate::sessions::SessionsError::Refused("dispatch tier is missing".into())
-        })?;
-        for entry in agents.model_chain(&choice.agent, tier)? {
-            if let Some(mark) = restriction(&choice.agent, Some(&entry.model)) {
-                tracing::warn!(event="agent_selection_skip",profile=%choice.agent,model=%entry.model,status=%mark.status.as_str(),until=?mark.until,reason=%mark.reason.as_deref().unwrap_or("local model capacity restriction"));
-            } else {
-                result.push(entry);
+        let Some(snapshot) = observed else {
+            return Ok(selection.clone());
+        };
+        let cause = match snapshot
+            .providers
+            .iter()
+            .find(|provider| provider.instance == selection.instance)
+        {
+            None => Some("instance missing".into()),
+            Some(provider) if provider.kind != Some(selection.kind) => {
+                Some("instance harness kind differs from configured kind".into())
             }
+            Some(provider) if provider.unavailable_reason.is_some() => {
+                provider.unavailable_reason.clone()
+            }
+            Some(provider)
+                if !snapshot.native_picks.contains(&selection.model)
+                    && !provider.models.iter().any(|model| {
+                        model.name == selection.model || model.aliases.contains(&selection.model)
+                    }) =>
+            {
+                Some("model not reported by instance".into())
+            }
+            Some(_) => None,
+        };
+        if let Some(cause) = cause {
+            tried.push(format!(
+                "{} / {}: {cause}",
+                selection.profile, selection.model
+            ));
+            tracing::warn!(event="agent_readiness_skip",profile=%selection.profile,instance=%selection.instance,model=%selection.model,reason=%cause);
+            continue;
         }
+        return Ok(selection.clone());
     }
-    if result.is_empty() {
-        return Err(crate::sessions::SessionsError::OrderExhausted {
-            tried: order.iter().map(|c| c.agent.to_string()).collect(),
-        });
-    }
-    Ok(result)
+    Err(crate::sessions::SessionsError::OrderExhausted { tried })
 }
 
-/// One profile's automatic quota marks as a snapshot supports them: each
-/// exhausted model with its expiry and cause.
 struct ProfileQuota {
     profile: ProfileName,
     exhausted: std::collections::BTreeMap<String, (jiff::Timestamp, String)>,
@@ -325,7 +312,8 @@ fn apply_windows(
 ) -> Result<(), crate::sessions::SessionsError> {
     let agents = instrukt_core::config::Agents::load(home)?;
     let mut covered = Vec::new();
-    for (name, profile) in &agents.profiles {
+    for (name, models) in agents.inventory() {
+        let profile = &agents.profiles[name];
         let Some(provider) = snapshot
             .providers
             .iter()
@@ -333,12 +321,6 @@ fn apply_windows(
         else {
             continue;
         };
-        let mut models = std::collections::BTreeSet::new();
-        for tier in [Tier::Light, Tier::Standard, Tier::Strong, Tier::Premium] {
-            for entry in agents.model_chain(name, tier)? {
-                models.insert(entry.model);
-            }
-        }
         // Each model keeps the latest active reset among the full windows
         // that apply to it: a window scoped to a model family applies to
         // that family's models only.
@@ -374,7 +356,7 @@ fn apply_windows(
                     ""
                 }
             );
-            for model in models.iter().filter(|model| {
+            for model in models.iter().copied().filter(|model| {
                 window
                     .model_family
                     .as_deref()
@@ -384,7 +366,7 @@ fn apply_windows(
                     .get(model)
                     .is_none_or(|(latest, _)| until > *latest)
                 {
-                    exhausted.insert(model.clone(), (until, cause.clone()));
+                    exhausted.insert(model.to_owned(), (until, cause.clone()));
                 }
             }
         }
@@ -396,73 +378,28 @@ fn apply_windows(
     match_quota(home, &covered)
 }
 
-/// Apply capacity and ordered selection policy to the last readiness facts
-/// the runner observed. A start never acquires readiness and is never
-/// refused for it: with no snapshot known yet it proceeds in the configured
-/// order, and T3's own refusal of the start is the signal.
+/// Resolve an assignment before recording a new native launch. A retained
+/// opening without a launch identity can already carry its selected model.
 pub(crate) fn prepare_start(
     home: &instrukt_core::home::Home,
     adapter: &dyn crate::runtime::RuntimeAdapter,
     request: &crate::runtime::RuntimeStart,
     now: jiff::Timestamp,
 ) -> Result<crate::runtime::RuntimeStart, crate::sessions::SessionsError> {
-    let observed = adapter.last_snapshot();
-    // A start prepared in an admitted generation carries its profiles; one
-    // read back from its record or made by a command reads them here.
-    let agents = match &request.profiles.0 {
-        Some(profiles) => (**profiles).clone(),
-        None => Configuration::load(home, Some(&request.checkout))?.agents()?,
-    };
-    let candidates = if request.preferences.is_empty() {
-        request.selection.iter().cloned().collect()
-    } else {
-        selections_with(&agents, home, &request.preferences, now)?
-    };
-    let mut tried = Vec::new();
-    for selection in candidates {
-        let Some(snapshot) = observed.as_ref().map(|observed| &observed.snapshot) else {
-            let mut prepared = request.clone();
-            prepared.selection = Some(selection);
-            prepared.selection_evidence = Some(
-                adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart),
-            );
-            return Ok(prepared);
-        };
-        let cause = match snapshot
-            .providers
-            .iter()
-            .find(|provider| provider.instance == selection.instance)
-        {
-            None => Some("instance missing".into()),
-            Some(provider) if provider.kind != Some(selection.kind) => {
-                Some("instance harness kind differs from configured kind".into())
-            }
-            Some(provider) if provider.unavailable_reason.is_some() => {
-                provider.unavailable_reason.clone()
-            }
-            Some(provider)
-                if !snapshot.native_picks.contains(&selection.model)
-                    && !provider.models.iter().any(|model| {
-                        model.name == selection.model || model.aliases.contains(&selection.model)
-                    }) =>
-            {
-                Some("model not reported by instance".into())
-            }
-            Some(_) => None,
-        };
-        if let Some(cause) = cause {
-            tried.push(format!(
-                "{} / {}: {cause}",
-                selection.profile, selection.model
-            ));
-            tracing::warn!(event="agent_readiness_skip",profile=%selection.profile,instance=%selection.instance,model=%selection.model,reason=%cause);
-            continue;
-        }
-        let mut prepared = request.clone();
-        prepared.selection = Some(selection);
-        prepared.selection_evidence =
-            Some(adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart));
-        return Ok(prepared);
+    let mut prepared = request.clone();
+    if let Some(candidates) = prepared.candidates.take() {
+        prepared.selection = Some(select(
+            home,
+            &candidates,
+            adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+            now,
+        )?);
+    } else if prepared.selection.is_none() {
+        return Err(crate::sessions::SessionsError::Refused(
+            "missing role choices for fresh start".into(),
+        ));
     }
-    Err(crate::sessions::SessionsError::OrderExhausted { tried })
+    prepared.selection_evidence =
+        Some(adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart));
+    Ok(prepared)
 }

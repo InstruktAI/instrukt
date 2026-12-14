@@ -1,6 +1,6 @@
 ---
-source_sha256: e181988df315b93625d665c729e9cb67cd7eecd2bda85c7ec093abed4ea4d179
-model: gemini-4-neon
+source_sha256: 4f6808016c62d409081239ec6205d6fbb58da6fca6fac0bab0fed71dd8b51e65
+model: gpt-6.3-astra
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
 - MUST execute applicable lanes in `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits` (resolves scope intent basis), `sdlc/procedure/lifecycle/prepare/review-prd` and `sdlc/procedure/lifecycle/prepare/review-architecture` through `sdlc/procedure/lifecycle/review`; `sdlc/procedure/lifecycle/prepare/plan-draft` and `sdlc/procedure/lifecycle/prepare/review-plan` MUST anticipate/pre-satisfy build checks.
@@ -63,10 +63,13 @@ model: gemini-4-neon
 - Critical = code policing coordination (`general/principle/trust-and-guardrails`, `general/principle/intelligence-boundaries`): hardcoded role names gating steps, live turn/transcript inspection to decide coordination, choreography prose in CLI responses/help, fabricated logical provenance; same for `docs/project/spec/feature/*` prescribing agent coordination/handoffs rather than software state/observable tool behavior.
 
 ## security
-- authority = `sdlc/policy/definition-of-done`, `sdlc/policy/security-awareness`; all security findings Critical.
+- authority = `sdlc/policy/definition-of-done`, `sdlc/policy/security-awareness`, `system/policy/public-surface-privacy`; all security findings Critical.
+- MUST trace changed exposure incl. directives and existing downstream recipients; preparation -> proposed path at artifact level; build/commit -> actual callers and outputs; for changed exposure name boundary, protection, basis and surviving protection after failure; apply static review boundary in `sdlc/procedure/lifecycle/review`.
 - MUST check diff: no hardcoded credentials/API keys/tokens/passwords, no PII/tokens/credentials logged, boundary validation of user/external data, no untrusted interpolation into shell/SQL/templates/other executable language, required access controls, no stack traces/internal paths exposed to end users.
-- MUST inspect every changed text surface (docs/comments/examples/tests/fixtures/config samples/artifacts/generated-looking files) for environment-derived host/computer names, usernames, internal addresses, absolute machine-local paths, session/transcript exports, debug dumps/private topology; operational docs use placeholders and runtime discovery surface, not copied values.
-- NEVER automate privacy judgment by regex/keyword/denylist/prose scanning; credential scanning separate mechanical control.
+- MUST inspect changed text surfaces, introduced commit messages, effective author/committer identities and intermediate changes semantically against `system/policy/public-surface-privacy`.
+- MUST follow outside content into decisions and information through secondary destinations; check authority, audience and continued legitimate delegation (`system/policy/information-boundaries`).
+- MUST changed workflow | relied-on control -> check third-party reference integrity, credential scope, permissions, recipients and actual coverage; distinguish selection, execution and enforcement (`sdlc/policy/ci-pipeline-conventions`); verify relaxation under `sdlc/policy/process-change-authority`.
+- MUST apply finding standard to missing obligations; hypothetical compromise alone supplies no defect evidence (`sdlc/concept/defect-evidence`).
 
 ## tests
 - authority = `sdlc/policy/definition-of-done`, `sdlc/policy/testing`, per-language testing policy; MUST read/apply `sdlc/policy/quality-predicate-registry` (owns rejection predicates/evidence) and testing/language doctrine (behavioral model/idioms), not rederive/restate.

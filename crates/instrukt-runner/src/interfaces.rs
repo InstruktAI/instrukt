@@ -130,21 +130,12 @@ pub struct PickupCandidate {
     /// A task's schedule and its last firing; `None` for other kinds and
     /// for a task without a schedule.
     pub timing: Option<TaskTiming>,
-    /// A task's optional agent/model preference, consulted before the
-    /// procedure's `dispatch` order and global `agents.order`
-    /// (`work-dispatch`, "Agent selection and intent checks").
-    pub agent: Option<AgentPreference>,
     /// The runner's own claim on this computer already holds the todo and
     /// no session is bound to it yet: a claim recorded by an earlier tick
     /// whose dispatch did not start. Claiming it again answers
     /// `AlreadyHeld`, and dispatch goes on.
     pub claimed_here: bool,
 }
-
-/// The profile a task prefers, set with `--agent <name> [--tier …]`.
-pub use instrukt_core::config::AgentPreference;
-
-pub use instrukt_core::config::Tier;
 
 /// Minimal local summary of an active, unheld, non-withdrawing todo, used by
 /// runner to derive per-todo mention standing and verify delivery targets.
@@ -153,7 +144,6 @@ pub struct ActiveTodoSummary {
     pub id: String,
     pub slug: TodoSlug,
     pub kind: TodoKind,
-    pub agent: Option<AgentPreference>,
     pub claimed_session: Option<SessionRef>,
     pub has_claim: bool,
 }

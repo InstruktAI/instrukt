@@ -198,19 +198,23 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
 
-    let issue_num = tracked.github.issues(FLAVOR_REPO)[0]["number"]
+    let issue_num = tracked.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
         .as_u64()
         .unwrap();
     tracked
         .github
-        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin");
-    let comment_id = tracked.github.seed_comment(
-        FLAVOR_REPO,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author Looks good! <!-- secret-html-note --> Please approve the PRD.",
-    );
+        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin")
+        .unwrap();
+    let comment_id = tracked
+        .github
+        .seed_comment(
+            FLAVOR_REPO,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author Looks good! <!-- secret-html-note --> Please approve the PRD.",
+        )
+        .unwrap();
     let comment_key = format!("issue-comment:{comment_id}");
 
     // Sweep wakes orchestrator `s1` and hands over the mention into `runtime_inputs`.
@@ -410,13 +414,16 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
 
     // Unobservable `selected`-waiting GitHub-mention turn (`L-ARCH-1`) must also fail closed!
     tracked.tick(); // observe mention 1 entered
-    tracked.github.seed_comment(
-        FLAVOR_REPO,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author follow-up mention for fail-closed test",
-    );
+    tracked
+        .github
+        .seed_comment(
+            FLAVOR_REPO,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author follow-up mention for fail-closed test",
+        )
+        .unwrap();
     tracked
         .rt
         .fake()
@@ -543,17 +550,20 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     // First tick reflects issue, uploads preparation artifacts, applies needs-sign-off, does not dispatch.
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
-    let issue_num = tracked.github.issues(FLAVOR_REPO)[0]["number"]
+    let issue_num = tracked.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
         .as_u64()
         .unwrap();
     let sorted_labels = || -> String {
-        let mut names: Vec<String> =
-            tracked.github.issue(FLAVOR_REPO, issue_num).unwrap()["labels"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|l| l["name"].as_str().map(str::to_owned))
-                .collect();
+        let mut names: Vec<String> = tracked
+            .github
+            .issue(FLAVOR_REPO, issue_num)
+            .unwrap()
+            .unwrap()["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l["name"].as_str().map(str::to_owned))
+            .collect();
         names.sort();
         names.join(", ")
     };
@@ -565,20 +575,27 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     // Non-owner write collaborator removes needs-sign-off: ignored, no stamp, label restored on same tick.
     tracked
         .github
-        .set_collaborator_permission(FLAVOR_REPO, "bob", "write");
-    tracked.github.edit_issue(FLAVOR_REPO, issue_num, |issue| {
-        issue.labels.retain(|l| l != "needs-sign-off");
-    });
-    let bob_event_id = tracked.github.seed_event(
-        FLAVOR_REPO,
-        issue_num,
-        serde_json::json!({
-            "event": "unlabeled",
-            "label": {"name": "needs-sign-off"},
-            "actor": {"login": "bob", "id": 201, "node_id": "U_201", "type": "User"},
-            "created_at": "2026-11-06T11:00:00Z"
-        }),
-    );
+        .set_collaborator_permission(FLAVOR_REPO, "bob", "write")
+        .unwrap();
+    tracked
+        .github
+        .edit_issue(FLAVOR_REPO, issue_num, |issue| {
+            issue.labels.retain(|l| l != "needs-sign-off");
+        })
+        .unwrap();
+    let bob_event_id = tracked
+        .github
+        .seed_event(
+            FLAVOR_REPO,
+            issue_num,
+            serde_json::json!({
+                "event": "unlabeled",
+                "label": {"name": "needs-sign-off"},
+                "actor": {"login": "bob", "id": 201, "node_id": "U_201", "type": "User"},
+                "created_at": "2026-11-06T11:00:00Z"
+            }),
+        )
+        .unwrap();
 
     tracked.tick_sweep();
     assert_eq!(tracked.rt.started_count(), 0);
@@ -611,20 +628,27 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     // sign-off with source_action, NULL source_comment_key, zero approval_attention rows, and dispatches!
     tracked
         .github
-        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin");
-    tracked.github.edit_issue(FLAVOR_REPO, issue_num, |issue| {
-        issue.labels.retain(|l| l != "needs-sign-off");
-    });
-    let alice_event_id = tracked.github.seed_event(
-        FLAVOR_REPO,
-        issue_num,
-        serde_json::json!({
-            "event": "unlabeled",
-            "label": {"name": "needs-sign-off"},
-            "actor": {"login": "alice", "id": 202, "node_id": "U_202", "type": "User"},
-            "created_at": "2026-11-06T11:05:00Z"
-        }),
-    );
+        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin")
+        .unwrap();
+    tracked
+        .github
+        .edit_issue(FLAVOR_REPO, issue_num, |issue| {
+            issue.labels.retain(|l| l != "needs-sign-off");
+        })
+        .unwrap();
+    let alice_event_id = tracked
+        .github
+        .seed_event(
+            FLAVOR_REPO,
+            issue_num,
+            serde_json::json!({
+                "event": "unlabeled",
+                "label": {"name": "needs-sign-off"},
+                "actor": {"login": "alice", "id": 202, "node_id": "U_202", "type": "User"},
+                "created_at": "2026-11-06T11:05:00Z"
+            }),
+        )
+        .unwrap();
 
     tracked.tick_sweep();
     assert_eq!(
@@ -757,19 +781,23 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
 
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
-    let issue_num = tracked.github.issues(FLAVOR_REPO)[0]["number"]
+    let issue_num = tracked.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
         .as_u64()
         .unwrap();
     tracked
         .github
-        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin");
-    let changes_comment_id = tracked.github.seed_comment(
-        FLAVOR_REPO,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author Please add a backup export step before re-keying.",
-    );
+        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin")
+        .unwrap();
+    let changes_comment_id = tracked
+        .github
+        .seed_comment(
+            FLAVOR_REPO,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author Please add a backup export step before re-keying.",
+        )
+        .unwrap();
     let changes_key = format!("issue-comment:{changes_comment_id}");
 
     // Mention wakes orchestrator s1 on due sweep.
@@ -812,13 +840,16 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
         .success();
 
     // Owner follows up with approval mention; orchestrator stamps `--irreversible-sign-off --github-comment`.
-    let approve_comment_id = tracked.github.seed_comment(
-        FLAVOR_REPO,
-        issue_num,
-        "alice",
-        "OWNER",
-        "@instruktai-author Backup export verified externally — signed off to proceed.",
-    );
+    let approve_comment_id = tracked
+        .github
+        .seed_comment(
+            FLAVOR_REPO,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author Backup export verified externally — signed off to proceed.",
+        )
+        .unwrap();
     let approve_key = format!("issue-comment:{approve_comment_id}");
     tracked.tick_sweep();
     tracked.rt.consume("s1");

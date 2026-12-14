@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/mcp-access.rs
+expression: first
+---
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "decl-srv verified steven@example.com"
+    }
+  ],
+  "isError": false
+}

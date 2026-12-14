@@ -7,6 +7,7 @@ use crate::fixtures::event_transport as support;
 use crate::fixtures::webhooks as hooks;
 use common::nats::NatsServer;
 use hooks::{BODY, GITHUB, NATIVE, OLD, Receiver, SECRET, declare, events};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::events::{EventHome, EventHomeOwner, EventRef, ReferenceKind};
 use support::Computer;
@@ -202,8 +203,7 @@ fn invalid_declaration(declaration: &str, snapshot: &str) {
     project.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: fork\nmodules: {{todos: false}}\nwebhooks: {declaration}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: fork\nmodules: {{todos: false}}\nwebhooks: {declaration}\n"
         ),
     );
     let result = env.run(project.path(), ["config", "validate"]).failure();
@@ -465,7 +465,7 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
     documented::sync(&computer.env, &other);
     other.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: other\nwebhooks: {erp: {secret: '${OTHER_HOOK_KEY}'}}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\nwebhooks: {{erp: {{secret: '${{OTHER_HOOK_KEY}}'}}}}\n"),
     );
     computer
         .env

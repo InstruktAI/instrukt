@@ -113,6 +113,11 @@ impl Capabilities {
             })
         })
     }
+    pub fn admits(&self, action: Action, owned: bool) -> bool {
+        self.class != RoleClass::Focused
+            || matches!(self.scope(action), Some(Scope::Any))
+            || (owned && self.scope(action) == Some(Scope::Own))
+    }
     /// Unrestricted roles see the entire catalog, including ungranted actions.
     pub fn visible(&self, action: Action) -> bool {
         self.class != RoleClass::Focused || self.scope(action).is_some()
@@ -142,6 +147,16 @@ pub struct Assignment {
     #[serde(default)]
     pub company: Option<crate::ids::ProjectSlug>,
     pub dispatcher: Option<crate::ids::SessionRef>,
+}
+
+impl Assignment {
+    /// An explicit company selector must agree with the recorded home.
+    pub fn owns_mcp_target(&self, company: Option<&str>) -> bool {
+        match &self.company {
+            Some(own) => company.is_none_or(|name| name == own.as_str()),
+            None => self.platform && company.is_none(),
+        }
+    }
 }
 
 /// The address selected by a command, before resolving any object identities.
@@ -324,15 +339,15 @@ impl Facts {
         action: Action,
         target: &TargetAddress<'_>,
     ) -> Decision {
-        let reason = match grants.scope(action) {
-            Some(Scope::Any) => return Decision::Granted,
-            Some(Scope::Own) if !target.machine_wide(action) => {
-                if self.owned(assignment, action, *target) {
-                    return Decision::Granted;
-                }
-                Refusal::ObjectClaim
-            }
-            _ => Refusal::RoleScope,
+        let machine_wide = target.machine_wide(action);
+        let owned = !machine_wide && self.owned(assignment, action, *target);
+        if grants.admits(action, owned) {
+            return Decision::Granted;
+        }
+        let reason = if !machine_wide && grants.scope(action) == Some(Scope::Own) {
+            Refusal::ObjectClaim
+        } else {
+            Refusal::RoleScope
         };
         Decision::Refused {
             reason,
@@ -386,10 +401,7 @@ impl Facts {
                 assignment.procedure.is_some() && assignment.todo.is_none()
             }
             (Action::EvalRead, Target::Checkout) => assignment.company.is_some() || in_project,
-            (Action::McpAccess, Target::Mcp(asked)) => assignment
-                .company
-                .as_ref()
-                .is_some_and(|company| asked.is_none_or(|name| name == company.as_str())),
+            (Action::McpAccess, Target::Mcp(asked)) => assignment.owns_mcp_target(asked),
             (Action::StandingBind, Target::Bind(_)) => match &self.binding {
                 Some(BindingHome::Project(project)) => assignment.project.as_ref() == Some(project),
                 Some(BindingHome::Platform) => assignment.platform,
@@ -491,6 +503,16 @@ mod tests {
     fn assignment() -> serde_json::Value {
         serde_json::json!({"worker":true,"role":"builder","project":"demo","procedure":"sdlc/procedure/build","todo":null,"workspace":null,"key":"assignment","platform":false,"dispatcher":null})
     }
+    #[test]
+    fn a_company_assignment_owns_only_its_own_mcp_view() {
+        let mut value = assignment();
+        value["company"] = "acme".into();
+        let company: Assignment = serde_json::from_value(value).unwrap();
+        assert!(company.owns_mcp_target(None));
+        assert!(company.owns_mcp_target(Some("acme")));
+        assert!(!company.owns_mcp_target(Some("other")));
+    }
+
     #[test]
     fn assignment_deserialization_rejects_an_invalid_role() {
         let mut value = assignment();

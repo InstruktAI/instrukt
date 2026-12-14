@@ -68,10 +68,6 @@ fn seed(env: &TestEnv, graph: Value) {
     assert!(published.cleanup_failures.is_empty());
 }
 
-fn stdout(assert: assert_cmd::assert::Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
-}
-
 fn mapped() -> Value {
     GraphBuilder::default()
         .node("cli::main", "src/main.rs")
@@ -93,8 +89,8 @@ fn an_agent_finds_the_chain_from_one_part_to_another() {
     let env = TestEnv::new();
     let repo = project(&env);
     seed(&env, mapped());
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "path", "cli::run", "src/db.rs"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "path", "cli::run", "src/db.rs"])
             .success(),
     );
     insta::assert_snapshot!(out, @r"
@@ -110,8 +106,8 @@ fn an_unreachable_part_is_answered_as_such() {
     let env = TestEnv::new();
     let repo = project(&env);
     seed(&env, mapped());
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "path", "db::pool", "cli::main"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "path", "db::pool", "cli::main"])
             .success(),
     );
     insta::assert_snapshot!(out, @r"
@@ -137,8 +133,8 @@ fn an_endpoint_naming_no_node_is_refused_as_unknown() {
 fn path_reports_when_the_project_has_no_graph() {
     let env = TestEnv::new();
     let repo = project(&env);
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "path", "a", "b"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "path", "a", "b"])
             .success(),
     );
     insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
@@ -176,8 +172,8 @@ fn a_free_query_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
     with_graphify(&env);
     let repo = project(&env);
     seed(&env, mapped());
-    let out = stdout(
-        env.run(
+    let out = common::stdout(
+        &env.run(
             repo.path(),
             [
                 "blueprint",
@@ -200,8 +196,8 @@ fn an_explanation_is_forwarded_to_the_shipped_engine_over_the_latest_graph() {
     with_graphify(&env);
     let repo = project(&env);
     seed(&env, mapped());
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "explain", "api::serve"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "explain", "api::serve"])
             .success(),
     );
     insta::assert_snapshot!(out, @r"
@@ -227,8 +223,8 @@ fn an_engine_that_answers_no_free_questions_says_so() {
     .unwrap();
     let repo = project(&env);
     seed(&env, mapped());
-    let query = stdout(
-        env.run(
+    let query = common::stdout(
+        &env.run(
             repo.path(),
             ["blueprint", "query", "how does the cli reach the db"],
         )

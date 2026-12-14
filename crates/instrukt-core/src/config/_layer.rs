@@ -135,7 +135,7 @@ impl Layer {
 
 /// The upgrade boundary's door, named by every refusal of an older
 /// machine-owned document.
-const UPGRADE_DOOR: &str = "instrukt install";
+pub(super) const UPGRADE_DOOR: &str = "instrukt install";
 
 /// An opaque digest of a layer document's content.
 #[derive(Debug, Clone, PartialEq, Eq)]

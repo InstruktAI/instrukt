@@ -54,6 +54,8 @@ class Operation(StrEnum):
     STOP_PROCESS = "stop-process"
     REBOOT = "reboot"
     KILL_PROCESS = "kill-process"
+    STEP_RESTART = "step-restart"
+    STEP_AND_RESUME = "step-and-resume"
     HOLD = "hold"
     REMOVE = "remove"
     PRINT = "print"
@@ -68,6 +70,8 @@ class Job:
     custody: int = 0
     # A KeepAlive job whose process exited is launched again at `due`.
     due: float | None = None
+    # Between a test kill and the final step, only the test advances this timer.
+    controlled_restart: bool = False
     # A held job stays loaded without a process until it is started.
     held: bool = False
     # How many times its process was launched.
@@ -89,6 +93,7 @@ def rpc(address: str, args: list[str]) -> Reply:
 
 def stop(job: Job) -> None:
     job.due = None
+    job.controlled_restart = False
     if job.pid is not None:
         try:
             os.kill(job.pid, signal.SIGKILL)
@@ -128,8 +133,15 @@ def supervise(jobs: dict[str, "Job"]) -> None:
                 job.pid = None
                 if job.definition.get("KeepAlive") and not job.held:
                     job.due = now + job.definition.get("ThrottleInterval", 10)
-        elif job.due is not None and now >= job.due:
-            launch(job)
+        elif not job.controlled_restart:
+            restart_if_due(job, now)
+
+
+def restart_if_due(job: Job, now: float) -> bool:
+    if job.due is None or now < job.due:
+        return False
+    launch(job)
+    return True
 
 
 def launch(job: Job) -> None:
@@ -245,10 +257,20 @@ def serve(address: str) -> None:
                     elif operation == Operation.STOP_PROCESS:
                         stop(jobs[args[-1]])
                     elif operation == Operation.KILL_PROCESS:
-                        # The process dies; its KeepAlive brings it back.
                         job = jobs[args[-1]]
+                        result["ok"] = job.pid is not None
                         if job.pid is not None:
+                            job.controlled_restart = True
                             os.kill(job.pid, signal.SIGKILL)
+                    elif operation in (Operation.STEP_RESTART, Operation.STEP_AND_RESUME):
+                        job = jobs[args[-1]]
+                        # Only supervise can schedule a restart, after reaping the child.
+                        result["ok"] = (
+                            job.controlled_restart and job.due is not None
+                            and restart_if_due(job, job.due)
+                        )
+                        if result["ok"]:
+                            job.controlled_restart = operation == Operation.STEP_RESTART
                     elif operation == Operation.HOLD:
                         # The job stays loaded with no process.
                         job = jobs[args[-1]]

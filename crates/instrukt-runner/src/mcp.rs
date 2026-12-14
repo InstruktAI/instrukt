@@ -14,6 +14,8 @@ mod _issuer_proof;
 mod _logins;
 mod _oauth;
 mod _obo;
+mod _operation;
+pub use _operation::{Access, Operation};
 mod _registrations;
 mod _sign_in_store;
 mod _tokens;
@@ -29,8 +31,9 @@ use serde_json::Value;
 
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
+pub use _issuer_proof::sanitize_oauth_error_code;
 pub use _logins::StoredLogins;
-pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
+pub use _oauth::{IngressCheckReport, SignOut, check_ingress, sign_out};
 pub use _obo::{OboContext, SignInMode, authorize_obo};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
@@ -42,6 +45,8 @@ pub use _sign_in_store::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
+    #[error("{0}")]
+    Operation(String),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -286,6 +291,46 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
     })
 }
 
+/// Only a ready login permits a request. Authorization links belong solely on the caller's output.
+pub enum CallLogin {
+    Ready(ReadyLogin),
+    Consent(Consent),
+}
+
+pub enum Consent {
+    Authorize(String),
+    Pending,
+    Exchanging,
+}
+
+pub struct ReadyLogin {
+    pub scrub: Scrub,
+    authorization: Option<String>,
+    grant: Option<_oauth::Grant>,
+}
+
+impl ReadyLogin {
+    fn stored(login: Option<Login>) -> CallLogin {
+        CallLogin::Ready(Self {
+            authorization: login.as_ref().map(|l| l.value.clone()),
+            scrub: Scrub::new(login),
+            grant: None,
+        })
+    }
+
+    /// Check the removal fence immediately before sending, outside the transport.
+    pub fn authorization(&self, home: &Home) -> Result<Option<&str>, McpError> {
+        if let Some(grant) = &self.grant {
+            grant.check(home)?;
+        }
+        Ok(self.authorization.as_deref())
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.grant.is_some()
+    }
+}
+
 impl View {
     pub fn with_meter(
         mut self,
@@ -350,6 +395,12 @@ impl View {
             // A call that has a speaker never carries the machine's login;
             // a speaker is only ever seen in a company's view, which offers
             // no machine-wide server that carries one.
+            (Origin::Machine, ..) if server.sign_in.is_some() => {
+                return Err(McpError::Server {
+                    server: server.name.to_string(),
+                    cause: "machine sign-in requires OAuth login resolution".into(),
+                });
+            }
             (Origin::Machine, _, None, None) => match &server.login {
                 Some(reference) => Need::Machine { reference },
                 None => return Ok(None),
@@ -362,16 +413,16 @@ impl View {
     /// Resolve a call's login and scrub list, supporting both stored credentials
     /// and `speaker_login: sign-in`.
     ///
-    /// `rejected_authorization` is the `Authorization` value the server just
+    /// `rejected_authorization` identifies the login the server just
     /// refused with HTTP 401, on a retry; a cached sign-in login other than
     /// that one is used as it is, since another call may already have renewed it.
     pub fn resolve_call_login(
         &self,
         home: &Home,
         visible: &Visible,
-        rejected_authorization: Option<&str>,
+        rejected_authorization: Option<&ReadyLogin>,
         now: Timestamp,
-    ) -> Result<(Scrub, Option<String>), McpError> {
+    ) -> Result<CallLogin, McpError> {
         self.resolve_call_login_for(
             home,
             visible,
@@ -392,31 +443,38 @@ impl View {
         visible: &Visible,
         target_speaker: Option<&Speaker>,
         mode: SignInMode,
-        rejected_authorization: Option<&str>,
+        rejected_authorization: Option<&ReadyLogin>,
         now: Timestamp,
-    ) -> Result<(Scrub, Option<String>), McpError> {
+    ) -> Result<CallLogin, McpError> {
         if visible.server.is_open() {
-            return Ok((Scrub::default(), None));
+            return Ok(ReadyLogin::stored(None));
         }
-        if let (Origin::Company(company), SpeakerLogin::SignIn, Some(speaker)) = (
-            &visible.origin,
-            visible.server.speaker_login,
-            target_speaker,
-        ) {
-            let (header, scrub_items) =
-                _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
-                    home,
-                    company,
-                    server: &visible.server,
-                    speaker,
-                    mode,
-                    rejected_access_token: rejected_authorization
-                        .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
-                    now,
-                    meter: self.meter.as_ref(),
-                    caller: self.caller.as_str(),
-                })?;
-            return Ok((Scrub::new(scrub_items), Some(header.value)));
+        let owner = match (&visible.origin, target_speaker) {
+            (Origin::Company(company), Some(speaker))
+                if visible.server.speaker_login == SpeakerLogin::SignIn =>
+            {
+                Some(_oauth::Owner::Company(company, speaker))
+            }
+            (Origin::Machine, None)
+                if visible.server.sign_in.is_some()
+                    && self.company.is_none()
+                    && mode == SignInMode::Interactive =>
+            {
+                Some(_oauth::Owner::Operator)
+            }
+            _ => None,
+        };
+        if let Some(owner) = owner {
+            return _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
+                home,
+                owner,
+                server: &visible.server,
+                mode,
+                rejected: rejected_authorization,
+                now,
+                meter: self.meter.as_ref(),
+                caller: self.caller.as_str(),
+            });
         }
         if let (Origin::Company(company), SpeakerLogin::Stored, Some(credential), Some(speaker)) = (
             &visible.origin,
@@ -443,15 +501,13 @@ impl View {
                     }
                     other => other,
                 })?;
-            let value = login.value.clone();
-            return Ok((Scrub::new([login]), Some(value)));
+            return Ok(ReadyLogin::stored(Some(login)));
         }
         if mode == SignInMode::ExistingOnly {
-            return Ok((Scrub::default(), None));
+            return Ok(ReadyLogin::stored(None));
         }
         let login = self.login(visible, &StoredLogins::new(home))?;
-        let value = login.as_ref().map(|login| login.value.clone());
-        Ok((Scrub::new(login), value))
+        Ok(ReadyLogin::stored(login))
     }
 }
 
@@ -486,6 +542,11 @@ pub struct Scrub {
 }
 
 impl Scrub {
+    pub fn merge(mut self, other: Self) -> Self {
+        self.logins.extend(other.logins);
+        self
+    }
+
     pub fn new(logins: impl IntoIterator<Item = Login>) -> Self {
         Self {
             logins: logins

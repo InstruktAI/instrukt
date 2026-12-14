@@ -141,6 +141,14 @@ once, deduplicated, while preserving the existing restoration obligation.
 - **A todo enters the lifecycle once its outcome has converged.** Contracts
   still to be written or reviewed are preparation work (above) and never delay
   filing. An outcome still forming does not enter the lifecycle.
+- **Give preparation a starting kind.** For an agreed request that belongs in
+  the lifecycle as a `feature` or `change`, use the conversation and the
+  bounded creation check. Is the outcome already settled? File a `change`
+  for bounded work. If defining the capability still takes product decisions
+  with the human, file a `feature` and name what remains open in `input`.
+  In either case preserve the outcome, constraints and origin
+  (`general/policy/human-contract`). Leave technical investigation to
+  preparation when only the kind is at issue.
 <!-- planned-change:hold-records-who-it-waits-on -->
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo is created with `--after <slugs>`, and leaves the wait on its own when
@@ -305,6 +313,13 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   preparation confirm it against its sources and spend no peer on what the
   filing already settles (`sdlc/procedure/lifecycle/prepare/diagnose`).
 
+- **Every durable todo record honors public-surface privacy from its first
+  write.** Keep slugs, titles, `input`, observations, comments, and artifacts
+  within the destination's privacy boundary
+  (`system/policy/public-surface-privacy`). Account for eventual reflection
+  before creating even a held record. Route unsafe disclosures through
+  `general/procedure/exposure-response` before filing.
+
 - **What a human asks for in their own words is authorized intent, not a defect
   claim.** It is filed by its content under the rest of this policy, and
   preparation recovers it from the creating session and never retires it for
@@ -464,6 +479,14 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   authorizing-conversation rule; revising a derived requirement, architecture,
   or plan leaves the earlier comparison intact.
 
+- **Confirm the route at entry.** The `todo-orchestrator` checks the
+  starting kind against the outcome above using the evidence already in the
+  entry audit, before dispatching even a fast-track build. Observable
+  behavior determines documentation obligations. Complexity and blast radius
+  determine engineering depth. Neither alone calls for product decisions.
+  Revisit the kind when preparation exposes a mismatch. A routing correction
+  changes no intent and does not repeat a cleared origin comparison. A
+  discrepancy in the intent itself follows the origin path above.
 - **Perform the kind's deeper landscape judgment at its actual phase.** These
   checks are not equivalent and do not all occur at creation:
   - `feature` — intake reconciles the broader todo landscape before scoping
@@ -694,10 +717,10 @@ unblock conditions keep the workflow tied to an achievable outcome; retained
 records preserve what was learned without turning uncertainty into permanent
 work or speculative infrastructure.
 
-Creation stays intentionally cheap. Its bounded check prevents obvious waste
-without forcing every creator to perform the preparation worker's deeper
-landscape analysis. The entry audit then reads the actual todo and current landscape before
-derivation. Comparing a human-lineage input against its originating
+Creation stays intentionally cheap. The starting kind guides pickup without
+making the filer repeat preparation's technical investigation. The bounded
+check catches obvious overlap. The entry audit then reads the actual todo
+and current landscape before derivation. Comparing a human-lineage input against its originating
 conversation once at entry catches dropped restrictions or contradictions
 before execution derives from them, without adding a separate checker role, a
 verification stamp, or downstream intent rewrites; keeping human-attended

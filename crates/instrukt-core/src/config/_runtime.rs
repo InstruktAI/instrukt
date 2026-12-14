@@ -495,8 +495,6 @@ pub(crate) const ACTIONS: [(&str, &str); 17] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentPreference, Tier};
-    use crate::ids::ProfileName;
 
     static ALPHA: RuntimeDeclaration = RuntimeDeclaration {
         name: "alpha",
@@ -569,37 +567,6 @@ mod tests {
                 .unwrap()
                 .name(),
             "beta"
-        );
-    }
-
-    #[test]
-    fn agent_preference_preserves_wire_shape_and_ignores_unknown_legacy_fields() {
-        let with_tier: AgentPreference =
-            serde_json::from_str(r#"{"agent":"codex","tier":"strong","legacy_extra":"ignored"}"#)
-                .unwrap();
-        assert_eq!(
-            with_tier,
-            AgentPreference {
-                agent: ProfileName::parse("codex").unwrap(),
-                tier: Some(Tier::Strong),
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&with_tier).unwrap(),
-            r#"{"agent":"codex","tier":"strong"}"#
-        );
-
-        let without_tier: AgentPreference = serde_json::from_str(r#"{"agent":"claude"}"#).unwrap();
-        assert_eq!(
-            without_tier,
-            AgentPreference {
-                agent: ProfileName::parse("claude").unwrap(),
-                tier: None,
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&without_tier).unwrap(),
-            r#"{"agent":"claude"}"#
         );
     }
 

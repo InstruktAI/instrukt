@@ -154,20 +154,41 @@ report arrives. Core configuration can be completed without choosing a runtime.
 
 ## Configure agent profiles and readiness
 
-Include this phase in every computer's local assignment. Read the effective
-selection with `instrukt config get --agents [--json]` (and
-`instrukt config show agents` for expanded grants) together with its revision
-via `instrukt config get --agents --revision`, and show the current role
-mappings and profile order before changing selection. Through the configured
-runtime's available operations, discover ACP instances already configured in T3,
-ask where the developer wants them in that order, and record profile, order,
-and role changes with `instrukt config patch --agents --revision <rev>` under
-the agent-selection and configuration-editing contracts. Each patch validates
-the full effective selection and keeps only overrides of the shipped defaults;
-on a stale revision, reread and recompute the intended difference so concurrent
-choices survive. Preserve unrelated role capabilities, App references and model
-choices, then read back the effective mapping with
-`instrukt config get --agents --json`.
+Include this phase in every computer's local assignment. Check `instrukt config get --agents --json` for schema 5
+before using these instructions. Match the configuration skill to the installed
+release. Inspect `instrukt agents list` for accounts and `instrukt config show
+agents` for the effective default, inherited role choices, expanded grants
+and GitHub App references. Show the current choices before changing them.
+Discover configured ACP instances through the
+runtime. Confirm which accounts, models and reasoning settings the developer
+wants to use and in what order. A profile identifies an account by `kind`
+and `instance`. Put model settings on the role or on `default`.
+
+Read `instrukt config get --agents --revision` before preparing a patch.
+A list replaces the entire previous list. For example, with the two accounts
+already configured and these models available, a patch can return to the
+first account after trying the second.
+
+```yaml
+roles:
+  builder:
+    candidates:
+      - {profile: work, model: large, effort: high}
+      - {profile: alternate, model: general, effort: medium}
+      - {profile: work, model: small, effort: low}
+```
+
+Include any choices reserved for companies with `company_only: true`.
+When a company specifies profiles it can use only those accounts, in its
+own order. Within each account, role order applies. A missing match leaves
+the start pending. Changing effort alone cannot bypass an exhausted model.
+Keep native settings beside the model, with ACP scalar settings under
+`options`. Preserve unrelated roles, grants, App references and account
+identities. Apply with `instrukt config patch --agents --revision <rev>
+--from-file <patch>`. If stale, reread and recompute. Validate and check
+the result with `instrukt config show agents`. A patch validates the full
+document and stores only overrides. A changed role applies to
+all its future starts, including later task firings.
 
 For a supported harness that is not ready, guide the developer through its login
 or key setup in T3 and wait for observed readiness. T3 owns agent runtimes'
@@ -236,7 +257,7 @@ in the report.
 
 For each computer, return its identity, addressed project paths, configuration
 differences or already-matching state, validation and installation/check
-results, agent profiles and role/profile order changes, observed harness
+results, account profiles and ordered role choices, observed harness
 readiness, relevant status findings and remaining repair doors. Include only
 masked endpoints and credential references. Existing consumer positions and
 durable work are retained by the installation contract.
