@@ -20,7 +20,7 @@ model: gpt-6.3-astra
 - classification authority = authors set `visibility` directly and independent review confirms (`general/policy/commits`); raising to `public` needs no separate human approval once company's public line is established; human reserved for establishing public line once and first outward commitment to a channel.
 - MUST determine scope in order, NEVER infer or assume:
 1. Project-specific code/architecture/configuration/knowledge -> Project (`docs/project/`).
-2. Every agent session must hold before loading any domain (bootstrap retrieval, authority and audience, per-runtime corrections) -> System (`docs/system/`).
+2. Every agent session must hold before loading any domain (for instance retrieval, authority and audience, or per-runtime corrections) -> System (`docs/system/`).
 3. Shared cross-project operating doctrine needed when working with humans or entering another domain -> `general` domain (`docs/domain/general/`).
 4. Useful unchanged elsewhere only in one specialized body of knowledge -> its domain (`docs/domain/<x>/`).
 5. No clear answer -> ask requester before proceeding.

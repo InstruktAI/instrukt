@@ -5,7 +5,7 @@ model: gpt-6.3-astra
 - scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
 - MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript) | dangerous path if filer's contract admits it; otherwise observation in session only, no filing.
 ## Steps
-- MUST credible exposure | report materially enabling abuse -> first `general/procedure/exposure-response`; continue only with publishable account and safe evidence reference, else privately return observation to governing session before filing (`system/policy/public-surface-privacy`).
+- MUST credible exposure | report materially enabling abuse -> first `general/procedure/exposure-response`; continue only with publishable account and safe evidence reference, else privately return observation to governing session and stop before filing (`system/policy/public-surface-privacy`).
 1. Bug or wish
 - MUST name broken current contract (snippet | declared surface outcome); failure alone proves occurrence not wrongness; absent contrary contract file change only if behavior wanted, otherwise nothing.
 2. Report or fix in context
