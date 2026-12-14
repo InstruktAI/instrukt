@@ -1,6 +1,6 @@
 ---
-source_sha256: 6f56d5f3cf8bc119d91cf7f84161e0327d86cbfcc130baf5bce3b6380f9c011a
-model: gemini-4-neon
+source_sha256: 5f319b144d430d8c4f923aaac91da0b70bd3b9ee2296a37aedc4a58b65815aa5
+model: gpt-6.3-astra
 ---
 - adopted project with `modules.todos` = `true` (default): integrator only writer of main; all other authoring/commits in exclusive placements below.
 - MUST todo orchestrator + dispatched workers use single `<slug>/work` worktree placed when orchestrator starts by configured `runtime.start_thread`; pending docs there reviewed with implementation, folded by integrator at delivery.
@@ -20,11 +20,13 @@ model: gemini-4-neon
 - MUST integrator merge candidate in integration worktree, push to `integrate`, start configured CI trigger incl. PR where required; only green result fast-forwards main to exact candidate; main branch protection required checks refuse any other push; without CI run documented test command on candidate; if main red revert first then repair in own todo.
 - MUST commit authorized coherent stable work first then route review; dispatched worker/autonomous session never ask routine commit permission -- review not human prompt is safety boundary.
 - MUST fix a found documentation-only change | bounded code change of about five minutes (approach known, edit bounded, no plan/builder/handoff) yourself at once as ad hoc work, file nothing -- finding supplies authority; remaining judgment not importance decides boundary; genuinely contested correctness -> todo; company agent never holds repair authority, reports instead.
+- NEVER treat repair needing outstanding exposure decision as authorized by discovery (`general/policy/leadership`).
 - NEVER automation checkpoint/stop hook/tool result creates commit authority; attend under governing contract; if human hasn't released tracked change for commit report uncommitted work and offer commit, never commit/revert/suppress automation.
 - MUST commit through `instrukt repo commit`; stages nothing, stage with `git add` first.
 - MUST when human intends full commit inspect entire change set then commit full working tree as-is, no selective scope, clear meaningful intent-based message.
 - MUST commit functional code/tests in worktree first; author routes every commit by cost of wrong change: independent review | recorded exemption with basis (mutually exclusive); `instrukt repo commit` asks choice, or if deciding to exempt after committing record via `instrukt review exempt`.
 - MUST request independent review for consequence author cannot establish alone: new/changed logic, state/data shape, inter-component contract, concurrency, security, governed snippet's agent directions (goes to review whoever shaped it -- shaping intent does not establish effect on rest of system); live check/branch removal changes logic and owes review; ad-hoc worktree commits owing review route independent review before handoff under `general/procedure/repository-authoring`.
+- MUST judge regenerated fixture, snapshot and validated configuration content and audience; changed recipient | credential power = security consequence even with valid schema.
 - MUST otherwise record exemption and ask no reviewer: dead code/files/obsolete snippet removal, merge already-reviewed work, validation/mechanical repair, rename/move incl. snippet relocation, schema- or hook-validated configuration updates (`instrukt.yaml`, `company.yaml`, or third-party tool configs enforced by commit hooks or `instrukt config validate` without logic change), doc curation unchanged semantics and no expanded ambient set (demote `index.yaml` `expanded` to `listed`, remove `index.yaml` entry or `activation_trigger`, reorder index entries, wire `Required reads` outside every `expanded` or `agents` closure, structural validity via `instrukt docs validate`), formatting, wording/prompt prose with presentation effect; presentation wording judged by owner while writing incl. human-shaped already reviewed there.
 - NEVER route review by touched paths or human ratification; review = technical stewardship; mechanical changes need green CI only.
 - author-decided routing = listed in general baseline, on demand | procedure required reads; no extra checkpoint gate beyond commit choice.

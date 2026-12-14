@@ -9,7 +9,7 @@ visibility: internal
 
 Agents operating inside the platform are trusted. Trust is the default posture, not a reward, and it is not withdrawn because an agent might act wrongly — it is the condition under which agents become useful at all.
 
-A guardrail earns its place only where **restoring state cannot repair the harm**. Two harms meet that bar:
+A shared-state guardrail earns its place only where **restoring state cannot repair the harm**. Two harms meet that bar:
 
 - **Interference** — two agents acting on one object. The stored value is recoverable; the other agent's reasoning, already formed from the value it read, is not.
 - **Contract violation** — a contract changed underneath the party executing it. The document is recoverable; the work performed against the wrong version is not.
@@ -43,6 +43,12 @@ A refusal is nonetheless the moment judgment becomes reachable. An agent that me
 - **A guardrail that cannot name its door is not finished.** A refusal without a sanctioned path teaches agents to treat the platform as an obstacle and to route around it.
 
 ## Tensions
+
+- **External consequences.** The two integrity guards concern shared state.
+  A rollback cannot reach everyone affected by an external act
+  (`system/principle/security-under-compromise`). Keep external identities
+  and companies separate at their boundaries. Within a brief, the agent
+  exercises judgment about the act under `general/policy/leadership`.
 
 - **Trust vs. containment.** Trust is the default, yet a dispatched agent that meets an anomaly reaches for whatever tool ends the anomaly, and its brief gives it no view of the blast radius. Containment is what the two invariants buy; the rest is the brief's work, and the brief is fallible.
 - **Gate vs. brief.** A gate is reliable and blind; a brief is intelligent and ignorable. Placing a rule in the wrong one is the recurring failure: judgment compiled into a gate produces an enumeration that rots, and integrity entrusted to a brief produces damage no reviewer catches.

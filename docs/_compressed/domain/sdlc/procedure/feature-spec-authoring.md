@@ -1,12 +1,13 @@
 ---
-source_sha256: 5478b43bcd6e09d3d2c88e1f9a159fa4603e7f413084db7870de4224abbf3148
-model: gpt-6.2-astra
+source_sha256: 053eee05dc917fda97eda2e0affdc1991e528a34b81d562d5e8d7916273fabc1
+model: gpt-6.3-astra
 ---
 - MUST load hub-and-spoke placement (`sdlc/principle/documentation-first-development`) and pending mechanics (`general/procedure/doc-snippet-authoring`); concept-name spec at `spec/feature/<context>/<concept-name>.md` in owning context's scope (usually `docs/project/`), never slug-name.
 ### 1. Classify twice
 - MUST ask whether change alters test-bindable contract; no -> stop, no feature spec. Then establish stakeholder and completed user goal before Gherkin: stakeholder's own terms, product owner can accept/reject release on it (section 3a). Configuration task can qualify; supporting fields, parser branches, validation examples or usefulness alone never qualify.
 - MUST place necessary subfunction/internal rules, invariants, refusals and tables in prose. Both prose and scenarios bind only software state and observable tool behavior (`general/principle/intelligence-boundaries`); coordination, role handoffs, workflow choreography belong in `docs/domain/sdlc/procedure/` procedures and briefs.
 - MUST treat goal-threatening refusal, ordinary outage or failure with recorded occurrence/dangerous path (`sdlc/concept/defect-evidence`) as goal extension. Crash/interleaving matrices are mechanism, never extensions; put required invariants in prose.
+- MUST changed exposure -> state software-owned observable protection incl. permitted recipient/effect and required protection unavailable behavior (`sdlc/policy/security-awareness`); internal safeguards in prose unless user-goal rule admits scenario.
 - MUST use code inventory only to establish implementation behavior (`general/principle/intent-first-documentation`); author admitted goals in Gherkin at step 4. Classify existing scenarios before repair, including ones naming functions/events/fields: repair wording for valid goal, retire mechanics/duplicates under step 5. Preserve necessary requirement at actual owner; exclude incidental details per `general/policy/snippet-value-contract`.
 ### 1a. Select owning context
 - MUST choose context deciding behavior per `sdlc/policy/domain-ownership`; observer, adapter, transport, scheduler and runtime host do not determine owner. Split journeys into owner-local contracts; architecture may coordinate, never share ownership. Unclear single owner -> stop and resolve boundary.

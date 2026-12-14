@@ -335,9 +335,19 @@ Evidence: <each factual premise of the violation, with the observation that show
 Closure: <the state of the target that resolves it, within the frozen scope, stated without prescribing implementation>
 ```
 
-For privacy findings (`system/policy/public-surface-privacy`), name the
-location and disclosed category in `Evidence:` without reproducing the private
-value in the published report.
+Apply `system/policy/public-surface-privacy` across the report, including
+leads and replies. For a privacy finding give the location and disclosed
+category without copying private values. Where publishing a location,
+method or observation would itself cause exposure, cite a non-disclosing
+reference in the affected field that an authorized reader can resolve to
+the precise evidence. Verify the evidence yourself. A reference can carry
+an observation privately, never substitute for one you lack.
+
+Keep the supported finding and its severity in the verdict calculation.
+If a complete safe report is impossible even with references, follow
+`general/procedure/exposure-response` and Recovery before writing the report.
+The review remains blocked. Never drop or downgrade a supported finding to
+make the report publishable.
 
 Every finding states its `Method:` by default without being asked, so the
 reviewer checks admissibility before filing and the receiving author and

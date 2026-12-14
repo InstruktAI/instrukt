@@ -1,9 +1,9 @@
 ---
-source_sha256: 6bdf57802edc741703b929b1a9642243b2fc6c08da4153b727d7ec03153432d6
-model: gemini-4-neon
+source_sha256: 4a219438c5bdd31a0003769dd97de11381b0af323d0a7e59eaa466a121a979c0
+model: gpt-6.3-astra
 ---
 - MUST determine scope before creating any doc snippet; exactly one position.
-- System = `docs/system/`, minimal always-on bootstrap policies every agent session on every adopting computer must hold before loading any domain (context retrieval, message framing, per-runtime `agents` corrections).
+- System = `docs/system/`, minimal always-on bootstrap principles and policies every agent session on every adopting computer must hold before loading any domain (context retrieval, message framing, per-runtime `agents` corrections).
 - Domain = `docs/domain/<x>/`, one body of knowledge with one authoritative publisher, read on domain entry (incl. shared operating doctrine in `docs/domain/general/` and `docs/domain/sdlc/`).
 - Project = `docs/project/`, project-specific knowledge; committed main published to and served from `~/.instrukt/docs/project/<slug>/...`.
 - position = serving location and identity prefix (`project/<slug>/` | `system/` | domain name such as `general/` or `sdlc/`); project identity reachable anywhere.
@@ -20,7 +20,7 @@ model: gemini-4-neon
 - classification authority = authors set `visibility` directly and independent review confirms (`general/policy/commits`); raising to `public` needs no separate human approval once company's public line is established; human reserved for establishing public line once and first outward commitment to a channel.
 - MUST determine scope in order, NEVER infer or assume:
 1. Project-specific code/architecture/configuration/knowledge -> Project (`docs/project/`).
-2. Every agent session must hold before loading any domain (bootstrap retrieval, message framing, per-runtime corrections) -> System (`docs/system/`).
+2. Every agent session must hold before loading any domain (bootstrap retrieval, authority and audience, per-runtime corrections) -> System (`docs/system/`).
 3. Shared cross-project operating doctrine needed when working with humans or entering another domain -> `general` domain (`docs/domain/general/`).
 4. Useful unchanged elsewhere only in one specialized body of knowledge -> its domain (`docs/domain/<x>/`).
 5. No clear answer -> ask requester before proceeding.

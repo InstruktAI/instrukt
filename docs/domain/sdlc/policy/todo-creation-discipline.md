@@ -316,7 +316,9 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
 - **Every durable todo record honors public-surface privacy from its first
   write.** Keep slugs, titles, `input`, observations, comments, and artifacts
   within the destination's privacy boundary
-  (`system/policy/public-surface-privacy`).
+  (`system/policy/public-surface-privacy`). Account for eventual reflection
+  before creating even a held record. Route unsafe disclosures through
+  `general/procedure/exposure-response` before filing.
 
 - **What a human asks for in their own words is authorized intent, not a defect
   claim.** It is filed by its content under the rest of this policy, and

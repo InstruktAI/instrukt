@@ -1,6 +1,6 @@
 ---
-source_sha256: 7a113b70402658d2ceeea9f4e194464b4d48e9d8788a8582b5c78aa569745d6f
-model: gemini-4-neon
+source_sha256: 18a5f4635e7b9dcf92d9801f8575210649c4da2eb9177a596eb8f06f74403425
+model: gpt-6.3-astra
 ---
 - owner = authorized recurring `task` todo (`sdlc/spec/todo-kind-task`), dispatched by runner when due in target project; `task-plan` names procedure, slug identifies task, task record supplies slug/schedule/project. Bug lifecycle owns diagnosis/implementation.
 - prerequisites = project log name, task schedule, project log reader, `instrukt todo list`, `instrukt todo artifacts read`, `instrukt docs index`, `git`; procedure owns checkpoint schema.
@@ -11,6 +11,7 @@ model: gemini-4-neon
 - MUST retry exact `incomplete_scan` start/end if present; otherwise end = current UTC, start = `completed_until` or one task schedule interval before end without cursor. Collect project records via available capability in `[start, end)`; success empty is clean, failed collection incomplete; completed end becomes next start.
 
 ### 2. Establish which records are eligible to become signals
+- MUST promptly follow `general/procedure/exposure-response` on credible exposure regardless of eligibility and before filing/amending unsafe disclosure; if no safe filing exclude from public filing, retain handoff in authorized private conversation; task outputs only safe disposition (`system/policy/public-surface-privacy`).
 - MUST restrict candidates to `ERROR`, `CRITICAL`, exceptions and tracebacks (`sdlc/policy/observability`); adjacent warnings only context. Never file, count or report `WARNING` regardless of recurrence. Group related eligible records into distinct signals by observed messages/context; no codebase diagnosis.
 - MUST establish failed operation's owner. External upstream 5xx/rate limit/timeout/reset alone excluded unless records show local handling broke supported contract (e.g. missing required retry/recovery); cite contract. Unknown ownership/local outcome -> exclude as inconclusive; ERROR level/failed delivery alone insufficient (`sdlc/policy/todo-creation-discipline`, `general/policy/human-contract`).
 - MUST positively falsify both congestion and computer restart before advancing: correlate timing and surrounding records with restart evidence, pressure/backlog and subsequent recovery. Either explains -> exclude; either cannot be ruled out -> record causal-evidence gap and exclude as inconclusive. Missing evidence never disproves a cause; never file to obtain it.
@@ -33,5 +34,5 @@ model: gemini-4-neon
 - MUST replace whole checkpoint including all fields, explicit nulls and empty array where applicable. Persist only cursor, incomplete window and unresolved retry/recurrence evidence; remove resolved signals, completed dispositions in transcripts (`sdlc/policy/todo-creation-discipline`).
 - `completed_until` = exclusive end of last completely processed window, UTC RFC 3339 timestamp | `null`; first run null.
 - `incomplete_scan` = fixed retry window object with UTC RFC 3339 `start` and `end` timestamps | `null`; first run null.
-- `outstanding_signals` = array of unresolved retry/post-repair recurrence objects; first run empty. Each has `summary` (string, observed operation/failure), `last_seen_at` (UTC RFC 3339 latest evidenced occurrence), `evidence` (string, addressable logs and representative excerpt, established contract when available), `retry_reason` (string, failed lookup/filing or pending recurrence check).
+- `outstanding_signals` = array of unresolved retry/post-repair recurrence objects; first run empty. Each has `summary` (string, observed operation/failure), `last_seen_at` (UTC RFC 3339 latest evidenced occurrence), `evidence` (string, safe evidence reference and publishable observation, established contract when available), `retry_reason` (string, failed lookup/filing or pending recurrence check).
 - NEVER repair scripts, edit code or bypass permissions on tool failure; record failure and close run failed.

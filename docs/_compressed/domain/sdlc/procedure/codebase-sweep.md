@@ -1,6 +1,6 @@
 ---
-source_sha256: 00f906752ff68d4bd00218ec623625660e8d51006adc6ac82f350fbf71d5146f
-model: gemini-4-neon
+source_sha256: f7e68c5fda72e0d7a76d03bb48a380e7357cd2ab87bb00d00b50f8779a736d40
+model: gpt-6.3-astra
 ---
 - goal = surface cumulative cross-cutting drift across any adopted repo at `HEAD` that diff-scoped reviews exclude, reusing shared review-lane catalog, fixed governing-contract entry points, and optional project focus fill without duplicating judging rules or starting an unbounded rewrite campaign.
 - preconditions = read access to repo at clean named commit SHA (`git rev-parse --short HEAD`); writable `reports/codebase-sweep/` dir in repo (or explicit note in read-only env); all required reads loaded; sweep mode is read-only toward code and doctrine (production code, tests, tracked docs stay untouched).
@@ -20,6 +20,7 @@ model: gemini-4-neon
 - MUST hold every finding to all four validity conditions in `sdlc/procedure/lifecycle/review` (cited clause, applicability, substrate-observed contradiction, non-prescriptive closure) and separate verified findings from investigation leads.
 - MUST classify every verified finding into: Code drift (concrete violation of unambiguous governing contract -> group into single-owner refactoring briefs scoped to one bounded context); Doctrine or exception reconciliation (codebase/doctrine tension needing human or spec owner decision to record exception, update known-divergences map, or change code); Accepted or deferred debt (known bounded debt already documented or explicitly deferred, recorded so subsequent sweeps skip it).
 ### 5. Write baseline report, emit handoffs, stop
+- MUST apply `system/policy/public-surface-privacy` before findings/leads/briefs; route sensitive discoveries via `general/procedure/exposure-response`; retain safe reference | mark scope unresolved if reference unsafe; exclude unresolved scope from verified-clean claims.
 - MUST write durable sweep report to `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` recording Snapshot & Prior Baseline, Project Focus Fill Used (or Absence), Verified-Clean Invariants, Findings (Code Drift / Doctrine Reconciliation / Deferred Debt), Investigation Leads, and Uncovered Tier 2 Blind Spots.
 - MUST format each new code-drift cluster as self-contained single-owner brief ready for `instrukt todo create` (under `sdlc/policy/todo-creation-discipline`) or single-module interface redesign via `sdlc/procedure/deepening-discovery`.
 - MUST stop with production code, tests, and tracked documentation untouched.
