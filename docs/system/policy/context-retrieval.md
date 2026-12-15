@@ -1,5 +1,5 @@
 ---
-description: 'Read role help first, load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
+description: 'Role help and CLI help are the current command surface; load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
 visibility: local
 ---
 
@@ -7,14 +7,13 @@ visibility: local
 
 ## Rules
 
-- **Read your role's commands before work.** Before doing anything, run
-  `instrukt --help` and read the commands your role has. An action that help
-  does not offer you goes back to the dispatcher in your output, which can
-  change the assignment.
-- **Read a CLI's built-in help before operating it.** When a domain, project,
-  or task names a CLI tool, read its supported help surface (such as `--help`,
-  `-h`, subcommand help, or `man`) to discover its current commands, arguments,
-  and flags before invoking it.
+- **`instrukt --help` shows the commands your role has.** The list differs per
+  role. Read it when your work will use instrukt commands you have not yet
+  seen in this session.
+- **A CLI's built-in help is the authority on its current interface.**
+  Commands, arguments and flags change between versions, and what you remember
+  may describe an older one. Read the help surface (`--help`, `-h`, subcommand
+  help or `man`) for a command or flag you have not seen work in this session.
 <!-- planned:command-output-schemas -->
 - **Script the instrukt data you chain or filter.** When work chains instrukt
   commands or needs only part of what one reports, write a script against
@@ -57,8 +56,8 @@ visibility: local
   a brainstorm, design or handoff, use `instrukt workspace list` in the
   relevant project or global scope to find existing work before opening a
   workspace. Use only the scope your
-  assignment admits; return a refusal to the dispatcher rather than widening
-  access.
+  assignment admits; a refusal marks that scope's edge and is no reason to
+  widen access.
 - **Search past conversations when the recorded sources miss.** When they do
   not show what you are designing or what the human says exists, search
   past conversations. A hit is a dated lead to verify, never a decision.
@@ -71,9 +70,11 @@ visibility: local
 
 ## Rationale
 
-Reading the help first means work is not planned around a command the role
-cannot run. Reading a CLI's own help surface gives its current commands,
-arguments, and flags directly from the installed tool.
+A plan holds only when every command in it is one the role can run and is
+called as the installed tool now accepts it. The role's help and a CLI's own
+help surface state both directly; memory and prose state what was true when
+they were formed. These two rules say where the current answer is and when
+fetching it pays; the moment to read is the agent's judgment.
 
 <!-- planned:command-output-schemas -->
 A script keeps what the commands print along the way out of context: the
