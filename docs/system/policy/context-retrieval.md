@@ -14,6 +14,7 @@ visibility: local
   Commands, arguments and flags change between versions, and what you remember
   may describe an older one. Read the help surface (`--help`, `-h`, subcommand
   help or `man`) for a command or flag you have not seen work in this session.
+- **The moment to read either help is your judgment.**
 <!-- planned:command-output-schemas -->
 - **Script the instrukt data you chain or filter.** When work chains instrukt
   commands or needs only part of what one reports, write a script against
@@ -73,8 +74,8 @@ visibility: local
 A plan holds only when every command in it is one the role can run and is
 called as the installed tool now accepts it. The role's help and a CLI's own
 help surface state both directly; memory and prose state what was true when
-they were formed. These two rules say where the current answer is and when
-fetching it pays; the moment to read is the agent's judgment.
+they were formed. A help read that returns what the agent already holds
+costs a turn and changes no plan.
 
 <!-- planned:command-output-schemas -->
 A script keeps what the commands print along the way out of context: the

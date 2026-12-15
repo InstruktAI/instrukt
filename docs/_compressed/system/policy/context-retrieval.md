@@ -1,12 +1,12 @@
 ---
-source_sha256: 7a9e37a8c53fad434a14054605efe8923769026e7bc3e5b2e604e3a0de43f9f5
+source_sha256: 195e81cbee3037335e90cdcc358709f56c94c64f832a1bdf8e3739f0ff261611
 model: claude-fable-5-2
 ---
 - `instrukt --help` = commands own role has; list differs per role.
 - PREFER read it when work will use instrukt commands not yet seen in this session -- plan holds only on commands the role can run.
 - CLI built-in help (`--help`, `-h`, subcommand help | `man`) = authority on its current interface; commands, arguments and flags change between versions, memory may describe an older one.
 - PREFER read it for a command or flag not yet seen to work in this session -- call must be one the installed tool now accepts.
-- moment to read either help = agent's judgment.
+- moment to read either help = agent's judgment -- a read returning what is already held costs a turn, changes no plan.
 - MUST read `instrukt docs get --domain <domain>` fully on entering unless that rendering is already in your context; entering any domain other than `general` also loads `general` (`instrukt docs get --domain general` together with `instrukt docs get --domain <domain>`) -- mandatory.
 - domain rendering = mandatory contract: `expanded`+closure, `listed` one line each, triggered procedures; global agent file names each published domain with the work that enters it and `instrukt docs get --domain <domain>`; always-needed domain named bare in `## Required reads`.
 - MUST discover via filtered `instrukt docs` (`--domain`, `--areas`, other filters) when context could alter decisions: index -> `instrukt docs get <id>` for selected ids -> ids under `# Required reads (not loaded)`; dependencies not inline by default, `--closure` on any snippet takes them in same pass -- unfiltered floods.
