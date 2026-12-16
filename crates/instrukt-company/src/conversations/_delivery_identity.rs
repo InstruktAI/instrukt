@@ -147,9 +147,7 @@ mod tests {
             Ok(false)
         );
 
-        let debug = format!("{first:?}");
-        assert!(!debug.contains(&first.nonce));
-        assert!(!debug.contains(&first.digest));
+        insta::assert_snapshot!(format!("{first:?}"), @"PostOrigin { version: 1, .. }");
     }
 
     #[test]
