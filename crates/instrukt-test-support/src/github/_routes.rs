@@ -3,9 +3,7 @@
 use serde_json::{Value, json};
 
 use super::_apps::{app_login, auth_time};
-use super::_model::{
-    Artifact, ArtifactVersion, CLIENT_ASSOCIATION, Label, Pull, Repo, State, Status, actor,
-};
+use super::_model::{ArtifactVersion, CLIENT_ASSOCIATION, Label, Pull, Repo, State, Status, actor};
 use super::_projects::graphql;
 use super::_routes_pulls::pull_route;
 use super::_serve::{Reply, decode, paginate, query_param};
@@ -966,31 +964,11 @@ fn issue_route(state: &mut State, resource: Resource<'_>) -> Result<Reply> {
             if !matches!(kind, "generic" | "plan" | "embedded_html" | "link") {
                 return Ok(Reply::invalid("type is not an artifact type"));
             }
-            let now = state.now();
-            let r = state.repo(full)?;
-            let Some(issue) = r.issues.get_mut(&n) else {
+            let body = input["body"].as_str().unwrap_or("");
+            let Some(number) = state.create_artifact(full, n, login, kind, name, &[body])? else {
                 return Ok(Reply::not_found());
             };
-            issue.next_artifact += 1;
-            let number = issue.next_artifact;
-            let artifact = Artifact {
-                number,
-                kind: kind.to_owned(),
-                name: name.to_owned(),
-                creator: login.to_owned(),
-                updated_by: login.to_owned(),
-                created_at: now.clone(),
-                updated_at: now.clone(),
-                versions: vec![ArtifactVersion {
-                    version: 1,
-                    name: name.to_owned(),
-                    body: input["body"].as_str().unwrap_or("").to_owned(),
-                    created_at: now,
-                    login: login.to_owned(),
-                }],
-            };
-            let value = artifact.json(full, n);
-            issue.artifacts.insert(number, artifact);
+            let value = state.repo(full)?.issues[&n].artifacts[&number].json(full, n);
             Reply::created(value)
         }
         (_, ["artifacts", a]) => {

@@ -198,6 +198,49 @@ impl State {
         );
         Some(id)
     }
+
+    pub(super) fn create_artifact(
+        &mut self,
+        repo: &str,
+        issue: u64,
+        login: &str,
+        kind: &str,
+        name: &str,
+        versions: &[&str],
+    ) -> super::Result<Option<u64>> {
+        let now = self.now();
+        let Some(item) = self.repo(repo)?.issues.get_mut(&issue) else {
+            return Ok(None);
+        };
+        item.next_artifact += 1;
+        let number = item.next_artifact;
+        let saved = versions
+            .iter()
+            .enumerate()
+            .map(|(i, body)| ArtifactVersion {
+                version: (i + 1) as u64,
+                name: name.to_owned(),
+                body: (*body).to_owned(),
+                created_at: now.clone(),
+                login: login.to_owned(),
+            })
+            .collect();
+        item.artifacts.insert(
+            number,
+            Artifact {
+                number,
+                kind: kind.to_owned(),
+                name: name.to_owned(),
+                creator: login.to_owned(),
+                updated_by: login.to_owned(),
+                created_at: now.clone(),
+                updated_at: now,
+                versions: saved,
+            },
+        );
+        Ok(Some(number))
+    }
+
     pub(super) fn create_pull_comment(
         &mut self,
         repo: &str,

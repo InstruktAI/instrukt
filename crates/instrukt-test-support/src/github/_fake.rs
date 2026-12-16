@@ -11,10 +11,7 @@ use serde_json::{Value, json};
 
 use super::_apps::configure_apps_at;
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
-use super::_model::{
-    Artifact, ArtifactVersion, Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State,
-    Status,
-};
+use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
 
 use super::{
     CannedResponse, CheckRun, FixtureError, IssueSeed, IssueView, PullSeed, RecordedRequest,
@@ -490,40 +487,10 @@ impl FakeGitHub {
         versions: &[&str],
     ) -> Result<u64> {
         let mut state = self.lock()?;
-        let now = state.now();
         let login = state.login.clone();
-        let item = state
-            .repo(repo)?
-            .issues
-            .get_mut(&issue)
-            .ok_or(FixtureError::Invalid("missing issue"))?;
-        item.next_artifact += 1;
-        let number = item.next_artifact;
-        let saved = versions
-            .iter()
-            .enumerate()
-            .map(|(i, body)| ArtifactVersion {
-                version: (i + 1) as u64,
-                name: name.to_owned(),
-                body: (*body).to_owned(),
-                created_at: now.clone(),
-                login: login.clone(),
-            })
-            .collect();
-        item.artifacts.insert(
-            number,
-            Artifact {
-                number,
-                kind: kind.to_owned(),
-                name: name.to_owned(),
-                creator: login.clone(),
-                updated_by: login,
-                created_at: now.clone(),
-                updated_at: now,
-                versions: saved,
-            },
-        );
-        Ok(number)
+        state
+            .create_artifact(repo, issue, &login, kind, name, versions)?
+            .ok_or(FixtureError::Invalid("missing issue"))
     }
 
     /// Sets explicit repository permission (`admin`, `write`, `read`, `none`)
