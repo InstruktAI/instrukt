@@ -131,8 +131,7 @@ fn addressed_messages_arrive_over_an_outward_connection_and_refused_tokens_stay_
 
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL2
 #[test]
-fn in_a_channel_only_a_tag_reaches_the_agent_with_the_most_recent_messages_since_the_previous_tag()
-{
+fn in_a_channel_only_a_tag_reaches_the_agent_with_discussion_since_last_post_or_tag() {
     let mut c = Company::new(", context_messages: 2");
     c.run();
     // Before the tag: a message, Slack's own notice of a person joining, and
@@ -195,14 +194,15 @@ fn in_a_channel_only_a_tag_reaches_the_agent_with_the_most_recent_messages_since
         c.runtime.message_count(&session) == 2
     });
     // The untagged messages, the edited one among them, reached the agent
-    // only as what accompanies the tag. Since the previous tag there were
-    // three — the agent's own answer, then both — so the most recent two
-    // accompany it, read across more than one page, and the context says
-    // earlier ones were left out. The notice after them counts for nothing.
+    // only as what accompanies the tag. Since the receiving session's own
+    // answer ("Friday works."), there were two eligible posts, which fit
+    // `context_messages: 2` exactly without setting `left_out`, and the
+    // receiving session's own answer is absent. The notice after them counts
+    // for nothing.
     let delivered = c.delivered(&session, 1);
     assert_eq!(delivered.members, 1);
     assert_eq!(delivered.accompanying, 2);
-    assert!(delivered.left_out);
+    assert!(!delivered.left_out);
     assert_eq!(delivered.empty, 0);
     insta::assert_snapshot!("second-tag-delivered", c.input(&session, 1));
 }
