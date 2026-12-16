@@ -65,8 +65,17 @@ and compact runtime acts, kept in the activity store on every home whatever
 : The started session’s runtime and id, recorded per todo and role, distinct
   from the execution claim and reused by the runner.
 
+<!-- planned-change:restore-task-continuity -->
 **Task schedule**
 : A task’s one-off `at` or recurring `cron` schedule and `catch_up` policy.
+<!-- change:restore-task-continuity -->
+**Task schedule**
+: Optional timing constraint on a task, with a missed-run policy.
+
+**Task preparer**
+: The session recorded as the writer of the authorized task-plan version.
+  Work keeps this identity across release of preparation and run claims.
+<!-- /planned-change:restore-task-continuity -->
 
 <!-- planned-change:hold-records-who-it-waits-on -->
 **Dispatch hold**

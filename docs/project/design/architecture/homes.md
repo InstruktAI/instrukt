@@ -133,6 +133,14 @@ A change that needs one of these returns it to its dispatcher as an architecture
 - **A concern has no home.** Features each build their own. The gap is
   returned and the home designed once.
 
+<!-- planned:restore-task-continuity -->
+- **Task handover loses its target.** Task timing selects an occurrence.
+  Pickup uses work's retained plan writer and the runner's shared input log
+  for the wake. A missing preparer requires recovery in place under
+  `project/instrukt/spec/feature/runner/session-continuity`. Ordinary keyed
+  rollover would give approved work to a different conversation.
+<!-- /planned:restore-task-continuity -->
+
 ### Known divergences
 
 These deliver to a session, keep a schedule, or read an outside system for

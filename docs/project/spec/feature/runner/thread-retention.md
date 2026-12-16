@@ -95,8 +95,13 @@ Whatever its age or category, a thread is never deleted when:
 - a person pinned it;
 - a standing responsibility holds it through a current binding, standing runtime
   binding or manual reservation; or
+<!-- planned-change:restore-task-continuity -->
 - work associates it with a non-terminal todo, including that todo's recorded
   creator session, role bindings and execution claim; or
+<!-- change:restore-task-continuity -->
+- work associates it with a non-terminal todo, including that todo's recorded
+  creator session, role bindings, task-plan writer and execution claim; or
+<!-- /planned-change:restore-task-continuity -->
 - work records it as the reviewing session (`review_versions.reviewer`) of a
   standing head verdict whose commit is not yet contained in the project's
   canonical branch (`project/instrukt/spec/feature/work/review-conversation`,

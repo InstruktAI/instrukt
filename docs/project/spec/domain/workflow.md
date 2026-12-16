@@ -162,7 +162,15 @@ CI-generated output authority is the separate commit-policy contract.
 
 - **Workflow → runner (worktree standing):** workflow supplies each todo worktree's standing on the computer, and what a delivered todo still owes of its worktree and work branch; the runner reclaims by it and derives none of it.
 - **Configuration → workflow:** configuration supplies the effective boolean `workflow.irreversible_sign_off` setting (`project/instrukt/spec/feature/configuration/layered-configuration`), which workflow consults when deriving the irreversibility sign-off gate, `waiting_for_human_approval`, `WorkflowAssignments`, and `WorkflowMentionStanding`.
+<!-- planned-change:restore-task-continuity -->
 - **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved scheduled task execution without a todo orchestrator, `waiting_for_human_approval` — covering PRD approval, task-plan approval, and irreversibility sign-off waits — or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
+<!-- change:restore-task-continuity -->
+- **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved task execution outside orchestrator pickup, `waiting_for_human_approval` — covering PRD approval, task-plan approval, and irreversibility sign-off waits — or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
+- **Workflow → runner (task execution):** After prerequisite delivery and
+  approval under `project/instrukt/spec/feature/workflow/preparation`,
+  workflow selects task execution independently of scheduling. The assignment
+  identifies the authorized plan version. No new orchestrator is selected.
+<!-- /planned-change:restore-task-continuity -->
 
 ## Governing designs and decisions
 

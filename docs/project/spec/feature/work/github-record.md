@@ -466,6 +466,7 @@ instrukt's own Apps included. Code checks the writer rule each time the text is 
 todo's orchestrator receives and acts on admitted text only. A handle is the
 slug of a configured App (`project/instrukt/spec/feature/work/github-apps`).
 
+<!-- planned-change:restore-task-continuity -->
 For `work`-owned record states (`held`, `iceboxed`, `structural holder`), work
 decides the outcome directly from the todo's record. For an active, unheld
 todo, whether it is in its orchestrator's hands or in a non-waking state comes
@@ -478,7 +479,21 @@ orchestrator, dispatch eligibility and finalized-awaiting-integration standing;
 status and session delivery
 (`project/instrukt/spec/feature/runner/session-continuity`,
 `project/instrukt/spec/feature/runner/procedure-event-delivery`).
+<!-- change:restore-task-continuity -->
+For `work`-owned record states (`held`, `iceboxed`, `structural holder`), work
+decides the outcome directly from the todo's record. For an active, unheld
+todo, whether it is in its orchestrator's hands or in a non-waking state comes
+from the owning contexts over local state alone (no model, no outside lookup):
+`project/instrukt/spec/domain/workflow` supplies prerequisite readiness, human
+approval-gate wait, approved task execution outside orchestrator pickup, dispatch eligibility and finalized-awaiting-integration standing;
+`project/instrukt/spec/domain/runner` supplies `runner.autostart` withholding
+(`project/instrukt/spec/feature/runner/work-dispatch`) and live-orchestrator
+status and session delivery
+(`project/instrukt/spec/feature/runner/session-continuity`,
+`project/instrukt/spec/feature/runner/procedure-event-delivery`).
+<!-- /planned-change:restore-task-continuity -->
 
+<!-- planned-change:restore-task-continuity -->
 | Written on | How the admitted input addresses an agent | Outcome |
 | --- | --- | --- |
 | An active, unheld todo's issue or pull request that `workflow` and `runner` report in its orchestrator's hands (live orchestrator, bound and waiting at a human approval gate, or eligible for automatic orchestrator pickup) | Mentions the author App's handle | Handed over once to `runner` for the todo's orchestrator |
@@ -490,7 +505,21 @@ status and session delivery
 | An active, unheld todo's issue or pull request that `workflow` reports finalized and awaiting integration | Mentions the author App's handle | No todo agent; the finalized reply |
 | A structural holder's issue (`work` record) | Mentions the author App's handle | No todo agent; the parent-group reply |
 | A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
+<!-- change:restore-task-continuity -->
+| Written on | How the admitted input addresses an agent | Outcome |
+| --- | --- | --- |
+| An active, unheld todo's issue or pull request that `workflow` and `runner` report in its orchestrator's hands (live orchestrator, bound and waiting at a human approval gate, or eligible for automatic orchestrator pickup) | Mentions the author App's handle | Handed over once to `runner` for the todo's orchestrator |
+| A held todo's issue or pull request (`work` record) | Mentions the author App's handle | No todo agent; the held reply |
+| An iceboxed todo's issue or pull request (`work` record) | Mentions the author App's handle | No todo agent; the icebox reply |
+| An active, unheld todo's issue or pull request that `workflow` reports blocked on unsatisfied prerequisites | Mentions the author App's handle | No todo agent; the waiting-on-prerequisites reply |
+| An active, unheld todo's issue or pull request that `runner` reports withheld from pickup by `runner.autostart` | Mentions the author App's handle | No todo agent; the not-started-yet reply |
+| An active, unheld task's issue that `workflow` reports in approved task execution | Mentions the author App's handle | No todo agent; the approved-task reply |
+| An active, unheld todo's issue or pull request that `workflow` reports finalized and awaiting integration | Mentions the author App's handle | No todo agent; the finalized reply |
+| A structural holder's issue (`work` record) | Mentions the author App's handle | No todo agent; the parent-group reply |
+| A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
+<!-- /planned-change:restore-task-continuity -->
 
+<!-- planned-change:restore-task-continuity -->
 Input that reaches no agent changes no todo record. Input that addresses a pull
 request's independent reviewer reaches no todo agent; which of it reaches the
 reviewer, and what follows, is
@@ -512,6 +541,29 @@ pull request, or addresses its reviewer on a todo's pull request under
 `review-conversation`, receives instead one fixed reply that the agent answers
 project collaborators only, once per issue or pull request, however often they
 write there. A bot account receives no reply.
+<!-- change:restore-task-continuity -->
+Input that reaches no agent changes no todo record. Input that addresses a pull
+request's independent reviewer reaches no todo agent; which of it reaches the
+reviewer, and what follows, is
+`project/instrukt/spec/feature/work/review-conversation`'s. Code posts each fixed
+reply as the project App from local `work`, `workflow` and `runner` state alone
+(no outside lookup), and no model reads the input it answers. The held reply
+says the todo is on hold, with its recorded reason, and that removing the
+`on-hold` label resumes it. The icebox reply says the todo is
+parked in the icebox, outside active work; the waiting-on-prerequisites reply
+says the todo has not started yet and names the prerequisites it waits on; the
+not-started-yet reply says the task (or todo) has not started yet; the
+approved-task reply says execution is approved and a mention does not
+start it; the finalized reply says the todo's
+agent is no longer active because work is finalized and waiting to merge; the
+parent-group reply says the issue is a parent group with no agent of its own
+and points to its child issues. A person without write access whose input
+mentions the author App's handle on a todo's or a structural holder's issue or
+pull request, or addresses its reviewer on a todo's pull request under
+`review-conversation`, receives instead one fixed reply that the agent answers
+project collaborators only, once per issue or pull request, however often they
+write there. A bot account receives no reply.
+<!-- /planned-change:restore-task-continuity -->
 
 Input handed over for the todo's orchestrator is handed over once, with its
 writers' GitHub identities: reading it again, also after a later edit, hands

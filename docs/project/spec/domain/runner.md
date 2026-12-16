@@ -75,9 +75,15 @@ and stamps; workflow owns authorization and derived workflow state.
   captures each generation and fixed native launch identity. Exact-key ownership
   admits one starter or deliverer at a time.
 
+<!-- planned-change:restore-task-continuity -->
 **Due task**
 : A prepared, authorized task whose recorded schedule makes it eligible for
   execution at the observed time.
+<!-- change:restore-task-continuity -->
+**Due task**
+: An authorized task whose next occurrence is time-eligible. Without a
+  schedule its one occurrence is due immediately.
+<!-- /planned-change:restore-task-continuity -->
 
 **Catch-up**
 : A task's decision to execute once or skip occurrences missed while the
@@ -771,6 +777,7 @@ responsibility is distinct from its configured role class.
 
 #### Task timing
 
+<!-- planned-change:restore-task-continuity -->
 - **Root entity:** The task's timing decision.
 - **Contains:** Its recorded schedule, missed-run policy and the occurrence
   being considered. The task record itself belongs to work.
@@ -782,6 +789,19 @@ responsibility is distinct from its configured role class.
 - **Lifecycle:** Preparation supplies the task schedule; wake-ups evaluate
   due work. A recurring schedule supplies later occurrences without per-task
   external scheduler registration.
+<!-- change:restore-task-continuity -->
+- **Root entity:** The task's timing decision.
+- **Contains:** The optional schedule, missed-run policy and occurrence under
+  consideration. Work supplies the record and retains firing evidence.
+- **Invariants:** The runner owns time eligibility and catch-up. It combines
+  them with workflow's authorization and dependency decision and the pickup
+  controls. The runtime wakes the recorded preparer in place.
+- **Identifier:** The task and occurrence identify a run. Every run of the
+  approved plan addresses the same native conversation.
+- **Lifecycle:** Pickup reserves a due occurrence once. An unresolved
+  delivery or firing blocks later occurrences. Only recurrence supplies
+  another occurrence after success. The OS supplies generic wake-ups.
+<!-- /planned-change:restore-task-continuity -->
 
 #### Worktree submission
 

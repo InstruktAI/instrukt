@@ -29,6 +29,7 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 `runner.runtime` is selected and validated belongs to
 `project/instrukt/spec/feature/configuration/layered-configuration`):
 
+<!-- planned-change:restore-task-continuity -->
 | Runner feature | Required runtime capabilities |
 | --- | --- |
 | Standing agents (`runner.runtime` configured) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
@@ -37,6 +38,16 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 | History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
 | Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
 | Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
+<!-- change:restore-task-continuity -->
+| Runner feature | Required runtime capabilities |
+| --- | --- |
+| Standing agents (`runner.runtime` configured) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
+| Todo pickup (`modules.todos`) | Keyed `start`, `send`, `read_state`, `caller_identity`, and the workspace capabilities declared by the workflow's typed `requires` (`project/instrukt/spec/feature/workflow/workflow-definition`). |
+| Task execution | `read_state`, verified placement, addressed delivery and input evidence. |
+| History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
+| Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
+| Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
+<!-- /planned-change:restore-task-continuity -->
 
 Submitted ad-hoc worktree reclamation consumes `runtime`'s declared optional
 `worktree_activity` capability (`Capability::WorktreeActivity`,
@@ -76,6 +87,7 @@ rebuild it. Assignment facts retained by the owning domain remain authoritative
 through retries and succession. Unknown or contradictory ownership evidence
 fails visibly; publication never replaces unknown initialized settings.
 
+<!-- planned-change:restore-task-continuity -->
 The opening brief carries the procedure's closure read, bound parameters,
 optional task `occurrence: <RFC 3339>`, and supplied briefing text. The runner
 binds procedure parameters before dispatch. User text travels as separate
@@ -90,6 +102,23 @@ observation owned by
 messages and child reports belong to the runtime and never occupy this
 instrukt-owned waiting slot. Recovery here concerns only instrukt-started
 orchestrators and tasks, never their natively delegated workers.
+<!-- change:restore-task-continuity -->
+The opening brief carries the procedure's closure read, bound parameters,
+and supplied briefing text. The runner
+binds procedure parameters before dispatch. User text travels as separate
+process arguments or standard input, never as executable shell text.
+
+For subscribed procedures, the opening input establishes the assignment before
+its separately identified event data. All instrukt-owned delivery kinds —
+`event`, `approval`, `github_mention`, `task`, and runner-owned `recovery` — share the one session-wide waiting
+slot, delivery intents, delivery-log composition, and input consumption
+observation owned by
+`project/instrukt/spec/feature/runner/procedure-event-delivery`. Native agent
+messages and child reports belong to the runtime and never occupy this
+instrukt-owned waiting slot. Recovery here concerns only instrukt-started
+orchestrators and task runs. A completed preparation attempt can supply
+the address for a run without reopening or watching the child attempt.
+<!-- /planned-change:restore-task-continuity -->
 
 ### Start keys, locks, and human-facing titles
 
@@ -107,6 +136,7 @@ files of the call making it. A successor generation, a rollover and a re-sent
 legacy brief carry no turn files; a turn's text and files reach a successor
 only through a send, which carries that turn's files.
 
+<!-- planned-change:restore-task-continuity -->
 | Assignment | Semantic key |
 | --- | --- |
 | Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |
@@ -116,6 +146,17 @@ only through a send, which carries that turn's files.
 | Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
 | Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
 | Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
+<!-- change:restore-task-continuity -->
+| Assignment | Semantic key |
+| --- | --- |
+| Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |
+| Runner-owned todo orchestrator | `instrukt:todo:<encoded-project>/<todo-id>:<encoded-role>:<attempt>` |
+| Native child assignment | The same role-attempt semantic key supplied to native delegation and retained by work; not an adapter-discovery key. |
+| Task occurrence (input identity only) | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
+| Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
+| Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
+| Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
+<!-- /planned-change:restore-task-continuity -->
 
 For standing keys, the canonical home token is `project:<slug>`,
 `company:<name>`, or `platform`; a person token retains its kind and cannot
@@ -144,6 +185,7 @@ identity before creation; none spans runtime I/O. Native delegated children
 retain the work-owned reservation and native delegation path without acquiring
 a second launcher. Elapsed time never changes the generation.
 
+<!-- planned-change:restore-task-continuity -->
 Every start freezes a readable title without an object-key suffix: `<role> ·
 <todo-slug>` for todo roles, procedure name and optional typed subject for
 standing procedures, `task · <task-slug>` for tasks, `run ·
@@ -151,6 +193,15 @@ standing procedures, `task · <task-slug>` for tasks, `run ·
 conversations (`project/instrukt/spec/feature/company/conversations`). Titles
 are presentation only; existing native titles are never rewritten by startup or
 migration.
+<!-- change:restore-task-continuity -->
+Every start freezes a readable title without an object-key suffix: `<role> ·
+<todo-slug>` for todo roles, procedure name and optional typed subject for
+standing procedures, `run ·
+<procedure-name>` for ad-hoc runs, and company-formatted titles for
+conversations (`project/instrukt/spec/feature/company/conversations`). Titles
+are presentation only; existing native titles are never rewritten by startup or
+migration.
+<!-- /planned-change:restore-task-continuity -->
 
 ### Keyed dispatch, placement verification, and succession
 
@@ -170,6 +221,59 @@ identifies project authority, not a replacement for native working placement.
 After resumption the agent verifies its actual workspace before continuing.
 Replacing a closed or misplaced standing thread remains the existing succession
 operation; it is distinct from moving the same open conversation.
+
+<!-- planned-change:restore-task-continuity -->
+Every placement runs in the checkout's own runtime project. Whenever the runner
+adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
+event, approval, recovery, and conversation input
+alike, for every binding kind — it compares the
+session's native project against the live runtime project rooted at the exact
+execution checkout through a read-only lookup (`execution_root` in `check`
+mode; comparison never registers a project). The binding's recorded project is
+not proof of a match, and a checkout with no live project of its own never
+matches. A misplaced session receives no input and is not adopted:
+
+- When reported `input-ready` or `failed`, its owner rolls it over to one
+  successor generation in the checkout's own project under the object lock,
+  transferring pending work (unconsumed events, active work claims, or
+  unanswered conversation messages) and leaving the misplaced session untouched
+  as history. A todo successor attaches a retained worktree only when it is a
+  registered worktree of the checkout on the captured branch; otherwise it
+  starts with fresh worktree placement on its captured base and branch. Input
+  delivery and approval attention never roll a session over themselves; their
+  pending input waits for the owner's succession, taking the object lock before
+  any input lock.
+- When reported `running`, `needs-input`, or unobservable, it is left
+  undisturbed; work stays pending and operator surfaces name the session and
+  checkout, stating that it rolls over once idle or archived.
+- A manual reservation never adopts a misplaced session and performs no
+  rollover.
+
+Confirmed native archive or deletion (`gone`) with eligible outstanding work
+allocates one successor generation under the object lock: standing transfers
+only unconsumed events under its existing generation accounting; work validates
+eligible active claims and commits its binding/claim, runner acceptance,
+opening receipt, and execution tracking atomically; company preserves retained
+explicit answers and transfers unanswered messages in order. A released or
+ineligible assignment receives no successor. Settled and idle sessions in their
+checkout's own project remain reusable and wake on delivery. Observation or
+send failures retain their target and never establish terminal presence.
+Corrupt or contradictory binding or project evidence fails visibly without
+arbitrary adoption.
+<!-- change:restore-task-continuity -->
+Task execution stays with the exact native session that wrote the approved
+version (`project/instrukt/spec/feature/work/todos`). The succession rules
+below exclude task runs, including their recovery and delivery retries.
+Verify the selected runtime, identity and project even for a released
+child. Settlement leaves a session reachable. Wake it in place at entry,
+preserving its title, selection and conversation. While it works or waits
+for human input, leave it undisturbed. Recheck unavailable observations.
+
+Missing or conflicting identity, confirmed loss, archive or wrong placement
+leaves the work outstanding. Surface the obstruction for recovery through
+runner attention, with a session reference when known. Neither a successor
+nor a new preparer receives that run. Reconcile any uncertain effects before
+resuming in the original conversation.
 
 Every placement runs in the checkout's own runtime project. Whenever the runner
 adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
@@ -208,6 +312,7 @@ checkout's own project remain reusable and wake on delivery. Observation or
 send failures retain their target and never establish terminal presence.
 Corrupt or contradictory binding or project evidence fails visibly without
 arbitrary adoption.
+<!-- /planned-change:restore-task-continuity -->
 
 
 ### Runner quota marking and fallback policy
@@ -233,6 +338,7 @@ of effort or settings. The inventory for usage windows is the union of
 models referenced by the effective default and all role lists, including
 company-only entries, grouped by profile.
 
+<!-- planned-change:restore-task-continuity -->
 A new start, a new generation and a fresh task firing select for the
 applicable role. Continuing a session or reconciling an uncertain native
 start preserves its captured identity and selection, even after an edit or
@@ -240,6 +346,15 @@ upgrade. Recovery never interprets a former task preference as a candidate.
 If the role or home cannot be established, or configuration returns no
 matching choice for the home, report the cause and keep the work pending.
 An empty company selection never falls back to another account.
+<!-- change:restore-task-continuity -->
+A new start or generation selects for the
+applicable role. Continuing a session or reconciling an uncertain native
+start preserves its captured identity and selection, even after an edit or
+upgrade. Recovery never interprets a former task preference as a candidate.
+If the role or home cannot be established, or configuration returns no
+matching choice for the home, report the cause and keep the work pending.
+An empty company selection never falls back to another account.
+<!-- /planned-change:restore-task-continuity -->
 
 - Automatic starts skip unavailable and degraded marks until expiry at the
   command clock; an available mark clears the addressed restriction.
@@ -406,6 +521,7 @@ wait and the live role attempt from that one assignment and acts on what it
 read.
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
+<!-- planned-change:restore-task-continuity -->
 For every other runner-owned execution, a present session ending `input-ready`
 without workflow advancement receives one recovery send; a repeated ending
 raises an anomaly (`project/instrukt/spec/feature/runner/anomaly-notification`).
@@ -413,6 +529,15 @@ Confirmed native archive or deletion with an eligible active assignment runs
 the successor and work-claim transaction. Observation failure retries
 observation instead. Unrecovered executions remain listed in
 `instrukt events status` until workflow state advances.
+<!-- change:restore-task-continuity -->
+For every other runner-owned execution, a present session ending `input-ready`
+without workflow advancement receives one recovery send; a repeated ending
+raises an anomaly (`project/instrukt/spec/feature/runner/anomaly-notification`).
+Confirmed native archive or deletion with an eligible active assignment other than a task run invokes
+the successor and work-claim transaction. Observation failure retries
+observation instead. Unrecovered executions remain listed in
+`instrukt events status` until workflow state advances.
+<!-- /planned-change:restore-task-continuity -->
 
 ### Owned child-command cleanup
 
@@ -606,6 +731,7 @@ Then the event reaches the same session by its retained ID within the retained n
 But if the native project changed, the event stays pending and status reports the conflict
 ```
 
+<!-- planned-change:restore-task-continuity -->
 ### UC-SS24: A developer replaces a deleted task session consistently
 
 ```gherkin
@@ -614,6 +740,16 @@ When ordinary runner pickup resumes its outstanding work
 Then the runtime binding, work binding and claim move to one successor atomically
 And a lost acknowledgement replays that successor with the same IDs
 ```
+<!-- change:restore-task-continuity -->
+### UC-SS24: Recover a task whose preparer is unavailable
+
+```gherkin
+Given a developer's approved task has an outstanding run
+When the runtime confirms that its preparing conversation was deleted
+Then the developer can identify the stalled task and its missing conversation
+And no other conversation receives the run
+```
+<!-- /planned-change:restore-task-continuity -->
 
 ### UC-SS25
 
@@ -661,6 +797,11 @@ And no failed start is reported for the pickup
 ```
 
 ## Known caveats
+
+<!-- planned:restore-task-continuity -->
+The successor cases here apply only to assignments that permit succession.
+Task execution stays bound to its preparer even after an unconfirmed recovery.
+<!-- /planned:restore-task-continuity -->
 
 - A legacy native admission whose original startup request is unknown remains
   pending after terminal presence until its owner supplies an authorized

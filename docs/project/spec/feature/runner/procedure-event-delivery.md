@@ -96,6 +96,7 @@ The composer places the message composition time at the top. Each delivery is
 one entry, ordered by arrival from oldest at the top to newest at the bottom.
 Metadata identities are escaped onto one line; the JSON envelope retains the producer's original identity and subject without granting them assignment authority. Entries are ordered by their recorded arrival instant even when different producers resolve the target later, preserving acceptance order on tied instants.
 
+<!-- planned-change:restore-task-continuity -->
 Every entry retains its source identity, kind (`event`, `approval`,
 `github_mention` or `recovery`), source occurrence time and arrival time. An
 unavailable source time is explicitly unknown; the arrival time never
@@ -104,6 +105,16 @@ Structured entries use JSON objects, keeping payload lines distinct from log
 metadata. Native child results and agent messages bypass this composer.
 Combining preserves every entry and its timestamps; a retry retains the exact
 composed log and time.
+<!-- change:restore-task-continuity -->
+Every entry retains its source identity, kind (`event`, `approval`,
+`github_mention`, `task` or `recovery`), source occurrence time and arrival time. An
+unavailable source time is explicitly unknown; the arrival time never
+substitutes for it. Event entries mark their envelopes as untrusted data.
+Structured entries use JSON objects, keeping payload lines distinct from log
+metadata. Native child results and agent messages bypass this composer.
+Combining preserves every entry and its timestamps; a retry retains the exact
+composed log and time.
+<!-- /planned-change:restore-task-continuity -->
 
 Every composed `[Instrukt Notification]` delivery log (`event`, `approval`, or
 `recovery`) ends with exactly this composer-owned line:
@@ -151,6 +162,20 @@ omission note) followed by `[GitHub Mention (<todo> · <target> · comment=<key>
 with the HTML-comment-stripped addressed body and closing `<boundary>` token.
 
 ### Durable handover and continuation
+
+<!-- planned:restore-task-continuity -->
+A task occurrence uses one entry-only turn in the shared waiting slot.
+It carries the bound task, approved version, occurrence and continuation
+instructions as an assignment, separate from notifications and mentions.
+Revalidate its standing before sending or replaying, including in the
+background pump. Keep the same native command identity and immutable
+content for uncertain sends. Observe the addressed conversation for that
+command's receipt and entry. Retry only where the runtime can deduplicate
+or proves non-delivery. A confirmed rejection of a command may require a
+new command identity for the same occurrence. An unresolved effect or
+unconfirmed entry goes to recovery in place. Never transfer the input to
+a successor or turn a retry into a new firing.
+<!-- /planned:restore-task-continuity -->
 
 Pending events belong to the responsibility, not one session's lifetime.
 Acceptance retains the immutable envelope, accepted declaration and enqueue

@@ -32,8 +32,15 @@ status of the human approval gates.
   active build. Unstarted and mid-preparation todos — including `change` or
   `bug` todos classified during intake or diagnosis before planning — do not
   wait prematurely.
+<!-- planned-change:restore-task-continuity -->
 - Task-run dispatch and `--task-firing-started` require a human approval of
   the current task plan.
+<!-- change:restore-task-continuity -->
+- Human approval stays current for the approved task-plan version through
+  dependency waits, settlement, upgrade and subsequent runs. Dispatch and
+  firing start both require that approval. A new plan version needs fresh
+  authorization. Approval alone never selects a conversation or an instant.
+<!-- /planned-change:restore-task-continuity -->
 - Only a human approval stamp satisfies these gates, bound to the current
   target digest; nothing configures another approver. A peer approval stamp
   recorded earlier stays in the record as history and satisfies no gate.
