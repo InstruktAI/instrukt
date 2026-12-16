@@ -41,9 +41,8 @@ Global configuration and entry validation are owned by
 backup is not configured or is withheld due to a configuration finding, backup
 commands refuse with that finding and its configuration door
 (`sdlc/principle/design-fundamentals`, Fail Fast;
-`general/principle/trust-and-guardrails`). Command capability admission and
-refusal of company-assigned sessions are owned by
-`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+`general/principle/trust-and-guardrails`). Command capability admission is
+owned by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 
 ### Snapshot scope
 
@@ -55,7 +54,7 @@ regenerable, ephemeral, and git-governed trees.
 | Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including `state/instrukt.db`, which holds work, runner, conversation, and review evidence tables, optional `state/history.db`, and any remaining legacy stores present before retirement). |
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/agents-deployment.json`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
 | Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
-| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml`, `secrets.env`, local state under `.instrukt/` (including per-commit `proposals/<commit_sha>.json` records), and any `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/`. |
+| Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml` (git-governed in the company repository, captured from the home checkout beside local state), `secrets.env`, local state under `.instrukt/` (including per-commit `proposals/<commit_sha>.json` records), and any `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/`. |
 
 Excluded unconditionally from every snapshot:
 
@@ -208,6 +207,10 @@ symlink entries (`sdlc/policy/security-awareness`).
   The fixed live-home restore lock set includes `state/self-update.lock` so a
   live-home restore never races an active self-update pass
   (`project/instrukt/spec/feature/runner/self-update`).
+  The fixed live-home restore lock set also includes `state/activity.lock`, so
+  no governed command, session
+  attribution or capture writes the activity store during the swap
+  (`project/instrukt/spec/domain/work`, Activity store).
 - **Rollback-preserving swap:** During swap, replaced destination files are
   moved into same-filesystem rollback staging before renaming staged files into
   place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are
@@ -262,6 +265,12 @@ symlink entries (`sdlc/policy/security-awareness`).
   every host via `instrukt status` and `instrukt events status`, and actively
   notifies through `runner.notify` whenever `instrukt tick` or `instrukt run`
   runs on the host, clearing once a subsequent backup succeeds.
+
+- **Standing maintenance response:** On a host with `runner.runtime` configured,
+  failed, stale, or unreadable backup standing also wakes this computer's
+  standing `installation-inspector` through
+  `project/instrukt/spec/feature/runner/maintenance-attention`, alongside
+  `project/instrukt/spec/feature/runner/anomaly-notification`.
 - **Daily scheduling:** Convergence, inspection, and withdrawal of the owned
   daily OS timer that invokes `instrukt backup run` without starting an agent
   session belong to `project/instrukt/spec/feature/runner/module-installation`.

@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 
 use crate::common::TestEnv;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+    pub path: PathBuf,
+}
+
 const SCRIPT: &str = r###"#!__PYTHON__
 import fcntl, hashlib, json, os, pathlib, sqlite3, subprocess, sys, time
 from typing import TypedDict
@@ -180,6 +189,7 @@ def sync_inputs(updated: Thread | None = None) -> None:
     db=pathlib.Path(os.environ['T3CODE_HOME'])/'userdata/statev2.sqlite'
     db.parent.mkdir(parents=True,exist_ok=True)
     with sqlite3.connect(db) as connection:
+        connection.execute('CREATE TABLE IF NOT EXISTS projection_projects(project_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,deleted_at TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, command_type TEXT, status TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
@@ -197,6 +207,8 @@ def sync_inputs(updated: Thread | None = None) -> None:
         threads=[t for t in all_threads() if not updated or t['threadId']!=updated['threadId']]
         if updated: threads.append(updated)
         for thread in threads:
+            if thread.get('projectId') and thread.get('checkout'):
+                connection.execute('INSERT OR REPLACE INTO projection_projects(project_id,workspace_root,deleted_at) VALUES(?,?,NULL)',(thread['projectId'],thread['checkout']))
             at=thread.get('updatedAt') or '2026-11-06T10:00:00Z'
             native=dict(thread,id=thread['threadId'],createdAt=thread.get('createdAt',at),updatedAt=at,deletedAt=None)
             native.pop('messages',None);native.pop('checkout',None);native.pop('threadId',None)
@@ -296,7 +308,10 @@ elif command=='start':
     project=project_for(checkout)
     if project is None: print('No project contains '+checkout+'.',file=sys.stderr); sys.exit(1)
     initial_msg_id=(launch.get('initialMessage',{}).get('messageId') or launch['commandId']) if launch else ('fake:'+id+':input:0')
-    t={'runtimeMode':'full-access','interactionMode':'default','threadId':id,'projectId':project,'title':flags.get('--title','Developer thread'),'status':'running','latestRunId':'run:'+id+':1','activeRunId':'run:'+id+':1','updatedAt':'2026-11-06T10:00:00Z','link':'https://example.test/threads/'+id,'providerInstanceId':flags.get('--provider','codex'),'model':flags.get('--model','gpt-test'),'settled':False,'snoozed':False,'pendingRequestCount':0,'archived':False,'worktreePath':None,'branch':None,'checkout':checkout,'messages':[{'id':initial_msg_id,'role':'user','text':message,'runId':'run:'+id+':1','requestedAt':'2026-11-06T10:00:00Z','startedAt':'2026-11-06T10:00:00Z','completedAt':None}]}
+    claimed_attachments=json.loads(os.environ['T3_TEST_CLAIMED_ATTACHMENTS']) if 'T3_TEST_CLAIMED_ATTACHMENTS' in os.environ else []
+    initial_msg={'id':initial_msg_id,'role':'user','text':message,'runId':'run:'+id+':1','requestedAt':'2026-11-06T10:00:00Z','startedAt':'2026-11-06T10:00:00Z','completedAt':None}
+    if claimed_attachments: initial_msg['attachments']=claimed_attachments
+    t={'runtimeMode':'full-access','interactionMode':'default','threadId':id,'projectId':project,'title':flags.get('--title','Developer thread'),'status':'running','latestRunId':'run:'+id+':1','activeRunId':'run:'+id+':1','updatedAt':'2026-11-06T10:00:00Z','link':'https://example.test/threads/'+id,'providerInstanceId':flags.get('--provider','codex'),'model':flags.get('--model','gpt-test'),'settled':False,'snoozed':False,'pendingRequestCount':0,'archived':False,'worktreePath':None,'branch':None,'checkout':checkout,'messages':[initial_msg]}
     # With `queued-start`, the runtime accepts the thread's opening input
     # and keeps it queued: neither entered nor completed.
     if (root/'queued-start').exists():
@@ -325,6 +340,8 @@ elif command=='start':
             (root/(id+'.hold-show')).symlink_to(root/(alias+'.hold-show'))
     # Native launch publishes its thread projection before accepting the opening.
     with sqlite3.connect(pathlib.Path(os.environ['T3CODE_HOME'])/'userdata/statev2.sqlite') as db:
+        db.execute('CREATE TABLE IF NOT EXISTS projection_projects(project_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,deleted_at TEXT)')
+        db.execute('INSERT OR REPLACE INTO projection_projects(project_id,workspace_root,deleted_at) VALUES(?,?,NULL)',(t['projectId'],t['checkout']))
         db.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT)')
         at=t['updatedAt']
         native={'id':id,'projectId':t['projectId'],'title':t['title'],'lineage':{'parentThreadId':None,'relationshipToParent':None},'createdAt':at,'updatedAt':at,'archivedAt':None,'deletedAt':None}
@@ -385,7 +402,10 @@ elif command=='send':
     if t['status'] in ['idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
         queued=False; t['latestRunId']=run; t['activeRunId']=run; t['status']='running'
     msg_id=command_id if command_id else ('fake:'+t['threadId']+':input:'+str(len(t['messages'])))
-    t['messages'].append({'id':msg_id,'role':'user','text':text,'runId':run,'queued':queued,'busy':queued,'requestedAt':'2026-11-06T10:00:00Z','startedAt':None if queued else '2026-11-06T10:00:00Z','completedAt':None})
+    claimed_attachments=json.loads(os.environ['T3_TEST_CLAIMED_ATTACHMENTS']) if 'T3_TEST_CLAIMED_ATTACHMENTS' in os.environ else []
+    msg_entry={'id':msg_id,'role':'user','text':text,'runId':run,'queued':queued,'busy':queued,'requestedAt':'2026-11-06T10:00:00Z','startedAt':None if queued else '2026-11-06T10:00:00Z','completedAt':None}
+    if claimed_attachments: msg_entry['attachments']=claimed_attachments
+    t['messages'].append(msg_entry)
     save(t)
     if command_id:
         receipts.execute('INSERT INTO command_receipts VALUES (?)',(command_id,))
@@ -952,7 +972,9 @@ impl FakeT3 {
     pub fn migrate_projection(&self) {
         let db = self.store();
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
+            "CREATE TABLE IF NOT EXISTS projection_projects(project_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,deleted_at TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL DEFAULT 0,type TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'completed',updated_at TEXT NOT NULL DEFAULT '',payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
@@ -964,7 +986,6 @@ impl FakeT3 {
         .unwrap();
         for table in [
             "orchestration_v2_turn_item_positions",
-            "orchestration_v2_projection_turn_items",
             "orchestration_v2_projection_nodes",
             "orchestration_v2_projection_context_handoffs",
             "orchestration_v2_projection_plans",
@@ -1166,6 +1187,60 @@ impl FakeT3 {
         self.store().execute("INSERT INTO orchestration_v2_projection_context_transfers VALUES (?1,?2,?3,'fork','pending','{}')",
             [format!("fork:{id}"),source.to_owned(),id.to_owned()]).unwrap();
     }
+    /// Inserts one synthetic `orchestration_v2_projection_turn_items` row
+    /// using the qualified T3 snake_case types (`command_execution`,
+    /// `file_change`, `file_search`, `web_search`, `dynamic_tool`), taking the
+    /// row `type` column from `payload["type"]`.
+    pub fn add_turn_item(
+        &self,
+        thread_id: &str,
+        turn_item_id: &str,
+        ordinal: i64,
+        status: &str,
+        updated_at: &str,
+        payload: serde_json::Value,
+    ) {
+        let item_type = payload["type"].as_str().unwrap();
+        let resolved = self.native_id(thread_id);
+        let db = self.store();
+        db.execute(
+            "INSERT OR REPLACE INTO orchestration_v2_projection_turn_items(turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            instrukt_core::state_db::rusqlite::params![
+                turn_item_id,
+                resolved,
+                ordinal,
+                item_type,
+                status,
+                updated_at,
+                payload.to_string(),
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE orchestration_v2_projection_threads
+             SET updated_at = CASE WHEN COALESCE(updated_at, '') < ?2 THEN ?2 ELSE updated_at END,
+                 payload_json = json_set(payload_json, '$.updatedAt', CASE WHEN COALESCE(updated_at, '') < ?2 THEN ?2 ELSE updated_at END)
+             WHERE thread_id = ?1",
+            [resolved.as_str(), updated_at],
+        )
+        .unwrap();
+    }
+    /// Marks a thread as deleted in `orchestration_v2_projection_threads`
+    /// while leaving its retained projection rows in place (representing a
+    /// deleted fork-source ancestor whose content is still retained).
+    pub fn mark_thread_deleted(&self, thread_id: &str, deleted_at: &str) {
+        let resolved = self.native_id(thread_id);
+        let db = self.store();
+        db.execute(
+            "UPDATE orchestration_v2_projection_threads
+             SET deleted_at = ?2, updated_at = ?2,
+                 payload_json = json_set(payload_json, '$.deletedAt', ?2, '$.updatedAt', ?2)
+             WHERE thread_id = ?1",
+            [resolved.as_str(), deleted_at],
+        )
+        .unwrap();
+    }
     /// The native ids `t3 thread list --project <checkout> --json` lists.
     pub fn listed(&self, checkout: &std::path::Path) -> Vec<String> {
         let out = std::process::Command::new(&self.script)
@@ -1364,6 +1439,22 @@ impl FakeT3 {
             .as_str()
             .unwrap()
             .into()
+    }
+    pub fn message_attachments(&self, id: &str, n: usize) -> Vec<ClaimedAttachment> {
+        let resolved = self.native_id(id);
+        let id = resolved.as_str();
+        self.read(id)["messages"][n]["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| ClaimedAttachment {
+                id: entry["id"].as_str().unwrap_or_default().to_owned(),
+                name: entry["name"].as_str().unwrap_or_default().to_owned(),
+                mime_type: entry["mimeType"].as_str().unwrap_or_default().to_owned(),
+                size_bytes: entry["sizeBytes"].as_u64().unwrap_or(0) as usize,
+                path: PathBuf::from(entry["path"].as_str().unwrap_or_default()),
+            })
+            .collect()
     }
     pub fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.state.join("calls"))

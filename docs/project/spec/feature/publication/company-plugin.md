@@ -22,27 +22,30 @@ complete optional asset inventory and authored metadata home are defined by
 `project/instrukt/spec/domain/publication`.
 
 `docs/domain/company-base/` in instrukt is the canonical authored home of
-shared company instructions. Its ordinary domain index selects four initial
-snippets by their path-derived identities; no overview convention or floating
-project spec selects another body.
+shared company instructions. Its ordinary domain index selects five snippets by
+their path-derived identities; no overview convention or floating project spec
+selects another body.
 
 | Snippet id | Type | Loading |
 | --- | --- | --- |
+| `company-base/principle/knowledge-as-source-of-truth` | principle | `expanded` |
 | `company-base/procedure/read-knowledge` | procedure | `expanded` |
 | `company-base/procedure/route-work` | procedure | `expanded` |
-| `company-base/procedure/maintain-knowledge` | procedure | `listed`, on demand |
+| `company-base/procedure/maintain-knowledge` | procedure | `activation_trigger`, on demand |
 | `company-base/spec/authoring-format` | spec | Required read of maintain-knowledge, no separate index entry |
 
 Within that company skill, the index marks only the expanded closures as
 baseline knowledge. The
 maintenance procedure's activation cue names adding, correcting or retiring
-company knowledge. Its listed line makes that work discoverable; carrying it
-and its authoring-format
-prerequisite does not expand them into the baseline. The read-knowledge and
-route-work procedures do not require the maintenance manual.
+company knowledge. Carrying it and its authoring-format
+prerequisite makes that work discoverable on demand without expanding them into
+the baseline. The knowledge-as-source-of-truth principle and the read-knowledge
+and route-work procedures do not require the maintenance manual.
 
-The four base snippets are the single owners of their company-side procedures
-and authoring format (`company-base/procedure/read-knowledge`,
+The five base snippets are the single owners of their company-side principle,
+procedures, and authoring format
+(`company-base/principle/knowledge-as-source-of-truth`,
+`company-base/procedure/read-knowledge`,
 `company-base/procedure/route-work`,
 `company-base/procedure/maintain-knowledge`, and
 `company-base/spec/authoring-format`); this publication spec contracts only
@@ -54,6 +57,11 @@ company-base and company-project skill body with no required read of general
 or another outside collection, and keeps platform lineage
 (`general/spec/snippet-authoring-schema`,
 `general/procedure/doc-snippet-authoring`) out of the published instructions.
+
+Company snippets marked `visibility: local` are excluded from the published
+company skill (`SKILL.md` and `references/`) by docs' standalone admission
+verdict (`project/instrukt/spec/feature/docs/snippet-validation`), while
+remaining admissible in the company home's committed `AGENTS.md`.
 
 Ordinary source admission follows `project/instrukt/spec/domain/publication`;
 the base is absent from normal publication and normal baselines. The base
@@ -101,17 +109,17 @@ projection of the repository's committed `company.yaml`:
 - **Connected services** (from `mcp`): service name and endpoint / purpose.
   OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
   and `${VAR}` secret references are excluded.
-- **Company people** (from `members`): display `name` (or member key when
-  omitted) and `email`. Per-member `credentials` `${VAR}` mappings are
-  excluded.
 
-Company webhooks, agent profiles, companion skills, and ephemeral live runtime
-status (online/offline state, OAuth token state) never appear in this section.
-Empty capability groups are omitted, and the section is omitted when a valid
-committed `company.yaml` declares none of the three groups. Every company
-repository carries a committed, schema-valid `company.yaml`; an absent,
-malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
-leaving existing outputs untouched.
+`members` entries in `company.yaml` exist strictly for `speaker_login: stored`
+MCP credential bindings and are never projected as a people directory (company
+agents discover full workspace members dynamically through their connected
+messaging workspace). Company webhooks, agent profiles, companion skills, and
+ephemeral live runtime status (online/offline state, OAuth token state) also
+never appear in this section. Empty capability groups are omitted, and the
+section is omitted when a valid committed `company.yaml` declares neither
+connectors nor services. Every company repository carries a committed,
+schema-valid `company.yaml`; an absent, malformed, schema-invalid, or symlinked
+`company.yaml` is a rendering finding leaving existing outputs untouched.
 
 ### Company output
 
@@ -248,16 +256,27 @@ And no file is changed
 ### UC-CP5: An operator publishes live company capabilities into the company skill within the published-surface boundary
 
 ```gherkin
-Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
+Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and stored-login member bindings alongside secret references and transport or OAuth settings
 When the operator has the company's plugin rendered
-Then the published company skill includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
-And the published company skill contains no secret references, transport or session settings, OAuth plumbing, companion skills, live runtime status, host paths, or platform CLI commands
+Then the published company skill includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope and each connected service's name and endpoint or purpose
+And the published company skill contains no projected people roster from member bindings, secret references, transport or session settings, OAuth plumbing, companion skills, live runtime status, host paths, or platform CLI commands
 When a projected capability in the committed company configuration changes and the plugin is rendered again
 Then the published company skill reflects the change and its plugin version increments by one
-But when only an excluded setting in the committed company configuration changes and the plugin is rendered again
+But when only an excluded setting or member binding in the committed company configuration changes and the plugin is rendered again
 Then no file is changed and the plugin version stays as it was
 But when the company configuration is absent, invalid, or a symbolic link
 Then rendering reports the finding and leaves the existing skill and catalog unchanged
+```
+
+### UC-CP6: A company skill excludes local snippets and ships the company knowledge source-of-truth principle
+
+```gherkin
+Given a company repository selects `visibility: local`, `visibility: internal`, and `visibility: public` documents in `docs/project/index.yaml` alongside a triggered `visibility: local` procedure
+When the operator has the company's plugin rendered
+Then `SKILL.md` expands `company-base/principle/knowledge-as-source-of-truth` alongside the other expanded company-base procedures
+And the published company skill carries only the `internal` and `public` company documents in `SKILL.md` and `references/`, omitting every `visibility: local` document and its reference file
+When an `internal` or `public` company document requires or cites a `visibility: local` document in `See Also`
+Then rendering reports the visibility-closure or reference finding and leaves the existing skill and catalog unchanged
 ```
 ## Known caveats
 

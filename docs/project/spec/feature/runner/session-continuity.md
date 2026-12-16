@@ -1,6 +1,6 @@
 ---
 description: Runner session orchestration — keyed native bindings, automatic succession, placement verification, runner quota marking and fallback, execution observation, approval attention, todo worktree lifecycle, and operational sessions listing.
-visibility: public
+visibility: internal
 ---
 # Session Continuity — Spec
 
@@ -99,6 +99,13 @@ of retired generations in instrukt-owned durable state. Each generation
 captures its fixed native command and thread identities, resolved execution
 root, model selection, and launch request before creation; retries replay the
 captured request without recomputing it.
+
+A start may carry turn files, held in memory beside its request and never
+part of the captured request, a retired generation or any other runner state.
+A retry replays the captured request unchanged and hands the runtime the turn
+files of the call making it. A successor generation, a rollover and a re-sent
+legacy brief carry no turn files; a turn's text and files reach a successor
+only through a send, which carries that turn's files.
 
 | Assignment | Semantic key |
 | --- | --- |
@@ -219,8 +226,20 @@ configured order; a runtime refusal at launch is handled as any refused start.
 Existing keyed sessions retain their captured selection without a new-start
 probe.
 
-Runner policy owns quota expiry, marking, and the ordered walk of configured
-profiles and tier chains:
+The runner walks the effective candidates from configuration in order.
+A profile restriction covers every occurrence of the account. A model
+restriction covers every occurrence of that model on the profile regardless
+of effort or settings. The inventory for usage windows is the union of
+models referenced by the effective default and all role lists, including
+company-only entries, grouped by profile.
+
+A new start, a new generation and a fresh task firing select for the
+applicable role. Continuing a session or reconciling an uncertain native
+start preserves its captured identity and selection, even after an edit or
+upgrade. Recovery never interprets a former task preference as a candidate.
+If the role or home cannot be established, or configuration returns no
+matching choice for the home, report the cause and keep the work pending.
+An empty company selection never falls back to another account.
 
 - Automatic starts skip unavailable and degraded marks until expiry at the
   command clock; an available mark clears the addressed restriction.
@@ -356,7 +375,8 @@ A runner-owned execution lasts while its session holds the todo's execution
 claim (`project/instrukt/spec/feature/work/dependencies-and-holds`). Release or
 transfer of that claim ends the execution at the first observation that sees
 it, after which the former session receives no recovery send and raises no
-anomaly. While the todo waits on a person
+anomaly. While the todo is held
+(`project/instrukt/spec/feature/work/dependencies-and-holds`) or waits on a person
 (`project/instrukt/spec/feature/work/github-record`), the session owes no
 evidence and an ended turn receives no recovery send and raises no anomaly.
 While the work record shows a live role attempt of the todo, a workspace or
@@ -364,7 +384,7 @@ child attempt neither released nor declared not started, the claim holder owes
 no evidence, and an ended turn receives no recovery send and raises no anomaly.
 For a todo offered for pickup, the offer itself shows no session holds the
 claim. An observation that reads workflow's current assignment
-(`project/instrukt/spec/domain/workflow`) takes the claim holder, the person
+(`project/instrukt/spec/domain/workflow`) takes the claim holder, the hold, the person
 wait and the live role attempt from that one assignment and acts on what it
 read.
 
@@ -627,15 +647,15 @@ And no failed start is reported for the pickup
 - A legacy native admission whose original startup request is unknown remains
   pending after terminal presence until its owner supplies an authorized
   successor assignment; existing worktree attachment never invents its brief.
-- An observation that reads the claim holder and the person wait acts on what
-  it read. A release, transfer, or person wait landing after that reading is
+- An observation that reads the claim holder, the hold and the person wait acts on what
+  it read. A release, transfer, hold or person wait landing after that reading is
   taken up by the next observation; a recovery input already recorded can still
-  reach a session whose claim was released or whose todo began waiting on a
-  person after it was recorded, governed by
+  reach a session whose claim was released or whose todo was held or began
+  waiting on a person after it was recorded, governed by
   `project/instrukt/spec/feature/runner/procedure-event-delivery`.
 - An earlier recovery input that ended unconfirmed raises an anomaly where the
   execution reaches the recovery decision with workflow state unmoved and
-  outside a person wait (`project/instrukt/spec/feature/runner/anomaly-notification`);
+  outside a hold and a person wait (`project/instrukt/spec/feature/runner/anomaly-notification`);
   confirmed archive or deletion runs the successor transaction first.
 - Searchable history belongs to `project/instrukt/spec/feature/runner/history`,
   and session ending belongs to the runtime.

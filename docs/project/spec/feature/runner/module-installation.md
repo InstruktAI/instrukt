@@ -1,6 +1,6 @@
 ---
 description: Enabled adopted projects and company homes determine the shared wake-up, local NATS server, ingress receiver and runner service infrastructure installed, checked and repaired on each computer.
-visibility: public
+visibility: internal
 ---
 # Module Installation — Spec
 
@@ -83,20 +83,39 @@ older configuration converted in memory and report an older store with the
 `project/instrukt/spec/feature/configuration/owned-files`).
 
 - **Inspection.** `instrukt install --check` reports each SQLite store the
-  home owns and each machine-owned configuration document that is older than
-  this build as an unmet finding naming `instrukt install`, and exits nonzero
-  while any is pending. It reads schema versions without copying a store and
-  writes nothing.
+  home owns, each machine-owned configuration document and each workspace
+  envelope, live or retained after removal, that is older than this build as
+  an unmet finding naming `instrukt install`, and exits nonzero while any is
+  pending. It reads schema versions without copying a store and writes
+  nothing.
 - **Backup first.** When anything is pending, the boundary first writes an
   owner-only backup of the home as found: the state database and every store
-  about to migrate, each a verified SQLite copy, and the machine-owned
-  configuration documents. Each context that owns a store or a document
-  declares it, and the boundary backs up and migrates what those declarations
-  name. If the backup cannot be written or verified, nothing migrates and the
-  boundary reports why.
-- **Migration.** Each store then migrates under its own lock and
-  configuration converts the machine-owned documents
-  (`project/instrukt/spec/domain/configuration`). The notices name the backup
+  about to migrate, each a verified SQLite copy, the machine-owned
+  configuration documents, and the workspace envelopes about to convert. When
+  upgrading `state/instrukt.db` from before schema 56, or when any earlier
+  `<home>/backups/pre-migrate-*/state/instrukt.db` copy holds plaintext stored
+  credentials, the upgrade boundary replaces plaintext stored credentials
+  (`mcp_logins.{access_token,refresh_token}`, `mcp_registrations.client_secret`,
+  and `mcp_sign_ins.code_verifier`) in the new pre-migration backup copy and in
+  every such earlier copy in place with their `INSTRUKT_STATE_KEY`-encrypted
+  values (`project/instrukt/spec/feature/work/state-database`), preserving each
+  copy's schema version and all non-credential records, followed by `VACUUM`
+  and `quick_check` with mode `0600` on each modified copy so zero plaintext
+  credentials remain on disk. A backup copy restored onto a schema-56 or newer
+  binary keeps its encrypted credentials intact across upgrade; restored onto a
+  pre-schema-56 binary, all non-credential records remain intact while
+  encrypted tokens cannot be used and those people sign in again.
+  `instrukt install --check` reports any earlier
+  `backups/pre-migrate-*/state/instrukt.db` holding plaintext credentials as a
+  pending upgrade finding without modifying disk (refusing symlinks). Each
+  context that owns a store or a document declares it, and the boundary backs
+  up and migrates what those declarations name. If the backup cannot be
+  written or verified, nothing migrates and the boundary reports why.
+- **Migration.** Each store then migrates under its own lock, configuration
+  converts the machine-owned documents
+  (`project/instrukt/spec/domain/configuration`), and workspace converts its
+  older envelopes, live and retained, under its own lock
+  (`project/instrukt/spec/domain/workspace`). The notices name the backup
   and each completed migration. A migration that fails reports the backup's
   location and the migrations that completed before it.
 - **Restart.** Only once every migration has completed is a registered owned
@@ -107,14 +126,18 @@ older configuration converted in memory and report an older store with the
   before anything is backed up or migrated.
 - **Backups kept.** `<home>/backups/pre-migrate-<time>/` holds one owner-only
   directory per upgrade that migrated something. Nature: authoritative, the
-  only local copy of the migrated stores and machine-owned configuration
-  documents as they were before that upgrade. Owner: the upgrade boundary,
-  its only writer; instrukt never reads or prunes them. Loss cost: nothing for
-  the migrated home; the state from before that upgrade is lost, unless an
-  offsite home backup taken earlier still holds it, at the cost of a transfer
-  over the network (`project/instrukt/spec/feature/runner/home-backup`). Scope
-  and retirement: this home; the operator removes a directory once the upgrade
-  it precedes is verified.
+  only local copy of the migrated stores, machine-owned configuration
+  documents and converted workspace envelopes as they were before that
+  upgrade. Owner: the upgrade boundary, its only writer; instrukt never prunes
+  them, and reads or updates them only at the upgrade boundary to replace
+  plaintext stored credentials left by pre-schema-56 releases with encrypted
+  values in place while preserving each directory and its non-credential
+  records. Loss cost: nothing for the migrated home; the state from before that
+  upgrade is lost, unless an offsite home backup taken earlier still holds it,
+  at the cost of a transfer over the network
+  (`project/instrukt/spec/feature/runner/home-backup`). Scope and retirement:
+  this home; the operator removes a directory once the upgrade it precedes is
+  verified.
 
 Runner declares `state/history.db` alongside `state/instrukt.db` to this
 upgrade boundary for lock-free `instrukt install --check` inspection,
@@ -128,6 +151,14 @@ pending upgrades naming `instrukt install` without modifying disk, and
 SQLite database first, migrates any pending per-company proposal rows into
 lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files, and removes
 the retired database, sidecar and lock files after refusing symlinks.
+
+Work declares its activity store `state/activity.db` to this upgrade boundary
+in the same way: `instrukt install --check` reports an older or newer store
+without changing it, and `instrukt install` and live `instrukt backup restore`
+back it up with the other stores before migrating it under its own lock,
+`state/activity.lock` (`project/instrukt/spec/domain/work`, Activity store).
+A home without the
+store has nothing to migrate.
 
 - **Retired company satellite files.** Legacy `state/company-replies.db` and
   `state/connector-read-back.sqlite` (along with any `-wal`, `-shm`, or
@@ -190,7 +221,7 @@ one rule whatever the root is:
 | `instrukt install [--module todos\|events\|history\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. `--module todos` converges todos work, wake-up, and blueprint's pinned `graphifyy`; `--module events` narrows convergence to the event infrastructure dependency set (NATS streams/readers, receiver, event runtime projects, wake-up). |
 | `instrukt install --check [--module todos\|events\|history\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
 | `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
-| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
+| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, `github_sweep_only_projects` naming any GitHub-backed project relying solely on `runner.sweep`, and each connector's connection; masks credentials. |
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither a valid declared source nor `ingress.url` set on a runner-enabled or receive-only ingress computer. |
 
@@ -467,6 +498,37 @@ answers no fleet request. History in a company environment, and a wake-up that
 serves only history maintenance, create no fleet-query demand; independently
 enabled modules keep their own. A module filter checks this when it covers one
 of those demands.
+
+### Local speech-to-text server
+
+On macOS, while a company home on the computer declares a connector, installation
+demands one local speech-to-text server, so that members' voice messages are
+transcribed on the computer
+(`project/instrukt/spec/feature/company/message-attachments`), and writes the
+global layer's `llm.transcription` entry naming it. Linux computers, company
+guests included, place none. An unfiltered `install` or `install --check`, or one
+filtered to `--module conversations`, converges or checks it, as for the local
+NATS server above.
+
+- **Executable.** The server program and the audio converter it uses are taken
+  from the computer when present at a supported version and installed otherwise;
+  one that cannot be placed is an unmet prerequisite with its door.
+  `install --check` installs nothing and reports a missing one as unmet.
+- **Model.** Installation owns which model the server runs and its checksum. It
+  downloads the model once, refuses one whose checksum does not match, and keeps
+  one copy. `install --check` downloads nothing and reports a missing or
+  mismatched model as unmet.
+- **Service.** The server listens on the loopback address only, needs no
+  credential, answers OpenAI-compatible audio transcription requests, detects the
+  spoken language itself and accepts the compressed `audio/mp4` voice messages
+  chat providers record.
+- **Supervision.** The server runs as an owned native unit under instrukt's own
+  name for this home, the same kind of unit as the local NATS server, with a
+  working directory instrukt owns and can write.
+- **Health.** Installation counts the server as met only once it answers a
+  transcription request, waiting a bounded time; `install --check` asks once.
+- **Withdrawal.** Without the demand, the next unfiltered `install` withdraws the
+  owned unit; the `llm.transcription` entry, the model and the executable stay.
 
 ### Ingress receiver and coverage
 
@@ -790,6 +852,18 @@ Then installation converges the receiver, passes receiver health without issuing
 And the installed receiver serves sign-in returns on GET
 But when another listener at the configured ingress port answers the sign-in probe without the sign-in handler's own refusal
 Then installation reports receiver health unmet and claims no success
+```
+
+### UC-MI20: Have a company's voice messages transcribed on the macOS computer
+
+```gherkin
+Given a developer's macOS computer holds a company home that declares a connector
+When they install the demanded infrastructure and the computer later restarts
+Then a local speech-to-text server answers transcription requests on the loopback address, the computer's transcription setting names it, and it is running again without anyone starting it
+But when its program or its model cannot be placed
+Then installation reports that prerequisite and claims no success
+When the server has stopped or its model is missing
+Then checking the installation reports it unmet without changing anything, and installing repairs it
 ```
 
 ## Known caveats

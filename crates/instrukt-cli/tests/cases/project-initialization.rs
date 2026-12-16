@@ -8,12 +8,12 @@
 )]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use assert_cmd::assert::Assert;
 use common::TestEnv;
 use instrukt_core::repository::{Hook, SyncOutcome};
 
@@ -25,20 +25,6 @@ fn machine() -> TestEnv {
     let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
     env.set_env("PATH", &path);
     env
-}
-
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.path("").display().to_string();
-    String::from_utf8_lossy(bytes).replace(base.trim_end_matches('/'), "[TMP]")
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stdout)
-}
-
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    shown(env, &assert.get_output().stderr)
 }
 
 /// Every file below `dir` (the repository's git directory included) with
@@ -76,7 +62,7 @@ fn one_init_adopts_the_repository_and_commits_nothing() {
     let head = repo.commit("the developer's first commit");
 
     let init = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("first-init", stdout(&env, &init));
+    insta::assert_snapshot!("first-init", env.normalized_stdout(&init));
 
     assert_eq!(repo.head(), head, "nothing was committed");
     assert!(
@@ -84,7 +70,7 @@ fn one_init_adopts_the_repository_and_commits_nothing() {
         "nothing was staged"
     );
     let project = env.run(repo.path(), ["config", "get", "project"]).success();
-    insta::assert_snapshot!(stdout(&env, &project), @"my-demo");
+    insta::assert_snapshot!(env.normalized_stdout(&project), @"my-demo");
     insta::assert_snapshot!("seeded-index", repo.read("docs/project/index.yaml"));
     assert!(
         !repo.path().join("AGENTS.master.md").exists(),
@@ -134,11 +120,11 @@ fn a_folder_without_a_usable_slug_needs_one_supplied_and_outside_a_repository_in
     let outside = env.path("outside");
     std::fs::create_dir_all(&outside).unwrap();
     let refused = env.run(&outside, ["init"]).failure();
-    insta::assert_snapshot!("outside-a-repository", stderr(&env, &refused));
+    insta::assert_snapshot!("outside-a-repository", env.normalized_stderr(&refused));
 
     let repo = env.git_repo("___");
     let unnamed = env.run(repo.path(), ["init"]).failure();
-    insta::assert_snapshot!("empty-slug", stderr(&env, &unnamed));
+    insta::assert_snapshot!("empty-slug", env.normalized_stderr(&unnamed));
     assert!(
         !repo.path().join("instrukt.yaml").exists(),
         "a refused init writes no project layer"
@@ -146,7 +132,7 @@ fn a_folder_without_a_usable_slug_needs_one_supplied_and_outside_a_repository_in
 
     env.run(repo.path(), ["init", "--slug", "named"]).success();
     let project = env.run(repo.path(), ["config", "get", "project"]).success();
-    insta::assert_snapshot!(stdout(&env, &project), @"named");
+    insta::assert_snapshot!(env.normalized_stdout(&project), @"named");
 }
 
 const OWN_RULES: &str = "---\ndescription: The house rules.\n---\n\n# House Rules — Policy\n\n## Rules\n\nThe developer's own rules.\n";
@@ -167,7 +153,7 @@ fn init_completes_a_partial_adoption_and_then_changes_nothing() {
     repo.commit("the developer's partial adoption");
 
     let completed = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("completing-init", stdout(&env, &completed));
+    insta::assert_snapshot!("completing-init", env.normalized_stdout(&completed));
     assert_eq!(
         repo.read("docs/project/policy/house-rules.md"),
         OWN_RULES,
@@ -185,7 +171,7 @@ fn init_completes_a_partial_adoption_and_then_changes_nothing() {
 
     let before = tree(repo.path());
     let again = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("repeated-init", stdout(&env, &again));
+    insta::assert_snapshot!("repeated-init", env.normalized_stdout(&again));
     assert_eq!(
         tree(repo.path()),
         before,
@@ -208,7 +194,10 @@ fn a_hand_written_agents_file_is_kept_aside_and_the_rendering_takes_its_place() 
 
     // Init keeps the hand-written instructions aside and leaves the file.
     let first = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("init-beside-hand-written-agents", stdout(&env, &first));
+    insta::assert_snapshot!(
+        "init-beside-hand-written-agents",
+        env.normalized_stdout(&first)
+    );
     assert_eq!(
         repo.read(".instrukt/adopted/AGENTS.md"),
         HAND_WRITTEN,
@@ -285,7 +274,7 @@ fn an_ignore_file_linked_outside_the_repository_refuses_init_and_nothing_changes
     let before = tree(repo.path());
 
     let refused = env.run(repo.path(), ["init"]).failure();
-    insta::assert_snapshot!("escaping-ignore-refused", stderr(&env, &refused));
+    insta::assert_snapshot!("escaping-ignore-refused", env.normalized_stderr(&refused));
 
     assert_eq!(
         std::fs::read(&outside).unwrap(),
@@ -325,7 +314,7 @@ fn publisher(env: &TestEnv, name: &str, domain: &str, files: &[(&str, &str)]) ->
     let repo = env.git_repo(name);
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: 6\nproject: {name}\n"),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {name}\n"),
     );
     repo.write(
         &format!("{}/policy/rules.md", common::position_dir(domain)),
@@ -371,12 +360,16 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     .unwrap();
     let published = |env: &TestEnv| {
         let home = env.instrukt_home();
-        (files(&home.join("docs")), files(&home.join("state")))
+        let state: std::collections::BTreeMap<_, _> = files(&home.join("state"))
+            .into_iter()
+            .filter(|(path, _)| !common::is_activity_store_path(&home, path))
+            .collect();
+        (files(&home.join("docs")), state)
     };
     let before = published(&env);
 
     let repo = env.git_repo("doctrine");
-    repo.write("docs/general/policy/always.md", &policy("Always"));
+    repo.write("docs/system/policy/always.md", &policy("Always"));
     repo.write("docs/domain/free/policy/free.md", &policy("Free"));
     repo.write("docs/domain/ops/policy/ops.md", &policy("Ops"));
     repo.write(
@@ -390,7 +383,7 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
     repo.commit("the developer's doctrine");
 
     let init = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("claims-report", stdout(&env, &init));
+    insta::assert_snapshot!("claims-report", env.normalized_stdout(&init));
     assert_eq!(published(&env), before, "nothing was published or claimed");
     assert_eq!(
         std::fs::read_to_string(env.home().join(".claude/CLAUDE.md")).unwrap(),
@@ -409,7 +402,7 @@ fn adopting_a_docs_repository_reports_its_claims_before_anything_is_published() 
         &policy("Runbooks"),
     );
     let init = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("claims-without-general", stdout(&env, &init));
+    insta::assert_snapshot!("claims-without-general", env.normalized_stdout(&init));
 }
 
 const SDLC_SCHEMA: &str = "spec/feature:\n  required: [Use cases]\n";
@@ -428,7 +421,7 @@ fn a_new_project_is_given_its_own_copy_of_the_published_sdlc_schema() {
     let repo = env.git_repo("demo");
 
     let init = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("given-the-sdlc-schema", stdout(&env, &init));
+    insta::assert_snapshot!("given-the-sdlc-schema", env.normalized_stdout(&init));
     insta::assert_snapshot!("project-schema-copy", repo.read("docs/project/schema.yaml"));
 
     sdlc.write("docs/domain/sdlc/schema.yaml", CHANGED_SDLC_SCHEMA);
@@ -446,7 +439,7 @@ fn a_new_project_is_given_its_own_copy_of_the_published_sdlc_schema() {
     let repo = env.git_repo("demo");
 
     let init = env.run(repo.path(), ["init"]).success();
-    insta::assert_snapshot!("without-sdlc", stdout(&env, &init));
+    insta::assert_snapshot!("without-sdlc", env.normalized_stdout(&init));
     assert!(
         !repo.path().join("docs/project/schema.yaml").exists(),
         "no project schema"

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_core::config::{AgentPreference, Configuration, Env, RuntimeDeclaration};
+use instrukt_core::capabilities::{Action, Capabilities};
+use instrukt_core::config::{Configuration, Env, RuntimeDeclaration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
 use serde::Serialize;
@@ -100,7 +101,13 @@ pub enum SessionsError {
     },
     #[error("{0}")]
     Refused(String),
-    #[error("no agent of the dispatch order could start (tried: {})", tried.join(", "))]
+    // Every ordinary list has a candidate. Only an explicit company
+    // account order can leave the role without a single choice to try.
+    #[error("{}", if tried.is_empty() {
+        "no model candidate for this role matches the company's allowed profiles. Check the role in agents.yaml and the profiles in company.yaml".to_owned()
+    } else {
+        format!("no agent of the dispatch order could start (tried: {})", tried.join(", "))
+    })]
     OrderExhausted { tried: Vec<String> },
     #[error(transparent)]
     Runtime(RuntimeError),
@@ -208,7 +215,7 @@ pub struct StartRequest<'a> {
 pub struct Started {
     pub session: SessionRef,
     pub worktree: Option<PathBuf>,
-    pub agent: Option<AgentPreference>,
+    pub selection: Option<instrukt_core::config::AgentSelection>,
     pub key: String,
 }
 
@@ -258,7 +265,7 @@ impl<'c> Sessions<'c> {
 
     pub fn start(
         &self,
-        order: &[AgentPreference],
+        role: &str,
         bindings: &dyn crate::interfaces::SessionBindings,
         request: &StartRequest<'_>,
     ) -> Result<Started, SessionsError> {
@@ -270,17 +277,8 @@ impl<'c> Sessions<'c> {
             }
             input = retained;
         }
-        if input.selection.is_none() {
-            input.preferences = order.to_vec();
-            input.selection =
-                crate::agents::selections(self.config, self.home, order, request.now)?
-                    .into_iter()
-                    .next();
-            input.selection_evidence = Some(
-                adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart),
-            );
-        }
-        let thread = keyed::start(
+        input.candidates = Some(self.config.agents()?.select(Some(role), None)?);
+        let keyed::Launch { thread, selection } = keyed::start(
             adapter.as_ref(),
             &crate::runtime::RuntimeAssignment {
                 bindings: Some(bindings),
@@ -288,13 +286,14 @@ impl<'c> Sessions<'c> {
                 project: Some(project.as_str()),
                 request: &input,
                 existing_worktree: None,
+                turn_files: &[],
                 now: request.now,
             },
         )?;
         Ok(Started {
             session: thread.session,
             worktree: thread.worktree,
-            agent: None,
+            selection,
             key: input.key,
         })
     }
@@ -379,7 +378,6 @@ impl<'c> Sessions<'c> {
             })
             .transpose()?;
         let input = RuntimeStart {
-            preferences: Vec::new(),
             selection: None,
             selection_evidence: None,
             checkout,
@@ -393,14 +391,14 @@ impl<'c> Sessions<'c> {
             worktree,
             launch_modes: None,
             native_launch: None,
-            profiles: crate::runtime::Profiles::default(),
+            candidates: None,
         };
         Ok((input, project))
     }
 
     pub fn followup(
         &self,
-        order: &[AgentPreference],
+        role: &str,
         work: &dyn crate::interfaces::SessionBindings,
         session: &SessionRef,
         path: Option<&Path>,
@@ -413,7 +411,7 @@ impl<'c> Sessions<'c> {
             ));
         }
         let (mut input, project) = self.input(request)?;
-        input.preferences = order.to_vec();
+
         let adapter = self.adapter()?;
         let observed = adapter.read_state(session)?;
         if observed.presence() != Presence::Present
@@ -424,7 +422,8 @@ impl<'c> Sessions<'c> {
                 Some(&input.key),
             )?
         {
-            let thread = keyed::succeed(
+            input.candidates = Some(self.config.agents()?.select(Some(role), None)?);
+            let keyed::Launch { thread, selection } = keyed::succeed(
                 adapter.as_ref(),
                 &crate::runtime::FollowupAssignment {
                     bindings: Some(work),
@@ -441,14 +440,14 @@ impl<'c> Sessions<'c> {
             return Ok(Started {
                 session: thread.session,
                 worktree: thread.worktree,
-                agent: None,
+                selection,
                 key: input.key,
             });
         }
         if let Some(title) = title {
             input.title = title.to_owned();
         }
-        let thread = keyed::followup(
+        let keyed::Launch { thread, selection } = keyed::followup(
             adapter.as_ref(),
             &crate::runtime::FollowupAssignment {
                 bindings: Some(work),
@@ -465,7 +464,7 @@ impl<'c> Sessions<'c> {
         Ok(Started {
             session: thread.session,
             worktree: thread.worktree,
-            agent: None,
+            selection,
             key: input.key,
         })
     }
@@ -485,6 +484,8 @@ impl<'c> Sessions<'c> {
         cwd: &Path,
         since: Option<Duration>,
         now: jiff::Timestamp,
+        caller: Option<&SessionRef>,
+        capabilities: Option<&Capabilities>,
     ) -> Result<Vec<ListedSession>, SessionsError> {
         let project = self.config.project()?.ok_or_else(|| {
             SessionsError::Refused("session listing needs a registered project".into())
@@ -553,6 +554,9 @@ impl<'c> Sessions<'c> {
                 settled: thread.settled,
                 last_activity,
             });
+        }
+        if capabilities.is_some_and(|caps| !caps.admits(Action::SessionObserve, false)) {
+            listed.retain(|thread| Some(&thread.session) == caller);
         }
         listed.sort_by(|a, b| {
             b.last_activity

@@ -1,6 +1,6 @@
-//! Provider-side target listing and target resolution for Slack
-//! (`project/instrukt/spec/feature/company/slack-connector`, Reachable targets
-//! and direct outreach).
+//! Provider-side member listing, channel listing, and target resolution for
+//! Slack (`project/instrukt/spec/feature/company/slack-connector`, Reachable
+//! members, channels, and direct outreach).
 //!
 //! Invariants:
 //! - Runs strictly under existing bot scopes (`users:read`, `users:read.email`,
@@ -16,18 +16,17 @@
 use std::collections::BTreeMap;
 
 use instrukt_connector::{
-    ConnectorError, ReachableChannel, ReachableMember, ReachableTargets, ResolvedTarget,
-    TargetError, TargetSpec,
+    ConnectorError, ReachableChannel, ReachableMember, ResolvedTarget, TargetError, TargetKind,
+    TargetSpec,
 };
 use serde_json::Value;
 
 use crate::{Slack, SlackError, admission, slack_failed, split_conversation, ts_micros};
 
-/// Hard cap on Slack pagination pages per target list or channel lookup scan.
+/// Hard cap on Slack pagination pages per member/channel list or channel lookup scan.
 const MAX_TARGET_PAGES: usize = 25;
 
-pub(crate) async fn list_targets(slack: &Slack) -> Result<ReachableTargets, ConnectorError> {
-    let channels = list_joined_channels(slack).await.map_err(slack_failed)?;
+pub(crate) async fn list_members(slack: &Slack) -> Result<Vec<ReachableMember>, ConnectorError> {
     let me = slack.me().await.map_err(slack_failed)?;
     let mut members_by_id: BTreeMap<String, ReachableMember> = BTreeMap::new();
     let mut cursor: Option<String> = None;
@@ -84,7 +83,11 @@ pub(crate) async fn list_targets(slack: &Slack) -> Result<ReachableTargets, Conn
                 b.id.as_str(),
             ))
     });
-    Ok(ReachableTargets { channels, members })
+    Ok(members)
+}
+
+pub(crate) async fn list_channels(slack: &Slack) -> Result<Vec<ReachableChannel>, ConnectorError> {
+    list_joined_channels(slack).await.map_err(slack_failed)
 }
 
 pub(crate) async fn resolve_target(
@@ -137,7 +140,9 @@ async fn resolve_email(slack: &Slack, raw_email: &str) -> Result<ResolvedTarget,
     Ok(ResolvedTarget {
         conversation: user_id.to_owned(),
         display,
-        is_direct: true,
+        kind: TargetKind::Direct {
+            recipient: user_id.to_owned(),
+        },
     })
 }
 
@@ -154,7 +159,7 @@ async fn resolve_channel(slack: &Slack, name: &str) -> Result<ResolvedTarget, Ta
     Ok(ResolvedTarget {
         conversation: found.id,
         display: found.address,
-        is_direct: false,
+        kind: TargetKind::Channel,
     })
 }
 
@@ -214,7 +219,9 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
         return Ok(ResolvedTarget {
             conversation: raw.to_owned(),
             display,
-            is_direct: true,
+            kind: TargetKind::Direct {
+                recipient: user_id.to_owned(),
+            },
         });
     }
     if info.get("is_member").and_then(Value::as_bool) != Some(true) {
@@ -231,7 +238,7 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
     Ok(ResolvedTarget {
         conversation: raw.to_owned(),
         display,
-        is_direct: false,
+        kind: TargetKind::Channel,
     })
 }
 

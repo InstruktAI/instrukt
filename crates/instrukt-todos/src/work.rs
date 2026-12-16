@@ -26,6 +26,7 @@ mod _envelope;
 mod _error;
 mod _fleet;
 mod _github;
+mod _github_error;
 mod _github_mentions;
 mod _github_stamp;
 mod _github_surfaces;
@@ -77,8 +78,8 @@ pub use _model::{
     TodoId, TodoRecord, TodoRef, Version,
 };
 pub use _ops::{
-    CreateRequest, ListEntry, Listing, Outcome, PrerequisiteView, RecordedWork, Selection,
-    StampOptions, TodoView, UpdateReport, UpdateRequest,
+    CreateRequest, ListEntry, Listing, ManualHold, Outcome, PrerequisiteView, RecordedWork,
+    Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
@@ -128,6 +129,7 @@ impl Work {
         self.github = github;
         self
     }
+
     /// The project rooted at `root`, as its project layer names it.
     pub fn project_at(&self, root: &std::path::Path) -> Result<ProjectRef, WorkError> {
         let config = Configuration::load(&self.home, Some(root))?;

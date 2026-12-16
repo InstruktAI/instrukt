@@ -1,6 +1,6 @@
 ---
 description: 'Proactive log-scanning task that discovers a project''s runtime errors and files a minimal bug report for each untracked signal.'
-visibility: 'public'
+visibility: local
 role: bug-hunter
 ---
 
@@ -8,6 +8,7 @@ role: bug-hunter
 
 ## Required reads
 
+- general
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
 - [sdlc/spec/todo-kind-task](../../spec/todo-kind-task.md)
@@ -46,6 +47,12 @@ suppressions are consulted before filing; the scan checkpoint is not their store
      incomplete scan, reported under Recovery.
 
 2. Establish which records are eligible to become signals.
+   - On credible exposure follow `general/procedure/exposure-response` promptly,
+     independently of bug eligibility. Before filing or amending, route any
+     unsafe disclosure there as well. If no safe filing is possible, exclude
+     it from public filing and retain the handoff in the authorized private
+     conversation. Carry only a safe disposition into the task's outputs
+     (`system/policy/public-surface-privacy`).
    - Under `sdlc/policy/observability`, only `ERROR` and `CRITICAL`
      records, exceptions, and tracebacks are filing candidates. A `WARNING` never becomes
      a signal or bug report, however often it repeats. Adjacent warnings may be read only as
@@ -128,8 +135,12 @@ suppressions are consulted before filing; the scan checkpoint is not their store
      A
      reporting defect is stated as the discrepancy in reporting, without
      asserting that the underlying operation failed.
-   - Submit the observed error summary and a representative log excerpt through
-     the todos module as a todo of kind `bug`. Filing supplies no coding authority to a task.
+   - Submit the publishable observed error summary and a non-disclosing
+     resolvable occurrence reference through the todos module as a todo of kind
+     `bug`, keeping raw log excerpts with customer, PII, external-ID, host, or
+     local-path details out of public filings
+     (`system/policy/public-surface-privacy`). Filing supplies no coding
+     authority to a task.
    - Record the returned bug slug and confirm creation from the result.
    - If filing fails, record the signal and error as outstanding, then continue
      with the remaining signals.
@@ -141,7 +152,7 @@ suppressions are consulted before filing; the scan checkpoint is not their store
 
 ## Outputs
 
-- A bug filed for each observed error that passes the causal gate and is not already tracked.
+- A bug filed for each publishable observed error that passes the causal gate and is not already tracked.
 
 - One latest checkpoint, using the schema below.
 - Only the cursor, incomplete window, and unresolved retry evidence persist between runs. Resolved signals leave the checkpoint; session transcripts carry the completed dispositions (`sdlc/policy/todo-creation-discipline`).
@@ -162,7 +173,7 @@ Each outstanding signal has these fields:
 | -------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
 | `summary`      | String                 | Observed operation and failure requiring re-evaluation.                                            |
 | `last_seen_at` | UTC RFC 3339 timestamp | Latest occurrence supported by the saved evidence.                                                 |
-| `evidence`     | String                 | Addressable log evidence and representative excerpt, with the established contract when available. |
+| `evidence`     | String                 | Safe evidence reference and publishable observation, with the established contract when available. |
 | `retry_reason` | String                 | Failed lookup or filing, or the pending post-repair recurrence check.                              |
 
 First-run defaults are:
@@ -200,4 +211,4 @@ schedule and project context.
 
 - [sdlc/policy/observability](../../policy/observability.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [general/policy/human-contract](../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../general/policy/human-contract.md)

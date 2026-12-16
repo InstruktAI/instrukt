@@ -1,0 +1,22 @@
+---
+source_sha256: ae736fa16e98183ba0f5d44b17632df4f892dd1132df7e913675aa2772160bf0
+model: gpt-6.3-astra
+---
+- MUST read general/principle/priming (../principle/priming.md).
+- agent-facing text = any text agent acts on (snippets, commands, briefs, peer messages, CLI help, gate output, refusals).
+- MUST state reader's wanted reality: job, inputs, outputs, destination for everything else -- naming shapes awareness directionally not absolutely (`general/principle/priming`).
+- reader role = path reaching reader (always-on rendering, command required reads, dispatch brief, refusal), not text's subject.
+- MUST write always-on renderings (global agent file, domain rendering, project's `AGENTS.md`) and executor-loaded text for executor; judge/governor/maintainer-only facts in their on-demand snippets; self-reviewing executor holds judge role for that step and loads judge text.
+- MUST give executors job, closed list of outputs and destination for outside observations (log artifact | dispatching session | final report) -- destination keeps scope closed, prevents improvised route (`general/principle/trust-and-guardrails`).
+- MUST give judges positive definitions of what counts (finding establishes, evidence admits claim); defect shape = judge job description, verdict boundary follows definition.
+- MUST give governors (orchestrators, dispatchers, brief authors) governed roles as routing facts on governor-only paths: each role's outputs and observations reaching governor.
+- MUST give contract maintainers plain boundaries as subject (authorization matrix, role specification) on maintainer paths.
+- MUST enforce limits that must hold in focus | integrity layer, refusal names gate and door (`general/principle/trust-and-guardrails`) and lists no other acts -- text carries reality, layer carries limit.
+- MUST on audience change distinguish authorized direction from source claims (`system/policy/information-boundaries`); supply decision evidence within shared scope (`general/principle/origin-routing`); unsafe required wording/provenance -> authorized private handoff | return affected part to origin, NEVER silently summarize required verbatim constraint (`general/policy/human-contract`).
+- MUST carry human direction faithfully, exact words when invoking it (`general/policy/human-contract`); brief stating reader job derives it from intent, invokes no one, converts human's "never does" to what role does.
+- MUST place counter naming an act only where reader's context already invites act, evidenced by text/affordance on load path (harness instruction/tool description), attempted act met with refusal, | observed default in transcript/review finding -- no hypothetical warnings.
+- MUST put counter on invitation's load path, name act once with reason and wanted reality instead, remove when invitation gone.
+- MUST use ordinary register with reason where text type has room -- reason generalizes, emphasis distorts.
+- scope = all agent-facing text on every surface/project, including shared human/agent strings (directive text is contract, `general/policy/documentation-discipline`); human-only prose such as README excluded.
+- MUST apply while drafting (`general/procedure/doc-snippet-authoring`) and writing briefs (`general/procedure/ai-to-ai-operations`); independent review applies it to changed snippet bodies and directive surfaces; reviewer judges, no scanner (`general/principle/intelligence-boundaries`); existing text aligns as touched.
+- exceptions = none.

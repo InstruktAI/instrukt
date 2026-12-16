@@ -13,6 +13,7 @@ use assert_cmd::assert::Assert;
 use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 
 use crate::common::github::FakeGitHub;
+pub use crate::common::stdout;
 use crate::common::{Repo, TestEnv};
 
 /// The GitHub repository the project's work is reflected to.
@@ -35,8 +36,12 @@ impl Project {
     /// A project on a machine whose runtime mapping hosts agent sessions
     /// identified by `session_env`.
     pub fn with_runtime(session_env: Option<&str>) -> Self {
-        let github = FakeGitHub::start();
-        github.add_repo(REPOSITORY).add_project("acme", 1);
+        let github = crate::common::github::start();
+        github
+            .add_repo(REPOSITORY)
+            .unwrap()
+            .add_project("acme", 1)
+            .unwrap();
         let (env, repo) = machine(&github, session_env);
         Self { env, github, repo }
     }
@@ -211,7 +216,7 @@ fn machine(github: &FakeGitHub, session_env: Option<&str>) -> (TestEnv, Repo) {
     let path = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, global).unwrap();
-    github.configure(&env);
+    env.configure_github(github);
     env.set_env("GITHUB_TOKEN", "test-token");
     let repo = env.git_repo("demo");
     repo.write(
@@ -223,10 +228,6 @@ fn machine(github: &FakeGitHub, session_env: Option<&str>) -> (TestEnv, Repo) {
     repo.write("README.md", "# demo\n");
     repo.commit("the developer's project");
     (env, repo)
-}
-
-pub fn stdout(assert: &Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
 }
 
 /// `text` with what changes from run to run replaced: every time by

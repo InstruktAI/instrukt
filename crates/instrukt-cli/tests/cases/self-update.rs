@@ -89,7 +89,7 @@ fn publish_release(
     archive_bytes: Vec<u8>,
     checksums_text: String,
     updated_at: Option<&str>,
-) {
+) -> Result<()> {
     fake.set_release(
         RELEASE_REPOSITORY,
         ReleaseSeed {
@@ -111,7 +111,8 @@ fn publish_release(
                 },
             ],
         },
-    );
+    )?;
+    Ok(())
 }
 
 fn configure_machine(
@@ -161,7 +162,7 @@ fn run_version(binary: &Path) -> Result<String> {
 #[test]
 fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let call_log = env.path("install-calls.log");
 
@@ -175,7 +176,7 @@ fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()
         archive_bytes,
         format!("{sha256}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -209,7 +210,7 @@ fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()
 #[test]
 fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let sentinel = b"#!/bin/sh\necho sentinel-initial\n";
     std::fs::write(&target_bin, sentinel)?;
@@ -225,7 +226,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
         bytes_same,
         format!("{sha_same}  {name_same}\n"),
         Some("2030-01-01T10:00:00Z"),
-    );
+    )?;
     let (name_old, bytes_old, sha_old) =
         build_release_archive("0.0.9", &stub_binary("0.0.9", &dummy_log))?;
     publish_release(
@@ -235,7 +236,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
         bytes_old,
         format!("{sha_old}  {name_old}\n"),
         Some("2029-12-01T10:00:00Z"),
-    );
+    )?;
 
     // Duplicate active release (0.1.0) and older release (0.0.9): zero reinstall.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
@@ -248,8 +249,9 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
     env.run(env.home(), ["tick"]).success();
     assert_eq!(std::fs::read(&target_bin)?, sentinel);
     assert!(
-        fake.requests().iter().any(|req| {
-            req.path.ends_with("/releases")
+        fake.requests().unwrap().iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{RELEASE_REPOSITORY}/releases")
                 && req.header("if-none-match").is_some()
                 && req.status == 304
         }),
@@ -262,7 +264,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
 #[test]
 fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let notify_log = env.path("notify.log");
     let notify_script = env.path("notify.sh");
     std::fs::write(
@@ -295,7 +297,7 @@ fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Resul
         archive_bytes,
         format!("{wrong_sha}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -342,7 +344,7 @@ fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Resul
 fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_unsubscribed()
 -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let notify_log = env.path("notify.log");
     let notify_script = env.path("notify.sh");
     std::fs::write(
@@ -374,7 +376,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
         bytes_b,
         format!("{sha_b}  {name_b}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -434,7 +436,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
 #[test]
 fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let call_log = env.path("service-handoff.log");
 
@@ -448,7 +450,7 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
         archive_bytes,
         format!("{sha256}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     let mut child = env
@@ -517,7 +519,7 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
 #[test]
 fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_running() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let service_log = env.path("service-assess.log");
     std::fs::write(
@@ -580,6 +582,211 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
     insta::assert_snapshot!(
         std::fs::read_to_string(&service_log)?.trim(),
         @"install-check"
+    );
+    Ok(())
+}
+
+/// Focused integration check: while a `converge` failure stands, each due pass
+/// re-runs the read-only binary assessment across `UpToDate` polls without
+/// repeating `runner.notify` or clearing `notified_failure_episode`, and clears
+/// the failure only once assessment returns healthy.
+#[test]
+fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_healthy() -> Result<()>
+{
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let notify_log = env.path("notify.log");
+    let notify_script = env.path("notify.sh");
+    std::fs::write(
+        &notify_script,
+        format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", notify_log.display()),
+    )?;
+    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o755))?;
+
+    let target_bin = configure_machine(
+        &mut env,
+        &fake,
+        ReleaseChannel::Stable,
+        Some(&notify_script),
+    )?;
+    let active = instrukt_core::BUILD_VERSION;
+    let dummy_log = env.path("unused.log");
+    let (archive_name, archive_bytes, archive_sha) =
+        build_release_archive(active, &stub_binary(active, &dummy_log))?;
+    publish_release(
+        &fake,
+        &format!("v{active}"),
+        archive_name.clone(),
+        archive_bytes,
+        format!("{archive_sha}  {archive_name}\n"),
+        Some("2030-01-01T10:00:00Z"),
+    )?;
+    let healthy_flag = env.path("healthy");
+    std::fs::write(
+        &target_bin,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"${{1:-}}\" = \"--version\" ]; then\n\
+               printf 'instrukt {active}\\n'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"${{1:-}}\" = \"install\" ] && [ \"${{2:-}}\" = \"--check\" ]; then\n\
+               if [ -f \"{flag}\" ]; then\n\
+                 exit 0\n\
+               fi\n\
+               printf 'service unhealthy\\n' >&2\n\
+               exit 1\n\
+             fi\n\
+             exit 1\n",
+            flag = healthy_flag.display()
+        ),
+    )?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+
+    let state_dir = env.instrukt_home().join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    let state_file = state_dir.join("self-update.json");
+    std::fs::write(
+        &state_file,
+        serde_json::json!({
+            "schema_version": 1,
+            "last_outcome": "failed",
+            "failure_stage": "converge",
+            "last_error": "earlier convergence error",
+            "notified_failure_episode": format!("converge:{active}"),
+            "assessment": "unhealthy"
+        })
+        .to_string(),
+    )?;
+
+    // First due pass: install --check fails -> stays failed/converge across UpToDate, zero new notify.
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    let after_unhealthy = status_json(&env)?;
+    assert_eq!(
+        after_unhealthy["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        after_unhealthy["self_update"]["failure_stage"],
+        UpdateFailureStage::Converge.as_str()
+    );
+    assert!(
+        !notify_log.exists(),
+        "unhealthy re-assessment must not re-notify"
+    );
+
+    // Operator repairs installation -> healthy flag appears -> next due pass clears failure.
+    std::fs::write(&healthy_flag, "ok")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+    env.run(env.home(), ["tick"]).success();
+
+    let after_healthy = status_json(&env)?;
+    assert_eq!(
+        after_healthy["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert!(after_healthy["self_update"]["failure_stage"].is_null());
+    assert_eq!(
+        after_healthy["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    assert_eq!(after_healthy["self_update"]["assessed_release"], active);
+
+    let persisted: SelfUpdateState = serde_json::from_slice(&std::fs::read(&state_file)?)?;
+    assert_eq!(
+        persisted.notified_failure_episode.as_deref(),
+        Some(format!("converge:{active}").as_str())
+    );
+    Ok(())
+}
+
+/// Focused integration check: when post-update convergence runs the real
+/// `instrukt install` against a home with unmet prerequisites, local update
+/// standing records the unmet findings rather than only the stderr closing
+/// line.
+#[test]
+fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let install_dir = env.path("install-bin");
+    std::fs::create_dir_all(&install_dir)?;
+    env.set_env(
+        "INSTRUKT_INSTALL_DIR",
+        install_dir.to_str().context("install dir utf-8")?,
+    );
+
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    std::fs::create_dir_all(env.instrukt_home())?;
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        [
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),
+            format!("channel: {}", ReleaseChannel::Stable.as_str()),
+            "modules:".to_owned(),
+            "  history: false".to_owned(),
+            "github:".to_owned(),
+            format!("  api_url: {}", fake.url()),
+            "runner:".to_owned(),
+            "  purge_finished_after: 90d".to_owned(),
+            "backup:".to_owned(),
+            "  endpoint: https://s3.example.test".to_owned(),
+            "  region: auto".to_owned(),
+            "  bucket: bkt".to_owned(),
+            "  access_key_id: ${BK_KEY}".to_owned(),
+            "  secret_access_key: ${BK_SECRET}".to_owned(),
+            format!("  age_recipient: {recipient}"),
+            "  time: '04:15'".to_owned(),
+            String::new(),
+        ]
+        .join("\n"),
+    )?;
+
+    // Delegate `install` directly to the real candidate `instrukt` binary so
+    // the runner parses the exact stdout/stderr produced by `instrukt install`.
+    let candidate = "0.1.1";
+    let real_bin = env!("CARGO_BIN_EXE_instrukt");
+    let wrapper = format!(
+        "#!/bin/sh\n\
+         set -eu\n\
+         if [ \"${{1:-}}\" = \"--version\" ]; then\n\
+           printf 'instrukt {candidate}\\n'\n\
+           exit 0\n\
+         fi\n\
+         exec \"{real_bin}\" \"$@\"\n"
+    );
+    let (archive_name, archive_bytes, sha256) = build_release_archive(candidate, &wrapper)?;
+    publish_release(
+        &fake,
+        "v0.1.1",
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
+        Some("2030-01-01T11:00:00Z"),
+    )?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+
+    let standing = status_json(&env)?;
+    assert_eq!(
+        standing["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["failure_stage"],
+        UpdateFailureStage::Converge.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["assessment"],
+        UpdateAssessment::Unhealthy.as_str()
+    );
+    let last_error = standing["self_update"]["last_error"]
+        .as_str()
+        .context("expected last_error in self_update standing")?;
+    insta::assert_snapshot!(
+        last_error,
+        @"post-update `instrukt install` failed: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer; backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer"
     );
     Ok(())
 }

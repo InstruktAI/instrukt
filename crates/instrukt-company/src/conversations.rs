@@ -11,12 +11,14 @@
 mod _attachments;
 mod _availability;
 mod _cold_history;
+mod _context;
 mod _delivery;
 mod _delivery_identity;
 mod _envelopes;
 mod _ephemeral;
 mod _handler;
 mod _intake;
+mod _migration;
 mod _outbound;
 mod _ports;
 mod _speaker;
@@ -41,9 +43,10 @@ pub use _availability::{
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
+pub use _migration::company_migration;
 pub use _outbound::{
-    ExplicitReply, PostedOutreach, PostedReply, list_targets, send_explicit_reply, send_outreach,
-    split,
+    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_channels, list_members,
+    send_explicit_reply, send_outreach, split,
 };
 pub use _ports::Ports;
 pub use _speaker::{
@@ -62,7 +65,10 @@ pub use _turn_status::{
     MAX_STATUS_BYTES, StatusText, TURN_STATUS_SCHEMA_VERSION, TurnStatusFile, TurnStatusIdentity,
     TurnStatusSummary, read_turn_status, set_turn_status,
 };
-pub use _turns::{STANDARD_ERROR_REPLY, UNOBSERVED_SENT_GRACE};
+pub use _turns::{
+    NOTICE, STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, UNAVAILABLE,
+    UNOBSERVED_SENT_GRACE, WORKING,
+};
 
 use instrukt_core::config::ConfigError;
 use instrukt_runner::runtime::RuntimeError;

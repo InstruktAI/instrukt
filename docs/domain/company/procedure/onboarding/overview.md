@@ -1,14 +1,14 @@
 ---
 description: 'Onboard a company end-to-end (repo, home, docs, chat, services, proof).'
 activation_trigger: 'Onboarding/aligning a company, connecting services, or enabling software building.'
-visibility: public
+visibility: local
 ---
 
 # Company Onboarding — Procedure
 
 ## Required reads
 
-- [general/policy/onboarding](../../../../general/policy/onboarding.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -45,12 +45,15 @@ this procedure names none.
 - A secret — a token, a key, a password — never passes through the
   conversation. The human enters it in the runtime's private secret entry,
   which hands you a file; you store it with `instrukt secrets set --company
-  <key> <NAME> --from-file <file>` (`sdlc/policy/security-awareness`).
+  <key> <NAME> --from-file <file>`.
 - Name no service or provider the company has not named.
 - State one caveat, once, in step 1: every message the company's assistant
   answers uses the AI subscription or usage configured on this computer. Make
   no other claim about the computer, its isolation or how many companies it
   holds.
+- After every configuration or secret write, run `instrukt config validate`
+  (for the global or company layer you wrote) and ask again about what is still
+  needed.
 
 ## Preconditions
 
@@ -82,6 +85,10 @@ onboarded company runs step 11, then step 7, then step 10.
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
+   - Where is the company's public line — what information can be shared with
+     outsiders (such as on a website or help desk), and what stays internal?
+   - Does the company already have existing material (handbooks, policies,
+     process notes, exports) to take into its knowledge?
    - Who looks after the company's GitHub account, and what is their GitHub
      username?
 
@@ -132,26 +139,38 @@ onboarded company runs step 11, then step 7, then step 10.
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
    Record the company's purpose, work, each person's business function and area
-   ownership, documented service routes and access rules there. People's names
-   and canonical email addresses come automatically from the computed Company
-   Capabilities directory in committed `company.yaml`; identify every area
-   owner in company knowledge by canonical email address — recording who owns
-   business operations, HR, accounts, and platform administration — so the
+   ownership, documented service routes and access rules there. Identify every
+   area owner in company knowledge by canonical email address — recording who
+   owns business operations, HR, accounts, and platform administration — so the
    company's agent routes requests and escalations directly to the right person
-   without duplicating the directory or relying on first names.
-   Author company-owned facts and instructions
-   for the local project selection; do not copy shared manuals into it. Apply
-   `general/policy/snippet-value-contract`, validate the documents,
-   render/check the root entrypoint and commit the reviewed source.
+   without relying on first names; full workspace members and reachable channels
+   are discovered dynamically from the connected messaging workspace via
+   `instrukt company members` and `instrukt company channels`, while
+   `members.<member>` in `company.yaml` exists strictly for
+   `speaker_login: stored` MCP credential bindings.
+   Record the company's public line from step 1 in its knowledge, and classify
+   each authored snippet's `visibility` under `general/policy/artifact-scope`
+   (`internal` default; `local` for computer-only operational notes; `public`
+   only for snippets written to be read by outsiders). When the company has
+   existing material from step 1, take it in through
+   `company/procedure/ingestion` (`instrukt docs get
+   company/procedure/ingestion --closure`). Author company-owned
+   facts and instructions for the local project selection; do not copy shared
+   manuals into it. Apply `general/policy/snippet-value-contract`, validate the
+   documents, render/check the root entrypoint and commit the reviewed source.
    For an existing flat company corpus, retain its current outputs while its
    owner prepares and independently reviews the ordinary sources and compatible
    binary/workflow pins. Follow the shipping release's upgrade guide; no
    automatic semantic converter or permission change is part of onboarding.
-4. **Choose the agent's profiles, where the company needs its own.** When the
-   company's agent is to run on other agent profiles than the computer's,
-   declare `profiles` as `instrukt config schema --company <key> profiles`
-   shows, with the names `instrukt agents list` gives; otherwise leave it out.
-5. **Connect the messaging.** Run `instrukt config schema --company <key>
+4. **Choose the agent's profiles, where the company needs its own.** Working in
+   the separate onboarding worktree from step 3, when the company's agent is to
+   run on other agent profiles than the computer's, declare `profiles` via
+   `instrukt config patch --company <key>` as `instrukt config schema --company
+   <key> profiles` shows, with the names `instrukt agents list` gives;
+   otherwise leave it out.
+5. **Connect the messaging.** Stay in the onboarding worktree (so `instrukt
+   config --company <key>` edits the worktree while keeping the serving home on
+   its reviewed default branch) and run `instrukt config schema --company <key>
    connectors`. It shows each connector kind instrukt has, with the fields its
    declaration takes; `instrukt config schema --company <key>
    connectors.<kind>` shows that kind's setup at the provider and the app it
@@ -166,16 +185,33 @@ onboarded company runs step 11, then step 7, then step 10.
    - Declare the connector with `instrukt config patch --company <key>
      --revision <rev>` from the revision `instrukt config get --company <key>
      --revision` gives, supplying its required channel `handle` (such as
-     `@agent`) and optional plain-language `purpose`. For a Slack connector,
+     `@office`) and optional plain-language `purpose`. For a Slack connector,
      the app's bot scopes include `channels:read`, `groups:read` and
      `im:read`; when you add a scope to an app already installed, the
      administrator reinstalls it to the workspace and enters the bot token it
      then issues.
    - Run `instrukt config validate --company <key>`; it names each token that
      is missing or blank, which you have entered and stored, and validate
-     again. Once valid, commit `company.yaml` (with `pre-commit`-rendered
-     `AGENTS.md`) and push `main` via normal `git` so the serving checkout
-     returns to clean and CI updates `SKILL.md` on push.
+     again. Once valid, commit the change in the onboarding worktree (allowing
+     `pre-commit` to render and stage `AGENTS.md`, using `--exempt` for
+     validated configuration-only commits per `general/policy/commits`); step 8
+     pushes and integrates the worktree onto `main` so the runner admits it
+     from committed `main` and CI updates `SKILL.md` on merge.
+   - Recommend creating a `#knowledge` channel (or designating an existing
+     channel in company knowledge) and inviting the agent's channel handle so
+     non-admin knowledge proposals land in one shared review channel from day
+     one (and cloud agents without repository access discover the same route).
+   - On Linux and in company guests (not on macOS, where `instrukt install`
+     places a local speech-to-text server without asking), ask the operator
+     whether they want to bring a public OpenAI-compatible speech-to-text
+     endpoint (such as OpenAI's) so that voice messages from the company's
+     messaging can be handled, and tell them that a voice message then leaves
+     the computer. When they bring one, store any API key through the private
+     secret entry (`instrukt secrets set <NAME> --from-file <file>`), record
+     `llm.transcription` in the global layer with `instrukt config patch
+     --global --revision <rev>`, and run `instrukt config validate --global`,
+     asking again about anything still missing. When they decline, leave
+     `llm.transcription` unset and continue.
 
    When the company's messaging app has no kind there, the company cannot be
    reached in its messaging yet: report that as unfinished and continue with
@@ -213,8 +249,7 @@ onboarded company runs step 11, then step 7, then step 10.
    Where the head cannot be integrated yet, keep the reviewed worktree and
    report it as open in step 10. The proof of step 9 runs on the home once it
    holds the knowledge.
-   The integrator reproduces and checks the root entrypoint only, through
-   `sdlc/procedure/lifecycle/integrate`. Skill/catalog updates come from the
+   The integrator reproduces and checks the root entrypoint only. Skill/catalog updates come from the
    compatible released shared publication workflow under the bounded writer
    contract in `general/policy/commits`. Arrange that target's source conversion
    and workflow adoption with its owner before replacing its previous outputs;
@@ -226,7 +261,10 @@ onboarded company runs step 11, then step 7, then step 10.
    have them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;
    - asked what it can do, the agent names the company's connected services
-     and that it keeps the company's knowledge, and nothing else;
+     and explains in plain business language that it keeps and updates the
+     company's knowledge as their source of truth (helping them use and build
+     on it across channels), while claiming no unconnected tools or services
+     and exposing nothing of instrukt's internals;
    - for each service declared with a person's sign-in, a request that needs
      it is answered by one of these, each a success: the person already holds
      a login there and is answered; or a sign-in link reaches them in a
@@ -260,17 +298,24 @@ onboarded company runs step 11, then step 7, then step 10.
       its people reach the coding assistant through its own app in their
       messaging workspace; then run step 8 for it. Skip this part when the
       company's knowledge already says so.
-    - **The coding assistant's app.** Declare a second connector named
-      `coder`, of the same kind as the company's messaging connector, with a
-      required channel `handle` (such as `@coder`), an optional `purpose`,
+    - **The coding assistant's app.** Working in a separate worktree of the
+      company repository (keeping the serving home on its reviewed default
+      branch), declare a second connector named
+      `tech`, of the same kind as the company's messaging connector, with a
+      required channel `handle` (such as `@tech`), an optional `purpose`,
       `role: technical-coordinator`, `admit: admins_only` and `session_scope:
-      company`, prepared and installed as step 5 does: its own app in the
-      company's workspace, set up one action at a time with the workspace's
-      administrator, and its own tokens entered in the private secret entry
-      under names of their own. After `instrukt config validate --company
-      <key>` passes, commit `company.yaml` (with `pre-commit`-rendered
-      `AGENTS.md`) and push `main` via normal `git`. Skip this part when
-      `instrukt config get --company <key> connectors.coder` shows it declared
+      conversation` (each direct message and channel thread then has its own
+      session with the coding assistant), prepared and installed as step 5
+      does: its own app in the company's workspace, set up one action at a
+      time with the workspace's administrator, and its own tokens entered in
+      the private secret entry under names of their own. After `instrukt
+      config validate --company <key>` passes, commit the change in the
+      worktree (allowing `pre-commit` to render and stage `AGENTS.md`, using
+      `--exempt` for validated configuration-only commits per
+      `general/policy/commits`), push the branch, and open its pull request for
+      integration as step 8 does.
+      Skip this part when
+      `instrukt config get --company <key> connectors.tech` shows it declared
       and `instrukt config validate --company <key>` reports nothing for it.
 
 ## Outputs
@@ -315,4 +360,4 @@ onboarded company runs step 11, then step 7, then step 10.
 - [company/procedure/hosting](../hosting.md)
 - [company/procedure/migration](../migration.md)
 - [company/procedure/assistance](../assistance.md)
-- [general/procedure/technical-coordinator](../../../../general/procedure/technical-coordinator.md)
+- [general/procedure/technical-coordinator](../../../general/procedure/technical-coordinator.md)

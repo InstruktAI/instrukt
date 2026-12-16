@@ -302,13 +302,21 @@ impl KeyedConsumerRuntime {
         &self,
         clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     ) -> Result<KeyedWorkers, ConsumerError> {
+        self.start_with_on_prepared(clock, None)
+    }
+
+    pub(crate) fn start_with_on_prepared(
+        &self,
+        clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+        on_prepared: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<KeyedWorkers, ConsumerError> {
         let rt = instrukt_outside::runtime::runtime().map_err(ConsumerError::Thread)?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let done = Arc::new((Mutex::new(false), Condvar::new()));
         let done_task = Arc::clone(&done);
         let runtime = self.clone();
         rt.spawn(async move {
-            runtime.supervise(clock, shutdown_rx).await;
+            runtime.supervise(clock, shutdown_rx, on_prepared).await;
             let (lock, cvar) = &*done_task;
             let mut finished = lock
                 .lock()
@@ -323,6 +331,7 @@ impl KeyedConsumerRuntime {
         self,
         clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
         mut shutdown: watch::Receiver<bool>,
+        on_prepared: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
         while !*shutdown.borrow() {
             let rt = self.clone();
@@ -345,7 +354,16 @@ impl KeyedConsumerRuntime {
             };
 
             let rt = self.clone();
-            let client = match tokio::task::spawn_blocking(move || rt.prepare()).await {
+            let notify = on_prepared.clone();
+            let client = match tokio::task::spawn_blocking(move || {
+                let client = rt.prepare()?;
+                if let Some(notify) = notify {
+                    notify();
+                }
+                Ok::<_, ConsumerError>(client)
+            })
+            .await
+            {
                 Ok(Ok(client)) => client,
                 Ok(Err(error)) => {
                     drop(lease);

@@ -75,7 +75,6 @@ impl Pickup for Work {
             .map(|record| PickupCandidate {
                 claimed_here: pending_here.contains(&record.id),
                 timing: timing(&record),
-                agent: record.agent.clone(),
                 kind: record.kind,
                 todo: record.slug,
             })
@@ -100,7 +99,6 @@ impl Pickup for Work {
                 id: record.id.as_str().to_owned(),
                 slug: record.slug.clone(),
                 kind: record.kind,
-                agent: record.agent.clone(),
                 claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
                 has_claim: record.claim.is_some(),
             });
@@ -892,8 +890,9 @@ impl ReflectionPass for ReflectionSession<'_> {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<instrukt_runner::interfaces::InboundPull, WorkInterfaceError> {
-        Ok(ReflectionSession::pull_inbound(self, standing)?)
+        Ok(ReflectionSession::pull_inbound(self, standing, scope)?)
     }
 
     fn confirm_mention_handovers(
@@ -1006,6 +1005,15 @@ impl FleetRecord for Work {
         let path = std::path::PathBuf::from(tx.path().unwrap_or_default());
         Ok(_store::active_todo(tx, &path, project, todo)?)
     }
+
+    fn has_manual_hold(
+        &self,
+        tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+        project: &ProjectSlug,
+    ) -> Result<bool, WorkInterfaceError> {
+        let path = std::path::PathBuf::from(tx.path().unwrap_or_default());
+        Ok(_store::has_manual_hold(tx, &path, project)?)
+    }
 }
 
 impl AutomaticHolds for Work {
@@ -1044,12 +1052,16 @@ impl AutomaticHolds for Work {
             "automatic hold",
             |s| {
                 if !held {
+                    let runner = Actor::Person {
+                        name: RUNNER.to_owned(),
+                    };
                     s.items[index].record.hold = Some(HoldRecord {
                         source: HoldSource::Automatic,
                         reason,
-                        by: Actor::Person {
-                            name: RUNNER.to_owned(),
-                        },
+                        needs_human: true,
+                        needs_human_by: runner.clone(),
+                        needs_human_at: now,
+                        by: runner,
                         at: now,
                     });
                 }
@@ -1226,16 +1238,17 @@ pub(super) fn expand(s: &Session<'_>, record: &TodoRecord) -> Vec<Prerequisite> 
 }
 
 /// Whether the todo waits on a person (`github-record`, the `Needs you`
-/// marker): it shows as held, or a current approval gate waits for a
-/// human. Work decides this once; the board marker and workflow's
-/// assignment relay it. `awaiting_human_approval` answers whether an
-/// approval gate waits for a human under the configured `prd` and `task`
-/// approvers; it is asked only when the shown status leaves that open.
+/// marker): its hold waits on a person, or a current approval gate waits for a
+/// human. Work decides this once; the board marker and workflow's assignment
+/// relay it. `awaiting_human_approval` answers whether an approval gate waits
+/// for a human under the configured `prd` and `task` approvers; it is asked
+/// only when the shown status and hold leave that open.
 pub(crate) fn waits_on_person<E>(
     shown: ShownStatus,
+    hold_needs_human: bool,
     awaiting_human_approval: impl FnOnce() -> Result<bool, E>,
 ) -> Result<bool, E> {
-    if shown == ShownStatus::Held {
+    if shown == ShownStatus::Held && hold_needs_human {
         return Ok(true);
     }
     awaiting_human_approval()
@@ -1332,7 +1345,6 @@ pub(crate) fn to_evidence_with_gate(
         hold: record.hold,
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
-        agent: record.agent,
         owner_gate,
     }
 }
@@ -1386,28 +1398,67 @@ mod tests {
 
     fn waits(evidence: &TodoEvidence) -> bool {
         let shown = ShownStatus::of(evidence.status, evidence.hold.is_some());
-        let Ok(waits) = waits_on_person(shown, || {
+        let hold_needs_human = evidence.hold.as_ref().is_some_and(|h| h.needs_human);
+        let Ok(waits) = waits_on_person(shown, hold_needs_human, || {
             Ok::<_, Infallible>(waiting_for_human_approval(evidence, false))
         });
         waits
     }
 
     #[test]
-    fn a_hold_waits_on_a_person_while_the_todo_shows_as_held() {
-        let held = todo(TodoKind::Change).held().build();
-        assert!(waits(&held));
-
-        let delivered = todo(TodoKind::Change)
-            .held()
-            .status(TodoStatus::Delivered)
-            .build();
-        assert!(!waits(&delivered));
+    fn an_unheld_active_todo_without_an_approval_gate_does_not_wait_on_a_person() {
+        assert!(!waits(&todo(TodoKind::Change).build()));
     }
 
     #[test]
-    fn a_todo_shown_as_held_waits_without_asking_about_approval() {
-        assert_eq!(waits_on_person(ShownStatus::Held, || Err(())), Ok(true));
-        assert_eq!(waits_on_person(ShownStatus::Active, || Err(())), Err(()));
+    fn a_person_held_active_todo_waits_on_a_person() {
+        assert!(waits(&todo(TodoKind::Change).held_for_person().build()));
+    }
+
+    #[test]
+    fn a_condition_held_active_todo_without_an_approval_gate_does_not_wait_on_a_person() {
+        assert!(!waits(&todo(TodoKind::Change).held_for_condition().build()));
+    }
+
+    #[test]
+    fn a_condition_held_active_todo_with_an_open_approval_gate_waits_on_a_person() {
+        let record = todo(TodoKind::Feature)
+            .held_for_condition()
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "ok")
+            .stamped(StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: digest("prd-v1"),
+                report: digest("ok"),
+            })
+            .build();
+        assert!(waits(&record));
+    }
+
+    #[test]
+    fn a_delivered_todo_does_not_wait_on_a_person() {
+        let record = todo(TodoKind::Change)
+            .held_for_person()
+            .status(TodoStatus::Delivered)
+            .build();
+        assert!(!waits(&record));
+    }
+
+    #[test]
+    fn a_person_hold_waits_without_asking_about_approval_while_a_condition_hold_asks() {
+        assert_eq!(
+            waits_on_person(ShownStatus::Held, true, || Err(())),
+            Ok(true)
+        );
+        assert_eq!(
+            waits_on_person(ShownStatus::Held, false, || Err(())),
+            Err(())
+        );
+        assert_eq!(
+            waits_on_person(ShownStatus::Active, false, || Err(())),
+            Err(())
+        );
     }
 
     #[test]

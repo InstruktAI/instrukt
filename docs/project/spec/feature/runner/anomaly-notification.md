@@ -1,6 +1,6 @@
 ---
 description: Runner reporting for anomalies outside waiting threads, with human decisions kept in agent conversations.
-visibility: public
+visibility: internal
 ---
 # Anomaly Notification — Spec
 
@@ -24,22 +24,60 @@ thread, where the runtime shows that input is needed.
 | A company conversation turn exhausts bounded failed-turn retries or finishes idle without an explicit reply | An anomaly eligible for runner notification (deduplicated per unresolved message and surfaced on `instrukt events status`, `project/instrukt/spec/feature/company/conversations`). |
 | An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
+| A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The runner records a local occurrence. Delivery to the configured route requires admitted event transport and a retained operator notification reader processing that occurrence. |
+| An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
 
-Notification is for anomalies only. It does not duplicate ordinary questions
-from a waiting thread or supply a separate approval channel.
+### Explicit operator attention
+
+`instrukt events alert --episode <key> --summary <text>` records a request
+for operator attention. A caller can signal from a todo, a company
+conversation, a standing procedure, an unassigned session or directly
+from the command line. Focused grants follow
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+
+Command success confirms a local record. While event transport is inactive
+or withheld, an unpublished request stays pending. Delivery depends on
+publication and a runner processing the retained occurrence through a
+working notification route
+(`project/instrukt/spec/feature/runner/event-transport`).
+
+On one computer a repeated episode from the same session produces one
+record. Calls without a session share a separate episode space on that
+computer. The notification identifies the real session when present and
+otherwise references the computer. Only a real session can supply a link.
+The caller supplies a printable, whitespace-free episode key and a concise
+single-line summary within the command's limits.
+
+Automatic observation covers bound standing procedures waiting for input.
+An explicit alert in the same session and run suppresses the automatic
+repeat. An alert grants no approval. The underlying decision stays in
+the conversation (`project/instrukt/spec/domain/runner`).
 
 ### Configuration ownership
 
-A notification carries only a reference to the session holding the anomaly,
-preferably a deep link that opens it. The anomaly content stays in that session;
-nothing is copied into logs, status output or the notification. The command
-receives the session reference and a deep link when the runtime adapter supplies
-one.
+For an unattended anomaly the notification carries a reference and an
+available session link. The anomaly content stays in its session. An
+explicit alert carries the caller's summary to a connector under the
+delivery rules below.
 
-`runner.notify` is a command in global configuration; `runner.notify: off`
-disables notification. It controls whether and how the runner reports anomalies.
-When unset, the runner defaults to the notification the runtime adapter declares
-supported, including mobile notification where that capability is available.
+`runner.notify` is a global-only setting accepting `'off'` (disabled), a shell
+command string, or a company-connector destination mapping
+(`{company, connector, target}`) that reuses an existing company home's
+declared connector credentials and target resolution (`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/domain/company`). When unset, the runner defaults to the
+notification the runtime adapter declares supported, including mobile
+notification where that capability is available. Both command and connector
+forms report `notification_configured: true` in `instrukt events status`.
+
+For a connector route, the runner passes the configured target and a
+bounded message to `CompanyPorts::send_operator_alert`. Company owns target
+resolution and delivery (`project/instrukt/spec/domain/company`).
+The message includes the reference and any available session link.
+Operator attention includes the sanitized summary and the recorded role
+and home when known. The runner obtains a session link from the runtime
+on a best-effort basis. Shell commands receive only the reference and
+optional validated link. Secrets and raw untrusted payloads stay out of notifications
+(`sdlc/policy/security-awareness`).
 
 The adapter's optional `notify` capability
 (`project/instrukt/spec/feature/runtime/adapter`) declares support; the runner
@@ -67,7 +105,7 @@ cannot resolve even when the runtime offers no notification.
 For a stopped execution, `instrukt events status` lists its work item,
 session, workflow state and whether a notification command is configured.
 A recovery input that ends unconfirmed raises the stopped-execution anomaly,
-except while its todo waits on a person
+except while its todo is held or waits on a person
 (`project/instrukt/spec/feature/runner/session-continuity`).
 The finding persists until the workflow advances or the execution is released.
 
@@ -111,6 +149,38 @@ and the repair or manual upgrade door, and lists the active condition in
   Then events status lists it as stopped with notification unconfigured until the work advances
 ```
 
+### UC-AN2: Receive runner anomaly alerts through an existing company connector
+
+```gherkin
+  Given an operator configures anomaly notification to target a company home's existing connector
+  And that company home already holds its connector configuration and credentials
+  When an unattended runner anomaly occurs
+  Then the operator receives a concise alert through that company connector naming the reference and any available session link
+  And no secrets or raw untrusted payloads appear in the alert
+  And status reports that operator notifications are configured
+```
+
+### UC-AN3: Receive one alert for an explicit request for operator attention
+
+```gherkin
+  Given an operator has a working notification connector on a runner-enabled computer with admitted local event transport
+  And the runner has prepared its notification reader and processes alerts within retention
+  When someone requests the operator's attention for an episode with a concise summary
+  Then the operator receives one alert with that summary and the session reference and available link, or a computer reference when there is no session
+  And repeating the request from the same source for that episode sends no duplicate alert
+```
+
+### UC-AN4: Receive one alert when a standing session pauses waiting for input
+
+```gherkin
+  Given an operator has configured operator notifications on a runner-enabled machine
+  When a standing session enters a waiting-for-input state during a run that has not already alerted the operator
+  Then the operator receives one concise alert carrying the session reference and any available session link
+  And subsequent checks while that wait persists send no duplicate alert
+  But when that run has already alerted the operator for the wait
+  Then no duplicate alert is sent
+```
+
 ## Known caveats
 
 - When a notification command is unavailable or delivery fails, the anomaly
@@ -119,10 +189,10 @@ and the repair or manual upgrade door, and lists the active condition in
   releases its own claim and sets no hold; the notification references the
   work item instead of a session.
 
-- For a failed or stale home backup, no agent session or work item exists; the
-  notification passes the non-session home-backup anomaly reference instead of
-  a session reference, once per failed run and once per staleness episode until
-  a subsequent backup succeeds.
+- For a failed or stale home backup or failed self-update stage, `runner.notify`
+  passes a non-session anomaly reference and stays unchanged alongside any
+  standing `installation-inspector` activation under
+  `project/instrukt/spec/feature/runner/maintenance-attention`.
 
 ## See Also
 

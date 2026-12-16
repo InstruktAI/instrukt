@@ -6,13 +6,16 @@
     reason = "test: a failed step fails the test"
 )]
 
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::common;
 use common::{Repo, TestEnv};
 use sha2::{Digest, Sha256};
 
-const LAYER: &str = "schema_version: 6\nproject: demo\n";
+fn project_layer() -> String {
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n")
+}
 
 /// A general policy titled `title` whose one rule is `rule`.
 fn policy(title: &str, rule: &str) -> String {
@@ -90,19 +93,19 @@ fn a_pipeline_learns_offline_exactly_which_units_to_write() {
     let beta = policy("Beta", "Do beta.");
     let gone = policy("Gone", "Do what is gone.");
     origin
-        .write("instrukt.yaml", LAYER)
+        .write("instrukt.yaml", &project_layer())
         .write(
-            "docs/general/index.yaml",
-            "expanded:\n  - general/policy/alpha\n  - general/policy/beta\n",
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/alpha\n  - system/policy/beta\n",
         )
-        .write("docs/general/policy/alpha.md", &alpha)
-        .write("docs/general/policy/beta.md", &beta)
+        .write("docs/system/policy/alpha.md", &alpha)
+        .write("docs/system/policy/beta.md", &beta)
         .write(
-            "docs/_compressed/general/policy/alpha.md",
+            "docs/_compressed/system/policy/alpha.md",
             &unit(&prose_digest(&old_alpha), "- do alpha\n"),
         )
         .write(
-            "docs/_compressed/general/policy/gone.md",
+            "docs/_compressed/system/policy/gone.md",
             &unit(&prose_digest(&gone), "- do what is gone\n"),
         );
     origin.commit("documentation");
@@ -147,7 +150,7 @@ fn a_pipeline_learns_offline_exactly_which_units_to_write() {
     for (_, place, digest) in stale.iter().chain(&missing) {
         clone.write(place, &unit(digest, "- the rule; its reason\n"));
     }
-    std::fs::remove_file(clone.path().join("docs/_compressed/general/policy/gone.md")).unwrap();
+    std::fs::remove_file(clone.path().join("docs/_compressed/system/policy/gone.md")).unwrap();
     let (code, text) = units(&env, &clone, &[]);
     assert_eq!(code, Some(0));
     insta::assert_snapshot!("units_find_nothing_to_compress", text);
@@ -164,7 +167,7 @@ fn a_maintainer_controls_each_position_scope_offline() {
     let origin = env.git_repo("origin");
     let alpha = requiring(
         &policy("Alpha", "Do alpha."),
-        "acme/policy/beta\n- general/policy/foreign",
+        "acme/policy/beta\n- system/policy/foreign",
     );
     let beta = policy("Beta", "Do beta, and say so.");
     let old_beta = policy("Beta", "Do beta.");
@@ -172,12 +175,12 @@ fn a_maintainer_controls_each_position_scope_offline() {
         "description: Acme.\nexpanded: [acme/policy/alpha]\nlisted: [acme/policy/listed]\n";
     origin
         .write(
-            "docs/general/index.yaml",
-            "compression: baseline\nexpanded: [general/policy/core]\n",
+            "docs/system/index.yaml",
+            "compression: baseline\nexpanded: [system/policy/core]\n",
         )
-        .write("docs/general/policy/core.md", &policy("Core", "Do core."))
+        .write("docs/system/policy/core.md", &policy("Core", "Do core."))
         .write(
-            "docs/general/policy/foreign.md",
+            "docs/system/policy/foreign.md",
             &requiring(&policy("Foreign", "Do foreign."), "acme/policy/other"),
         )
         .write(
@@ -272,7 +275,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let repo = env.git_repo("demo");
     let alpha = requiring(&policy("Alpha", "Do alpha."), "acme/policy/beta");
     let beta = policy("Beta", "Do beta.");
-    repo.write("instrukt.yaml", LAYER)
+    repo.write("instrukt.yaml", &project_layer())
         .write(
             "docs/domain/acme/index.yaml",
             "description: Acme.\ncompression: baseline\nexpanded: [acme/policy/alpha]\n",
@@ -292,10 +295,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let compressed = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let compressed = shown(
-        &env,
-        &String::from_utf8_lossy(&compressed.get_output().stdout),
-    );
+    let compressed = env.normalized_stdout(&compressed);
 
     // Damage one published home unit on disk: that source degrades to prose
     // with a warning while the other baseline source stays compressed.
@@ -306,10 +306,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let degraded = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let degraded = shown(
-        &env,
-        &String::from_utf8_lossy(&degraded.get_output().stdout),
-    );
+    let degraded = env.normalized_stdout(&degraded);
 
     // Turn compression off, remove the now-orphaned units, and republish.
     repo.write(
@@ -331,7 +328,7 @@ fn a_developer_reads_domain_units_with_fallback_and_opt_out() {
     let prose = env
         .run(repo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    let prose = shown(&env, &String::from_utf8_lossy(&prose.get_output().stdout));
+    let prose = env.normalized_stdout(&prose);
     insta::assert_snapshot!(
         "domain_baseline",
         format!("COMPRESSED\n{compressed}\nDEGRADED\n{degraded}\nOFF\n{prose}")
@@ -349,13 +346,10 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let origin = env.git_repo("origin");
     let care = policy("Care", "Take care.\n\n<!-- @config: modules.todos -->");
     origin
+        .write("docs/system/index.yaml", "expanded: [system/policy/care]\n")
+        .write("docs/system/policy/care.md", &care)
         .write(
-            "docs/general/index.yaml",
-            "expanded: [general/policy/care]\n",
-        )
-        .write("docs/general/policy/care.md", &care)
-        .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &unit(
                 &prose_digest(&care),
                 "- MUST care\n\n<!-- @config: modules.todos -->\n",
@@ -412,12 +406,12 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     );
 
     repo.write(
-        "docs/general/index.yaml",
-        "expanded: [general/policy/care, general/policy/large]\n",
+        "docs/system/index.yaml",
+        "expanded: [system/policy/care, system/policy/large]\n",
     )
-    .write("docs/general/policy/large.md", &large)
+    .write("docs/system/policy/large.md", &large)
     .write(
-        "docs/_compressed/general/policy/large.md",
+        "docs/_compressed/system/policy/large.md",
         &unit(
             &prose_digest(&large),
             &"- MUST apply the rule\n".repeat(1500),
@@ -441,7 +435,7 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     );
     assert!(report["findings"].as_array().unwrap().is_empty());
 
-    repo.write("docs/_compressed/general/policy/large.md", "not a unit\n");
+    repo.write("docs/_compressed/system/policy/large.md", "not a unit\n");
     let (code, finding) = inspect(&repo);
     assert_eq!(code, Some(1));
     let report: serde_json::Value = serde_json::from_str(&finding).unwrap();
@@ -472,30 +466,30 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     let platform = live.git_repo("platform");
     let small_care = policy("Care", "Take care.");
     platform
-        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
         .write(
-            "docs/general/index.yaml",
-            "expanded: [general/policy/care]\n",
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: platform\n"),
         )
-        .write("docs/general/policy/care.md", &small_care)
+        .write("docs/system/index.yaml", "expanded: [system/policy/care]\n")
+        .write("docs/system/policy/care.md", &small_care)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &unit(&prose_digest(&small_care), "- MUST care\n"),
         );
     platform.commit("within budget");
     live.run(platform.path(), ["sync"]).success();
     let claude_path = live.home().join(".claude/CLAUDE.md");
     let valid_claude = std::fs::read(&claude_path).unwrap();
-    let valid_index = std::fs::read(live.instrukt_home().join("docs/general/index.yaml")).unwrap();
+    let valid_index = std::fs::read(live.instrukt_home().join("docs/system/index.yaml")).unwrap();
 
     platform
         .write(
-            "docs/general/index.yaml",
-            "expanded: [general/policy/care, general/policy/large]\n",
+            "docs/system/index.yaml",
+            "expanded: [system/policy/care, system/policy/large]\n",
         )
-        .write("docs/general/policy/large.md", &large)
+        .write("docs/system/policy/large.md", &large)
         .write(
-            "docs/_compressed/general/policy/large.md",
+            "docs/_compressed/system/policy/large.md",
             &unit(
                 &prose_digest(&large),
                 &"- MUST apply the rule\n".repeat(1500),
@@ -509,7 +503,7 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
         "valid global file must stay untouched when sync refuses an over-budget rendering"
     );
     assert_eq!(
-        std::fs::read(live.instrukt_home().join("docs/general/index.yaml")).unwrap(),
+        std::fs::read(live.instrukt_home().join("docs/system/index.yaml")).unwrap(),
         valid_index,
         "published corpus must stay untouched on budget refusal"
     );
@@ -518,18 +512,12 @@ fn maintainer_checks_runtime_budget_after_lossless_units_are_committed() {
     // than `antigravity.uncompressed.md`), so normalize out that host-dependent
     // path length while keeping exact path-independent byte counts under snapshot.
     let home_len = live.instrukt_home().display().to_string().len();
-    let codex_sync_base_bytes = 33_678usize;
-    let antigravity_sync_base_bytes = 33_684usize;
+    let codex_sync_base_bytes = 33_675usize;
+    let antigravity_sync_base_bytes = 33_681usize;
     let sync_over = format!(
         "{}{}",
-        shown(
-            &live,
-            &String::from_utf8_lossy(&refused.get_output().stdout)
-        ),
-        shown(
-            &live,
-            &String::from_utf8_lossy(&refused.get_output().stderr)
-        ),
+        live.normalized_stdout(&refused),
+        live.normalized_stderr(&refused),
     )
     .replace(&over_commit, "[COMMIT]")
     .replace(
@@ -572,12 +560,6 @@ fn requiring(text: &str, read: &str) -> String {
     format!("{head} — Policy\n\n## Required reads\n\n- {read}\n{rest}")
 }
 
-/// Emitted text with the test's temporary directory shown as `[TMP]`.
-fn shown(env: &TestEnv, text: &str) -> String {
-    let base = env.path("").display().to_string();
-    text.replace(base.trim_end_matches('/'), "[TMP]")
-}
-
 /// Each of `paths` with its text, for one snapshot.
 fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
     paths
@@ -585,8 +567,8 @@ fn files_at(env: &TestEnv, paths: &[&std::path::Path]) -> String {
         .map(|path| {
             format!(
                 "== {}\n{}",
-                shown(env, &path.display().to_string()),
-                shown(env, &std::fs::read_to_string(path).unwrap())
+                env.normalized_text(&path.display().to_string()),
+                env.normalized_text(&std::fs::read_to_string(path).unwrap())
             )
         })
         .collect::<Vec<_>>()
@@ -613,32 +595,32 @@ fn a_developers_agents_receive_the_always_on_doctrine_compressed() {
     let codex_home = env.path("codex-home");
     std::fs::create_dir_all(&codex_home).unwrap();
     claude_and_codex(&env, &codex_home);
-    let care = requiring(&policy("Care", "Take care."), "general/principle/attention");
+    let care = requiring(&policy("Care", "Take care."), "system/principle/attention");
     let attention = principle("Attention");
     let claude = policy("Claude", "Claude: write plainly.");
     let platform = env.git_repo("platform");
     platform
-        .write("instrukt.yaml", "schema_version: 6\nproject: platform\n")
+        .write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: platform\n"))
         .write(
-            "docs/general/index.yaml",
-            "expanded:\n  - general/policy/care\nagents:\n  claudeAgent:\n    - general/policy/agents/claude\n",
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/care\nagents:\n  claudeAgent:\n    - system/policy/agents/claude\n",
         )
-        .write("docs/general/policy/care.md", &care)
-        .write("docs/general/principle/attention.md", &attention)
-        .write("docs/general/policy/agents/claude.md", &claude)
+        .write("docs/system/policy/care.md", &care)
+        .write("docs/system/principle/attention.md", &attention)
+        .write("docs/system/policy/agents/claude.md", &claude)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &unit(&prose_digest(&care), "- MUST take care -- work lasts\n"),
         )
         .write(
-            "docs/_compressed/general/principle/attention.md",
+            "docs/_compressed/system/principle/attention.md",
             &unit(&prose_digest(&attention), "- MUST attend -- it is the principle\n"),
         )
         .write(
-            "docs/_compressed/general/policy/agents/claude.md",
+            "docs/_compressed/system/policy/agents/claude.md",
             &unit(&prose_digest(&claude), "- PREFER plain words -- Claude reads them\n"),
         );
-    platform.commit("general");
+    platform.commit("system");
 
     env.run(platform.path(), ["sync"]).success();
 
@@ -667,7 +649,10 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let foreign = env.git_repo("other");
     let foreign_rule = policy("Foreign", "Stay prose.");
     foreign
-        .write("instrukt.yaml", "schema_version: 6\nproject: other\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\n"),
+        )
         .write(
             "docs/domain/other/index.yaml",
             "description: Foreign domain.\ncompression: off\nexpanded: [other/policy/foreign]\n",
@@ -680,27 +665,27 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let care = policy("Care", "Take care.");
     let kind = policy("Kind", "Be kind.");
     let house = requiring(
-        &requiring(&policy("House", "Keep the house."), "general/policy/care"),
+        &requiring(&policy("House", "Keep the house."), "system/policy/care"),
         "other/policy/foreign",
     );
-    repo.write("instrukt.yaml", LAYER)
+    repo.write("instrukt.yaml", &project_layer())
         .write(
-            "docs/general/index.yaml",
-            "expanded:\n  - general/policy/care\n  - general/policy/kind\n",
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/care\n  - system/policy/kind\n",
         )
-        .write("docs/general/policy/care.md", &care)
-        .write("docs/general/policy/kind.md", &kind)
+        .write("docs/system/policy/care.md", &care)
+        .write("docs/system/policy/kind.md", &kind)
         .write(
             "docs/project/index.yaml",
             "expanded:\n  - project/demo/policy/house\n",
         )
         .write("docs/project/policy/house.md", &house)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &unit(&prose_digest(&care), "- MUST take care -- work lasts\n"),
         )
         .write(
-            "docs/_compressed/general/policy/kind.md",
+            "docs/_compressed/system/policy/kind.md",
             &unit(&prose_digest(&kind), "- MUST be kind -- people work here\n"),
         )
         .write(
@@ -716,7 +701,7 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
 
     let claude = env.home().join(".claude/CLAUDE.md");
     let root = repo.path().join("AGENTS.md");
-    let published_care = env.instrukt_home().join("docs/general/policy/care.md");
+    let published_care = env.instrukt_home().join("docs/system/policy/care.md");
     let valid_claude = std::fs::read(&claude).unwrap();
     let valid_root = std::fs::read(&root).unwrap();
     let valid_published_care = std::fs::read(&published_care).unwrap();
@@ -726,11 +711,11 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let changed_house = requiring(
         &requiring(
             &policy("House", "Keep the house, always."),
-            "general/policy/care",
+            "system/policy/care",
         ),
         "other/policy/foreign",
     );
-    repo.write("docs/general/policy/care.md", &changed_care)
+    repo.write("docs/system/policy/care.md", &changed_care)
         .write("docs/project/policy/house.md", &changed_house);
     let stale_commit = repo.commit("stale units");
     let stale_sync = env.run(repo.path(), ["sync"]).failure();
@@ -756,7 +741,7 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
 
     // 3. Orphaned unit refuses both sync and docs render.
     repo.write(
-        "docs/_compressed/general/policy/care.md",
+        "docs/_compressed/system/policy/care.md",
         &unit(
             &prose_digest(&changed_care),
             "- MUST take care and say so -- work lasts\n",
@@ -780,7 +765,7 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     assert_eq!(std::fs::read(&claude).unwrap(), valid_claude);
     assert_eq!(std::fs::read(&root).unwrap(), valid_root);
 
-    // 3b. Orphaned unit in a contributing co-located position (general) refuses
+    // 3b. Orphaned unit in a contributing co-located position (system) refuses
     //     docs render and sync while preserving AGENTS.md even when project units
     //     are clean.
     std::fs::remove_file(
@@ -789,10 +774,10 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     )
     .unwrap();
     repo.write(
-        "docs/_compressed/general/policy/orphan.md",
-        &unit(&prose_digest(&kind), "- general orphan\n"),
+        "docs/_compressed/system/policy/orphan.md",
+        &unit(&prose_digest(&kind), "- system orphan\n"),
     );
-    let cross_orphan_commit = repo.commit("orphaned contributing general unit");
+    let cross_orphan_commit = repo.commit("orphaned contributing system unit");
     env.run(repo.path(), ["sync"]).failure();
     let cross_orphan_render = env.run(repo.path(), ["docs", "render"]).failure();
     env.run(repo.path(), ["docs", "render", "--check"])
@@ -801,16 +786,12 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     assert_eq!(std::fs::read(&root).unwrap(), valid_root);
 
     // 4. Unit carrying an @reference its source does not refuses sync before writing.
-    std::fs::remove_file(
-        repo.path()
-            .join("docs/_compressed/general/policy/orphan.md"),
-    )
-    .unwrap();
+    std::fs::remove_file(repo.path().join("docs/_compressed/system/policy/orphan.md")).unwrap();
     repo.write(
-        "docs/_compressed/general/policy/care.md",
+        "docs/_compressed/system/policy/care.md",
         &unit(
             &prose_digest(&changed_care),
-            "- MUST check @docs/general/policy/kind.md\n",
+            "- MUST check @docs/system/policy/kind.md\n",
         ),
     );
     let kept_ref_commit = repo.commit("unit keeping reference");
@@ -822,9 +803,9 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     );
 
     // 5. Resolving every unit lets both sync and docs render succeed again.
-    repo.write("docs/general/policy/care.md", &changed_care)
+    repo.write("docs/system/policy/care.md", &changed_care)
         .write(
-            "docs/_compressed/general/policy/care.md",
+            "docs/_compressed/system/policy/care.md",
             &unit(
                 &prose_digest(&changed_care),
                 "- MUST take care and say so -- work lasts\n",
@@ -839,8 +820,8 @@ fn stale_missing_orphaned_or_invalid_units_refuse_publication_and_rendering() {
     let combined = |assert: &assert_cmd::assert::Assert, commit: &str| {
         format!(
             "{}{}",
-            shown(&env, &String::from_utf8_lossy(&assert.get_output().stdout)),
-            shown(&env, &String::from_utf8_lossy(&assert.get_output().stderr)),
+            env.normalized_stdout(assert),
+            env.normalized_stderr(assert),
         )
         .replace(commit, "[COMMIT]")
     };
@@ -877,7 +858,7 @@ fn an_operators_company_skill_carries_its_knowledge_compressed_under_its_own_dec
     };
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write("docs/project/index.yaml", &index("baseline"))
@@ -973,14 +954,11 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
 
     let origin = env.git_repo("origin");
     origin
-        .write("instrukt.yaml", LAYER)
+        .write("instrukt.yaml", &project_layer())
+        .write("docs/system/index.yaml", "expanded: [system/policy/wide]\n")
+        .write("docs/system/policy/wide.md", &wide)
         .write(
-            "docs/general/index.yaml",
-            "expanded: [general/policy/wide]\n",
-        )
-        .write("docs/general/policy/wide.md", &wide)
-        .write(
-            "docs/_compressed/general/policy/wide.md",
+            "docs/_compressed/system/policy/wide.md",
             &unit(&prose_digest(&wide_delivered), "- MUST apply new rule\n"),
         )
         .write(
@@ -1151,7 +1129,7 @@ fn pre_fold_todo_work_branches_pass_offline_unit_and_budget_checks_through_targe
         ),
     )
     .write(
-        "docs/_compressed/general/policy/wide.md",
+        "docs/_compressed/system/policy/wide.md",
         &unit(
             &prose_digest(&wide_delivered),
             &format!("- MUST apply: {}\n", "x".repeat(25_000)),

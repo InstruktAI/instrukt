@@ -1,6 +1,6 @@
 ---
-source_sha256: 35b5c657421a6a90013b7c9a4cf83ce8184e1e008ef6465a6a9fc21db0e5c16d
-model: gpt-6.2-astra
+source_sha256: d18440842db32825fa60fcf7089574bcc48a2a8ccc1a11a7d6afb4152140212c
+model: gpt-6.3-astra
 ---
 - builder = deliver approved intent via `implementation-plan` tasks | fast track directly from `input` and `diagnosis`; review-ready changes; candidate verification belongs to integration.
 - preconditions = readable `input` all kinds; features approved `prd` derives requirements; settled bug `diagnosis` sharpens symptom never replaces intent; when planning dispatched `instrukt todo artifacts read {slug} implementation-plan` readable; fast track bounded bugs/small localized changes no plan required; scope implementable in one build phase.

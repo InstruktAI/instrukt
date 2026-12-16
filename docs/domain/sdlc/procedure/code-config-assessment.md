@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Bring a project's toolchain, quality configuration, and instrukt declarations into a working, self-contained contract.
-visibility: 'public'
+visibility: local
 role: config-assessor
 ---
 
@@ -9,11 +9,11 @@ role: config-assessor
 
 ## Required reads
 
+- general
 - [sdlc/design/project-toolchain](../design/project-toolchain.md)
 - [sdlc/policy/language-policy-ownership](../policy/language-policy-ownership.md)
-- [general/policy/human-contract](../../../general/policy/human-contract.md)
 - [sdlc/policy/linting-requirements](../policy/linting-requirements.md)
-- [general/policy/commits](../../../general/policy/commits.md)
+- [general/policy/commits](../../general/policy/commits.md)
 
 ## Goal
 

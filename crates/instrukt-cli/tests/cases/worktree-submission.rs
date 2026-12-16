@@ -236,3 +236,126 @@ fn submit_refuses_todo_owned_worktree_without_mutating_state() -> anyhow::Result
     assert!(local_nats.messages(EventScope::Local.stream()).is_empty());
     Ok(())
 }
+
+#[test]
+fn submit_admits_registered_project_under_company_projects_and_still_refuses_company_home()
+-> anyhow::Result<()> {
+    let env = crate::common::TestEnv::new();
+    let local_nats = NatsServer::new();
+    let nats_yaml = local_nats.declaration(&env, None);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n{nats_yaml}"
+        ),
+    )?;
+
+    // 1. Register an ordinary project located under `<instrukt_home>/companies/acme/projects/app/`.
+    let origin = env.path("origins/app.git");
+    std::fs::create_dir_all(&origin)?;
+    env.git(&origin, ["init", "--bare", "--initial-branch=main"]);
+    let app_dir = env.instrukt_home().join("companies/acme/projects/app");
+    std::fs::create_dir_all(&app_dir)?;
+    env.git(&app_dir, ["init", "--initial-branch=main"]);
+    env.git(
+        &app_dir,
+        ["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    std::fs::write(
+        app_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: app\nmodules:\n  todos: false\n"
+        ),
+    )?;
+    env.git(&app_dir, ["add", "instrukt.yaml"]);
+    env.git(&app_dir, ["commit", "--quiet", "-m", "initial app"]);
+    env.git(&app_dir, ["push", "--quiet", "-u", "origin", "main"]);
+    env.run(&app_dir, ["sync"]).success();
+    env.run(&app_dir, ["tick"]).success();
+
+    let app_wt = env.instrukt_home().join("companies/acme/projects/app-wt");
+    env.git(
+        &app_dir,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "fix/company-app",
+            app_wt.to_str().context("utf8 app worktree")?,
+            "main",
+        ],
+    );
+    std::fs::write(app_wt.join("change.txt"), "company project change\n")?;
+    env.git(&app_wt, ["add", "change.txt"]);
+    env.git(&app_wt, ["commit", "--quiet", "-m", "company project fix"]);
+    let app_head = env.git(&app_wt, ["rev-parse", "HEAD"]);
+
+    // Seed a company-bound standing conversation session (`@tech` / `company-agent`).
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+        let mut db = instrukt_core::state_db::StateDb::open(&home)?;
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-tech','t3:tech-conv','company-agent')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })?;
+    }
+
+    // Submitting from a standing company-bound session in a linked worktree under
+    // `<instrukt_home>/companies/acme/projects/` succeeds cleanly.
+    let submitted = env
+        .instrukt(&app_wt)
+        .env("T3CODE_THREAD_ID", "tech-conv")
+        .args(["repo", "submit"])
+        .assert()
+        .success();
+    let (sub_id, branch, stored_head, session) =
+        active_submission(&env.instrukt_home(), "app", &app_wt)?;
+    assert_eq!(branch, "fix/company-app");
+    assert_eq!(stored_head, app_head);
+    assert_eq!(session.as_deref(), Some("t3:tech-conv"));
+    let stdout_text = String::from_utf8_lossy(&submitted.get_output().stdout)
+        .replace(&app_head, "[HEAD]")
+        .replace(&sub_id, "[SUB]");
+    insta::assert_snapshot!(stdout_text, @"submitted app fix/company-app [HEAD] ([SUB])");
+    assert_eq!(db_counts(&env.instrukt_home())?, (1, 1));
+    assert_eq!(local_nats.messages(EventScope::Local.stream()).len(), 1);
+
+    // 2. A company home repository (`company_repository: true`) is still refused
+    //    with `SubmissionError::CompanyHome`, mutating nothing.
+    let company_home = env.instrukt_home().join("companies/home-repo");
+    std::fs::create_dir_all(&company_home)?;
+    env.git(&company_home, ["init", "--initial-branch=main"]);
+    std::fs::write(
+        company_home.join("instrukt.yaml"),
+        format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-home-repo\ncompany_repository: true\n"
+        ),
+    )?;
+    env.git(&company_home, ["add", "instrukt.yaml"]);
+    env.git(&company_home, ["commit", "--quiet", "-m", "company home"]);
+    let company_wt = env.path("company-home-wt");
+    env.git(
+        &company_home,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "proposal/note",
+            company_wt.to_str().context("utf8 company worktree")?,
+            "main",
+        ],
+    );
+    insta::assert_snapshot!(
+        refused_stderr(&env, &company_wt),
+        @"instrukt: company homes submit knowledge proposals through pull-request review (`runner.proposal_approved`), not `instrukt repo submit` (`project/instrukt/spec/domain/company`)"
+    );
+    assert_eq!(db_counts(&env.instrukt_home())?, (1, 1));
+    assert_eq!(local_nats.messages(EventScope::Local.stream()).len(), 1);
+    Ok(())
+}

@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Python typing, data handling, error patterns, async, idioms. Modern syntax, explicit types, pure functions.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Core — Policy

@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::standing::BindingHome;
+use instrukt_core::ids::{RoleName, SessionRef};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -100,7 +103,7 @@ impl Event {
             Self::DependencyFailing { project, head, .. } => {
                 EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
             }
-            Self::MainFailing { project, .. } => {
+            Self::MainFailing { project, .. } | Self::AttentionMainAdvanced { project, .. } => {
                 EventRef::new(ReferenceKind::RepositoryRef, &format!("{project}/main"))?
             }
             Self::CandidateHeld { project, .. } => EventRef::new(
@@ -375,5 +378,257 @@ impl ReleaseHeld {
             &self.held_release,
         ]));
         producer.emit(context, String::new)
+    }
+}
+
+/// A standing agent explicitly requested operator attention, or the runner
+/// observed a bound standing session waiting for operator input (`NeedsInput`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorAttentionNeeded {
+    pub session: instrukt_core::ids::SessionRef,
+    pub role: instrukt_core::ids::RoleName,
+    pub procedure: Option<String>,
+    pub home: crate::standing::BindingHome,
+    pub episode: String,
+    pub summary: String,
+    pub run_id: Option<String>,
+    pub deep_link: Option<String>,
+}
+
+impl OperatorAttentionNeeded {
+    pub const EVENT_TYPE: &'static str = "runner.operator_attention_needed";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A standing session requires operator attention.".into(),
+            subject_kind: Some(ReferenceKind::Session),
+            home_kinds: vec![super::HomeKind::Project, super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<instrukt_core::ids::SessionRef>("session"),
+                DataField::of::<instrukt_core::ids::RoleName>("role"),
+                DataField::of::<Option<String>>("procedure"),
+                DataField::of::<crate::standing::BindingHome>("home"),
+                DataField::of::<String>("episode"),
+                DataField::of::<String>("summary"),
+                DataField::of::<Option<String>>("run_id"),
+                DataField::of::<Option<String>>("deep_link"),
+            ],
+            related_kinds: vec![ReferenceKind::Session],
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "operator_attention_needed facts must be an object".into(),
+            ));
+        };
+        let (subject, id) = session_episode(context, &self.session, &self.episode)?;
+        let mut producer =
+            ProducerEvent::new(Self::declaration(), subject, self.home.event_home(), data);
+        producer.id = Some(id);
+        producer.emit(context, String::new)
+    }
+}
+
+/// A deliberate request outside a bound standing responsibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorAttentionRequested {
+    pub session: Option<SessionRef>,
+    pub role: Option<RoleName>,
+    pub home: Option<BindingHome>,
+    pub episode: String,
+    pub summary: String,
+    pub run_id: Option<String>,
+    pub deep_link: Option<String>,
+}
+
+impl OperatorAttentionRequested {
+    pub const EVENT_TYPE: &'static str = "instrukt.operator.attention_requested";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A caller requested operator attention for a session or computer.".into(),
+            subject_kind: None,
+            home_kinds: vec![super::HomeKind::Project, super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<Option<SessionRef>>("session"),
+                DataField::of::<Option<RoleName>>("role"),
+                DataField::of::<Option<BindingHome>>("home"),
+                DataField::of::<String>("episode"),
+                DataField::of::<String>("summary"),
+                DataField::of::<Option<String>>("run_id"),
+                DataField::of::<Option<String>>("deep_link"),
+            ],
+            related_kinds: vec![ReferenceKind::Session],
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "operator attention facts must be an object".into(),
+            ));
+        };
+        let (subject, id) = match &self.session {
+            Some(session) => session_episode(context, session, &self.episode)?,
+            None => (
+                EventRef::new(ReferenceKind::Computer, &context.source)?,
+                occurrence_id(&[Self::EVENT_TYPE, &context.source, &self.episode]),
+            ),
+        };
+        let home = self
+            .home
+            .as_ref()
+            .map_or(EventHome::None, BindingHome::event_home);
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        producer.id = Some(id);
+        producer.emit(context, String::new)
+    }
+}
+
+/// The same episode remains recorded if the session gains or loses a binding.
+fn session_episode(
+    context: &EmissionContext,
+    session: &SessionRef,
+    episode: &str,
+) -> Result<(EventRef, String), EnvelopeError> {
+    let session = session.to_string();
+    Ok((
+        EventRef::new(ReferenceKind::Session, &session)?,
+        occurrence_id(&[
+            OperatorAttentionNeeded::EVENT_TYPE,
+            &context.source,
+            &session,
+            episode,
+        ]),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
+    use serde_json::json;
+
+    use super::OperatorAttentionNeeded;
+    use crate::events::{
+        EmissionContext, EventCatalog, EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind,
+    };
+    use crate::standing::BindingHome;
+
+    fn context() -> EmissionContext {
+        EmissionContext {
+            source: "computer-one".into(),
+            time: "2026-11-06T12:00:00Z".parse().unwrap(),
+            project_owner: EventHomeOwner::Unresolved,
+            caller_session: None,
+        }
+    }
+
+    fn sample_attention_fact(home: BindingHome, episode: &str) -> OperatorAttentionNeeded {
+        OperatorAttentionNeeded {
+            session: SessionRef::parse("t3:standing-1").unwrap(),
+            role: RoleName::parse("installation-inspector").unwrap(),
+            procedure: Some("project/instrukt/procedure/host-upgrade".into()),
+            home,
+            episode: episode.into(),
+            summary: "Host binary upgrade required".into(),
+            run_id: Some("run-1".into()),
+            deep_link: Some("https://example.test/threads/standing-1".into()),
+        }
+    }
+
+    #[test]
+    fn operator_attention_needed_registers_in_builtin_catalog() {
+        let catalog = EventCatalog::builtin().unwrap();
+        let decl = catalog.get(OperatorAttentionNeeded::EVENT_TYPE).unwrap();
+        assert_eq!(
+            decl.delivery_kind,
+            instrukt_core::event_type::DeliveryKind::Occurrence
+        );
+        assert_eq!(decl.version, 1);
+        assert_eq!(decl.subject_kind, Some(ReferenceKind::Session));
+        assert_eq!(decl.home_kinds, vec![HomeKind::Project, HomeKind::Company]);
+        assert_eq!(decl.related_kinds, vec![ReferenceKind::Session]);
+    }
+
+    #[test]
+    fn operator_attention_needed_maps_platform_home() {
+        let decl = EventCatalog::builtin()
+            .unwrap()
+            .get(OperatorAttentionNeeded::EVENT_TYPE)
+            .unwrap()
+            .clone();
+        let env = sample_attention_fact(BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&context())
+            .unwrap();
+        decl.validate_producer(&env).unwrap();
+        assert_eq!(env.home, EventHome::None);
+        assert_eq!(env.data["home"], json!("platform"));
+        assert_eq!(
+            env.subject,
+            EventRef::new(ReferenceKind::Session, "t3:standing-1").unwrap()
+        );
+    }
+
+    #[test]
+    fn operator_attention_needed_maps_project_home() {
+        let decl = EventCatalog::builtin()
+            .unwrap()
+            .get(OperatorAttentionNeeded::EVENT_TYPE)
+            .unwrap()
+            .clone();
+        let demo = ProjectSlug::parse("demo").unwrap();
+        let env = sample_attention_fact(BindingHome::Project(demo.clone()), "ep-1")
+            .envelope(&context())
+            .unwrap();
+        decl.validate_producer(&env).unwrap();
+        assert_eq!(env.home, EventHome::Project(demo));
+        assert_eq!(env.data["home"], json!("project:demo"));
+    }
+
+    #[test]
+    fn operator_attention_needed_maps_company_home() {
+        let decl = EventCatalog::builtin()
+            .unwrap()
+            .get(OperatorAttentionNeeded::EVENT_TYPE)
+            .unwrap()
+            .clone();
+        let acme = ProjectSlug::parse("acme").unwrap();
+        let env = sample_attention_fact(BindingHome::Company(acme.clone()), "ep-1")
+            .envelope(&context())
+            .unwrap();
+        decl.validate_producer(&env).unwrap();
+        assert_eq!(env.home, EventHome::Company(acme));
+        assert_eq!(env.data["home"], json!("company:acme"));
+    }
+
+    #[test]
+    fn operator_attention_needed_occurrence_id_depends_on_episode() {
+        let ctx = context();
+        let first = sample_attention_fact(BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&ctx)
+            .unwrap();
+        let same = sample_attention_fact(BindingHome::Platform, "upgrade:0.2.0")
+            .envelope(&ctx)
+            .unwrap();
+        let distinct = sample_attention_fact(BindingHome::Platform, "upgrade:0.3.0")
+            .envelope(&ctx)
+            .unwrap();
+        assert_eq!(first.id, same.id);
+        assert_ne!(first.id, distinct.id);
+    }
+
+    #[test]
+    fn binding_home_from_key_rejects_unsupported_prefix() {
+        assert!(BindingHome::from_key("person:alice").is_err());
     }
 }

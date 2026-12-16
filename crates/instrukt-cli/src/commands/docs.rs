@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 use instrukt_core::docs::{
-    self, DomainRequest, GetRequest, IndexRequest, Taxonomy, ValidationRequest,
+    self, DomainRequest, GetRequest, IndexRequest, ReadAccess, Taxonomy, ValidationRequest,
 };
 use instrukt_core::git;
 use instrukt_core::ids::{ProjectSlug, TodoSlug};
@@ -48,7 +48,7 @@ enum DocsCommand {
     Fold(FoldArgs),
     /// List published snippet ids with their descriptions (phase 1).
     ///
-    /// Shows `general`, every published domain and the snippets of the
+    /// Shows `system`, every published domain and the snippets of the
     /// project the working directory belongs to. Each filter only narrows.
     /// A listing naming a position opens with its source: its folder in the
     /// checkout it was published from, the published commit and the
@@ -178,7 +178,7 @@ struct RenderArgs {
 
 #[derive(Debug, clap::Args)]
 struct IndexArgs {
-    /// Only snippets of this published domain (`general` included);
+    /// Only snippets of this published domain (`system` included);
     /// repeatable.
     #[arg(long = "domain", value_name = "DOMAIN")]
     domains: Vec<String>,
@@ -201,14 +201,14 @@ struct GetArgs {
     ids: Vec<String>,
     /// Read one delivered snippet with its transitive required reads and named
     /// domains in one pass, substituting current compressed units and omitting
-    /// ambient `general` baseline reads for non-`general` roots (plain
+    /// ambient `system` baseline reads for non-`system` roots (plain
     /// `docs get <ID>` always renders full prose).
     #[arg(long, conflicts_with = "target")]
     closure: bool,
     /// Read the documentation as this todo will deliver it.
     #[arg(long, value_name = "SLUG")]
     target: Option<TodoSlug>,
-    /// Read what a domain (`general` included) shows, as its index renders
+    /// Read what a domain (`system` included) shows, as its index renders
     /// it; takes no ids.
     #[arg(long, value_name = "DOMAIN", conflicts_with_all = ["ids", "closure", "target"])]
     domain: Option<String>,
@@ -238,7 +238,7 @@ struct ValidateArgs {
 
 #[derive(Debug, clap::Args)]
 struct SchemaArgs {
-    /// A folder inside `docs/general/`, `docs/domain/<domain>/` or
+    /// A folder inside `docs/system/`, `docs/domain/<domain>/` or
     /// `docs/project/`.
     folder: PathBuf,
 }
@@ -449,15 +449,15 @@ fn render(args: &RenderArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             ctx.out.line(&format!("notice: {notice}"))?;
         }
     }
-    Ok(if !failed {
-        ExitCode::SUCCESS
+    if !failed {
+        Ok(ExitCode::SUCCESS)
     } else if args.check {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     } else {
-        crate::output::could_not(
+        ctx.out.could_not(
             "the findings above leave their files as they were; fix them and run `instrukt docs render` again",
         )
-    })
+    }
 }
 
 /// Renders every skill of the repository from its working tree (the hidden
@@ -505,24 +505,24 @@ fn skills(args: &SkillsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 .line(&format!("{}: {what}", effect.path().display()))?;
         }
         if let Some(failure) = failure {
-            return Ok(crate::output::could_not(&format!(
+            return ctx.out.could_not(&format!(
                 "{}; the files listed above were changed before it, and a rerun plans from what the tree now holds",
                 failure.error
-            )));
+            ));
         }
     }
     for finding in &plan.findings {
         ctx.out.line(&finding.to_string())?;
     }
-    Ok(if !failed {
-        ExitCode::SUCCESS
+    if !failed {
+        Ok(ExitCode::SUCCESS)
     } else if args.check || args.validate {
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     } else {
-        crate::output::could_not(&format!(
+        ctx.out.could_not(&format!(
             "the findings above left every skill and the catalog as they were; fix them and run `{COMMAND}` again"
         ))
-    })
+    }
 }
 
 /// One line per file whose content differs from its rendering or is
@@ -551,6 +551,16 @@ fn check_lines<'a>(
     lines
 }
 
+fn read_access(ctx: &Ctx) -> anyhow::Result<ReadAccess> {
+    Ok(match crate::authorization::caller(ctx)? {
+        Some((assignment, _)) => match assignment.company {
+            Some(company) => ReadAccess::Company(company),
+            None => ReadAccess::Full,
+        },
+        None => ReadAccess::Full,
+    })
+}
+
 fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let listing = docs::index(&IndexRequest {
         home: &ctx.home,
@@ -559,18 +569,21 @@ fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         areas: &args.areas,
         target: args.target.as_ref(),
         project: args.project.as_ref(),
+        access: read_access(ctx)?,
     })?;
     ctx.out.text(&listing)?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let access = read_access(ctx)?;
     let reading = match &args.domain {
         Some(domain) => docs::get_domain(&DomainRequest {
             env: &crate::wiring::environment(ctx)?,
             home: &ctx.home,
             cwd: &ctx.cwd,
             domain,
+            access,
         })?,
         None => docs::get(&GetRequest {
             env: &crate::wiring::environment(ctx)?,
@@ -579,16 +592,20 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             ids: &args.ids,
             closure: args.closure,
             target: args.target.as_ref(),
+            access,
         })?,
     };
+    if !reading.delivered_ids.is_empty() {
+        ctx.activity_subject = Some(reading.delivered_ids.join(","));
+    }
     ctx.out.text(&reading.text)?;
-    Ok(if reading.unresolved {
-        crate::output::could_not(
+    if reading.unresolved {
+        ctx.out.could_not(
             "a configured value in what was asked could not be resolved; the output says where",
         )
     } else {
-        ExitCode::SUCCESS
-    })
+        Ok(ExitCode::SUCCESS)
+    }
 }
 
 fn repo_root(cwd: &Path) -> anyhow::Result<PathBuf> {
@@ -651,9 +668,9 @@ fn schema(args: SchemaArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         for finding in &folder.findings {
             ctx.out.line(&finding.to_string())?;
         }
-        return Ok(crate::output::could_not(
-            "the folder's schema cannot be shown until the findings above are fixed",
-        ));
+        return ctx
+            .out
+            .could_not("the folder's schema cannot be shown until the findings above are fixed");
     }
     let mut text = String::new();
     for (index, effective) in folder.types.iter().enumerate() {
@@ -713,13 +730,13 @@ mod tests {
     fn an_inspection_naming_a_finding_fails_whatever_work_it_also_names() {
         let report = UnitsReport {
             stale: vec![UnitWork {
-                source: "general/policy/alpha".to_owned(),
-                file: "docs/general/policy/alpha.md".to_owned(),
-                unit: "docs/_compressed/general/policy/alpha.md".to_owned(),
+                source: "system/policy/alpha".to_owned(),
+                file: "docs/system/policy/alpha.md".to_owned(),
+                unit: "docs/_compressed/system/policy/alpha.md".to_owned(),
                 source_sha256: "0".repeat(64),
             }],
             findings: vec![UnitFinding {
-                path: "docs/_compressed/general/policy/beta.md".to_owned(),
+                path: "docs/_compressed/system/policy/beta.md".to_owned(),
                 kind: UnitFindingKind::ForbiddenDirective {
                     directive: "@exec: true".to_owned(),
                 },

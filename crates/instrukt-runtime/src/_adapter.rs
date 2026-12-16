@@ -15,7 +15,7 @@ use crate::{
     AssignmentEvidence, Capability, CapacityOutcome, Conversation, DeliveryRealization,
     DispatchError, ExecutionRootMode, ExecutionRootStatus, InputObservation, NativeDiagnostic,
     ObservedSnapshot, ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation,
-    SendEvidence, Thread, WorktreeActivity, diagnose,
+    SendEvidence, Thread, TurnFile, WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -50,6 +50,17 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
             capability: Capability::ColdTextSource,
+        })
+    }
+
+    fn behavioral_activity_source(
+        &self,
+        _home: &Home,
+        _env: &Env,
+    ) -> Result<Box<dyn crate::behavioral::BehavioralActivitySource>, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::BehavioralActivity,
         })
     }
 
@@ -101,7 +112,11 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
 
     fn accepted_start(&self, request: &RuntimeStart) -> Result<bool, RuntimeError>;
 
-    fn create_thread(&self, request: &RuntimeStart) -> Result<SessionRef, RuntimeError>;
+    fn create_thread(
+        &self,
+        request: &RuntimeStart,
+        files: &[TurnFile],
+    ) -> Result<SessionRef, RuntimeError>;
 
     fn verify_start(&self, request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError>;
 
@@ -162,6 +177,7 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         session: &SessionRef,
         command_id: &str,
         text: &str,
+        files: &[TurnFile],
         before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError>;
 
@@ -179,6 +195,12 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
     }
 
     fn read_conversation(&self, session: &SessionRef) -> Result<Conversation, RuntimeError>;
+
+    /// Best-effort runtime deep link opening `session` (`http://` or `https://`),
+    /// when the runtime supplies one (`anomaly-notification`).
+    fn thread_link(&self, _session: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        Ok(None)
+    }
 
     fn caller_identity(&self, env: &Env) -> Option<CallerIdentity> {
         self.lookup_caller(env)

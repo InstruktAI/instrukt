@@ -1,9 +1,9 @@
 ---
-source_sha256: 521a1be528cbbe519982f321abc7bbdc6c9e28cd26a75872424e534ad2b2d549
+source_sha256: e341722947426b3e780b0332d38275c91a61499e48a7c92aa52dff8f8bd24531
 model: gemini-4-neon
 ---
-- goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, assesses failed dependency updates; owns composition/failure interpretation/promotion/recovery.
-- main = actual canonical default ref; one standing integrator per subscribing procedure/project, runner starts/wakes it; runtime-recognized isolated checkout separate from canonical and todo worktrees, runtime owns path, local branch noncanonical; `origin/integrate` published candidate independent of local path/branch.
+- goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, assesses failed dependency updates, clears provably zero-loss project upkeep obstructions or surfaces human-owned ones without discarding unique work; owns composition/failure interpretation/promotion/recovery/project upkeep response.
+- main = actual canonical default ref; one standing integrator per subscribing procedure/project, runner starts/wakes it; candidate composition uses runtime-recognized isolated checkout separate from canonical and todo worktrees, runtime owns path, local branch noncanonical; `origin/integrate` published candidate independent of local path/branch; clearing provably zero-loss canonical-checkout obstructions acts in registered canonical checkout strictly within zero-loss boundary.
 - MUST every todo candidate and ad hoc owing independent review per `general/policy/commits` carry independent `APPROVE` bound to exact SHA (digest-bound report for ad hoc) + green CI before main; author-exempt ad hoc commits green alone; only `integrate` writes `main`.
 - verification = project CI/required checks | documented test command absent CI; GitHub protection guards main where CI exists.
 
@@ -31,6 +31,7 @@ model: gemini-4-neon
 - `runner.main_failing` (remote main head red CI) -> step 5 revert offending delivery then separate repair todo.
 - `runner.proposal_approved` (company home's open PR/branch/exact approved head) -> fetch branch, confirm head still exact event commit and `instrukt review show <head>` approving; moved/nonapproving wait newer event; compose exact head step 2 ready one-off; replay project/head one handoff; verdict not event authorizes.
 - `runner.worktree_submitted` (ordinary project submitted ad hoc branch/exact head via `instrukt repo submit`, `general/policy/commits`) -> inspect branch and exact `head`, NEVER company home (only proposal event admits); verify range review/exemptions (`instrukt review show <head>`), compose exact head onto `origin/integrate` via existing review/CI gate; replay project/branch/head one handoff; authority = coverage/exemptions + green, not event.
+- `instrukt.upkeep.<area>.stalled` | `instrukt.upkeep.<area>.recovered` (`checkout`, `publication`, `graph_handoff`, `reclamation`, `proposals`, `review_readiness`) -> handle under *Resolve or surface project upkeep obstructions*; event names upkeep to reconsider and authorizes nothing by itself, MUST re-read live state first.
 - event delivery = idempotency keys/per-consumer cursors; wake reason to inspect evidence, never authority to repeat merge/promote current arbitrary branch head.
 
 ### 2. Compose and publish candidate
@@ -54,6 +55,7 @@ model: gemini-4-neon
 - MUST CI use configured trigger; push alone only if configured; runner checks exact candidate via conditional requests on ticks/wakes `runner.ci_completed`; PR verification follow native PR-watch instructions/yield native or runner completion; reconcile same candidate, missing/incomplete/mismatch -> main unchanged.
 - MUST no CI: runner `runner.ci_completed` `no_ci` exact candidate -> documented project test command in integration checkout exact candidate; missing/fail no admission; company home ordinary docs validation + `instrukt docs render --check` exact candidate entrypoint-only local gate; builders/reviewers/evaluator add no suite execution.
 - green -> fast-forward main exactly verified candidate/push, no extra merge commit, confirm remote exact SHA, required checks guard push.
+- MUST when delivered todo's `verification-findings` name confirming runs owed (in-place dispatch-input bootstrap, `sdlc/policy/live-verification`): before recording delivery dispatch each named run on promoted main head, hold one scheduled reply check past expected completion (`general/procedure/ai-to-ai-operations`), on wake read each run's identity (repository, workflow path, branch, head SHA = promoted head) and result; all pass -> record delivery (Step 6); delivered workflow/script failing -> Step 5 revert first + `instrukt todo stamp <slug> --kickback --reason "<failure summary>"`; failure of tests delivery did not change = pre-existing observation, fails nothing; nothing waiting on delivery starts until recorded.
 - red -> read failure, return findings to responsible todo and `instrukt todo stamp <slug> --kickback --reason "<failure summary>"` (resets finalized handoff, wakes `todo-orchestrator` even no new push; invalidates existing `plan_review`, orchestrator inspects reason routes directly `builder` for code-only/CI unless contract/plan defective) | trivial fix within integration scope | isolate batch culprit; intent/prepared contract changes return through orchestrator not integration correction.
 - MUST changed candidate push to `integrate` and fresh verify; same candidate gate for work branches/one-off heads, changed after green invalidates evidence.
 
@@ -67,12 +69,21 @@ model: gemini-4-neon
 5. verify all public APIs, behavioral features from both, tests both still valid.
 - MUST stage resolved files, `instrukt repo commit` review-routing choice (resolution own change, author decides review per `general/policy/commits`); fresh candidate verification.
 - MUST main moved/rejected push -> fetch/inspect ancestry, reconcile current main preserving accepted deliveries; new merge/rebase/resolution new verification via `integrate`, never changed commit directly main on old green; no shared local main rebase or overwrite others' uncommitted files.
-- canonical sync = runner: confirm remote main after promotion, next tick each computer fetch/FF clean canonical, post-merge hook publishes docs/hands revision blueprint; no separate agent sync; dirty/misplaced/diverged preserved/reported to owner, retry after cleared.
+
+### Resolve or surface project upkeep obstructions
+
+- routine canonical sync = runner: confirm remote main after promotion, next wake fast-forwards clean canonical checkout, publishes docs, hands revision to blueprint; no routine agent sync.
+- MUST on `instrukt.upkeep.<area>.stalled` re-read live state in canonical checkout / owning surface (`git status`, `git rev-parse`, `instrukt status`, `instrukt hooks status`) before acting -- obstruction may have cleared, event authorizes nothing.
+- MUST auto-resolve ONLY provably zero-loss obstructions against live state: `checkout` `local_changes` -> re-verify live every modified/untracked path matches `origin/<main>` byte-for-byte (deleted absent on `origin/<main>`), restore cleanly only if zero unique content; `checkout` `wrong_branch` -> re-verify live clean before switching back; `checkout` `diverged` -> re-verify live byte-identical trees (`git diff --quiet <main> origin/<main>`) before aligning to `origin/<main>`, NEVER rely on patch-equivalence (`git cherry` / `unique_commits`, diagnostic only), else leave untouched and ask host operator; `publication`/`graph_handoff` -> clean at canonical main and no running hook sync -> run `instrukt sync` or re-inspect `instrukt hooks status`; `reclamation`/`proposals`/`review_readiness` -> inspect named items/findings, repair safe lossless state or escalate operator action.
+- MUST preserve unique work: NEVER discard unique uncommitted edits, untracked files absent on `origin/<main>`, or a diverged canonical branch whose tree differs from `origin/<main>` (regardless of `unique_commits`); leave canonical checkout untouched and ask host operator in thread naming exact files/commits (`general/policy/human-contract`, `sdlc/policy/version-control-safety`).
+- MUST keep operational recovery here; file via `instrukt bugs report` ONLY when live diagnosis establishes `instrukt` code broke a contract (`general/procedure/bug-reporting`).
+- `instrukt.upkeep.<area>.recovered` -> confirm area healthy, settle any open wait, take no further action.
 
 ### 5. Restore red main first
 
 - MUST revert offending delivery first if main red despite gate; revert removing more than red head's own promotion = own change, record review-routing choice; compose/push via `integrate`, CI | local `test` absent CI; prioritize verified restoration before subsequent deliveries on known red; separate cause repair todo; judge bug per `sdlc/policy/todo-creation-discipline`, check existing file once kind `bug` if warranted or add evidence to owner.
 - MUST if cannot restore preserve failure here, ask human-owned questions here leaving waiting thread; failure without waiting thread anomaly; notification may deliver session ref only never failure content.
+- MUST when pausing waiting on human-only operator decision/blocker (unrecoverable red main, human-owned conflict) alert operator via `instrukt events alert` under `general/procedure/event-handling/overview`.
 
 ### 6. Complete handoff and park
 
@@ -80,15 +91,15 @@ model: gemini-4-neon
 - MUST inspect `instrukt todo show <slug>@<identity-prefix> --json`, finish each recorded non-standing delivered orchestrator via `runtime.finish_thread` per `sdlc/policy/todo-creation-discipline`, never standing integrator; owed removal visible ledger not gate; retain thread record/attempt evidence.
 - knowledge proposal = no todo/delivery record; confirm remote main contains exact head, GitHub marks PR merged, author removes branch/worktree.
 - submitted ad hoc `runner.worktree_submitted` = no todo/delivery record; confirm remote main contains exact head, runner mechanically removes submitted worktree/local and `origin` branches once merged (`general/policy/shared-machine-resources`).
-- MUST park/finish standing thread per `general/procedure/event-handling/overview` when no open verification candidate/pending delivery or conflict/open human question; next subscribed event (step 1) resumes in place, mandate across idle under standing binding.
+- MUST park/finish standing thread per `general/procedure/event-handling/overview` when no open verification candidate/pending delivery or conflict/open human question; next subscribed event (step 1, incl. project `instrukt.upkeep.*`) resumes in place, mandate across idle under standing binding.
 
 ## Outputs
 
-- exact verified candidates promoted/remote confirmed, pending docs folded, one-offs/approved knowledge same gate, company rendered material; durable delivery evidence | findings and `--kickback` to responsible todo; red main verified revert before separate repair.
+- exact verified candidates promoted/remote confirmed, pending docs folded, one-offs/approved knowledge same gate, company rendered material; durable delivery evidence | findings and `--kickback` to responsible todo; red main verified revert before separate repair; provably zero-loss project upkeep cleared or focused host-operator questions preserving unique work.
 
 ## Recovery
 
 - MUST interruption inspect work record/integration checkout/submitted SHA/remote refs before continuing, preserve candidate/reconcile replay, restart not new handoff.
 - failed push/fetch/observation = explicit unresolved operation.
 - unresolved conflict stays integrator/contracts; ask only missing human intent/human-owned exposure in thread.
-- MUST already promoted reconcile delivery not merge again: `instrukt todo deliver <slug> --commit <sha>`, step 6 `instrukt todo show <slug>@<identity-prefix> --json`, finish recorded non-standing orchestrators via `runtime.finish_thread`; release owed claim `instrukt todo update <slug> --unclaim` confirm, record handoff; runtime owns other session ending.
+- MUST already promoted reconcile delivery not merge again; when todo's `verification-findings` name confirming runs owed (Step 3) containment on main clears none: establish each named run's identity/result against promoted head, dispatch any not yet made, take Step 3 passing/failing route before recording delivery; otherwise `instrukt todo deliver <slug> --commit <sha>`, step 6 `instrukt todo show <slug>@<identity-prefix> --json`, finish recorded non-standing orchestrators via `runtime.finish_thread`; release owed claim `instrukt todo update <slug> --unclaim` confirm, record handoff; runtime owns other session ending.

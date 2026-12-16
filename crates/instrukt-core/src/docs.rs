@@ -110,14 +110,16 @@ pub use _identity::{
     published_source,
 };
 pub use _position::{
-    AgentCli, DomainIndex, FolderSections, GENERAL, GeneralIndex, INDEX_FILE, Position,
-    PositionIndex, PositionSchema, ProjectIndex, RESERVED_DOMAIN_FOLDERS, SCHEMA_FILE,
+    AgentCli, DomainIndex, FolderSections, INDEX_FILE, Position, PositionIndex, PositionSchema,
+    ProjectIndex, RESERVED_DOMAIN_FOLDERS, SCHEMA_FILE, SYSTEM, SystemIndex,
     is_reserved_domain_folder,
 };
 pub use _refs::{RefTarget, Reference};
 pub(crate) use _render::render_unit_body;
 pub use _render::{ConfigRefusal, RenderContext, Rendered, Values, fenced, render};
-pub use _retrieval::{DomainRequest, GetRequest, IndexRequest, Reading, get, get_domain, index};
+pub use _retrieval::{
+    DomainRequest, GetRequest, IndexRequest, ReadAccess, Reading, get, get_domain, index,
+};
 pub use _schema::{
     EffectiveSchema, FolderSchema, Imposer, REQUIRED_READS, SEE_ALSO, SchemaSection, schema,
 };
@@ -266,7 +268,7 @@ pub enum DocsError {
     )]
     OutsideRepository { path: PathBuf },
     #[error(
-        "{} lies outside every documentation position; the positions are docs/general/, docs/domain/<domain>/ and docs/project/",
+        "{} lies outside every documentation position; the positions are docs/system/, docs/domain/<domain>/ and docs/project/",
         path.display()
     )]
     OutsidePositions { path: PathBuf },

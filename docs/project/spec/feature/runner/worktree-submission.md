@@ -42,8 +42,13 @@ facts and worktree ownership from the caller's worktree:
 | Head | The exact commit SHA at `HEAD`. | Refused if `HEAD` cannot be resolved as a commit. |
 
 A refused invocation records no submission fact and emits no event. Company
-homes submit knowledge proposals through pull-request review
-(`project/instrukt/spec/domain/company`), not ad-hoc worktree submission.
+home repositories (repositories whose project layer declares
+`company_repository: true`) submit knowledge proposals through pull-request
+review (`project/instrukt/spec/domain/company`), not ad-hoc worktree
+submission; this exclusion reads the repository's `company_repository: true`
+setting rather than the `~/.instrukt/companies/` path prefix or the caller's
+session binding, so ordinary registered projects under `<company>/projects/<name>/`
+submit ad-hoc worktrees normally (`project/instrukt/policy/standing-agent-freedom`).
 
 ### Submission aggregate and lifecycle
 
@@ -154,5 +159,5 @@ And no submission is recorded or published
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](../configuration/roles-and-capabilities.md)
 - [project/instrukt/spec/feature/runner/event-envelope](event-envelope.md)
 - [project/instrukt/spec/feature/runner/event-transport](event-transport.md)
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
+- [general/policy/commits](../../../../domain/general/policy/commits.md)
+- [general/principle/trust-and-guardrails](../../../../domain/general/principle/trust-and-guardrails.md)

@@ -127,6 +127,7 @@ mod tests {
         ReviewIdentities {
             trusted_bots: vec![bot(2, "author[bot]")],
             reviewer: bot(3, "reviewer[bot]"),
+            reviewer_app_id: 30,
         }
     }
 

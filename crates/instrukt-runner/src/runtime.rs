@@ -7,10 +7,11 @@ pub use instrukt_runtime::{
     DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus,
     InputObservation, InputState, LaunchInteractionMode, LaunchRuntimeMode, Message,
     NativeActivity, NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn,
-    OpeningInput, Presence, Profiles, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT,
-    Readiness, ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
+    OpeningInput, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
+    ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
     RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
-    ThreadLifecycle, TurnState, UsageWindow, WorktreeRequest, diagnose, reference, thread_title,
+    ThreadLifecycle, TurnFile, TurnState, UsageWindow, WorktreeRequest, diagnose, reference,
+    thread_title,
 };
 pub use instrukt_runtime::{cold_text, purge};
 
@@ -35,6 +36,9 @@ pub struct RuntimeAssignment<'a> {
     /// An existing linked worktree of `request.checkout` to attach on initial
     /// launch; persisted on [`NativeLaunch::existing_worktree`].
     pub existing_worktree: Option<&'a Path>,
+    /// Files riding in memory beside `request` for this opening turn; never
+    /// persisted in `runtime_bindings.request` or `runtime_generations.request`.
+    pub turn_files: &'a [TurnFile],
     pub now: jiff::Timestamp,
 }
 

@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/company-plugin.rs
+assertion_line: 576
+expression: "format!(\"REQUIRED_READ\\n{req_refused}\\nSEE_ALSO\\n{see_also_refused}\")"
+---
+REQUIRED_READ
+docs/project/concept/internal-expanded.md: reference-visibility-invalid: internal cannot require project/company-acme/concept/local-expanded (local)
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again
+
+SEE_ALSO
+docs/project/concept/public-expanded.md: skill-reference-invalid: project/company-acme/concept/local-listed: See Also target is outside or uncarried
+instrukt: the findings above left every skill and the catalog as they were; fix them and run `instrukt docs skills` again

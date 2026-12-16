@@ -8,8 +8,11 @@ mod _admission;
 mod _candidate;
 pub(crate) mod _coreview;
 pub(crate) mod _coreview_store;
+mod _legacy;
 mod _moment;
 mod _publication;
+mod _publication_pass;
+mod _publication_store;
 mod _recognition;
 mod _store;
 mod _transfer;
@@ -33,6 +36,7 @@ pub use _coreview_store::{
     GateCause, OwnerApprovalRecord, OwnerApprovalSourceKind, PullHeadRecord, ReviewGateRecord,
     head_lacks_owner_approval, maintain_coreview_lifecycle, prune_coreview_state,
 };
+pub use _legacy::review_migration;
 pub use _moment::Moment;
 #[cfg(test)]
 pub(crate) use _publication::BODY_LIMIT;
@@ -751,7 +755,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         repository: &str,
         head: &CommitSha,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<bool, String> {
+    ) -> instrukt_runner::interfaces::ProposalAnswer<bool> {
         super::_proposals::heads_pull(&self.access, repository, head, clock)
     }
 
@@ -759,7 +763,8 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         &self,
         proposal: &instrukt_runner::interfaces::ProposalPull<'_>,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<instrukt_runner::interfaces::ProposalOpening, String> {
+    ) -> instrukt_runner::interfaces::ProposalAnswer<instrukt_runner::interfaces::ProposalOpening>
+    {
         super::_proposals::open(&self.access, proposal, clock)
     }
 
@@ -838,7 +843,16 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         owner_approval_required: bool,
     ) -> Result<Option<CommitSha>, String> {
         let held = evidence(&self.home, project, head).map_err(|error| error.to_string())?;
-        let Some(version) = approving(&held) else {
+        let base = if let Some(version) = approving(&held) {
+            Some(version.base.clone())
+        } else if held.current().is_none()
+            && let Some(derived) = held.derived.as_ref().filter(|d| d.withdrawn.is_none())
+        {
+            Some(CommitSha::parse(&derived.canonical).map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let Some(base) = base else {
             return Ok(None);
         };
         if _coreview_store::head_lacks_owner_approval(
@@ -852,7 +866,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         {
             return Ok(None);
         }
-        Ok(Some(version.base.clone()))
+        Ok(Some(base))
     }
 
     fn identities(&self) -> Result<instrukt_runner::interfaces::ReviewIdentities, String> {
@@ -911,213 +925,35 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         _candidate::candidate_finding(self, query, now, clock).map_err(|error| error.to_string())
     }
 
-    fn publish(
+    fn derive_pull_head(
+        &self,
+        query: &instrukt_runner::interfaces::PullHeadQuery<'_>,
+        now: Timestamp,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<bool, String> {
+        _candidate::derive_pull_head(self, query, now, clock).map_err(|error| error.to_string())
+    }
+
+    fn has_owed_publications(
         &self,
         project: &instrukt_runner::interfaces::ProjectRef,
-        repository: &str,
         eligible: &[(u64, CommitSha)],
         candidate: Option<&CommitSha>,
+        trigger: &instrukt_runner::interfaces::PublishTrigger,
+    ) -> Result<bool, String> {
+        _publication_pass::has_owed_publications(self, project, eligible, candidate, trigger)
+            .map_err(|error| error.to_string())
+    }
+
+    fn publish(
+        &self,
+        pass: &instrukt_runner::interfaces::PublishPass<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<BTreeSet<CommitSha>, String> {
-        publish(
-            &self.home,
-            &self.access,
-            project,
-            repository,
-            eligible,
-            candidate,
-            now,
-            clock,
-        )
-        .map_err(|error| error.to_string())
+        _publication_pass::publish(&self.home, &self.access, pass, now, clock)
+            .map_err(|error| error.to_string())
     }
-}
-
-/// Publishes the current verdict of every commit whose head verdict stands
-/// here, and recognises what the reviewer bot already published for each
-/// eligible head this computer holds no evidence of (`github-apps`, Verdict
-/// publication). Returns the commits recognised in this pass, retires expired
-/// derived approvals in `state/instrukt.db`, and prunes stale `review:*`
-/// validators via Runner's published [`RequestValidators`] contract.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the tick's publication pass borrows each input from its own owner"
-)]
-fn publish(
-    home: &Home,
-    access: &super::GitHubAccess,
-    project_ref: &instrukt_runner::interfaces::ProjectRef,
-    repository: &str,
-    eligible: &[(u64, CommitSha)],
-    candidate: Option<&CommitSha>,
-    now: Timestamp,
-    clock: &dyn Fn() -> Timestamp,
-) -> Result<BTreeSet<CommitSha>, ReviewError> {
-    let project = &project_ref.slug;
-    let owner_approval_required =
-        instrukt_core::config::Configuration::load(home, Some(&project_ref.root))
-            .and_then(|cfg| cfg.review_owner_approval())
-            .map_err(|error| refused(error.to_string()))?;
-    let gh = access
-        .review_client(repository, clock)
-        .map_err(|error| refused(error.to_string()))?;
-    let reviewer = access
-        .review_identities()
-        .map_err(|error| refused(error.to_string()))?
-        .reviewer;
-    let publication = _recognition::Publication {
-        validators: instrukt_runner::validators::RequestValidators::for_home(home),
-        gh: &gh,
-        project,
-        repository,
-        reviewer: &reviewer,
-    };
-    let pulls_at = |commit: &CommitSha| -> Vec<u64> {
-        eligible
-            .iter()
-            .filter(|(_, head)| head == commit)
-            .map(|(number, _)| *number)
-            .collect()
-    };
-    let (standing, recorded_pull_heads) = match _store::reader(home)? {
-        Some(conn) => (
-            _store::standing(&conn, project)?,
-            _coreview_store::load_pull_heads(&conn, project)?,
-        ),
-        None => (Vec::new(), Vec::new()),
-    };
-    for (commit, version) in &standing {
-        let pulls = pulls_at(commit);
-        let status_override = if version.verdict == Verdict::Approve {
-            let mut headed_pulls: BTreeSet<u64> = pulls.iter().copied().collect();
-            for head_row in &recorded_pull_heads {
-                if &head_row.head_commit == commit {
-                    headed_pulls.insert(head_row.pull_request);
-                }
-            }
-            let mut awaiting_owner = false;
-            for pr in headed_pulls {
-                if _coreview_store::head_lacks_owner_approval(
-                    home,
-                    project,
-                    pr,
-                    commit,
-                    owner_approval_required,
-                )? {
-                    awaiting_owner = true;
-                    break;
-                }
-            }
-            awaiting_owner.then_some(_recognition::StatusOverride::PendingOwnerApproval)
-        } else {
-            None
-        };
-        let target = _recognition::Target {
-            published: _publication::Published {
-                verdict: version.verdict,
-                name: version.name.clone(),
-                moment: version.moment,
-            },
-            body: Some(_publication::body(
-                &version.name,
-                version.moment,
-                &version.report,
-                commit,
-            )),
-            status_first: false,
-            status_override,
-        };
-        publication.deliver(commit, &target, &pulls)?;
-    }
-    let mut current: Vec<CommitSha> = standing.iter().map(|(commit, _)| commit.clone()).collect();
-    current.extend(candidate.cloned());
-    let derived = standing_derived(home, project)?;
-    for approval in &derived {
-        // Only one GitHub already shows as the status is completed here;
-        // the candidate's own pass publishes one GitHub does not show.
-        let target = derived_target(approval);
-        match publication.status_shows(&approval.candidate, &target) {
-            Ok(true) => {
-                publication.deliver(
-                    &approval.candidate,
-                    &target,
-                    &pulls_at(&approval.candidate),
-                )?;
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(
-                    event = "review_derived_status_check_failed",
-                    project = %project,
-                    candidate = %approval.candidate,
-                    error = %error
-                );
-            }
-        }
-    }
-    let mut heads: Vec<&CommitSha> = eligible.iter().map(|(_, head)| head).collect();
-    heads.sort();
-    heads.dedup();
-    let mut recognised_commits = BTreeSet::new();
-    for commit in heads {
-        // A commit whose verdict this computer holds is published from it,
-        // never recognised.
-        if standing.iter().any(|(held, _)| held == commit)
-            || derived.iter().any(|approval| &approval.candidate == commit)
-        {
-            continue;
-        }
-        current.push(commit.clone());
-        let pulls = pulls_at(commit);
-        let recognised = match publication.recognise(commit, &pulls) {
-            Ok(recognised) => recognised,
-            Err(error) => {
-                tracing::warn!(event = "review_recognition_failed", project = %project, commit = %commit, error = %error);
-                continue;
-            }
-        };
-        let Some(recognised) = recognised else {
-            continue;
-        };
-        recognised_commits.insert(commit.clone());
-        tracing::info!(event = "review_verdict_recognised", project = %project, commit = %commit, verdict = recognised.published.verdict.as_str());
-        let status_override = if recognised.published.verdict == Verdict::Approve {
-            let mut awaiting_owner = false;
-            for &pr in &pulls {
-                if _coreview_store::head_lacks_owner_approval(
-                    home,
-                    project,
-                    pr,
-                    commit,
-                    owner_approval_required,
-                )? {
-                    awaiting_owner = true;
-                    break;
-                }
-            }
-            awaiting_owner.then_some(_recognition::StatusOverride::PendingOwnerApproval)
-        } else {
-            None
-        };
-        let target = _recognition::Target {
-            published: recognised.published,
-            body: recognised.body,
-            status_first: false,
-            status_override,
-        };
-        publication.deliver(commit, &target, &pulls)?;
-    }
-    let mut db = _store::open(home)?;
-    db.write(|tx| _store::retire_derived(tx, project, retention_cutoff(now), &current))?;
-    drop(db);
-    let mut keep_commits: BTreeSet<CommitSha> = current.into_iter().collect();
-    keep_commits.extend(derived.iter().map(|approval| approval.candidate.clone()));
-    let keep_pulls: BTreeSet<u64> = eligible.iter().map(|(number, _)| *number).collect();
-    publication.prune_validators(&keep_commits, &keep_pulls);
-    let review_project = self::project(project_ref.slug.clone(), &project_ref.root);
-    maintain_coreview_lifecycle(home, &review_project, &keep_pulls, &BTreeSet::new(), now)?;
-    Ok(recognised_commits)
 }
 
 /// What an export handed off.
@@ -2079,5 +1915,281 @@ mod tests {
         assert_eq!(held(&withdrawn), None);
         assert_eq!(held(&past), None);
         assert!(held(&active).is_some());
+    }
+
+    fn write_test_review_home_config(home: &Home) {
+        std::fs::write(
+            home.root().join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\ngithub:\n  api_url: http://127.0.0.1:1\n  project_app: project\n  apps:\n    project:\n      app_id: 1\n      slug: instrukt-project\n      bot:\n        id: 1\n        node_id: BOT_1\n        login: instrukt-project[bot]\n      private_key: \"${{TEST_APP_KEY}}\"\n    author:\n      app_id: 2\n      slug: instrukt-author\n      bot:\n        id: 2\n        node_id: BOT_2\n        login: instrukt-author[bot]\n      private_key: \"${{TEST_APP_KEY}}\"\n    reviewer:\n      app_id: 3\n      slug: instrukt-reviewer\n      bot:\n        id: 3\n        node_id: BOT_3\n        login: instrukt-reviewer[bot]\n      private_key: \"${{TEST_APP_KEY}}\"\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+    }
+
+    fn review_work_fixture() -> (
+        Fixture,
+        instrukt_runner::interfaces::ProjectRef,
+        ReviewWork,
+        CommitSha,
+    ) {
+        let fixture = fixture();
+        write_test_review_home_config(&fixture.home);
+        git(
+            &fixture.project.root,
+            &["update-ref", "refs/remotes/origin/main", "main"],
+        );
+        let main_head =
+            CommitSha::parse(&git(&fixture.project.root, &["rev-parse", "main"])).unwrap();
+        let project_ref = instrukt_runner::interfaces::ProjectRef {
+            slug: fixture.project.slug.clone(),
+            root: fixture.project.root.clone(),
+        };
+        let work = ReviewWork::new(
+            fixture.home.clone(),
+            std::sync::Arc::new(crate::work::GitHubAccess::new(fixture.home.clone())),
+            None,
+        );
+        (fixture, project_ref, work, main_head)
+    }
+
+    #[test]
+    fn has_owed_publications_ignores_missing_pr_head_commit() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger};
+
+        let (_fixture, project_ref, work, _) = review_work_fixture();
+        assert!(
+            !work
+                .has_owed_publications(
+                    &project_ref,
+                    &[(99, sha('9'))],
+                    None,
+                    &PublishTrigger::default(),
+                )
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn has_owed_publications_reports_exempted_pr_head_without_sweep() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger};
+
+        let (fixture, project_ref, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        exempt_side(&fixture, &fixture.side, now);
+        assert!(
+            work.has_owed_publications(
+                &project_ref,
+                &[(11, fixture.side.clone())],
+                None,
+                &PublishTrigger::default(),
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn derive_pull_head_skips_uncovered_head() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger, PullHeadQuery};
+
+        let (fixture, project_ref, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let trigger = PublishTrigger::default();
+        let query = PullHeadQuery {
+            project: &project_ref,
+            repository: "acme/demo",
+            head: &fixture.side,
+            pulls: &[11],
+            trigger: &trigger,
+        };
+        assert!(!work.derive_pull_head(&query, now, &|| now).unwrap());
+        assert!(
+            derived_approval(&fixture.home, &fixture.project.slug, &fixture.side)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn derive_pull_head_records_derived_approval_for_exempted_head() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger, PullHeadQuery};
+
+        let (fixture, project_ref, work, main_head) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let trigger = PublishTrigger::default();
+        exempt_side(&fixture, &fixture.side, now);
+
+        let query = PullHeadQuery {
+            project: &project_ref,
+            repository: "acme/demo",
+            head: &fixture.side,
+            pulls: &[11],
+            trigger: &trigger,
+        };
+        assert!(work.derive_pull_head(&query, now, &|| now).unwrap());
+        let recorded = derived_approval(&fixture.home, &fixture.project.slug, &fixture.side)
+            .unwrap()
+            .expect("derived approval recorded for exempted PR head");
+        assert_eq!(recorded.canonical, main_head.as_str());
+        assert!(recorded.withdrawn.is_none());
+        assert!(
+            work.carries_verdict(&fixture.project.slug, &fixture.side)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn derive_pull_head_skips_owner_gated_head() {
+        use instrukt_runner::interfaces::{AutomaticReview as _, PublishTrigger, PullHeadQuery};
+
+        let (fixture, project_ref, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let trigger = PublishTrigger::default();
+        git(&fixture.project.root, &["checkout", "-qb", "gated", "main"]);
+        let gated_head = commit(&fixture.project.root, "gated.txt", "gated");
+        git(&fixture.project.root, &["checkout", "-q", "main"]);
+        exempt_side(&fixture, &gated_head, now);
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| {
+            _coreview_store::upsert_pull_head(
+                tx,
+                &fixture.project.slug,
+                &PullHeadRecord {
+                    pull_request: 12,
+                    head_commit: gated_head.clone(),
+                    todo_id: None,
+                    observed_at: now,
+                },
+            )?;
+            _coreview_store::upsert_gate(
+                tx,
+                &fixture.project.slug,
+                &ReviewGateRecord {
+                    pull_request: 12,
+                    cause: GateCause::OwnerInvolved,
+                    asked_by: None,
+                    owner_actor: Some("owner".into()),
+                    source_ref: "comment:1".into(),
+                    head_commit: gated_head.clone(),
+                    involved_at: now,
+                    todo_id: None,
+                },
+            )
+        })
+        .unwrap();
+        drop(db);
+
+        let query = PullHeadQuery {
+            project: &project_ref,
+            repository: "acme/demo",
+            head: &gated_head,
+            pulls: &[12],
+            trigger: &trigger,
+        };
+        assert!(!work.derive_pull_head(&query, now, &|| now).unwrap());
+        assert!(
+            derived_approval(&fixture.home, &fixture.project.slug, &gated_head)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    fn seed_standing_derived(fixture: &Fixture, head: &CommitSha, now: Timestamp) -> CommitSha {
+        let approval = tick_derived(head, now);
+        let expected_base = CommitSha::parse(&approval.canonical).unwrap();
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| _store::record_derived(tx, &fixture.project.slug, &approval))
+            .unwrap();
+        expected_base
+    }
+
+    #[test]
+    fn approved_head_accepts_standing_derived_approval() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
+
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let expected_base = seed_standing_derived(&fixture, &fixture.side, now);
+        assert_eq!(
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, false)
+                .unwrap(),
+            Some(expected_base)
+        );
+    }
+
+    #[test]
+    fn approved_head_holds_derived_approval_when_owner_approval_missing() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
+
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        seed_standing_derived(&fixture, &fixture.side, now);
+        assert_eq!(
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, true)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn approved_head_accepts_derived_approval_once_owner_approved() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
+
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        let expected_base = seed_standing_derived(&fixture, &fixture.side, now);
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| {
+            _coreview_store::upsert_owner_approval(
+                tx,
+                &fixture.project.slug,
+                &OwnerApprovalRecord {
+                    pull_request: 7,
+                    head_commit: fixture.side.clone(),
+                    owner_actor: "owner".into(),
+                    source_kind: OwnerApprovalSourceKind::NativeReview,
+                    source_ref: "review:1".into(),
+                    source_url: "https://github.com/acme/demo/pull/7#pullrequestreview-1".into(),
+                    writers: vec!["owner".into()],
+                    decision_words: "LGTM".into(),
+                    carried_from_head: None,
+                    carried_by_session: None,
+                    recorded_at: now,
+                },
+            )
+        })
+        .unwrap();
+        drop(db);
+
+        assert_eq!(
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, true)
+                .unwrap(),
+            Some(expected_base)
+        );
+    }
+
+    #[test]
+    fn approved_head_ignores_derived_approval_when_standing_verdict_needs_work() {
+        use instrukt_runner::interfaces::AutomaticReview as _;
+
+        let (fixture, _, work, _) = review_work_fixture();
+        let now = at("2026-11-24T00:00:00Z");
+        seed_standing_derived(&fixture, &fixture.side, now);
+        let mut needs_work = version(now);
+        needs_work.verdict = Verdict::NeedsWork;
+        let mut db = _store::open(&fixture.home).unwrap();
+        db.write(|tx| {
+            let id = _store::settle(tx, &fixture.project.slug, &fixture.side, now)?;
+            _store::add_version(tx, id, &needs_work)
+        })
+        .unwrap();
+        drop(db);
+
+        assert_eq!(
+            work.approved_head(&fixture.project.slug, 7, &fixture.side, false)
+                .unwrap(),
+            None
+        );
     }
 }

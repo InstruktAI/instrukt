@@ -73,6 +73,7 @@ fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow:
 
     let env = Env::default();
     let runtimes = RuntimeRegistry::new();
+    let meter = instrukt_outside::CallMeter::new();
     let request = Request {
         home: &home,
         cwd: dir.path(),
@@ -95,9 +96,10 @@ fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow:
         github: &NoGitHub,
         now: "2026-12-06T12:00:01Z".parse()?,
         company: None,
-        module_stores: vec![],
+        migrations: Default::default(),
         migrated: false,
         defer_runner_restart: false,
+        meter: &meter,
     };
     let status = events_status(&request)?;
     assert_eq!(

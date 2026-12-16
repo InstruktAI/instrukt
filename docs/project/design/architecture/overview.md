@@ -48,6 +48,13 @@ runtime adapter and consumed as facts by publication.
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
 
+Evaluation evidence has no module or switch. Every home records its governed
+actions whatever `modules.todos`, `modules.history` or `runner.runtime`; the
+runner adds session attribution and runtime-activity capture wherever it runs
+with a selected runtime, capture only where that runtime offers behavioral
+activity; `instrukt eval query` and `instrukt eval report` read wherever
+instrukt runs (`project/instrukt/design/architecture/evaluation-evidence`).
+
 One Cargo workspace, one binary `instrukt`. Crates: `instrukt-cli`,
 `instrukt-core`, `instrukt-blueprint`, `instrukt-runtime` (the runtime
 context's vendor-neutral `RuntimeAdapter` trait, structured active/recent turn
@@ -120,7 +127,8 @@ preserving todos → runner → runtime → core. The runner likewise declares
 conversation hosting in `instrukt run` and the conversation assignment lookup;
 `instrukt-company` implements them (along with direct explicit replies for
 `instrukt company reply`, direct outreach for `instrukt company message`,
-target discovery for `instrukt company targets`, and curated status updates for
+workspace member and reachable channel discovery for `instrukt company members`
+and `instrukt company channels`, and curated status updates for
 `instrukt company status`) and the CLI wires them, preserving
 company → runner → runtime → core. Blueprint supplies its release-owned tool
 lifecycle to runner's module installation; runner consumes that API rather than
@@ -220,7 +228,7 @@ Deleting the home is not a lossless reset.
 
 **Two-heuristic locality rule** governs where instrukt places every artifact:
 
-1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/general/`,
+1. **Git-tracked authored source** (code, `instrukt.yaml`, `docs/system/`,
    `docs/domain/<x>/`, `docs/project/`, `docs/_compressed/`,
    root `AGENTS.md`) lives in the project repository.
 2. **Checkout-local tooling glue** (gitignored `.instrukt/schemas/`, generated
@@ -241,7 +249,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | Path | Holds | Re-created from |
 | --- | --- | --- |
 | `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings, global `llm` model endpoints) | the user |
-| `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
+| `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, ordered model candidates, App references) and provider-instance profiles; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`) |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's committed settings document in its repository checkout (alongside committed `instrukt.yaml`) and its owner-only machine-local `secrets.env` (`project/instrukt/spec/feature/configuration/company-homes`) | the company's repository checkout (`company.yaml`); protected secrets commands or home backup (`secrets.env`) |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
@@ -257,6 +265,8 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/company-generation.lock` | the lock under which company home adoptions take turns, held for one run of `instrukt init --company` across its GitHub calls and git transfers | taken again by the next adoption |
 | `state/history.db` | the history store (SQLite, WAL; `-wal` and `-shm` beside it): retained conversations with their documents, their messages and the full-text index over titles and message text, and each source's extraction position and capture confirmations; schema in `project/instrukt/spec/feature/runner/history` | must be preserved: only conversations still held by a source can be extracted again |
 | `state/history.lock` | the history store's write-isolation unit, held for each history write — schema migration and schema-freed reclamation at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), and ongoing dialogue extraction, capture, dialogue-selection pruning and post-pruning/resumed reclamation by the history maintenance writer; readers and non-boundary writers refuse an older schema version directing to `instrukt install` before waiting for the lock, and readers never acquire it. No history read or write takes the writer lock | taken again by the next history write |
+| `state/activity.db` | the activity store (SQLite, WAL; `-wal` and `-shm` beside it): evaluation evidence — governed actions, session attributions, compact runtime acts — and the capture bookkeeping that answers thread retention, owned by work; written in short transactions under `state/activity.lock` by each invoking process and the runner's capture, never under `state/writer.lock`; schema in `project/instrukt/spec/domain/work`, composition in `project/instrukt/design/architecture/evaluation-evidence` | nothing: evidence and examined revisions are kept nowhere else; must be preserved |
+| `state/activity.lock` | the activity store's write-isolation unit, held for each activity write — schema migration at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), each governed action's entry, session attribution and capture batch — and waited for within a bound; readers never acquire it, and no activity write takes the writer lock | taken again by the next activity write |
 | `state/runner.lock` | the lock serializing runner invocations | taken again by the next runner |
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
@@ -300,15 +310,17 @@ and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
 `instrukt company reply` committing only a short post-effect settlement write
 in `state/instrukt.db` after connector acceptance (never holding
-`state/writer.lock` across external network I/O). Synchronous read-only or
-single-file company commands (`instrukt company targets`,
-`instrukt company message`, `instrukt company status`, `instrukt mcp`, admin-DM
-`instrukt config`, and `post-commit` knowledge proposals) never acquire
-`state/writer.lock`. Legacy `state/company-turn-status/*.json` currently
-remains on disk as a fenced divergence tracked in
-`project/instrukt/design/architecture/homes` (not a pattern for new features
-under `project/instrukt/adr/0003-two-store-sqlite-ceiling` and
-`project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+`state/writer.lock` across external network I/O). The binding reads for
+`instrukt company members`, `instrukt company channels`, `instrukt company message`,
+`instrukt company status`, `instrukt mcp`, and `post-commit` knowledge proposals
+take no writer lock. Discovery also runs connector calls without that lock.
+After output, the CLI hands off any outside-call counts in a short transaction
+that can wait for the shared writer lock
+(`project/instrukt/design/architecture/outside-gate`). Legacy
+`state/company-turn-status/*.json` currently remains on disk as a fenced
+divergence tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
@@ -338,14 +350,16 @@ machine-local platform execution root under `INSTRUKT_HOME`, kept outside
 
 
 
-Living workspaces and the external git clone cache live outside
-`state/instrukt.db` and `state/writer.lock` (`sdlc/policy/state-storage`):
+Living workspaces, the external git clone cache and the speech-to-text cache
+live outside `state/instrukt.db` and `state/writer.lock`
+(`sdlc/policy/state-storage`):
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
 | `workspaces/` | Authoritative durable living workspaces owned by the `workspace` context (`project/instrukt/spec/domain/workspace`). Included in `home-backup` archives | Unrecoverable locally once lost unless restored from `home-backup` | Plain filesystem directories with bounded atomic `.meta.yaml` metadata files and leaf-inclusive confinement under the home root; write-isolation unit `state/workspace.lock` (read-only `show` and `list` take no lock and write nothing); per-home scope (`INSTRUKT_HOME`); retention and soft-removal lifecycle owned by `project/instrukt/spec/domain/workspace` |
 | `state/workspace.lock` | Advisory lock file owned by `workspace`, also acquired non-blocking by live-home `instrukt backup restore` | Taken again by the next mutating workspace command | Advisory file lock serializing mutating workspace commands; never shared with `state/writer.lock`, `locks/docs.lock`, `state/runner.lock`, or `state/backup.lock`. Scope: per-home |
 | `cache/git/<host>/<owner>/<repo>/` | Derived external git clones governed by `general/procedure/git-repo-ingestion`; source of truth is the upstream repository and fetched revision; plain git owns writes, with no instrukt registry | Re-cloning requires network transfer; irreplaceable notes belong in living workspaces | Standard persistent git working trees, outside backup; no instrukt lock or rows; per-home, retained for reuse until operator removal |
+| `cache/transcription/` | Derived, owned by installation (`runner` context): the one speech-to-text model file at the pin installation owns, source of truth the pinned upstream revision; and `work/`, the local speech-to-text server's working directory, holding its transient audio conversions while a request runs (`project/instrukt/spec/feature/runner/module-installation`, Local speech-to-text server) | Re-downloading the model (about 574 MB); nothing for `work/` | Plain files under the home, outside backup; the model file is written once through a staging file renamed into place after its checksum matches, and placing it removes any other model file there, so it holds one copy; `work/` is `0700` and its files are removed by the server after each request. Scope: per-home, machine-local, never transferred: a restored or moved home re-creates it on the next `instrukt install` |
 
 The state directory is resolved to its canonical location once, and every path and
 lock above derives from it, so a home reached through a link keeps one authority;
@@ -371,14 +385,14 @@ A project carries `instrukt.yaml` (the project layer) and documentation in
 three positions:
 
 ```
-docs/general/       always on: rendered into every agent CLI's user-scope instruction file   ids general/<type>/…
+docs/system/        always on: rendered into every agent CLI's user-scope instruction file   ids system/<type>/…
 docs/domain/<x>/    on demand: one line in the global file; rendered by `instrukt docs get --domain <x>`   ids <x>/<type>/…
 docs/project/       the project: rendered into its root AGENTS.md   ids project/<slug>/<type>/…
 docs/_compressed/   no position: one compressed unit per in-scope source selected by each position's `index.yaml` compression scope, at the source's path relative to docs/
 ```
 
-Holding `docs/general/` or a `docs/domain/<x>/` is what makes a project
-publish it; one project owns each on a computer, and `general` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
+Holding `docs/system/` or a `docs/domain/<x>/` is what makes a project
+publish it; one project owns each on a computer, and `system` and `project` are never a domain's name. Each position may carry an `index.yaml` selecting
 what is rendered and a `schema.yaml` adding sections
 (`project/instrukt/spec/domain/docs`). The project also carries its one
 committed `AGENTS.md`, at its root, rendered at each commit from
@@ -450,7 +464,9 @@ the command-line parser's own text and exit status 2.
 | Configured transcription endpoint | company | one OpenAI-compatible `POST {url}/audio/transcriptions` `multipart/form-data` request per voice message (no redirects, code-owned upload and response body caps) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.transcription` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
 | OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
-| OS service manager | runner | the ingress receiver's socket and service, and with a company's connector declared the owned service that keeps `instrukt run` running (`project/instrukt/spec/feature/runner/module-installation`) |
+| OS service manager | runner | the ingress receiver's socket and service, with a company's connector declared the owned service that keeps `instrukt run` running, and on macOS with a company's connector declared the owned local speech-to-text server (`project/instrukt/spec/feature/runner/module-installation`) |
+| Homebrew | runner | on macOS, `brew install whisper-cpp ffmpeg` when the speech-to-text server program (`whisper-server`) or the audio converter (`ffmpeg`) is missing from `PATH`; a computer without `brew` has an unmet prerequisite naming it; the installed program keeps Homebrew's version and upgrades (`project/instrukt/spec/feature/runner/module-installation`) |
+| Hugging Face | runner | on macOS, one `https` download of the speech-to-text model at the revision installation pins, refused unless its sha256 matches the pinned checksum (`project/instrukt/spec/feature/runner/module-installation`) |
 | Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
 | GitHub Releases | distribution, runner | distribution publishes per-`stable`-tag releases and the rolling `edge` prerelease (never latest) with per-target archives, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`); runner self-update polls `{github.api_url}/repos/InstruktAI/instrukt/releases` (`?per_page=30` for `stable`, `/tags/edge` for `edge`) directly with conditional `ETag` requests, minimum poll cadence (`MIN_POLL_CADENCE`), and `instrukt-outside::Gate` cooldowns in `instrukt run`, downloading `SHA256SUMS` and target archives over `https` (or loopback `http` only when `github.api_url` targets loopback) (`project/instrukt/spec/domain/runner`) |
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
@@ -521,6 +537,21 @@ the same release share one version. Everything set up afterwards goes through
 the CLI into the configuration layers, never into the skill
 (`project/instrukt/spec/domain/distribution`).
 
+The CLI wires one set of migration participants for installation and live
+restore. Runner inspects the home at the point of use, after the swap for a
+live restore. Each owner supplies its findings, backup targets and conversion
+through runner's `MigrationParticipant` interface
+(`sdlc/policy/domain-ownership`). A participant keeps the inspected work for
+that invocation. The read-only check ends with findings.
+
+Runner owns the order across participants and the shared backup barrier
+(`project/instrukt/spec/feature/runner/module-installation`). A participant
+can require a copy of an unchanged resource when another owner migrates.
+Work decides which company inputs its state migration needs and how to
+protect credentials in copies. A failure stops the sequence and preserves
+the record of completed steps. Cleanup that depends on successful migration
+runs last.
+
 ### Publish
 
 ```mermaid
@@ -532,9 +563,9 @@ flowchart LR
   Q -- yes --> C
   Q -- no --> P[return to git]
   C --> M[refused while the machine's configuration is older]
-  M --> F[validate and render main, units checked; claim and compare general, domain and project positions with their units]
+  M --> F[validate and render main, units checked; claim and compare system, domain and project positions with their units]
   F --> G[patch global index by owner, with lineage facts]
-  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of general]
+  G --> H[global agent files, each source as its current unit or its prose, and their uncompressed copies, if owner of system]
   H --> J[refresh editor schemas and modelines]
   J --> I[fingerprint: prose and units digests; write only what is missing or different; record published commit]
 ```
@@ -693,8 +724,11 @@ its own reviewed one-off worktree; main is integrator-only while `modules.todos`
 is enabled in an adopted project. Before dispatch
 each tick, the runner fetches canonical remote main and fast-forwards a clean
 canonical checkout when it lags. Post-merge publication and blueprint
-maintenance run on each computer; dirty or diverged checkouts are reported and
-preserved. No integrator-owned local sync or main-ahead event is needed. New
+maintenance run on each computer; dirty, misplaced or diverged checkouts are
+preserved untouched, and persistent upkeep obstructions wake their standing
+owner once per stuck state through
+`project/instrukt/spec/feature/runner/maintenance-attention`. No routine
+integrator local sync or main-ahead event is needed. New
 phase branches use freshly fetched origin/main. Session ending remains the
 runtime's responsibility. A step is done when the record carries its artifact
 and stamp, never when a session's reply says so. Whatever needs the human is a
@@ -727,8 +761,10 @@ Cold dialogue maintenance and retention compose the owner contracts in
 `project/instrukt/spec/domain/runner` and
 `project/instrukt/spec/domain/runtime`. The CLI wires company membership and
 hosted-home catalog lookups from company and protected-session snapshots from
-work. It supplies the independent behavioral-extraction completion query when
-that capability exists; absence reaches retention as a deferral.
+work. It wires work's behavioral extraction, whose capture runs in the
+runner's maintenance and whose completion answer retention reads
+(`project/instrukt/design/architecture/evaluation-evidence`); a runtime
+without behavioral activity reaches retention as a deferral.
 
 Periodic pulls, synchronous explicit `instrukt history extract`,
 dialogue-selection pruning and post-pruning or resumed reclamation run through
@@ -1048,9 +1084,9 @@ reading runner's files or contacting remote storage.
 - **Committed docs fail validation:** `sync` publishes nothing for that commit;
   the previous publication stays, and `instrukt hooks status` shows the
   refusal.
-- **Two projects claim one domain, or `docs/general/`:** the second `sync` is
+- **Two projects claim one domain, or `docs/system/`:** the second `sync` is
   refused and names the owner; the published tree is unchanged.
-- **The selected runtime cannot be asked:** the `general` owner's `sync`
+- **The selected runtime cannot be asked:** the `system` owner's `sync`
   writes no global agent file, publishes the rest and names the runtime and
   the cause; the next sync of that project writes them.
 - **A hook manager regenerated a hook file** and dropped instrukt's section:

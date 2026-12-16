@@ -11,7 +11,10 @@ use instrukt_core::config::{Configuration, Env};
 use instrukt_core::fsx;
 use instrukt_core::home::{HOME_DIR_NAME, Home, Opening};
 use instrukt_core::process::Invocation;
-use instrukt_outside::http::{ClientConfig, build_client, read_bounded_body};
+use instrukt_outside::http::{
+    ClientConfig, build_client, read_bounded_body, redact_url, send_metered,
+};
+use instrukt_outside::{CallKey, CallMeter, ChargeRule};
 use sha2::{Digest as _, Sha256};
 
 use super::_admit::{host_target_triple, parse_checksum_for_target};
@@ -24,8 +27,13 @@ const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 /// HTTP timeout for downloading a release archive.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Timeout for running `instrukt install` / `instrukt install --check`.
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Timeout for running writing `instrukt install` (accommodates first-time
+/// macOS local speech-to-text Homebrew install + 574 MB model download + start
+/// wait with margin).
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(1_500);
+
+/// Timeout for running read-only `instrukt install --check`.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeout for checking `<binary> --version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -224,13 +232,14 @@ pub(crate) fn download_and_install_binary(
     api_url: &str,
     target_path: &Path,
     install_target: &InstallTarget,
+    meter: Option<&CallMeter>,
 ) -> Result<(), String> {
     let target = host_target_triple().map_err(|err| err.to_string())?;
     let checksums_text = match &install_target.preloaded_checksums {
         Some(text) => text.clone(),
         None => {
             check_download_url(&install_target.checksums_url, api_url)?;
-            let bytes = download_bytes(&install_target.checksums_url, MAX_CHECKSUMS_BYTES)?;
+            let bytes = download_bytes(&install_target.checksums_url, MAX_CHECKSUMS_BYTES, meter)?;
             String::from_utf8(bytes)
                 .map_err(|err| format!("downloaded SHA256SUMS is not UTF-8: {err}"))?
         }
@@ -270,7 +279,7 @@ pub(crate) fn download_and_install_binary(
         })?;
     check_download_url(&archive_url, api_url)?;
 
-    let archive_bytes = download_bytes(&archive_url, MAX_ARCHIVE_BYTES)?;
+    let archive_bytes = download_bytes(&archive_url, MAX_ARCHIVE_BYTES, meter)?;
     let actual_sha = hex::encode(Sha256::digest(&archive_bytes));
     if actual_sha != parsed.sha256 {
         return Err(format!(
@@ -362,28 +371,55 @@ pub(crate) fn download_and_install_binary(
     Ok(())
 }
 
-/// Runs `<target_binary> install` (or `--self-update-from-service` inside the
-/// owned runner service) against `home`.
+#[derive(serde::Deserialize)]
+struct InstallReportFindings {
+    #[serde(default)]
+    findings: Vec<String>,
+}
+
+/// Extracts the actionable failure detail from a non-zero `instrukt install`
+/// or `instrukt install --check` invocation. Prefers structured JSON
+/// `findings` from stdout over the generic stderr closing line, and falls back
+/// to preserving stderr and stdout when no JSON findings were emitted.
+fn install_failure_detail(stdout: &str, stderr: &str) -> String {
+    if let Ok(report) = serde_json::from_str::<InstallReportFindings>(stdout) {
+        let findings: Vec<&str> = report
+            .findings
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|finding| !finding.is_empty())
+            .collect();
+        if !findings.is_empty() {
+            return findings.join("; ");
+        }
+    }
+    match (stderr.trim(), stdout.trim()) {
+        ("", "") => "exited non-zero without output".to_owned(),
+        (err, "") => err.to_owned(),
+        ("", out) => out.to_owned(),
+        (err, out) => format!("{err}; {out}"),
+    }
+}
+
+/// Runs `<target_binary> install --json` (or `--self-update-from-service --json`
+/// inside the owned runner service) against `home`.
 pub(crate) fn invoke_install(
     target_binary: &Path,
     home: &Home,
     from_service: bool,
 ) -> Result<(), String> {
     let args: &[&str] = if from_service {
-        &["install", "--self-update-from-service"]
+        &["install", "--self-update-from-service", "--json"]
     } else {
-        &["install"]
+        &["install", "--json"]
     };
     let done = Invocation::program(&target_binary.display().to_string(), args)
         .env("INSTRUKT_HOME", &home.root().display().to_string())
         .run(INSTALL_TIMEOUT)
         .map_err(|err| format!("running post-update `instrukt install` failed: {err}"))?;
     if !done.success {
-        let detail = if !done.stderr.trim().is_empty() {
-            done.stderr.trim()
-        } else {
-            done.stdout.trim()
-        };
+        let detail = install_failure_detail(&done.stdout, &done.stderr);
         return Err(format!("post-update `instrukt install` failed: {detail}"));
     }
     Ok(())
@@ -391,7 +427,7 @@ pub(crate) fn invoke_install(
 
 /// Deterministic local post-install health assessment:
 /// 1. `<target_binary> --version` matches `expected_release`,
-/// 2. `<target_binary> install --check` exits 0 (zero unmet findings),
+/// 2. `<target_binary> install --check --json` exits 0 (zero unmet findings),
 /// 3. current-schema global configuration loads cleanly.
 pub(crate) fn assess_installed_binary(
     target_binary: &Path,
@@ -401,17 +437,13 @@ pub(crate) fn assess_installed_binary(
     verify_binary_version(target_binary, expected_release)?;
     let check = Invocation::program(
         &target_binary.display().to_string(),
-        &["install", "--check"],
+        &["install", "--check", "--json"],
     )
     .env("INSTRUKT_HOME", &home.root().display().to_string())
-    .run(INSTALL_TIMEOUT)
+    .run(CHECK_TIMEOUT)
     .map_err(|err| format!("post-install `instrukt install --check` failed to run: {err}"))?;
     if !check.success {
-        let detail = if !check.stderr.trim().is_empty() {
-            check.stderr.trim()
-        } else {
-            check.stdout.trim()
-        };
+        let detail = install_failure_detail(&check.stdout, &check.stderr);
         return Err(format!(
             "post-install `instrukt install --check` reported unmet findings: {detail}"
         ));
@@ -446,7 +478,11 @@ pub(crate) fn verify_binary_version(binary: &Path, expected_release: &str) -> Re
     Ok(())
 }
 
-fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+fn download_bytes(
+    url: &str,
+    max_bytes: usize,
+    meter: Option<&CallMeter>,
+) -> Result<Vec<u8>, String> {
     let client = build_client(&ClientConfig {
         connect_timeout: Duration::from_secs(10),
         request_timeout: DOWNLOAD_TIMEOUT,
@@ -456,11 +492,19 @@ fn download_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     .map_err(|err| format!("failed to build download HTTP client: {err}"))?;
 
     instrukt_outside::runtime::block_on(async {
-        let response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|err| format!("download failed: {}", err.without_url()))?;
+        let req = client.get(url);
+        let response = match meter {
+            Some(meter) => {
+                let key = CallKey::new(
+                    "github",
+                    redact_url(url).trim_end_matches('/').to_owned(),
+                    "runner.self_update",
+                );
+                send_metered(req, meter, &key, ChargeRule::AllCharged).await
+            }
+            None => req.send().await,
+        }
+        .map_err(|err| format!("download failed: {}", err.without_url()))?;
         let status = response.status();
         if !status.is_success() {
             return Err(format!("download returned HTTP {}", status.as_u16()));
@@ -562,5 +606,38 @@ mod tests {
         );
         assert_eq!(parse_reported_version("other 0.1.1\n"), None);
         assert_eq!(parse_reported_version("instrukt \n"), None);
+    }
+
+    #[test]
+    fn install_failure_detail_extracts_json_findings_over_stderr_closing_line() {
+        let report = r#"{
+            "resources": [{"name": "nats", "disposition": "unmet"}],
+            "findings": [
+                "runtime project /work/a: unreachable",
+                "fleet NATS: connection timed out"
+            ],
+            "notices": []
+        }"#;
+        let closing = "instrukt: the installation is incomplete; resolve each entry of the output's `findings` and run `instrukt install` again\n";
+        insta::assert_snapshot!(
+            install_failure_detail(report, closing),
+            @"runtime project /work/a: unreachable; fleet NATS: connection timed out"
+        );
+    }
+
+    #[test]
+    fn install_failure_detail_returns_stderr_when_stdout_is_empty() {
+        insta::assert_snapshot!(
+            install_failure_detail("", "instrukt: cannot write pre-migration backup\n"),
+            @"instrukt: cannot write pre-migration backup"
+        );
+    }
+
+    #[test]
+    fn install_failure_detail_keeps_both_streams_when_non_json_stdout_and_stderr_exist() {
+        insta::assert_snapshot!(
+            install_failure_detail("unmet: fleet NATS: timed out\n", "instrukt: incomplete\n"),
+            @"instrukt: incomplete; unmet: fleet NATS: timed out"
+        );
     }
 }

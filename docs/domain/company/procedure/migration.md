@@ -1,14 +1,14 @@
 ---
 description: 'Migrate or split off a company Linux guest between host boxes.'
 activation_trigger: 'Moving or splitting off a company guest to another host box.'
-visibility: public
+visibility: local
 ---
 
 # Company Migration — Procedure
 
 ## Required reads
 
-- [general/policy/onboarding](../../../general/policy/onboarding.md)
+- [general/policy/onboarding](../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -40,7 +40,7 @@ Move one hosted company cleanly from a source host box to a destination host box
    - **State-bundle mode — capture runtime and provider logins from the same quiesced cut point:** Copy the runtime data directory (for example `~/.t3/userdata`) and provider CLI login directories (for example `~/.claude`, `~/.codex`) over an encrypted host-to-host channel preserving owner-only permissions (`0700`/`0600`).
 
 4. **Restore the state bundle into the destination guest (state-bundle mode only).**
-   - **`~/.instrukt/` on Route A (offsite backup):** On the destination guest (runner still stopped), read `instrukt config -h`, `instrukt secrets -h`, and `instrukt backup restore -h` (`general/policy/context-retrieval`). Configure matching offsite `backup` settings and store the bucket credentials via private secret entry, then run `instrukt backup restore` targeting the recorded source machine ID or exact generation key and supplying the age private identity via its private path/stdin interface. Confirm every restored SQLite database passed integrity verification.
+   - **`~/.instrukt/` on Route A (offsite backup):** On the destination guest (runner still stopped), read `instrukt config -h`, `instrukt secrets -h`, and `instrukt backup restore -h` (`system/policy/context-retrieval`). Configure matching offsite `backup` settings and store the bucket credentials via private secret entry, then run `instrukt backup restore` targeting the recorded source machine ID or exact generation key and supplying the age private identity via its private path/stdin interface. Confirm every restored SQLite database passed integrity verification.
    - **`~/.instrukt/` on Route B (direct encrypted copy):** Place the copied `~/.instrukt/` state into the destination guest preserving owner-only permissions (`0700`/`0600`), and run `PRAGMA integrity_check` on every restored `*.db` and `*.sqlite` database before continuing. Do **not** invoke `instrukt backup restore` on Route B.
    - **Runtime data and provider logins:** Place the transferred runtime data directory and provider CLI login directories into the destination guest with preserved owner-only permissions.
    - **Reconstruct git checkouts without overwriting local files:** Clone the company repository (carrying committed `company.yaml`) and project repositories to their target HEADs into clean staging paths or initialize remotes cleanly so restored gitignored local files (`secrets.env`, `.instrukt/`) inside `~/.instrukt/companies/<key>/` remain intact; confirm `git status` shows clean tracked trees matching the recorded HEAD commits.
@@ -49,13 +49,14 @@ Move one hosted company cleanly from a source host box to a destination host box
    - Re-verify on the source host box that both the source guest's `instrukt` runner (and its OS boot/wake-up registrations) and its agent runtime service remain stopped and disabled (zero chance of dual-active connectors).
    - Inside the destination guest, enable and start the agent runtime service first and confirm it is reachable locally (while the `instrukt` runner and connectors remain stopped so no company messages are handled yet).
    - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges the runtime project against the running runtime and starts/restarts the managed runner service and connectors) followed by an installation check. Confirm zero findings.
-   - Verify `instrukt events status` reports every company connector connected and healthy, and re-link the operator's remote runtime UI to the destination guest (plus any technical company owner's direct link).
+   - Verify `instrukt events status` reports every company connector connected and healthy. Confirm the operator's runtime environment reaches the destination guest, linking it again with a pairing code the destination guest issues where it does not, and confirm the company's own account still reaches the guest where the company holds one (`company/procedure/hosting`, Step 5).
 
 6. **Verify transferred state and live operation, then retire the source guest.**
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.
    - Prove at least one live company interaction on the destination guest (connector answer + tool call under a member's own login).
    - Confirm offsite `instrukt backup run` succeeds from the destination guest (when configured).
    - Only after verification and live proof succeed, remove the stopped source guest from the old host box and prune its stale remote link (`general/policy/shared-machine-resources`).
+   - **Who administers after the move:** A move changes the host box, not who administers the company. The operator's link continues on the destination guest, on a company owner's own machine too, until the company appoints another administrator. Ending it then means revoking, in the destination guest, the operator's link and everything paired through it (`company/procedure/hosting`, Step 5).
 
 ## Outputs
 

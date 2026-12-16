@@ -1,6 +1,6 @@
 ---
 description: 'The terms that ground a claimed defect — occurrence, dangerous path, reachable condition, tail risk, and external-substrate boundary — shared by filing, triage, building, and review.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Defect Evidence — Concept
@@ -26,8 +26,8 @@ review — uses them.
   names who acts, through which surface, holding what access, doing what, and it
   ends in a consequence that meets the safety gate's bar in
   `general/policy/leadership`: material, hard-to-reverse exposure of a
-  human-owned asset. Hard-to-reverse is judged by what is lost, leaked, or done
-  in someone's name before anyone can intervene. A transient, self-clearing, or
+  human-owned asset. Judge what restoration leaves unrepaired
+  (`system/principle/security-under-compromise`). A transient, self-clearing, or
   cosmetic consequence does not meet the bar, and neither does a state that
   only waits, losing nothing, until someone notices and undoes it. The path
   takes one of two forms:

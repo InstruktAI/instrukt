@@ -23,16 +23,29 @@ const ENTRY_LIFETIME: Duration = Duration::from_secs(600);
 /// The most entries held at once.
 const MAX_ENTRIES: i64 = 1000;
 
+/// How a sign-in return reached the receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInResponseMode {
+    #[default]
+    Query,
+    Fragment,
+}
+
 /// One sign-in return written by ingress and claimed by the waiting computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInReturnEntry {
     pub return_id: String,
+    #[serde(default)]
+    pub response_mode: SignInResponseMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iss: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
 }
 
 /// Outcome of storing one sign-in return entry.
@@ -119,5 +132,36 @@ impl SignInStore {
             return Ok(None);
         }
         Ok(serde_json::from_slice(&message.payload).ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SignInResponseMode, SignInReturnEntry};
+
+    #[test]
+    fn legacy_entry_without_response_mode_or_id_token_deserializes_as_query() {
+        let legacy_json = r#"{"return_id":"0123456789abcdef0123456789abcdef","code":"abc","iss":"https://id.example"}"#;
+        let entry: SignInReturnEntry = serde_json::from_str(legacy_json).expect("legacy json");
+        assert_eq!(entry.return_id, "0123456789abcdef0123456789abcdef");
+        assert_eq!(entry.response_mode, SignInResponseMode::Query);
+        assert_eq!(entry.code.as_deref(), Some("abc"));
+        assert_eq!(entry.iss.as_deref(), Some("https://id.example"));
+        assert_eq!(entry.id_token, None);
+    }
+
+    #[test]
+    fn fragment_entry_with_id_token_round_trips() {
+        let entry = SignInReturnEntry {
+            return_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            response_mode: SignInResponseMode::Fragment,
+            code: Some("auth-code".to_owned()),
+            error: None,
+            iss: Some("https://id.example".to_owned()),
+            id_token: Some("eyJ.eyJ.sig".to_owned()),
+        };
+        let bytes = serde_json::to_vec(&entry).expect("serialize");
+        let parsed: SignInReturnEntry = serde_json::from_slice(&bytes).expect("deserialize");
+        assert_eq!(parsed, entry);
     }
 }

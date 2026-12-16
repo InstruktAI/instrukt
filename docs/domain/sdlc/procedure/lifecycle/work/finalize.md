@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Finalize the bound candidate, report role completion, and record readiness after atomic completion and current review.'
-visibility: 'public'
+visibility: local
 role: finalizer
 parameters:
   - name: slug

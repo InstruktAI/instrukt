@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2e lane) and how projects share CI: a shared workflows repository consumed by composition, deliberate divergence, references that cannot move across organisations, and pinned outside artifacts downloaded once.'
+description: 'Shared CI workflows, fast and delivery checks, security coverage and cost, third-party access and pinned dependencies.'
 ---
 
 # CI Pipeline Conventions — Policy
@@ -80,7 +80,33 @@ description: 'The two-tier Makefile button contract (fast agent loop vs heavy e2
   system's own cache step, keyed on the pin, and downloads only when that
   cache is empty. That one step is all it takes.
 
+### Security checks
+
+- Start from the risk and the evidence already supplied by the host and shared
+  workflows. Prefer maintained, community-supported free or open-source tools
+  where they meet the need. Justify additional checks by distinct coverage
+  or independent protection. Compare licensing and service terms, access to
+  code and results, upkeep, false positives and measured delivery delay.
+  Estimate unknown costs explicitly and verify them in use.
+- Check relevant changes promptly. Where the subject changes independently
+  of the repository, such as new advisories for unchanged dependencies,
+  provide recurring assessment or a maintained alert source. Name who reads
+  and acts on it. Use the existing shared workflow and review rules above.
+- Make the evaluated scope visible. Distinguish an executed check from a
+  deliberate skip and expose the selection reason. An aggregate pass alone
+  cannot establish that a scan ran. An applicable required check remains
+  unmet if it did not run or lacks current evidence. Preserve the existing review of
+  control relaxations (`sdlc/policy/process-change-authority`).
+- Treat a scanner and its reporting service as recipients
+  (`system/policy/information-boundaries`). Protect logs, summaries and
+  artifacts at first write (`system/policy/public-surface-privacy`).
+  Use synthetic business data in public CI fixtures. Scan the actual
+  revision or artifact covered by the claim.
+
 ## Rationale
+
+Advisories can change while a lockfile stays still. A free tool can also add
+queue time, another recipient or repeated investigation of the same alert.
 
 `make test` must stay fast or agents stop running it; heavy suites must gate
 releases or regressions ship. Two named tiers keep both true and give CI one
@@ -121,8 +147,8 @@ scripts may omit it.
   the target) fails review.
 - Composition and divergence are judged by the paradigm-fit lane's
   existing-path check (`sdlc/policy/definition-of-done-lanes`).
-- References, secrets and permissions handed across organisations are judged
-  by the security lane.
+- The security lane judges security check coverage, references, secrets
+  and permissions, including those handed across organisations.
 - A pipeline that downloads the same pinned artifact on every run fails
   review. So does anything built for this beyond that one cache step.
 

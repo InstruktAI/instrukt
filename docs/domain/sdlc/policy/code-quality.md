@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Architecture, typing, contracts, state management, error handling. Generic quality standards for all code.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Code Quality — Policy
@@ -9,6 +9,18 @@ visibility: 'public'
 ## Rules
 
 - Honor repository configuration and established conventions.
+- Read `sdlc/policy/code-quality-practices` before designing, writing or
+  reviewing code, including ad hoc changes.
+- Read `sdlc/policy/testing` before deciding coverage or planning, changing
+  or reviewing tests. Apply the project's testing ruling and use synthetic
+  fixtures to check observable behavior at the smallest real boundary that
+  exposes the failure.
+- Read the core and testing policies of each language whose code the task
+  touches before writing it (`sdlc/policy/<language>/core` and
+  `sdlc/policy/<language>/testing`, where the language has them). Read
+  `sdlc/principle/design-fundamentals` before an architectural or structural
+  decision, and `sdlc/policy/ci-pipeline-conventions` before adding or
+  changing a pipeline.
 - Shape delivery approaches through the preparation design focuses in
   `sdlc/policy/preparation-artifact-quality` before selecting their mechanisms.
 - Encode invariants explicitly and validate at boundaries.
@@ -26,6 +38,9 @@ visibility: 'public'
 ## Rationale
 
 - Clear contracts reduce regressions and ease refactors.
+- A language's own policy and the named design principles hold the rules a
+  change is judged by; reading them first keeps the work from being planned
+  against a remembered version of them.
 - Explicit invariants make failures diagnosable and safe to recover.
 - Consistent patterns allow cross-team tooling and automation.
 

@@ -1,7 +1,7 @@
 ---
 name: instrukt-configure
 description: Configure or repair instrukt on one computer or a cluster, settle the facts shared across computers, and verify each machine's enabled module infrastructure. Routes coordination through the configured runtime when instructions are available.
-license: MIT
+license: FSL-1.1-ALv2
 ---
 
 # Configure instrukt
@@ -154,20 +154,41 @@ report arrives. Core configuration can be completed without choosing a runtime.
 
 ## Configure agent profiles and readiness
 
-Include this phase in every computer's local assignment. Read the effective
-selection with `instrukt config get --agents [--json]` (and
-`instrukt config show agents` for expanded grants) together with its revision
-via `instrukt config get --agents --revision`, and show the current role
-mappings and profile order before changing selection. Through the configured
-runtime's available operations, discover ACP instances already configured in T3,
-ask where the developer wants them in that order, and record profile, order,
-and role changes with `instrukt config patch --agents --revision <rev>` under
-the agent-selection and configuration-editing contracts. Each patch validates
-the full effective selection and keeps only overrides of the shipped defaults;
-on a stale revision, reread and recompute the intended difference so concurrent
-choices survive. Preserve unrelated role capabilities, App references and model
-choices, then read back the effective mapping with
-`instrukt config get --agents --json`.
+Include this phase in every computer's local assignment. Check `instrukt config get --agents --json` for schema 5
+before using these instructions. Match the configuration skill to the installed
+release. Inspect `instrukt agents list` for accounts and `instrukt config show
+agents` for the effective default, inherited role choices, expanded grants
+and GitHub App references. Show the current choices before changing them.
+Discover configured ACP instances through the
+runtime. Confirm which accounts, models and reasoning settings the developer
+wants to use and in what order. A profile identifies an account by `kind`
+and `instance`. Put model settings on the role or on `default`.
+
+Read `instrukt config get --agents --revision` before preparing a patch.
+A list replaces the entire previous list. For example, with the two accounts
+already configured and these models available, a patch can return to the
+first account after trying the second.
+
+```yaml
+roles:
+  builder:
+    candidates:
+      - {profile: work, model: large, effort: high}
+      - {profile: alternate, model: general, effort: medium}
+      - {profile: work, model: small, effort: low}
+```
+
+Include any choices reserved for companies with `company_only: true`.
+When a company specifies profiles it can use only those accounts, in its
+own order. Within each account, role order applies. A missing match leaves
+the start pending. Changing effort alone cannot bypass an exhausted model.
+Keep native settings beside the model, with ACP scalar settings under
+`options`. Preserve unrelated roles, grants, App references and account
+identities. Apply with `instrukt config patch --agents --revision <rev>
+--from-file <patch>`. If stale, reread and recompute. Validate and check
+the result with `instrukt config show agents`. A patch validates the full
+document and stores only overrides. A changed role applies to
+all its future starts, including later task firings.
 
 For a supported harness that is not ready, guide the developer through its login
 or key setup in T3 and wait for observed readiness. T3 owns agent runtimes'
@@ -186,17 +207,17 @@ model with no built-in search or browsing; instrukt performs no runtime check
 on which model is configured.
 
 For voice-message transcription (`llm.transcription` in the global layer of
-`~/.instrukt/instrukt.yaml`), record `url` (`https://...` or loopback
-`http://...` with no embedded credentials, query, or fragment), `model`,
-optional `${NAME}` `api_key` stored in `~/.instrukt/secrets.env` via `instrukt
-secrets set <NAME>` (omitted for local speech servers that need no key), and
-optional `timeout` (see `instrukt config schema --global llm.transcription` for
-its bounds and default). When `instrukt` runs inside an isolated company guest
-and the speech server runs on the host machine, configure an `https` endpoint
-reachable from the guest rather than loopback `http`. Inform the operator that
-cloud transcription endpoints receive raw spoken audio, so environments with
-strict voice-privacy requirements should use a local self-hosted
-OpenAI-compatible speech server.
+`~/.instrukt/instrukt.yaml`), macOS needs no manual recording: `instrukt
+install` places the local speech-to-text server and writes `llm.transcription`
+itself while a company home declares a connector. On Linux and in isolated
+company guests, record the public OpenAI-compatible speech-to-text endpoint the
+person brings (`url`, `model`, optional `${NAME}` `api_key` stored in
+`~/.instrukt/secrets.env` via `instrukt secrets set <NAME>`, and optional
+`timeout`; see `instrukt config schema --global llm.transcription` for its
+bounds and default). Tell them that pointing `llm.transcription` at a public
+endpoint sends members' voice messages off the computer, and when `instrukt`
+runs inside an isolated company guest that a speech server on the host machine
+is not on the guest's loopback and is reached only at an `https` address.
 
 ## Converge and verify locally
 
@@ -214,10 +235,10 @@ in the report.
 2. Apply each difference with
    `instrukt config patch --revision <rev> [--global] --from-file <file>`.
    On a revision conflict, reread and recompute the intended difference so
-   concurrent settings survive. Validate the global layer with
-   `instrukt config validate --global` and each addressed project with
-   `instrukt config validate`; read back effective values. Keep already matching
-   documents as they are.
+   concurrent settings survive. After every configuration or secret write, run
+   `instrukt config validate --global` (or `instrukt config validate` for a
+   project layer), ask again about what is still needed, and read back
+   effective values. Keep already matching documents as they are.
 3. For active modules and runner setup, use `instrukt install` to converge
    demand across adopted projects. `--module todos` (including implicit
    blueprint `graphifyy`), `--module events`, `--module history`, or
@@ -236,7 +257,7 @@ in the report.
 
 For each computer, return its identity, addressed project paths, configuration
 differences or already-matching state, validation and installation/check
-results, agent profiles and role/profile order changes, observed harness
+results, account profiles and ordered role choices, observed harness
 readiness, relevant status findings and remaining repair doors. Include only
 masked endpoints and credential references. Existing consumer positions and
 durable work are retained by the installation contract.

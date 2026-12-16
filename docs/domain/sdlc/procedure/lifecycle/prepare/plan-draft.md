@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Plan drafting phase for prepare. Produces implementation plans from the approved intent artifact and the optional reviewer-approved architecture (delivery-reasoning artifact plus the pending design snippets authored in `<slug>/work`).'
-visibility: 'public'
+visibility: local
 role: planner
 parameters:
   - name: slug
@@ -12,6 +12,7 @@ parameters:
 
 ## Required reads
 
+- general
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
@@ -21,6 +22,7 @@ parameters:
 - [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
 - [sdlc/policy/testing](../../../policy/testing.md)
 - [sdlc/policy/version-control-safety](../../../policy/version-control-safety.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
@@ -215,8 +217,14 @@ states:
 Apply the same six open shaping focuses from `sdlc/policy/preparation-artifact-quality`, but never use the
 plan to acquire product authority the input does not carry. A discovered
 product outcome beyond the authorized horizon returns to the feature intent
-path. For a bug, betterment may make the root-cause removal coherent and
-durable; it does not add adjacent hardening or capability.
+path. If delivering the requested `change` itself requires an unresolved
+product decision, identify the choice and its consequence, release the
+clean attempt with `instrukt todo stamp` and return
+that evidence to the `todo-orchestrator` for a kind decision under
+`sdlc/procedure/lifecycle/overview` before drafting the plan. Technical
+design questions remain with planning. For a bug, betterment may make
+the root-cause removal coherent and durable. It adds no adjacent hardening
+or capability.
 
 The plan may be technically richer than the input where safe, correct
 implementation requires it. It may not turn that technical governance into a

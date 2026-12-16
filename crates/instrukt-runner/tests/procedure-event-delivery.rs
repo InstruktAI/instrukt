@@ -105,12 +105,14 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
                 runtimes: RuntimeRegistry::new().with(Arc::new(RecordingRuntime(adapter.clone()))),
                 ..RunnerWiring::default()
             };
+            let meter = instrukt_outside::CallMeter::new();
             let context = RunnerContext {
                 home: &home,
                 env: &Env::default(),
                 tz: &TimeZone::UTC,
                 wiring: &wiring,
                 reports: &Default::default(),
+                meter: &meter,
             };
             assert_eq!(tick(&context, &|| event.arrived_at)?, TickOutcome::Done);
         } else {

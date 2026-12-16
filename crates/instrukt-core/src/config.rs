@@ -11,6 +11,7 @@
 mod _admitted;
 mod _agents;
 mod _agents_file;
+mod _agents_v4;
 mod _autostart;
 mod _backup;
 mod _capabilities;
@@ -34,6 +35,7 @@ mod _merge;
 mod _migrate;
 mod _module;
 mod _nats;
+mod _notify;
 mod _regenerable;
 mod _render;
 mod _review;
@@ -42,6 +44,7 @@ mod _runtime;
 mod _schema;
 mod _secrets;
 mod _skill_values;
+mod _sweep;
 mod _thread_retention;
 mod _validate;
 mod _webhooks;
@@ -49,9 +52,9 @@ mod _webhooks;
 use std::path::{Path, PathBuf};
 
 pub use _agents::{
-    AgentPreference, AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
-    RETIRED_ORCHESTRATOR_ROLES, RoleSelection, SHIPPED_AGENTS, TODO_ORCHESTRATOR_ROLE,
-    current_role,
+    AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
+    RETIRED_ORCHESTRATOR_ROLES, RoleCandidate, RoleSelection, SHIPPED_AGENTS,
+    TODO_ORCHESTRATOR_ROLE, current_role,
 };
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
 
@@ -65,8 +68,8 @@ pub use _backup::{
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _capabilities::{
-    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedPerson,
-    ProjectedService, committed_company_capabilities,
+    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedService,
+    committed_company_capabilities,
 };
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
 pub use _company::{Member, Members};
@@ -75,7 +78,7 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{BoardRef, Configuration, Notify, OfflineDefaults, Tier, WatchedRef};
+pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{
@@ -91,9 +94,9 @@ pub use _identity::{
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
-    bring_current, converted_company_document, converted_project_layer, document_lock_path, init,
-    inspect_layer, migrate, parse_patch, patch, review_switch, review_target, revision,
-    unloadable_machine_layer,
+    bring_current, committed_root_document, converted_company_document, converted_project_layer,
+    document_lock_path, init, inspect_layer, migrate, parse_patch, patch, review_switch,
+    review_target, revision, unloadable_machine_layer,
 };
 pub use _llm::{
     DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_TRANSCRIPTION_TIMEOUT_SECS, LLM_KEY, LLM_SCREENING_KEY,
@@ -112,6 +115,7 @@ pub use _nats::{
     NATS_KEY, NATS_LOOPBACK_PREFIX, NatsClusterEndpoint, NatsDeclaration, NatsSettings,
     NatsTransport, nats_loopback_port, parse_nats_cluster_url,
 };
+pub use _notify::{ConnectorNotify, Notify};
 pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds_reclamation};
 pub use _render::render_yaml;
 pub use _review::{
@@ -122,7 +126,8 @@ pub use _root::{RootDocument, classify_root};
 #[cfg(test)]
 pub(crate) use _runtime::install_fixture as install_runtime_fixture;
 pub use _runtime::{
-    Env, LegacyHistoryNormalizer, NativeCapabilities, RuntimeDeclaration, WorkflowCapability,
+    Env, LegacyHistoryNormalizer, MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration,
+    TurnFileLimitTracker, TurnFileLimitViolation, TurnFileLimits, WorkflowCapability,
     install_runtime_declarations, resolve_runtime, runtime_declaration, runtime_declarations,
 };
 pub use _schema::{
@@ -130,6 +135,7 @@ pub use _schema::{
     SHIPPED_BLUEPRINT_ENGINES, describe_schema, editor_schema, layer_json_schema,
 };
 pub use _skill_values::SkillValues;
+pub use _sweep::{DEFAULT_SWEEP, MIN_SWEEP, RUNNER_SWEEP_KEY, SweepRefusal, default_sweep_text};
 pub use _thread_retention::withholds_thread_retention;
 pub use _validate::{
     connector_nats_finding, connector_procedure_finding, connector_role_procedure_finding,
@@ -144,8 +150,9 @@ use crate::home::Home;
 use crate::ids::ProjectSlug;
 
 pub use _secrets::{
-    SecretSource, SecretValue, generate_secret, generate_secret_in, resolve_secret,
-    resolve_secret_from, set_secret, set_secret_in,
+    SecretSource, SecretValue, ensure_generated_secret, ensure_generated_secret_in,
+    generate_secret, generate_secret_in, resolve_secret, resolve_secret_from, set_secret,
+    set_secret_in,
 };
 
 /// The project slug the repository rooted at `repo_root` declares in its

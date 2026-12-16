@@ -32,8 +32,7 @@ The actual recorded session role selects `roles.<role>.github_app` in
 (`prepare-orchestrator`, `work-orchestrator`) selects the current mapping of
 `todo-orchestrator`, which stands for both split roles.
 An omitted mapping uses `github.project_app`, including an unknown role resolved
-through `default`. No per-task model override,
-command argument or profile order selects the GitHub actor. Background issue,
+through `default`. The GitHub actor is independent of model selection and command arguments. Background issue,
 artifact, bug and board maintenance uses the project identity. Role-driven pull
 request authoring and reviews use the selected role identity. Human work
 performed directly on GitHub keeps its human identity; instrukt's issue and
@@ -94,6 +93,32 @@ credentials receives only the bounded installation credential for that
 operation, never the App key. Raw agent `gh`/git use remains with the runtime
 permission and credential integration; this does not add a general secret
 export command or a permission gate for those external tools.
+
+A process keeps an issued credential, and the installation it was issued
+for, until the credential nears its expiry or an answer shows it no longer
+serves: a refused credential, a suspended or missing installation, or
+permissions that no longer cover the operation. A pass issues nothing again
+that the process still holds, and asking for a credential for an operation
+never discards one still live. The calls issuance spends are therefore made
+once per credential's life and per installation change, not per pass. A
+round asks for credentials, and for automatic-review or proposal readiness,
+only for a project to which it owes a GitHub read or write
+(`project/instrukt/spec/feature/runner/event-activation`). A round that owes
+nothing issues nothing, in a long-lived service and in a `tick` process
+alike.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no call.
+- **Per issuance:** at most five charged calls. These are the App identity,
+  the repository's installation, the installation access token, the
+  installation's repositories and the bot's viewer identity.
+- **When issuance happens:** once per operation and repository whenever a
+  process that owes a read or write holds no live credential. That is at most
+  once an hour per long-lived process, and at each such round in a `tick`
+  process.
+- **Growth:** linear in the repositories and operations that have something
+  owed.
 
 
 Absent keys, an unavailable installation, identity/scope mismatch or failed
@@ -269,16 +294,25 @@ authoring session, only that session's exemption is admitted and the refusal
 names that session. When the commit names none, the exemption is admitted as
 the caller's declaration and recorded with the declaring session, when one
 resolves, and with the fact that the commit names no session; work neither
-refuses it for that nor supplies an author. An exemption counts in candidate
-coverage alone and never gives a commit a review status. The commit command
+refuses it for that nor supplies an author. An exemption counts in coverage
+derivation (`project/instrukt/spec/feature/workflow/integration-gate`), both for
+an integration candidate and for an eligible pull-request head
+(`project/instrukt/spec/feature/runner/pull-request-review`). When every commit
+an eligible pull-request head adds to the canonical branch is covered and no
+gate holds block it, work records a derived approval and publishes the
+`instrukt/review` `success` commit status and approving pull-request review just
+as for a covered candidate; an uncovered exemption alone gives a commit no
+review status. The commit command
 hands an author's no-review choice to this same admission once the commit
 exists, as that caller's exemption; it is admitted, refused and recorded
 exactly as `instrukt review exempt` would be, in the same store under the same
 lock.
 
-A derived approval is admitted only for the fetched integration head while the
+A derived approval is admitted only for a fetched integration head or eligible
+pull-request head while the
 canonical branch does not contain it, and only with the coverage finding it
-rests on. Until GitHub shows it as the commit's review status it stands only
+rests on. Until GitHub shows it as the commit's review status an integration
+candidate's derived approval stands only
 while that finding does: workflow derives the candidate's coverage again on
 each tick before anything of the approval is written
 (`project/instrukt/spec/feature/workflow/integration-gate`).
@@ -305,8 +339,8 @@ admitted on for automatic review
 (`project/instrukt/spec/feature/configuration/layered-configuration`), whether or not that project's todos module is on. It
 publishes the current verdict of each commit this computer holds evidence for:
 the current version of the head verdict that stands here, or its derived
-approval. An exemption publishes nothing, a verdict this computer handed off
-or set aside is not published from it, and a derived approval that GitHub
+approval. An uncovered exemption publishes nothing, a verdict this computer handed off
+or set aside is not published from it, and a candidate's derived approval that GitHub
 does not show yet is published only by a tick that found its coverage again
 (Admission of review evidence).
 
@@ -418,21 +452,48 @@ every other alike. One that becomes eligible at that head later is owed it
 then, and so is one that was closed or made a draft before its review was
 written and is eligible at the same head again.
 
-Publication and recognition operate directly through `octocrab` using
-conditional HTTP requests (`If-None-Match`) backed by `state/instrukt.db`'s
-`request_validators` table (so unchanged commits and pull requests return `304
-Not Modified` at zero rate quota), writing missing pull-request reviews and
-commit statuses directly without a local pre-effect publication mirror
-(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and retry
-on the next tick; permanent 4xx refusals on one destination log a warning and
-proceed to other destinations. Rare crash-window duplicates between GitHub
-accepting a write and the process crashing are tolerated.
+Publication and recognition operate directly through `octocrab`. Publication
+knows what it wrote from its own record: once GitHub accepts a status or a
+review, work records what that destination now shows of which verdict (state,
+name, moment and, for a status, the review it links) beside the commit's
+evidence. A destination is owed, as the table above says, where the current
+verdict differs from that record, and is written then without reading GitHub
+first. Publication reads a destination, with conditional HTTP requests
+(`If-None-Match`) backed by `state/instrukt.db`'s `request_validators` table,
+only where it has no record of it, where a GitHub change naming the commit or
+its pull request or the sweep reports that someone else changed it
+(`project/instrukt/spec/feature/runner/event-activation`), or to settle a
+write whose outcome it does not know. Nothing is recorded before GitHub
+accepts a write, so publication keeps no pre-effect mirror
+(`sdlc/policy/state-storage`). Transient GitHub errors log a warning and the
+destination stays owed to the next round; permanent 4xx refusals on one
+destination log a warning and proceed to other destinations. Rare
+crash-window duplicates between GitHub accepting a write and its record are
+tolerated. A destination becomes owed by a change in work's own record, such
+as a verdict recorded or revised or an owner approval. It is then written at
+the next round from the eligible pull requests the review pass last observed
+(`project/instrukt/spec/feature/runner/pull-request-review`), without waiting
+for a GitHub change or the sweep.
+
+Cost under `sdlc/policy/outside-call-cost`:
+
+- **Idle:** no call.
+- **Per owed destination:** one charged write (a commit status or a review)
+  and no read.
+- **Per destination with no record, or that someone else changed:** one
+  conditional read of its statuses or reviews.
+- **At a sweep:** one conditional read per eligible head and pull request,
+  charged only where it changed.
+- **Growth:** linear in the eligible heads and pull requests.
 
 A computer that holds no evidence for an eligible head recognises the verdict
 the reviewer bot published last for that commit via those same conditional
-`octocrab` reads, returning recognised commits in memory for that pass so
-observation asks no review for them without persisting a separate local
-recognition mirror.
+`octocrab` reads, made at the sweep or when a GitHub change names the commit or
+a pull request at it. On a non-sweep round, for any eligible head that no GitHub
+change names, recognition reuses the cached `request_validators` responses
+without issuing a GitHub request. In both cases, recognition returns recognised
+commits in memory for that pass without persisting a separate local recognition
+mirror, and observation skips review for those commits.
 
 | Read | Counts when |
 | --- | --- |
@@ -760,7 +821,7 @@ But a later head of that pull request carries no status from that verdict
 - [project/instrukt/spec/feature/configuration/owned-files](../configuration/owned-files.md)
 - [project/instrukt/spec/feature/work/github-record](github-record.md)
 - [project/instrukt/spec/feature/repository/attributed-commit](../repository/attributed-commit.md)
-- [general/concept/lineage-vs-authorship](../../../../general/concept/lineage-vs-authorship.md)
+- [general/concept/lineage-vs-authorship](../../../../domain/general/concept/lineage-vs-authorship.md)
 - https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
 - https://github.com/actions/create-github-app-token — GitHub's reference token issuance and bot commit-author example.
 

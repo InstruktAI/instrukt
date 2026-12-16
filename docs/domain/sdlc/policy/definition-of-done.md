@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Baseline quality gates defining when work is truly complete. Functionality, quality, testing, security, documentation.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Definition Of Done — Policy
@@ -78,6 +78,9 @@ project's ruling.
 - [ ] No injection vulnerabilities
 - [ ] Authorization checks present
 - [ ] Error messages don't leak info
+- [ ] Changed boundaries preserve the intended audience and legitimate
+      operation under `sdlc/policy/security-awareness`. Evidence covers the
+      security checks the delivery relies on (`sdlc/policy/ci-pipeline-conventions`).
 
 ### 6. Documentation
 

@@ -19,7 +19,7 @@ use instrukt_runner::interfaces::{
     MentionStanding, MentionStandingMap, PendingGitHubMention,
 };
 use instrukt_runner::state::StateError;
-use instrukt_screening::{SafeOutcome, is_safe};
+use instrukt_screening::{SafeOutcome, is_safe_metered};
 use serde_json::{Value, json};
 
 use super::_error::WorkError;
@@ -685,6 +685,7 @@ pub(super) fn collect_and_handle_phase1(
 pub(super) fn screen_waking_candidates(
     home: &Home,
     screening_gate: &instrukt_outside::Gate,
+    meter: &instrukt_outside::CallMeter,
     batch: Phase1Batch,
 ) -> Result<ScreenedBatch, WorkError> {
     let screening_admission = inspect_global_screening(home)?;
@@ -695,6 +696,7 @@ pub(super) fn screen_waking_candidates(
         match screen_context_window(
             &screening_admission,
             screening_gate,
+            meter,
             &candidate.context,
             &candidate.todo_slug,
         ) {
@@ -1324,6 +1326,7 @@ enum ScreenWindowResult {
 fn screen_context_window(
     admission: &LlmAdmission,
     gate: &instrukt_outside::Gate,
+    meter: &instrukt_outside::CallMeter,
     window: &SelectedContextWindow,
     todo_slug: &TodoSlug,
 ) -> ScreenWindowResult {
@@ -1343,10 +1346,12 @@ fn screen_context_window(
                 });
             }
             ContextTrust::Outside => {
-                match is_safe(
+                match is_safe_metered(
                     admission,
                     &comment.stripped_body,
                     gate,
+                    meter,
+                    "work.github_mentions",
                     CallerWait::Within(Duration::ZERO),
                     &|| false,
                 ) {

@@ -1,10 +1,11 @@
 ---
-source_sha256: 0f50c0c8ae66708ad1a9e10f2d21917c4c9eb0b2478423331396fcf114561ad3
-model: gemini-4-neon
+source_sha256: a0e52ac88032b9a9427ed33a78c1a5d659a3681368d102641569a26baec58573
+model: claude-fable-5-2
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
+- reader = todo's `todo-orchestrator`, intake own work: MUST author PRD and pending feature-spec material itself in the conversation the human reaches it in -- PO's words reach PRD author without a second session; independent `prd-reviewer` = check on what it writes.
 - MUST situate premise against observable product behavior, credible intended state, todo landscape; internal shapes only for avoiding duplicates/later reconciliation, never veto betterment.
-- scope = `kind=feature` only; confirm observer-visible behavior (human/agent/operator) before authoring; mismatch -> `change`, prepare routing, no feature-lane artifacts.
+- scope = `kind=feature` only; MUST on first entry before eliciting/authoring check need for product decisions; input + contracts already settle bounded outcome | no observable behavior change -> evidence for `change`: decide route under kind correction of `sdlc/procedure/lifecycle/overview` before writing feature artifacts.
 - `prd` workflow.artifact = ephemeral delivery guidance (MoSCoW scope, Why, actors, risks, brownfield context), stays `workflow.artifacts`, retires after delivery; required every confirmed feature.
 - MUST author/enrich durable feature spec(s) at `docs/project/spec/feature/<context>/<concept-name>.md` for every confirmed behavioral feature incl agent/operator CLI/event/structured runtime; business value, prose behavioral contract, Gherkin only admitted user goals per `sdlc/procedure/feature-spec-authoring`; classify use case before drafting scenarios, may need no Gherkin, no separate test-specs phase; pending carriers per `general/procedure/doc-snippet-authoring`.
 - MUST note domain spec touchpoints (aggregates/events/invariants), CLI-surface/architecture docs in PRD Scope / "Docs to author or update" when affected; architecture authors actual updates.
@@ -21,13 +22,13 @@ model: gemini-4-neon
 <!-- @config: runtime.message_peer -->
 ### 1. Establish mode and orient
 - MUST apply artifact discovery per `sdlc/policy/preparation-artifact-quality` first: `instrukt todo artifacts list {slug}`; walk governing contracts/existing specs before PRD or feature-spec draft; ground existing behavioral contracts/use cases; re-entry read relevant existing artifacts incl `architecture`, `implementation-plan`, `log`.
-- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); clear intent/scope/success -> skip needless elicitation, continue applicable prepare; sparse/ambiguous -> elicit human before writing; human absent -> no PRD, surface gap against `@input` and stop.
+- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); first entry mismatch -> decide as above; confirmed feature -> elicit only missing product decisions, human absent -> no draft, name gap against `@input`, hold via `instrukt todo update` with reason stating open product question and waiting on person (`sdlc/policy/todo-creation-discipline`), stop; settlement through elicitation/refinement -> continue feature PRD + approval from answers.
 - no `input`, human present -> elicit PO directly; no slug -> create before writing artifacts.
 ### 1.5 Confirm behavioral feature intent (hard gate before authoring)
 - MUST before PRD/feature spec ground observer and changed observable outcome from input/current contract; silence not classification; genuinely intent-owned residue -> one focused question.
 - human-facing capability/outcome experienced by end user/customer/operator -> continue and author/enrich feature spec.
 - agent/operator-facing CLI verb, service contract, logged/structured decision, event, invariant, validation outcome, default -> continue and author/enrich spec with typed actor; NEVER skip for non-human observer.
-- non-behavioral refactor/migration/dependency/build tooling/backfill/infrastructure reshape with no observer-visible contract delta -> `instrukt todo update {slug} --kind change`, leave intake/re-enter prepare, no PRD/feature spec.
+- non-behavioral refactor/migration/dependency/build tooling/backfill/infrastructure reshape with no observer-visible contract delta -> decide kind mismatch as above before authoring.
 - behavioral contract need vs use-case need = distinct; apply `sdlc/procedure/feature-spec-authoring` to stakeholder goal before Gherkin; validation/default/event MAY be prose only.
 - MUST derive `<concept-name>` from durable domain noun as PO roadmap capability (short noun-shaped user benefit stable across deliveries), NEVER todo slug; equals/contains/obvious rewording -> rederive; no capability after grounding observer/outcome = evidence kind mismatch.
 - MUST treat input-prescribed doc path at most hint, classify actual work/concept; input authors must not prescribe doc paths (`preparation-artifact-quality`).
@@ -70,19 +71,19 @@ model: gemini-4-neon
 - MUST for repository todos only (NEVER `kind: task`) judge in prose whether this specific todo crosses a one-way door `git revert` cannot undo (lossy/destructive data or schema change, breaking published/external contract, security/trust-boundary shift, unrecallable external side effect; `general/principle/intelligence-boundaries`); NEVER use pre-declared project area lists or code heuristics; crossing -> record irreversible classification and reason with `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`) + state crossing, mitigation factors and rollback/recovery posture in `prd` **Risks, deferrals, and open decisions** (`general/policy/leadership`).
 ### 5. Write the PRD artifact
 - MUST when coherent write `instrukt todo artifacts write {slug} prd <content>` per shaping structure at earned depth, inspectable horizon/consequential scope reasons, assumptions, observable outcomes without concrete proof selection.
-- MUST after every write stamp `instrukt todo stamp {slug} --role-complete` and stop for `todo-orchestrator` factual ledger; new digest requires new independent review before human approval except literal owner correction per `sdlc/policy/preparation-artifact-quality#owner-directed-literal-prd-corrections`.
+- MUST write PRD and commit pending feature-spec material in `<slug>/work` while no workspace attempt is open; new digest requires new independent review before human approval except literal owner correction per `sdlc/policy/preparation-artifact-quality#owner-directed-literal-prd-corrections`.
 ### 6. PRD review and approval
-- MUST `todo-orchestrator` after `intaker` completes inspect `instrukt todo show {slug}`, dispatch independent `sdlc/procedure/lifecycle/prepare/review-prd` before human approval.
+- MUST once PRD written confirm it in `instrukt todo show {slug}`, dispatch independent `sdlc/procedure/lifecycle/prepare/review-prd` before human approval; reviewer works from record, never from this conversation.
 - MUST reviewer read input/PRD, check product/business scope within input, rerun shaping questions for omissions, complete `prd-review-findings` report every verdict incl clean, stamp digest-bound `prd_review`.
-- `needs_work` -> intake reads `prd-review-findings`, applies validation/disposition/evidence-recording per `sdlc/procedure/lifecycle/fix-review-findings`; intake retains authoring/advancement, established fixes only, preserve unaffected intent, recheck PRD/feature reflection; unsupported product intent demand -> owner not remediation; revision invalidates review.
+- `needs_work` -> read `prd-review-findings`, apply validation/disposition/evidence-recording per `sdlc/procedure/lifecycle/fix-review-findings` yourself as author; retain authoring/advancement, established fixes only, preserve unaffected intent, recheck PRD/feature reflection; unsupported product intent demand -> owner not remediation; revision invalidates review.
 - `approve` -> present reviewed PRD/horizon sentence/genuine human decisions; human approves/refines, refinement rewrites and reruns review; if current review says prior human approval carries (`sdlc/procedure/lifecycle/overview`), no presentation, claimant records carry and stamps `prd_approved`.
 - NEVER agent reviews/approves own draft; human sole intent authority, carry records only prior decided intent.
 - exact literal owner correction + explicit approval direction under policy exception -> active prepare claimant writes ONLY replacement, stamps `prd_review=approve` corrected digest, no `sdlc/procedure/lifecycle/prepare/review-prd` dispatch; if human also approves corrected PRD record `prd_approved`, advance normally.
-### 7. Final step -- complete and return to `todo-orchestrator`
-- MUST after PRD and applicable `architecture_skipped` written stamp `instrukt todo stamp {slug} --role-complete`, return to `todo-orchestrator`; it reads `instrukt todo show {slug} --json`, routes `prd-reviewer`, presents reviewed PRD for human approval (unclaim waiting, runner wakes on approval), advance architecture/planning/build once approved.
+### 7. Final step -- continue the feature route
+- MUST after PRD and applicable `architecture_skipped` written and review approves continue under `sdlc/procedure/lifecycle/overview`: present reviewed PRD for human approval (unclaim waiting, runner wakes on approval), advance architecture/planning/build once approved.
 ### Recovery
 - human returns to draft without them -> draft/review findings visible in session, human stamps `prd_approved` | refines.
 - sparse/contradictory input -> BA specific gaps, targeted human questions, no invention; unresolvable gaps Open questions in PRD.
 - PO contradicts standing wishes -> BA names contradiction in conversation and captures in PRD Constraints section.
-- no human answers elicitation -> `input` only authorized basis, no unsupported PRD content, record gap Open question and stop.
+- no human answers elicitation -> `input` only authorized basis, no unsupported PRD content, record gap Open question, hold via `instrukt todo update` with reason stating it and waiting on person, stop.
 - related session down/flaky (1.6) -> never block on best-effort message, record `after` edge and proceed.

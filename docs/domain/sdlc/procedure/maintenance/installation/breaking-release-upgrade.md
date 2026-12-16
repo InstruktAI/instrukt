@@ -1,6 +1,6 @@
 ---
 description: Carry a held breaking stable release through its published release notes and UPGRADING.md steps in order, install and converge the release, verify installation health, and ask a person only for human-only inputs.
-visibility: public
+visibility: local
 ---
 
 # Breaking Release Upgrade — Procedure
@@ -8,7 +8,7 @@ visibility: public
 ## Required reads
 
 - [sdlc/policy/backward-compatibility-hygiene](../../../policy/backward-compatibility-hygiene.md)
-- [general/policy/human-contract](../../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../../general/policy/human-contract.md)
 
 ## Goal
 

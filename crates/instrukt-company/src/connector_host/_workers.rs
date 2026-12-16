@@ -92,7 +92,7 @@ pub(super) async fn supervise(
     workers.spawn({
         let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
         async move {
-            status_worker(&connection, stopping).await;
+            status_worker(connection, stopping).await;
             "status"
         }
     });
@@ -252,7 +252,7 @@ async fn deliver_notice(connection: &Connection, notice: &conversations::Notice)
     );
     if step == conversations::NoticeStep::Post {
         let outcome = connector
-            .unavailable_notice(&notice.conversation, &notice.sender)
+            .unavailable_notice(&notice.conversation, &notice.sender, conversations::NOTICE)
             .await
             .map_err(|error| error.to_string());
         tracing::info!(
@@ -329,25 +329,32 @@ fn status_pass(
 }
 
 /// The status for one company, a courtesy kept on a best-effort basis apart
-/// from conversation delivery, so no status call holds a message. Reads the
-/// in-memory `EphemeralTracker` and lock-free `state/company-turn-status/`
-/// files on `STATUS_TICK` and on admission/state transitions.
-async fn status_worker(connection: &Connection, mut stop: watch::Receiver<bool>) {
-    let Connection {
-        home, company, key, ..
-    } = connection;
+/// from conversation delivery, so no status call holds a message. Each tick
+/// or notification takes one snapshot with file and database reads off the
+/// async executor before making any provider calls.
+async fn status_worker(connection: Arc<Connection>, mut stop: watch::Receiver<bool>) {
+    let Connection { company, key, .. } = connection.as_ref();
     let mut attempted: HashMap<Place, (Instant, Status)> = HashMap::new();
     let mut owed = Owed::default();
     let mut failing: Option<String> = None;
     while !*stop.borrow() {
-        let pass = connection
-            .open()
-            .map_err(|error| error.to_string())
-            .map(|connector| {
-                let unfinished =
-                    conversations::unfinished(&connection.ephemeral, home, company, key);
-                (connector, unfinished)
-            });
+        let pass = match connection.open() {
+            Ok(connector) => {
+                let source = Arc::clone(&connection);
+                tokio::task::spawn_blocking(move || {
+                    conversations::unfinished(
+                        &source.ephemeral,
+                        &source.home,
+                        &source.company,
+                        &source.key,
+                    )
+                })
+                .await
+                .map(|unfinished| (connector, unfinished))
+                .map_err(|error| format!("status snapshot failed: {error}"))
+            }
+            Err(error) => Err(error.to_string()),
+        };
         match pass {
             Ok((connector, unfinished)) => {
                 if let Some(cause) = failing.take() {
@@ -444,7 +451,12 @@ async fn call(
     place: &Place,
     status: Option<&Status>,
 ) -> Option<Wait> {
-    match connector.status(place, status).await {
+    let text = status.map(|status| match status {
+        Status::Working => conversations::WORKING,
+        Status::Unavailable => conversations::UNAVAILABLE,
+        Status::Update(update) => update.as_str(),
+    });
+    match connector.status(place, text).await {
         Ok(()) => None,
         Err(error) => {
             tracing::debug!(target: LOG_TARGET, event = "connector_status_skipped", company = %company, connector = key, error = %error);
@@ -456,7 +468,7 @@ async fn call(
 #[cfg(test)]
 mod test_connector {
     use instrukt_connector::{
-        Admission, Captured, Connector, ConnectorError, Inbox, Limits, Place, Status,
+        Admission, CapturedSource, Connector, ConnectorError, ContextSelector, Inbox, Limits, Place,
     };
 
     pub(super) struct TestConnector {
@@ -479,28 +491,37 @@ mod test_connector {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: text.to_owned(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
             })
         }
         async fn answer(
             &self,
             _: &str,
             _: &str,
+            _: Option<&instrukt_connector::PostOrigin>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(instrukt_connector::AnswerReceipt::default())
         }
-        async fn turn_away(
-            &self,
-            _: &str,
-            _: instrukt_connector::RefusalReason,
-        ) -> Result<(), ConnectorError> {
+        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, conversation: &str, message: &str) -> Place {
@@ -510,7 +531,7 @@ mod test_connector {
                 Place(conversation.to_owned(), conversation.to_owned())
             }
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
             Ok(())
         }
     }

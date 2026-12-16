@@ -4,12 +4,15 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use instrukt_core::home::{Home, Opening};
+use instrukt_core::ids::ProjectSlug;
 
 use crate::clock::Clock;
 use crate::output::Output;
 
 pub struct Ctx {
     pub github: std::sync::Arc<instrukt_todos::work::GitHubAccess>,
+    /// Host-made outside-call meter shared across the invocation.
+    pub meter: instrukt_outside::CallMeter,
     /// The home (`$HOME/.instrukt`) of this invocation.
     pub home: Home,
     /// The caller's working directory.
@@ -19,6 +22,15 @@ pub struct Ctx {
     /// The clock every command takes its time from.
     pub clock: Clock,
     pub receiver: Option<instrukt_runner::webhooks::PreparedReceiver>,
+    /// Project the operation resolved, even when it later failed.
+    pub activity_project: Option<ProjectSlug>,
+    /// Optional pointer-only acted-on subject resolved during execution
+    /// (for example, the canonical snippet ids actually delivered by
+    /// `docs get --domain` or `docs get --closure`).
+    pub activity_subject: Option<String>,
+    /// Optional pointer reference produced by a command (commit SHA, stamp,
+    /// artifact) recorded on its governed-activity entry.
+    pub activity_ref: Option<String>,
 }
 
 impl Ctx {
@@ -32,14 +44,22 @@ impl Ctx {
             enter_writing(&home, &cwd)?;
         }
         let clock = Clock::from_process()?;
-        let github = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(home.clone()));
+        let meter = instrukt_outside::CallMeter::with_clock(clock.shared());
+        let github = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::with_meter(
+            home.clone(),
+            meter.clone(),
+        ));
         Ok(Self {
             github,
+            meter,
             home,
             cwd,
             out: Output::stdout(),
             clock,
             receiver: None,
+            activity_project: None,
+            activity_subject: None,
+            activity_ref: None,
         })
     }
 

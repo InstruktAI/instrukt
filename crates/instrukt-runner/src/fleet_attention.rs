@@ -10,10 +10,10 @@
 //! episode while runnable work remains; the change that leaves no runnable
 //! work closes it with `runner.attention.fleet_quiet`. An agent raises the
 //! conditions only its judgment establishes through [`raise`], within the
-//! project it works in.
+//! selected project.
 
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use jiff::Timestamp;
 
@@ -207,13 +207,15 @@ fn open_episode_of(conn: &Connection, project: &ProjectSlug) -> Result<Option<St
 /// A raise was refused, or could not be recorded.
 #[derive(Debug, thiserror::Error)]
 pub enum RaiseError {
+    #[error("{0}")]
+    Project(&'static str),
+    #[error(transparent)]
+    Configuration(#[from] instrukt_core::config::ConfigError),
     /// The raise named no todo.
     #[error("a raise names the todos it concerns; name at least one active todo of the project")]
     NoTodo,
     /// A named todo is not active work of the raise's project.
-    #[error(
-        "`{todo}` is not active work of `{project}`; a raise comes from a session working in the project it concerns: name active todos of `{project}`"
-    )]
+    #[error("`{todo}` is not active work of `{project}`; name active todos of `{project}`")]
     NotActive {
         project: ProjectSlug,
         todo: TodoSlug,
@@ -230,12 +232,84 @@ impl From<StateError> for RaiseError {
     }
 }
 
+/// An own-only focused grant already identified its object at admission.
+/// For other callers a missing checkout permits assignment fallback.
+fn raise_project(
+    recorded: Option<&(
+        instrukt_core::capabilities::Assignment,
+        instrukt_core::capabilities::Capabilities,
+    )>,
+    checkout: impl FnOnce() -> Result<Option<ProjectSlug>, instrukt_core::config::ConfigError>,
+) -> Result<ProjectSlug, RaiseError> {
+    let assigned = recorded.and_then(|(assignment, _)| assignment.project.as_ref());
+    let own = recorded.is_some_and(|(_, caps)| {
+        !caps.admits(instrukt_core::capabilities::Action::AttentionRaise, false)
+    });
+    let selected = if own {
+        assigned.cloned()
+    } else {
+        checkout()?.or_else(|| assigned.cloned())
+    };
+    selected.ok_or(RaiseError::Project(
+        "no project selected for this raise; run it from the project's checkout",
+    ))
+}
+
+/// A raise and its governed entry concern the same project even if the
+/// work record rejects a named todo.
+pub struct RaiseTarget<'a> {
+    home: &'a Home,
+    project: ProjectSlug,
+    session: Option<&'a SessionRef>,
+}
+
+impl<'a> RaiseTarget<'a> {
+    pub fn resolve(
+        home: &'a Home,
+        cwd: &std::path::Path,
+        caller: crate::events::SignalCaller<'a>,
+    ) -> Result<Self, RaiseError> {
+        let project = raise_project(caller.recorded, || {
+            instrukt_core::config::Configuration::load_at(home, cwd)?.project()
+        })?;
+        Ok(Self {
+            home,
+            project,
+            session: caller.session,
+        })
+    }
+
+    pub fn project(&self) -> &ProjectSlug {
+        &self.project
+    }
+
+    pub fn signal(
+        self,
+        fleet: &dyn FleetRecord,
+        todos: &[TodoSlug],
+        obligation: &str,
+        clock: impl Fn() -> Timestamp,
+    ) -> Result<String, RaiseError> {
+        let identity = raise(
+            self.home,
+            fleet,
+            &self.project,
+            self.session,
+            todos,
+            obligation,
+            clock(),
+        )?;
+        crate::transport::announce(self.home, clock());
+        Ok(identity)
+    }
+}
+
 /// Raises a condition about `todos` of `project` with the obligation at
 /// stake, carried as written, from `caller_session` at `now`
 /// (`fleet-attention`, "Raised conditions"). Every named todo must be
 /// active work of `project`; the first is the event's subject and the rest
 /// are related. Returns the raise's identity.
-pub fn raise(
+fn raise(
     home: &Home,
     fleet: &dyn FleetRecord,
     project: &ProjectSlug,
@@ -282,6 +356,51 @@ pub fn raise(
     Ok(identity)
 }
 
+/// Could not record a canonical-main advance attention condition.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MainAdvancedError {
+    #[error(transparent)]
+    Record(#[from] WorkInterfaceError),
+    #[error(transparent)]
+    EventLog(#[from] EventLogError),
+}
+
+impl From<StateError> for MainAdvancedError {
+    fn from(error: StateError) -> Self {
+        Self::EventLog(error.into())
+    }
+}
+
+/// Appends `runner.attention.main_advanced` for `project` when canonical main
+/// fast-forwarded from `previous` to `head` and `project` has at least one
+/// active todo carrying an unreleased manual dispatch hold
+/// (`fleet-attention`, "Attention conditions"). Returns whether a new
+/// occurrence was appended.
+pub(crate) fn main_advanced(
+    home: &Home,
+    state: &RunnerState,
+    fleet: &dyn FleetRecord,
+    project: &ProjectSlug,
+    previous: &CommitSha,
+    head: &CommitSha,
+    now: Timestamp,
+) -> Result<bool, MainAdvancedError> {
+    let context = context(home, now, None)?;
+    let event = Event::AttentionMainAdvanced {
+        project: project.clone(),
+        previous: previous.clone(),
+        head: head.clone(),
+    };
+    state.write(|tx| {
+        if !fleet.has_manual_hold(tx, project)? {
+            return Ok(false);
+        }
+        let runnable = fleet.runnable_remains(tx, project)?;
+        let outcome = condition(tx, &context, &event, runnable)?;
+        Ok(outcome == AppendOutcome::Appended)
+    })
+}
+
 /// The emission context of an attention event appended on this computer at
 /// `now`, with the session that caused it when one did.
 pub(crate) fn context(
@@ -301,10 +420,107 @@ pub(crate) fn context(
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test: failed setup fails the test")]
 
+    use instrukt_core::capabilities::{Action, Assignment, Capabilities, Grant, RoleClass, Scope};
     use instrukt_core::state_db::StateDb;
 
     use super::*;
     use crate::state::RunnerState;
+
+    fn slug(name: &str) -> ProjectSlug {
+        ProjectSlug::parse(name).unwrap()
+    }
+
+    fn assigned(project: Option<&str>) -> Assignment {
+        Assignment {
+            worker: false,
+            role: RoleName::parse("sdlc-coordinator").unwrap(),
+            project: project.map(slug),
+            procedure: None,
+            todo: None,
+            workspace: None,
+            key: "standing".into(),
+            platform: false,
+            company: None,
+            dispatcher: None,
+        }
+    }
+
+    fn target(
+        project: Option<&str>,
+        checkout: Option<&str>,
+        class: RoleClass,
+        scope: Scope,
+    ) -> Result<ProjectSlug, RaiseError> {
+        let recorded = (
+            assigned(project),
+            Capabilities {
+                role: "raiser".into(),
+                class,
+                grants: [Grant {
+                    action: Action::AttentionRaise,
+                    scope,
+                }]
+                .into(),
+            },
+        );
+        raise_project(Some(&recorded), || Ok(checkout.map(slug)))
+    }
+
+    #[test]
+    fn a_standing_assignment_can_raise_in_another_checkout() {
+        assert_eq!(
+            target(Some("demo"), Some("other"), RoleClass::Standing, Scope::Own).unwrap(),
+            slug("other")
+        );
+    }
+
+    #[test]
+    fn a_projectless_agent_can_raise_in_the_checkout() {
+        assert_eq!(
+            target(None, Some("demo"), RoleClass::Agent, Scope::Own).unwrap(),
+            slug("demo")
+        );
+    }
+
+    #[test]
+    fn unassigned_callers_raise_in_the_checkout() {
+        assert_eq!(
+            raise_project(None, || Ok(Some(slug("demo")))).unwrap(),
+            slug("demo")
+        );
+    }
+
+    #[test]
+    fn a_raise_without_any_project_is_refused() {
+        assert!(matches!(
+            raise_project(None, || Ok(None)),
+            Err(RaiseError::Project(_))
+        ));
+    }
+
+    #[test]
+    fn a_focused_own_grant_stays_in_its_project() {
+        assert_eq!(
+            target(Some("demo"), Some("other"), RoleClass::Focused, Scope::Own).unwrap(),
+            slug("demo")
+        );
+    }
+
+    #[test]
+    fn a_focused_any_grant_can_use_the_checkout() {
+        assert_eq!(
+            target(Some("demo"), Some("other"), RoleClass::Focused, Scope::Any).unwrap(),
+            slug("other")
+        );
+    }
+
+    #[test]
+    fn outside_a_project_the_assignment_supplies_the_target() {
+        assert_eq!(
+            target(Some("demo"), None, RoleClass::Agent, Scope::Any).unwrap(),
+            slug("demo")
+        );
+    }
 
     fn home() -> (tempfile::TempDir, Home) {
         let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
@@ -595,6 +811,14 @@ mod tests {
             todo: &TodoSlug,
         ) -> Result<bool, WorkInterfaceError> {
             Ok(project.as_str() == "demo" && self.0.contains(&todo.as_str()))
+        }
+
+        fn has_manual_hold(
+            &self,
+            _: &Transaction<'_>,
+            _: &ProjectSlug,
+        ) -> Result<bool, WorkInterfaceError> {
+            Ok(false)
         }
     }
 

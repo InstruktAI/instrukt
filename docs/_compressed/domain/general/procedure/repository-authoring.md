@@ -1,0 +1,30 @@
+---
+source_sha256: 437042526dbe207acfbfd5855c42ec4d2f4db1c35f829230d154a3b139a3cf5d
+model: gemini-4-neon
+---
+- MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
+- Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`general/policy/commits`).
+## 1. Place
+- MUST when `modules.todos` is `true` in adopted project keep todo work to assigned orchestrator/dispatched workers in todo worktree; without such assignment work is ad hoc, including pending docs ahead of a todo.
+- MUST place ad hoc work in one-off worktree from freshly fetched canonical branch, branch prefixed with change's Commitizen type, never todo branch (`general/policy/commits`); prepare/reuse via configured operation supplying project, branch, fetched base, continuing task; confirm repo, branch, head in returned runtime working context before authoring.
+<!-- @config: runtime.prepare_workspace -->
+- MUST when `modules.todos` is `false` | outside adopted project author on appropriate branch (canonical if no worktree/PR workflow required); no integrator paradigm enforced on main.
+## 2. Author/verify
+- MUST make change there, run repository-instructed checks including `instrukt docs validate` for snippets.
+## 3. Commit
+- MUST verify staged files, commit subject/body and both effective git identities (author and committer) satisfy `system/policy/public-surface-privacy`, then commit via `instrukt repo commit` declaring human involvement; `--todo <slug>` when carrying pending docs for that todo.
+## 4. Review
+- MUST decide independent review owed by `general/policy/commits` routing rule.
+- MUST when owed pick `commit-reviewer` provider/model order and options from `instrukt agents list` (honoring local availability under `instrukt agents availability`) and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.
+<!-- @config: runtime.dispatch -->
+- MUST pass concise coordinates-only assignment (`worktree`, `branch`, `base..head` against canonical main, id of `commit-reviewer` role's procedure (`instrukt docs index --areas procedure` lists it as reviewing a committed head), optional `report` destination, optional widening source pointers by snippet id or `repo@commit:path`, and on re-review/dispute prior report path and any disposition file path) with no narrative summary, classification or asserted constraint.
+- ad-hoc commit reviews outside a todo = no todo attempt reservation or instrukt binding; MUST delegate directly with shared isolation and resolved `commit-reviewer` provider/model/options and receive completion natively through runtime.
+- MUST on fixing-head re-review or same-head evidence-only dispute continue same child reviewer directly with coordinates only (falling back to fresh `commit-reviewer` child on re-review only if prior child unavailable).
+<!-- @config: runtime.message_child -->
+- MUST wait for reviewer's recorded verdict (`instrukt review record`, visible in `instrukt review show <head>`) before handoff.
+## 5. Integration
+- MUST in ordinary adopted project with `modules.todos` `true` submit clean committed worktree head via `instrukt repo submit` (`general/policy/commits`); never shell-delete submitted worktree/branch -- runner mechanically reclaims declared build output while waiting, worktree/branches once merged (`general/policy/shared-machine-resources`).
+- Outputs = reviewed committed one-off head submitted, integrator merges to main, runner reclaims after merge; if `modules.todos` `false` | outside adopted project, reviewed (or exempt) commit on target branch, no integrator handoff.
+## Recovery
+- MUST keep refused commit/review with this session, correct and commit again same branch.
+- MUST move work begun in todo worktree/branch without assignment to one-off worktree before any further commit.

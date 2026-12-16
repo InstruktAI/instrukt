@@ -3,7 +3,7 @@ use crate::context::Ctx;
 use std::process::ExitCode;
 #[derive(Debug, clap::Args)]
 pub struct StatusArgs {
-    /// Print the same nine sections as a JSON object.
+    /// Print the same ten sections as a JSON object.
     #[arg(long)]
     pub json: bool,
 }
@@ -16,7 +16,11 @@ pub fn run(
         .unwrap_or_else(|_| instrukt_core::config::Env::from_process());
     let instructions = match instrukt_core::publication::position_owners(&ctx.home) {
         Err(error) => Err(error.to_string()),
-        Ok(owners) if owners.keys().any(|domain| domain.as_str() == "general") => {
+        Ok(owners)
+            if owners
+                .keys()
+                .any(|domain| domain.as_str() == instrukt_core::docs::SYSTEM) =>
+        {
             Ok(Some(match crate::wiring::configured_runtimes(ctx) {
                 Ok(Some(runtimes)) => runtimes.configured(&ctx.home, &env),
                 Ok(None) => instrukt_core::interfaces::Answer::Unreachable {
@@ -42,6 +46,7 @@ pub fn run(
             instructions,
             backup: &instrukt_runner::backup::Standing,
             self_update: &instrukt_runner::self_update::Standing,
+            outside_calls: &instrukt_runner::outside_calls::Standing,
             now: ctx.clock.now(),
         });
     if args.json {

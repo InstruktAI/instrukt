@@ -1,6 +1,6 @@
 ---
 description: 'Astro scaffolding guidance: the content-site flavor, static-first with opt-in server routes via the Cloudflare adapter.'
-visibility: 'public'
+visibility: internal
 ---
 
 # TypeScript Astro Scaffolding — Procedure

@@ -44,8 +44,9 @@ applies, and a condition that has cleared opens none.
 | --- | --- |
 | `runner.attention.execution_stalled` | `NC-37`, `NC-38`, `NC-05` |
 | `runner.attention.input_waiting` | `NC-39`, `NC-29`, `NC-34` |
-| `runner.attention.hold_placed`, `runner.attention.hold_released` | `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51` |
+| `runner.attention.hold_placed`, `runner.attention.hold_released` | `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51`, `NC-52` |
 | `runner.attention.fleet_quiet` | `NC-50` |
+| `runner.attention.main_advanced` | `NC-51` |
 | `runner.attention.attempts_failing` | `NC-40`, `NC-08` |
 | `runner.attention.raised` | `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47` |
 | An origin's message about a return | `NC-48` |
@@ -53,8 +54,10 @@ applies, and a condition that has cleared opens none.
 | A person's message in the coordinator's thread | `NC-30`, `NC-32`, `NC-33`, `NC-35` |
 | A message that a held todo's stated condition is met | `NC-51` |
 
-Every wake, whatever opened it, also reads the project's holds that wait on a
-stated condition outside its todos under `NC-51` before the coordinator rests.
+Every wake, whatever opened it, also reads the project's holds before the
+coordinator rests: those that wait on a stated condition outside its todos
+under `NC-51`, and each hold's statement of whether it waits on a person under
+`NC-52`.
 
 ---
 
@@ -356,7 +359,8 @@ stated condition outside its todos under `NC-51` before the coordinator rests.
   of both a governed gate/owner discriminator and a stated condition outside the
   project's todos with evidence the Coordinator can read (`NC-51`).
 - **Ownership:** judgment and execution are unresolved; only the todo mechanism may
-  mutate the hold, and the Coordinator changes no such hold it did not place.
+  mutate the hold, and the Coordinator changes no such hold it did not place, its
+  statement of whether it waits on a person included.
 - **Coordinator:** leave the individual hold unchanged, assess the shared
   observability failure under `NC-24`, and never infer expiry from age or validity
   from the note. This case produces no separate per-hold report or log line.
@@ -669,7 +673,9 @@ stated condition outside its todos under `NC-51` before the coordinator rests.
 - **Coordinator:** a release of a hold you placed is read under `NC-48`. A hold
   with a governed gate is `NC-15-a`, a manual hold whose reason names a
   condition outside the project's todos and the evidence that releases it
-  `NC-51`, and one with no discernible owner `NC-15-b`. A hold that leaves no
+  `NC-51`, and one with no discernible owner `NC-15-b`. Whether a
+  placed hold states correctly that it waits on a person is read under
+  `NC-52`. A hold that leaves no
   unheld todo in the project is the coordinator procedure's rest condition.
 - **Stop and settlement:** settles on reading; nothing is owed for a valid hold.
 
@@ -706,8 +712,9 @@ stated condition outside its todos under `NC-51` before the coordinator rests.
   address the reason names`. The Coordinator releases the hold, expressly
   authorised by `sdlc/policy/todo-creation-discipline`; the todo mechanism is
   the state authority.
-- **Coordinator:** read that record on the event that placed the hold, on a
-  message that the condition is met, and on every later wake before resting.
+- **Coordinator:** read that record on the event that placed the hold, on
+  `runner.attention.main_advanced`, on a message that the condition is met, and
+  on every later wake before resting.
   When it shows the condition met, release the hold with
   `instrukt todo update <slug> --release` and inspect the outcome; the todo
   returns to the workflow's other gates. While it shows the condition unmet,
@@ -719,6 +726,25 @@ stated condition outside its todos under `NC-51` before the coordinator rests.
   settlement is `NC-48`.
 - **Stop and settlement:** settle on the release, or on reading the condition
   unmet; the next wake reads it again.
+
+##### NC-52 — A hold states wrongly whether it waits on a person
+
+- **Evidence available:** the hold's reason, source, and recorded statement of
+  whether it waits on a person (`instrukt todo show <slug>`), and the record
+  at the address the reason names.
+- **Ownership:** whether a hold waits on a person is `not applicable —
+  mechanically determined by the hold rule of
+  sdlc/policy/todo-creation-discipline applied to what the reason names`. The
+  Coordinator corrects the statement on any hold, whoever placed it, expressly
+  authorised by that policy; the todo mechanism is the state authority.
+- **Coordinator:** on the event that placed the hold and on every later wake
+  before resting, read the statement against what releases the hold, as the
+  hold rule decides it (`sdlc/policy/todo-creation-discipline`), and correct a
+  wrong one in place with `instrukt todo update`, inspecting the outcome. A
+  person's decision no conversation of the work can ask is returned under
+  `NC-46`; a reason that names no readable evidence is `NC-15-b`.
+- **Stop and settlement:** settles on the corrected statement, or on reading
+  that it matches; the next wake reads it again.
 
 #### Responsibility 7 — Converging work and origin routing
 

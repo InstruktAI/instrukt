@@ -1,14 +1,47 @@
 ---
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
-assertion_line: 11
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
 instrukt.installation.release_held v1 — A breaking stable release was held on this computer pending upgrade. (subject: install, delivery: state)
   instrukt events schema instrukt.installation.release_held
+instrukt.operator.attention_requested v1 — A caller requested operator attention for a session or computer. (subject: any reference, delivery: occurrence)
+  instrukt events schema instrukt.operator.attention_requested
 instrukt.system.event.dead_lettered v1 — A persistently failing stream entry was parked in a dead letter destination. (subject: stream_entry, delivery: occurrence)
   instrukt events schema instrukt.system.event.dead_lettered
 instrukt.system.event.lost v1 — A reader could no longer read stream messages discarded before it reached them. (subject: stream_entry, delivery: occurrence)
   instrukt events schema instrukt.system.event.lost
+instrukt.upkeep.backup.recovered v1 — This computer's home backup standing is healthy again. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.backup.recovered
+instrukt.upkeep.backup.stalled v1 — This computer's home backup failed, became stale, or has unreadable bookkeeping. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.backup.stalled
+instrukt.upkeep.checkout.recovered v1 — A project's canonical checkout upkeep proceeded again. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.checkout.recovered
+instrukt.upkeep.checkout.stalled v1 — A project's canonical checkout could not be brought to observed remote main. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.checkout.stalled
+instrukt.upkeep.graph_handoff.recovered v1 — A project's revision handoff to blueprint graph generation succeeded again. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.graph_handoff.recovered
+instrukt.upkeep.graph_handoff.stalled v1 — Handing a project's canonical revision to blueprint graph generation failed. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.graph_handoff.stalled
+instrukt.upkeep.proposals.recovered v1 — A company home's knowledge proposal upkeep proceeded again. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.proposals.recovered
+instrukt.upkeep.proposals.stalled v1 — A company home's knowledge proposals could not be opened or handed off. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.proposals.stalled
+instrukt.upkeep.publication.recovered v1 — A project's published documentation caught up to its canonical branch head. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.publication.recovered
+instrukt.upkeep.publication.stalled v1 — A project's published documentation remained behind its canonical branch head. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.publication.stalled
+instrukt.upkeep.reclamation.recovered v1 — Owed worktree and branch reclamation for a project cleared. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.reclamation.recovered
+instrukt.upkeep.reclamation.stalled v1 — Worktree or branch reclamation owed for a project could not be carried out. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.reclamation.stalled
+instrukt.upkeep.review_readiness.recovered v1 — Automatic review readiness is met again for an opted-in project. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.review_readiness.recovered
+instrukt.upkeep.review_readiness.stalled v1 — Automatic review readiness is unmet for an opted-in project. (subject: project, delivery: state)
+  instrukt events schema instrukt.upkeep.review_readiness.stalled
+instrukt.upkeep.self_update.recovered v1 — This computer's automatic self-update standing cleared. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.self_update.recovered
+instrukt.upkeep.self_update.stalled v1 — A stage of this computer's automatic self-update failed. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.self_update.stalled
 runner.attention.attempts_failing v1 — A role's attempt on a todo failed where an earlier attempt of that role on that todo already failed. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.attempts_failing
 runner.attention.execution_stalled v1 — The session holding a todo's execution claim stopped, failed or is gone and its recovery did not move the work, or no session could be started from the model order available. (subject: todo, delivery: occurrence)
@@ -21,6 +54,8 @@ runner.attention.hold_released v1 — A change made on this computer removed a t
   instrukt events schema runner.attention.hold_released
 runner.attention.input_waiting v1 — The session holding a todo's execution claim began a wait for input while the todo does not wait on a person. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.input_waiting
+runner.attention.main_advanced v1 — Canonical main advanced to a newer remote commit while the project holds at least one active manual dispatch hold. (subject: repository_ref, delivery: occurrence)
+  instrukt events schema runner.attention.main_advanced
 runner.attention.raised v1 — An agent raised a condition about active todos of the project it works in. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.raised
 runner.candidate_held v1 — The active integration candidate is held: either for uncovered commits whose named sessions are answered, or for commits held by a revised change request or unsatisfied pull-request owner gate. (subject: repository_ref, delivery: occurrence)
@@ -31,6 +66,8 @@ runner.dependency_failing v1 — A check run on a current dependency-update head
   instrukt events schema runner.dependency_failing
 runner.main_failing v1 — Remote canonical main head completed CI red. (subject: repository_ref, delivery: state)
   instrukt events schema runner.main_failing
+runner.operator_attention_needed v1 — A standing session requires operator attention. (subject: session, delivery: occurrence)
+  instrukt events schema runner.operator_attention_needed
 runner.proposal_approved v1 — An approved, admitted knowledge proposal of a company home is ready for its standing integrator: an open pull request's current head with a current approving verdict covering the canonical branch. (subject: pull_request, delivery: state)
   instrukt events schema runner.proposal_approved
 runner.review_decision_needed v1 — A held integration candidate has an uncovered commit whose authoring session can decide whether it owes review. (subject: commit, delivery: occurrence)

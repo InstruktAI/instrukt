@@ -15,8 +15,8 @@ use jiff::Timestamp;
 
 use super::_answer::{Answer, SetAnswer};
 use super::{
-    Model, ModelRow, ORDER_UNKNOWN, ProjectReport, Report, ReportComputer, Tally, UNFINGERPRINTED,
-    Window, unknown_model,
+    BehaviorCounts, Model, ModelRow, ORDER_UNKNOWN, ProjectReport, Report, ReportComputer, Tally,
+    UNFINGERPRINTED, Window, unknown_model,
 };
 
 /// The limitation of a pooled window whose setting commit no answering
@@ -62,6 +62,14 @@ pub fn pool(pooling: Pooling<'_>) -> Report {
                 .iter()
                 .map(|limitation| under(&part.computer, limitation)),
         );
+        let missing_behavior = part.answer.projects.iter().any(|p| {
+            p.sets
+                .iter()
+                .any(|s| s.models.iter().any(|m| m.behavior.is_none()))
+        });
+        if missing_behavior {
+            limitations.push(under(&part.computer, "answered without behavior measures."));
+        }
     }
     Report {
         generated: pooling.now,
@@ -70,6 +78,8 @@ pub fn pool(pooling: Pooling<'_>) -> Report {
             .into_iter()
             .map(|project| pooled_project(&project, pooling.parts))
             .collect(),
+        companies: Vec::new(),
+        global: None,
         limitations,
         computers: pooling
             .parts
@@ -111,10 +121,17 @@ fn order(parts: &[Part], current: Option<&ProjectSlug>) -> Vec<ProjectSlug> {
     ordered
 }
 
+struct GatheredModel {
+    first: Timestamp,
+    last: Timestamp,
+    tally: Tally,
+    behavior: Option<BehaviorCounts>,
+}
+
 /// One eval set's pooled window, while it is gathered.
 #[derive(Default)]
 struct Gathered {
-    models: BTreeMap<Model, (Timestamp, Timestamp, Tally)>,
+    models: BTreeMap<Model, GatheredModel>,
     changed_by: BTreeSet<(ProjectSlug, CommitSha)>,
     order_unknown: Vec<MachineId>,
 }
@@ -157,10 +174,21 @@ fn gather(gathered: &mut Gathered, computer: &MachineId, set: &SetAnswer) {
         let entry = gathered
             .models
             .entry(row.model.clone())
-            .or_insert_with(|| (row.first, row.last, Tally::default()));
-        entry.0 = entry.0.min(row.first);
-        entry.1 = entry.1.max(row.last);
-        entry.2 += &row.tally;
+            .or_insert_with(|| GatheredModel {
+                first: row.first,
+                last: row.last,
+                tally: Tally::default(),
+                behavior: None,
+            });
+        entry.first = entry.first.min(row.first);
+        entry.last = entry.last.max(row.last);
+        entry.tally += &row.tally;
+        if let Some(beh) = &row.behavior {
+            match &mut entry.behavior {
+                Some(current) => current.add_assign(beh),
+                None => entry.behavior = Some(beh.clone()),
+            }
+        }
     }
     if set.order_unknown {
         gathered.order_unknown.push(computer.clone());
@@ -170,12 +198,16 @@ fn gather(gathered: &mut Gathered, computer: &MachineId, set: &SetAnswer) {
 }
 
 fn window(fingerprint: Option<String>, gathered: Gathered) -> Option<Window> {
-    let first = gathered.models.values().map(|(first, _, _)| *first).min()?;
-    let last = gathered.models.values().map(|(_, last, _)| *last).max()?;
+    let first = gathered.models.values().map(|m| m.first).min()?;
+    let last = gathered.models.values().map(|m| m.last).max()?;
     let models: Vec<ModelRow> = gathered
         .models
         .into_iter()
-        .map(|(model, (_, _, tally))| ModelRow { model, tally })
+        .map(|(model, gathered)| ModelRow {
+            model,
+            tally: gathered.tally,
+            behavior: gathered.behavior,
+        })
         .collect();
     let changed_by: Vec<(ProjectSlug, CommitSha)> = gathered.changed_by.into_iter().collect();
     let mut limitations = Vec::new();
@@ -207,9 +239,9 @@ fn window(fingerprint: Option<String>, gathered: Gathered) -> Option<Window> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, CommitSha, MachineId, Model, ModelRow, ORDER_UNKNOWN, Part, Pooling, ProjectSlug,
-        Report, ReportComputer, SETTING_UNKNOWN, SetAnswer, Tally, Timestamp, UNFINGERPRINTED,
-        pool, under, unknown_model,
+        Answer, BehaviorCounts, CommitSha, MachineId, Model, ModelRow, ORDER_UNKNOWN, Part,
+        Pooling, ProjectSlug, Report, ReportComputer, SETTING_UNKNOWN, SetAnswer, Tally, Timestamp,
+        UNFINGERPRINTED, pool, under, unknown_model,
     };
     use crate::eval::_answer::{ANSWER_FORMAT, ModelAnswer, ProjectAnswer};
 
@@ -256,6 +288,7 @@ mod tests {
             first: at(first),
             last: at(last),
             tally,
+            behavior: Some(BehaviorCounts::default()),
         }
     }
 
@@ -303,6 +336,7 @@ mod tests {
                 format: ANSWER_FORMAT,
                 limitations: Vec::new(),
                 projects,
+                lens_counts: None,
             },
         }
     }
@@ -377,10 +411,12 @@ mod tests {
                 ModelRow {
                     model: reported("m1"),
                     tally: measures([3, 7, 3, 4, 3, 7, 5, 3, 3]),
+                    behavior: Some(BehaviorCounts::default()),
                 },
                 ModelRow {
                     model: Model::Human,
                     tally: measures([2, 3, 0, 0, 0, 0, 0, 3, 3]),
+                    behavior: Some(BehaviorCounts::default()),
                 },
             ]
         );
@@ -599,5 +635,79 @@ mod tests {
             .map(|w| w.fingerprint.as_deref())
             .collect();
         assert_eq!(order, vec![Some("B"), Some("C"), Some("A")]);
+    }
+
+    #[test]
+    fn activity_only_remote_eval_set_forms_pooled_window_with_behavior() {
+        let remote_beh = BehaviorCounts {
+            governed_actions: 4,
+            refused_actions: 1,
+            failed_actions: 0,
+            runtime_sessions: Some(2),
+            ungoverned_first_sessions: Some(1),
+        };
+        let parts = [
+            part(id('a'), true, vec![project("demo", &[], Vec::new())]),
+            part(
+                id('b'),
+                false,
+                vec![project(
+                    "demo",
+                    &[],
+                    vec![set(
+                        Some("fp-act-only"),
+                        vec![commit('1')],
+                        false,
+                        vec![ModelAnswer {
+                            model: reported("m1"),
+                            first: at(40),
+                            last: at(90),
+                            tally: Tally::default(),
+                            behavior: Some(remote_beh.clone()),
+                        }],
+                    )],
+                )],
+            ),
+        ];
+        let report = pooled(&parts, Some(&slug("demo")));
+        assert_eq!(report.projects[0].windows.len(), 1);
+        let win = &report.projects[0].windows[0];
+        assert_eq!(win.fingerprint.as_deref(), Some("fp-act-only"));
+        assert_eq!((win.first, win.last), (at(40), at(90)));
+        assert_eq!(win.models[0].tally, Tally::default());
+        assert_eq!(win.models[0].behavior, Some(remote_beh));
+    }
+
+    #[test]
+    fn older_peer_without_behavior_records_limitation_and_contributes_none() {
+        let parts = [part(
+            id('b'),
+            false,
+            vec![project(
+                "demo",
+                &[],
+                vec![set(
+                    Some("A"),
+                    vec![commit('1')],
+                    false,
+                    vec![ModelAnswer {
+                        model: reported("m1"),
+                        first: at(10),
+                        last: at(20),
+                        tally: tally(1),
+                        behavior: None,
+                    }],
+                )],
+            )],
+        )];
+        let report = pooled(&parts, None);
+        assert_eq!(
+            report.projects[0].windows[0].models[0].behavior, None,
+            "missing peer behavior must stay None rather than fabricating zero"
+        );
+        insta::assert_json_snapshot!(
+            "older-peer-without-behavior-limitations",
+            report.limitations
+        );
     }
 }

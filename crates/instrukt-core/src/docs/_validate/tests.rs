@@ -178,14 +178,14 @@ const CONCEPT: &str = "---\ndescription: d\n---\n# C — Concept\n\n## What\n\n#
 
 fn local_manifest_findings(files: &[(&str, &str)]) -> Vec<(FindingCode, PathBuf)> {
     let mut all = vec![
-        ("docs/general/concept/a.md", CONCEPT),
+        ("docs/system/concept/a.md", CONCEPT),
         (
-            "docs/general/baseline.md",
-            "@~/.instrukt/docs/general/concept/a.md\n",
+            "docs/system/baseline.md",
+            "@~/.instrukt/docs/system/concept/a.md\n",
         ),
         (
             "docs/project/baseline.md",
-            "@~/.instrukt/docs/outer/bundle.md\n@~/.instrukt/docs/general/concept/a.md\n",
+            "@~/.instrukt/docs/outer/bundle.md\n@~/.instrukt/docs/system/concept/a.md\n",
         ),
     ];
     all.extend_from_slice(files);
@@ -203,7 +203,7 @@ fn a_bundle_naming_another_bundle_carries_what_that_bundle_carries() {
     )];
     let nested = local_manifest_findings(&[(
         "docs/domain/outer/baseline.md",
-        "@~/.instrukt/docs/general/bundle.md\n",
+        "@~/.instrukt/docs/system/bundle.md\n",
     )]);
     assert_eq!(nested, carried);
 }

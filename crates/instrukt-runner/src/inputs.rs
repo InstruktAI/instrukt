@@ -901,7 +901,7 @@ fn dispatch_github_mention(
         }
         Ok(())
     };
-    match adapter.dispatch_send(target, dispatch_command_id, content, &mut before_write) {
+    match adapter.dispatch_send(target, dispatch_command_id, content, &[], &mut before_write) {
         Ok(()) => {
             accept(state, target, input_id, now)?;
             Ok(())

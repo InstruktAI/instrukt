@@ -102,19 +102,32 @@ pub fn has_active_platform_subscriber(home: &Home, config: &Configuration) -> bo
     })
 }
 
+/// Context shared across a self-update poll/convergence pass, including
+/// optional company connector ports for `runner.notify` delivery and the
+/// meter counting its GitHub release calls.
+#[derive(Clone, Copy)]
+pub struct PassContext<'a> {
+    pub home: &'a Home,
+    pub config: &'a Configuration,
+    pub env: &'a Env,
+    pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
+    pub meter: Option<&'a instrukt_outside::CallMeter>,
+    pub now: Timestamp,
+}
+
 /// Polls GitHub Releases for `channel`, updates `state` with ETag/cadence and
 /// any held breaking release (emitting `instrukt.installation.release_held` and
 /// unattended `runner.notify` anomaly as required), and returns the next
 /// [`PollAction`].
 pub fn poll_channel(
-    home: &Home,
-    config: &Configuration,
-    env: &Env,
+    cx: &PassContext<'_>,
     state: &mut SelfUpdateState,
     active_release: &str,
-    now: Timestamp,
     gate: Option<&instrukt_outside::Gate>,
 ) -> PollAction {
+    let PassContext {
+        config, now, meter, ..
+    } = *cx;
     clear_superseded_hold(state, active_release);
     let channel = match config.release_channel() {
         Ok(channel) => channel,
@@ -133,7 +146,7 @@ pub fn poll_channel(
         }
     };
 
-    match _poll::poll_releases(channel, &api_url, state, now, gate) {
+    let action = match _poll::poll_releases(channel, &api_url, state, now, gate, meter) {
         _poll::PollResult::NotDue => PollAction::NotDue,
         _poll::PollResult::NotModified { next_poll_at } => {
             record_poll_scope(state, channel, &api_url);
@@ -179,15 +192,7 @@ pub fn poll_channel(
             match evaluate_stable(active_release, &releases) {
                 Ok(decision) => {
                     if let Some(breaking) = &decision.breaking {
-                        record_breaking_hold(
-                            home,
-                            config,
-                            env,
-                            state,
-                            active_release,
-                            breaking,
-                            now,
-                        );
+                        record_breaking_hold(cx, state, active_release, breaking);
                     }
                     if let Some(compatible) = decision.compatible {
                         let Some(sums_asset) =
@@ -311,7 +316,35 @@ pub fn poll_channel(
                 }
             }
         }
+    };
+    settle_failure_after_poll(state, &action);
+    action
+}
+
+/// Ends a recorded failure only when the stage it names proceeds again,
+/// leaving `notified_failure_episode` intact (`runner` domain, *A recorded
+/// failure stands only while it holds*).
+fn settle_failure_after_poll(state: &mut SelfUpdateState, action: &PollAction) {
+    if state.last_outcome != Some(UpdateOutcome::Failed) {
+        return;
     }
+    let clears = match action {
+        PollAction::UpToDate => matches!(
+            state.failure_stage,
+            Some(UpdateFailureStage::Poll | UpdateFailureStage::Install)
+        ),
+        PollAction::Install(_) => state.failure_stage == Some(UpdateFailureStage::Poll),
+        PollAction::NotDue | PollAction::TemporaryUnavailable(_) | PollAction::Failed(_) => false,
+    };
+    if clears {
+        end_recorded_failure(state);
+    }
+}
+
+fn end_recorded_failure(state: &mut SelfUpdateState) {
+    state.last_outcome = Some(UpdateOutcome::Ok);
+    state.failure_stage = None;
+    state.last_error = None;
 }
 
 fn record_poll_scope(state: &mut SelfUpdateState, channel: ReleaseChannel, api_url: &str) {
@@ -334,14 +367,19 @@ fn record_poll_failure(state: &mut SelfUpdateState, redacted: &str, now: Timesta
 /// via `event_log::record` + `transport::announce`, and raises a deduplicated
 /// `runner.notify` anomaly whenever no local standing procedure will activate.
 pub fn record_breaking_hold(
-    home: &Home,
-    config: &Configuration,
-    env: &Env,
+    cx: &PassContext<'_>,
     state: &mut SelfUpdateState,
     active_release: &str,
     breaking: &StableRelease,
-    now: Timestamp,
 ) {
+    let PassContext {
+        home,
+        config,
+        env,
+        company,
+        now,
+        ..
+    } = *cx;
     let held_version = breaking.version.to_string();
     let hold_key = SelfUpdateState::hold_key(active_release, &held_version);
     let detected_at = state
@@ -387,7 +425,7 @@ pub fn record_breaking_hold(
             "self-update:held:{}:inspect-with-instrukt-status-and-upgrade-manually",
             breaking.tag
         );
-        crate::anomaly::notify(config, env, &reference, None);
+        crate::anomaly::notify(home, config, env, company, &reference, None, now);
     }
 }
 
@@ -431,10 +469,10 @@ pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instruk
 
 /// One-shot self-update pass invoked from `runner::tick` after releasing
 /// `state/runner.lock`.
-pub fn tick_pass(home: &Home, config: &Configuration, env: &Env, now: Timestamp) {
+pub fn tick_pass(cx: &PassContext<'_>) {
     // `tick` is one-shot (`from_service = false`), so it never requests a
     // service restart.
-    let _restart = execute_pass(home, config, env, now, None, false);
+    let _restart = execute_pass(cx, None, false);
 }
 
 fn persist_state(home: &Home, state: &SelfUpdateState, context: &'static str) -> bool {
@@ -476,12 +514,8 @@ fn acquire_self_update_lock(home: &Home, context: &'static str) -> Option<LockGu
 /// Completes a `pending_convergence` record left by a previous in-service
 /// binary replacement when `instrukt run` starts on the newly installed binary.
 /// Always clears `pending_convergence` and never triggers a self-stop.
-pub fn complete_pending_convergence(
-    home: &Home,
-    config: &Configuration,
-    env: &Env,
-    now: Timestamp,
-) {
+pub fn complete_pending_convergence(cx: &PassContext<'_>) {
+    let PassContext { home, env, now, .. } = *cx;
     let peek = match read_state(home) {
         Ok(Some(state)) => state,
         Ok(None) => return,
@@ -549,8 +583,7 @@ pub fn complete_pending_convergence(
         state.last_error = Some(redacted.clone());
         state.pending_convergence = None;
         notify_failure(
-            config,
-            env,
+            cx,
             &mut state,
             UpdateFailureStage::Converge,
             &pending.target_release,
@@ -591,8 +624,7 @@ pub fn complete_pending_convergence(
             state.last_error = Some(redacted.clone());
             state.pending_convergence = None;
             notify_failure(
-                config,
-                env,
+                cx,
                 &mut state,
                 UpdateFailureStage::Assessment,
                 &pending.target_release,
@@ -612,14 +644,11 @@ pub fn complete_pending_convergence(
 /// running inside `instrukt run --service` and the service should exit cleanly
 /// so the service manager restarts onto the newly installed binary.
 pub fn execute_pass(
-    home: &Home,
-    config: &Configuration,
-    env: &Env,
-    now: Timestamp,
+    cx: &PassContext<'_>,
     gate: Option<&instrukt_outside::Gate>,
     from_service: bool,
 ) -> bool {
-    let target_binary = match _install::resolve_install_target(home, env) {
+    let target_binary = match _install::resolve_install_target(cx.home, cx.env) {
         Ok(Some(path)) => path,
         Ok(None) => return false,
         Err(reason) => {
@@ -627,18 +656,22 @@ pub fn execute_pass(
             return false;
         }
     };
-    execute_pass_on_target(home, config, env, now, gate, from_service, &target_binary)
+    execute_pass_on_target(cx, gate, from_service, &target_binary)
 }
 
 fn execute_pass_on_target(
-    home: &Home,
-    config: &Configuration,
-    env: &Env,
-    now: Timestamp,
+    cx: &PassContext<'_>,
     gate: Option<&instrukt_outside::Gate>,
     from_service: bool,
     target_binary: &Path,
 ) -> bool {
+    let PassContext {
+        home,
+        config,
+        now,
+        meter,
+        ..
+    } = *cx;
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
@@ -656,7 +689,24 @@ fn execute_pass_on_target(
 
     let initial_state = state.clone();
     let active_release = instrukt_core::BUILD_VERSION;
-    let action = poll_channel(home, config, env, &mut state, active_release, now, gate);
+    if state.next_poll_at.is_none_or(|due| now >= due)
+        && state.last_outcome == Some(UpdateOutcome::Failed)
+        && matches!(
+            state.failure_stage,
+            Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
+        )
+        && _install::assess_installed_binary(target_binary, home, active_release).is_ok()
+    {
+        end_recorded_failure(&mut state);
+        state.assessment = Some(UpdateAssessment::Healthy);
+        state.assessed_release = Some(active_release.to_owned());
+        state.last_assessed_at = Some(now);
+        tracing::info!(
+            event = "self_update_reassessment_healthy",
+            active = %active_release,
+        );
+    }
+    let action = poll_channel(cx, &mut state, active_release, gate);
     match action {
         PollAction::NotDue => {
             if state != initial_state {
@@ -669,13 +719,7 @@ fn execute_pass_on_target(
             false
         }
         PollAction::Failed(_) => {
-            notify_failure(
-                config,
-                env,
-                &mut state,
-                UpdateFailureStage::Poll,
-                active_release,
-            );
+            notify_failure(cx, &mut state, UpdateFailureStage::Poll, active_release);
             record_state(home, &state, "poll_failed");
             false
         }
@@ -690,15 +734,14 @@ fn execute_pass_on_target(
             }
 
             if let Err(reason) =
-                _install::download_and_install_binary(home, &api_url, target_binary, &target)
+                _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
             {
                 let redacted = _state::redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);
                 state.failure_stage = Some(UpdateFailureStage::Install);
                 state.last_error = Some(redacted.clone());
                 notify_failure(
-                    config,
-                    env,
+                    cx,
                     &mut state,
                     UpdateFailureStage::Install,
                     &target.expected_release,
@@ -758,8 +801,7 @@ fn execute_pass_on_target(
                         state.last_error = Some(redacted.clone());
                         state.pending_convergence = None;
                         notify_failure(
-                            config,
-                            env,
+                            cx,
                             &mut state,
                             UpdateFailureStage::Converge,
                             &target.expected_release,
@@ -783,8 +825,7 @@ fn execute_pass_on_target(
                 state.last_error = Some(redacted.clone());
                 state.pending_convergence = None;
                 notify_failure(
-                    config,
-                    env,
+                    cx,
                     &mut state,
                     UpdateFailureStage::Converge,
                     &target.expected_release,
@@ -825,8 +866,7 @@ fn execute_pass_on_target(
                     state.last_error = Some(redacted.clone());
                     state.pending_convergence = None;
                     notify_failure(
-                        config,
-                        env,
+                        cx,
                         &mut state,
                         UpdateFailureStage::Assessment,
                         &target.expected_release,
@@ -845,8 +885,7 @@ fn execute_pass_on_target(
 }
 
 fn notify_failure(
-    config: &Configuration,
-    env: &Env,
+    cx: &PassContext<'_>,
     state: &mut SelfUpdateState,
     stage: UpdateFailureStage,
     target_release: &str,
@@ -857,5 +896,7 @@ fn notify_failure(
     }
     state.notified_failure_episode = Some(episode);
     let reference = format!("self-update:failed:{}:{target_release}", stage.as_str());
-    crate::anomaly::notify(config, env, &reference, None);
+    crate::anomaly::notify(
+        cx.home, cx.config, cx.env, cx.company, &reference, None, cx.now,
+    );
 }

@@ -69,13 +69,16 @@ is stated by the integration gate's rule
 a candidate).
 
 The current assignment workflow derives for a todo also names the session holding
-its execution claim, states whether the todo waits on a person, and reports the
+its execution claim, states whether the todo is held and whether it waits on a
+person, and reports the
 todo's current autostart phase (`prep` or `work`) and whether an automatic
 build-entry hold has been released for the current preparation. Work decides
-that wait, by the rule it owns for its `Needs you` marker
+both: the hold from the todo's record
+(`project/instrukt/spec/feature/work/dependencies-and-holds`), and the person
+wait by the rule it owns for its `Needs you` marker
 (`project/instrukt/spec/feature/work/github-record`); workflow answers only
 whether an approval gate currently waits for a human, as it does for that
-marker, and relays work's decision and the claim's session from the evidence of
+marker, and relays work's decisions and the claim's session from the evidence of
 the same derivation. From that evidence it also states whether a role attempt
 of the todo is live: a workspace or child attempt neither released nor
 declared not started. The runner consumes these for phase-gated pickup

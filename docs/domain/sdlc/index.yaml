@@ -1,19 +1,16 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
-description: Writing, reviewing, testing, refactoring, or debugging code or tests
+description: Writing, reviewing, testing, refactoring or debugging code or tests, filing a todo, or requesting the security officer, a security status update, assessment, investigation or tabletop exercise
 skill: false
 compression: everything
 expanded:
   - sdlc/concept/defect-evidence
   - sdlc/policy/no-semantic-validators
   - sdlc/policy/code-quality
-  - sdlc/policy/testing
-  - sdlc/policy/code-quality-practices
   - sdlc/policy/linting-requirements
   - sdlc/policy/definition-of-done
   - sdlc/policy/security-awareness
   - sdlc/policy/backward-compatibility-hygiene
   - sdlc/policy/version-control-safety
-  - sdlc/procedure/blast-radius-discovery
 listed:
   - sdlc/principle/architecture-boundary-purity
   - sdlc/principle/design-fundamentals
@@ -28,6 +25,7 @@ listed:
   - sdlc/policy/frontend-production-baseline
   - sdlc/policy/live-verification
   - sdlc/policy/observability
+  - sdlc/policy/todo-creation-discipline
   - sdlc/policy/python/logging
   - sdlc/policy/python/tooling
   - sdlc/policy/rust/core

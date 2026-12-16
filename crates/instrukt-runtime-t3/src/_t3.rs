@@ -166,7 +166,11 @@ impl T3 {
         Ok(shown)
     }
 
-    fn create_thread_inner(&self, request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+    fn create_thread_inner(
+        &self,
+        request: &RuntimeStart,
+        files: &[instrukt_runtime::TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
         let launch = request
             .native_launch
             .as_ref()
@@ -219,6 +223,7 @@ impl T3 {
                 "workspaceStrategy": workspace,
                 "initialMessage": {"messageId": launch.command_id, "text": request.brief, "attachments": []}
             }),
+            files,
         )?;
         if value["threadId"].as_str() != Some(&launch.thread_id)
             || value
@@ -276,7 +281,8 @@ impl RuntimeAdapter for T3 {
             RuntimeError::Process(ProcessError::Spawn { .. })
             | RuntimeError::ExecutionRootUnavailable { .. }
             | RuntimeError::ThreadMisplaced { .. }
-            | RuntimeError::CommandPreviouslyRejected { .. } => true,
+            | RuntimeError::CommandPreviouslyRejected { .. }
+            | RuntimeError::Refused(_) => true,
             RuntimeError::Failed {
                 operation, detail, ..
             } if operation == "send" => {
@@ -301,6 +307,16 @@ impl RuntimeAdapter for T3 {
         env: &Env,
     ) -> Result<Box<dyn ColdTextSource>, RuntimeError> {
         Ok(Box::new(crate::_t3_conversations::T3Conversations::new(
+            home, env,
+        )))
+    }
+
+    fn behavioral_activity_source(
+        &self,
+        home: &Home,
+        env: &Env,
+    ) -> Result<Box<dyn instrukt_runtime::behavioral::BehavioralActivitySource>, RuntimeError> {
+        Ok(Box::new(crate::_t3_behavioral::T3BehavioralActivity::new(
             home, env,
         )))
     }
@@ -394,8 +410,12 @@ impl RuntimeAdapter for T3 {
         crate::_t3_options::native(selection)
     }
 
-    fn create_thread(&self, request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
-        self.create_thread_inner(request)
+    fn create_thread(
+        &self,
+        request: &RuntimeStart,
+        files: &[instrukt_runtime::TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
+        self.create_thread_inner(request, files)
     }
 
     fn verify_start(&self, request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError> {
@@ -424,8 +444,12 @@ impl RuntimeAdapter for T3 {
                 session: thread.session.clone(),
             });
         };
-        let exact =
-            crate::_t3_readiness::exact_project_id(&self.operation_home()?, &self.env, checkout)?;
+        let exact = crate::_t3_readiness::exact_project_id(
+            &self.operation_home()?,
+            &self.env,
+            self.read_lease(),
+            checkout,
+        )?;
         if exact.as_deref() == Some(observed) {
             return Ok(());
         }
@@ -446,7 +470,9 @@ impl RuntimeAdapter for T3 {
         mode: ExecutionRootMode,
     ) -> Result<ExecutionRootStatus, RuntimeError> {
         let home = self.operation_home()?;
-        if let Some(id) = crate::_t3_readiness::exact_project_id(&home, &self.env, root)? {
+        if let Some(id) =
+            crate::_t3_readiness::exact_project_id(&home, &self.env, self.read_lease(), root)?
+        {
             return Ok(ExecutionRootStatus {
                 project_id: Some(id),
                 created: false,
@@ -468,7 +494,7 @@ impl RuntimeAdapter for T3 {
         }
         args.extend(["--", root_text.as_ref()]);
         let added = self.call(&args, None).is_ok();
-        match crate::_t3_readiness::exact_project_id(&home, &self.env, root)? {
+        match crate::_t3_readiness::exact_project_id(&home, &self.env, self.read_lease(), root)? {
             Some(id) => Ok(ExecutionRootStatus {
                 project_id: Some(id),
                 created: added,
@@ -494,7 +520,8 @@ impl RuntimeAdapter for T3 {
             | Capability::InputConsumption
             | Capability::AssignmentEvidence
             | Capability::ConfiguredRuntimes
-            | Capability::WorktreeActivity => true,
+            | Capability::WorktreeActivity
+            | Capability::BehavioralActivity => true,
             Capability::Link | Capability::Notify => false,
         }
     }
@@ -556,6 +583,7 @@ impl RuntimeAdapter for T3 {
         session: &SessionRef,
         command_id: &str,
         text: &str,
+        files: &[instrukt_runtime::TurnFile],
         before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         if session.runtime.as_str() != "t3" {
@@ -580,6 +608,7 @@ impl RuntimeAdapter for T3 {
                 "attachments": [],
                 "dispatchMode": {"type": "queue_after_active"}
             }),
+            files,
             before_write,
         )
     }
@@ -646,6 +675,11 @@ impl RuntimeAdapter for T3 {
             limit: 100,
             bounded: true,
         })
+    }
+
+    fn thread_link(&self, session: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        let shown = self.show(session, 0)?;
+        Ok(extract_http_link(&shown.thread.details))
     }
 
     fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
@@ -869,6 +903,16 @@ fn project_title(root: &Path, home: &Home) -> Option<String> {
         .map(|repository| repository.to_string())
 }
 
+fn extract_http_link(details: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let raw = details.get("link")?.as_str()?.trim();
+    let parsed = url::Url::parse(raw).ok()?;
+    if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() {
+        Some(parsed.into())
+    } else {
+        None
+    }
+}
+
 fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
     RuntimeError::Failed {
         runtime: "t3".into(),
@@ -880,7 +924,7 @@ fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_runtime::{NativeLaunch, Profiles, WorktreeRequest};
+    use instrukt_runtime::{NativeLaunch, WorktreeRequest};
 
     fn new_worktree_request() -> RuntimeStart {
         RuntimeStart {
@@ -891,7 +935,6 @@ mod tests {
                 project_id: "project".into(),
                 existing_worktree: None,
             }),
-            preferences: Vec::new(),
             selection: None,
             selection_evidence: None,
             checkout: std::path::PathBuf::from("/checkout"),
@@ -903,7 +946,7 @@ mod tests {
                 base: "base".into(),
                 branch: "parser/work".into(),
             }),
-            profiles: Profiles::default(),
+            candidates: None,
         }
     }
 
@@ -953,5 +996,62 @@ mod tests {
     fn a_failed_preparation_on_the_requested_branch_is_a_failed_placement() {
         let outcome = verify_request(&new_worktree_request(), &shown_without_worktree("failed"));
         assert!(matches!(outcome, Err(RuntimeError::Failed { .. })));
+    }
+
+    fn link_details(val: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = serde_json::Map::new();
+        map.insert("link".into(), val);
+        map
+    }
+
+    #[test]
+    fn extract_http_link_returns_valid_https_url() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!(
+                "https://example.test/threads/s1"
+            ))),
+            Some("https://example.test/threads/s1".into())
+        );
+    }
+
+    #[test]
+    fn extract_http_link_returns_valid_http_url() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!(
+                "http://127.0.0.1:3773/threads/s1"
+            ))),
+            Some("http://127.0.0.1:3773/threads/s1".into())
+        );
+    }
+
+    #[test]
+    fn extract_http_link_returns_none_when_link_field_is_absent() {
+        assert_eq!(extract_http_link(&serde_json::Map::new()), None);
+    }
+
+    #[test]
+    fn extract_http_link_rejects_unparseable_url() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!("https://"))),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_http_link_rejects_non_http_scheme() {
+        assert_eq!(
+            extract_http_link(&link_details(serde_json::json!("javascript:alert(1)"))),
+            None
+        );
+    }
+
+    #[test]
+    fn send_certainly_rejected_recognizes_permanent_refused_error() {
+        let adapter = T3::with_env(instrukt_core::config::Env::default());
+        let session = SessionRef::parse("t3:thread-1").unwrap();
+        assert!(adapter.send_certainly_rejected(
+            &session,
+            &RuntimeError::Refused("turn files exceed limit".into())
+        ));
     }
 }

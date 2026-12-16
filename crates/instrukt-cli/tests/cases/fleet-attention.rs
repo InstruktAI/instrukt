@@ -8,8 +8,10 @@
 use crate::fixtures::documented;
 use crate::fixtures::flavor::Tracked;
 use crate::fixtures::runtime::{self, FakeT3};
-use instrukt_core::ids::{SessionRef, TodoSlug};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef, TodoSlug};
 use instrukt_runner::events::{Event, EventEnvelope, EventRef, ReferenceKind};
+use instrukt_todos::activity::{ActionOutcome, ActivityStore, EntryScope, GovernedAction};
 
 const PROCEDURE: &str = "docs/domain/acme/procedure/attend.md";
 
@@ -264,4 +266,180 @@ fn a_developers_stuck_work_is_attended_to_without_their_watching() {
     assert_eq!(fake.threads().len(), started + 1);
     assert_eq!(again, (1, 1));
     assert_eq!(recovered, 0, "{}", fake.messages(helped));
+}
+
+fn push_remote_commit(
+    upstream: &crate::common::Repo,
+    file: &str,
+    content: &str,
+    message: &str,
+) -> CommitSha {
+    upstream.write(file, content);
+    upstream.commit(message);
+    upstream.git(["push", "--quiet", "origin", "main"]);
+    CommitSha::parse(&upstream.git(["rev-parse", "HEAD"])).unwrap()
+}
+
+fn main_advanced_events(project: &Tracked) -> Vec<EventEnvelope> {
+    attention(project)
+        .into_iter()
+        .filter(|e| matches!(typed(e), Event::AttentionMainAdvanced { .. }))
+        .collect()
+}
+
+#[test]
+fn canonical_main_advance_wakes_fleet_attention_only_with_active_manual_hold() {
+    let project = attended();
+    let fake = FakeT3::create(&project.env);
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    let origin = project.repo.git(["remote", "get-url", "origin"]);
+    let upstream = project
+        .env
+        .clone_repo(std::path::Path::new(&origin), "upstream");
+
+    // 1. Advance origin/main with no manual hold -> checkout advances, zero main_advanced events.
+    let head_no_hold = push_remote_commit(&upstream, "f1.txt", "v1\n", "feat: one");
+    project.tick();
+    assert_eq!(
+        project.repo.git(["rev-parse", "HEAD"]),
+        head_no_hold.as_str()
+    );
+    assert!(main_advanced_events(&project).is_empty());
+
+    // 2. Place an active manual hold, advance origin/main -> emits once and delivers to standing attender.
+    change(&project, "waits-on-main");
+    project.todo([
+        "update",
+        "waits-on-main",
+        "--hold",
+        "--reason",
+        "Waits for branch merge on origin/main.",
+        "--needs-human",
+        "false",
+    ]);
+    // Drain the hold_placed event so we isolate the main_advanced delivery cleanly.
+    project.tick();
+    let head_with_hold = push_remote_commit(&upstream, "f2.txt", "v2\n", "feat: two");
+    project.tick();
+    let events = main_advanced_events(&project);
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(
+        event.subject,
+        EventRef::new(ReferenceKind::RepositoryRef, "demo/main").unwrap()
+    );
+    let Event::AttentionMainAdvanced {
+        project: slug,
+        previous,
+        head,
+    } = typed(event)
+    else {
+        panic!("expected AttentionMainAdvanced: {event:?}");
+    };
+    assert_eq!(
+        (slug, previous, head),
+        (
+            ProjectSlug::parse("demo").unwrap(),
+            head_no_hold,
+            head_with_hold.clone()
+        )
+    );
+    let delivered_for_event: Vec<_> = deliveries(&project)
+        .into_iter()
+        .filter(|(id, _)| id == &event.id)
+        .collect();
+    assert_eq!(delivered_for_event.len(), 1);
+    let threads_after = fake.threads().len();
+
+    // 3. Re-tick on unchanged head -> no duplicate event or delivery.
+    project.tick();
+    assert_eq!(main_advanced_events(&project).len(), 1);
+    assert_eq!(
+        deliveries(&project)
+            .into_iter()
+            .filter(|(id, _)| id == &event.id)
+            .count(),
+        1
+    );
+    assert_eq!(fake.threads().len(), threads_after);
+
+    // 4. Release the manual hold and advance origin/main again -> stays quiet for main_advanced.
+    project.todo(["update", "waits-on-main", "--release"]);
+    let head_after_release = push_remote_commit(&upstream, "f3.txt", "v3\n", "feat: three");
+    project.tick();
+    assert_eq!(
+        project.repo.git(["rev-parse", "HEAD"]),
+        head_after_release.as_str()
+    );
+    assert_eq!(main_advanced_events(&project).len(), 1);
+}
+
+#[test]
+fn a_raise_uses_the_checkout_and_requires_all_its_todos_to_be_active() {
+    let project = Tracked::new(false);
+    change(&project, "first");
+    change(&project, "second");
+    db(&project).execute(
+        "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+         VALUES ('attend','acme/procedure/attend','project:other',1,'attend',?1,?2,'{}','t3:raiser')",
+        instrukt_core::state_db::rusqlite::params![project.env.path("other").to_string_lossy(),r#"{"role":"sdlc-coordinator"}"#],
+    ).unwrap();
+    let raise = |other: &str| {
+        project
+            .env
+            .instrukt(project.repo.path())
+            .env("T3CODE_THREAD_ID", "raiser")
+            .args([
+                "events",
+                "raise",
+                "second",
+                other,
+                "--obligation",
+                "Resolve overlap",
+            ])
+            .assert()
+    };
+    let before = attention(&project);
+    raise("foreign").failure();
+    assert_eq!(attention(&project), before);
+    raise("first").success();
+    let after = attention(&project);
+    assert_eq!(after.len(), before.len() + 1);
+    let event = &after[before.len()];
+    let selected = ProjectSlug::parse("demo").unwrap();
+    assert_eq!(
+        event.home,
+        instrukt_runner::events::EventHome::Project(selected.clone())
+    );
+    assert_eq!(
+        event.subject,
+        EventRef::new(ReferenceKind::Todo, "second").unwrap()
+    );
+    assert!(
+        event
+            .related
+            .contains(&EventRef::new(ReferenceKind::Session, "t3:raiser").unwrap())
+    );
+    assert!(
+        event
+            .related
+            .contains(&EventRef::new(ReferenceKind::Todo, "first").unwrap())
+    );
+
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let raises: Vec<_> = ActivityStore::read_all(&home)
+        .unwrap()
+        .governed_actions
+        .into_iter()
+        .filter(|row| row.action == GovernedAction::EventsRaise)
+        .map(|row| (row.scope, row.outcome))
+        .collect();
+    let scope = EntryScope::Project(selected);
+    assert_eq!(
+        raises,
+        [
+            (scope.clone(), ActionOutcome::Failed),
+            (scope, ActionOutcome::Completed)
+        ]
+    );
 }

@@ -123,8 +123,80 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (project, pull_request, scope_key)
              );",
         ),
+        Migration::Step(migrate_v54_mcp_issuer_proof),
+        Migration::Sql(
+            "CREATE TABLE outside_call_counts (
+                 hour_utc TEXT NOT NULL,
+                 service  TEXT NOT NULL,
+                 scope    TEXT NOT NULL,
+                 resource TEXT NOT NULL,
+                 caller   TEXT NOT NULL,
+                 charged  INTEGER NOT NULL CHECK (charged IN (0, 1)),
+                 count    INTEGER NOT NULL CHECK (count >= 0),
+                 PRIMARY KEY (hour_utc, service, scope, resource, caller, charged)
+             );
+             CREATE TABLE outside_allowance_marks (
+                 service        TEXT NOT NULL,
+                 scope          TEXT NOT NULL,
+                 resource       TEXT NOT NULL,
+                 reset_at       TEXT NOT NULL,
+                 limit_total    INTEGER NOT NULL,
+                 remaining      INTEGER NOT NULL,
+                 trigger_caller TEXT NOT NULL,
+                 marked_at      TEXT NOT NULL,
+                 notified_at    TEXT,
+                 PRIMARY KEY (service, scope, resource, reset_at)
+             );
+             CREATE TABLE read_heads (
+                 project      TEXT NOT NULL,
+                 subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+                 subject_key  TEXT NOT NULL,
+                 head         TEXT NOT NULL,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, subject_kind, subject_key)
+             );
+             CREATE TABLE review_publications (
+                 project            TEXT NOT NULL,
+                 commit_id          TEXT NOT NULL,
+                 destination_kind   TEXT NOT NULL CHECK (destination_kind IN ('status', 'pull_review')),
+                 pull_request       INTEGER NOT NULL,
+                 verdict            TEXT NOT NULL,
+                 name               TEXT NOT NULL,
+                 moment             TEXT NOT NULL,
+                 status_state       TEXT,
+                 status_description TEXT,
+                 review_url         TEXT,
+                 written_at         TEXT NOT NULL,
+                 PRIMARY KEY (project, commit_id, destination_kind, pull_request)
+             );
+             ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
+        ),
+        Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
+        Migration::Step(retire_task_preferences),
+        Migration::Step(migrate_v58_hold_needs_human),
     ],
 };
+
+/// Keep historical selection inputs beside the exact generation they
+/// described. SQLite edits only the top-level array, preserving other fields.
+fn retire_task_preferences(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE todos RENAME COLUMN agent TO retired_agent;
+                      ALTER TABLE todos RENAME COLUMN tier TO retired_tier;",
+    )?;
+    for table in [
+        "runtime_bindings",
+        "runtime_generations",
+        "procedure_responsibilities",
+        "procedure_generations",
+        "manual_standing_reservations",
+        "connected_conversations",
+    ] {
+        tx.execute(&format!("UPDATE {table} SET request=json_remove(json_set(request,'$.retired_preferences',json_extract(request,'$.preferences')),'$.preferences')
+            WHERE request IS NOT NULL AND json_type(request,'$.preferences')='array'"),[])?;
+    }
+    Ok(())
+}
 
 /// Version 47: the event streams hold delivery bookkeeping, so its six
 /// tables go. Refused, naming each count, while retries or parkings are
@@ -721,5 +793,104 @@ fn migrate_v52_approval_source_action(tx: &rusqlite::Transaction<'_>) -> rusqlit
     }
     tx.execute_batch(
         "ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;",
+    )
+}
+
+/// Version 54: add `mcp_registrations.signed_return` (dynamic registration
+/// grant bookkeeping) and the four pinned issuer-proof columns on
+/// `mcp_sign_ins`, closing any pre-migration `open` or `exchanging` sign-in
+/// rows as `expired` because their issuer proof cannot be reconstructed.
+fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
+         ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;",
+    )?;
+    let now = jiff::Timestamp::now().to_string();
+    tx.execute(
+        "UPDATE mcp_sign_ins
+         SET state = 'expired',
+             closed_at = COALESCE(closed_at, ?1),
+             code_verifier = NULL,
+             nonce = NULL,
+             link = NULL
+         WHERE state IN ('open', 'exchanging')",
+        params![now],
+    )?;
+    Ok(())
+}
+/// Version 56: encrypt stored MCP credentials (`mcp_logins.{access_token,refresh_token}`,
+/// `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`) in place
+/// under machine-local `INSTRUKT_STATE_KEY`. Databases with zero credential rows
+/// advance without requiring a key; existing valid `enc:v1:` envelopes (such as
+/// from a restored encrypted pre-v56 backup) are authenticated and preserved
+/// without double-encryption; foreign-key or tampered envelopes fail closed.
+fn migrate_v56_encrypt_stored_credentials(
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &StateMigrationContext<'_>,
+) -> rusqlite::Result<()> {
+    let path_owned = tx.path().map(std::path::PathBuf::from);
+    let path = path_owned
+        .as_deref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("state/instrukt.db"));
+    let to_sqlite = |err: super::StateDbError| match err {
+        super::StateDbError::Sqlite { source, .. } => source,
+        other => rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some(other.to_string()),
+        ),
+    };
+    let inventory = super::_crypto::inspect_stored_credentials(tx, path).map_err(to_sqlite)?;
+    if !inventory.has_any() {
+        return Ok(());
+    }
+    let Some(key) = ctx.state_key else {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some(format!(
+                "migrating stored credentials to schema version 56 requires {} in machine-local secrets.env",
+                super::_crypto::STATE_KEY_SECRET
+            )),
+        ));
+    };
+    super::_crypto::encrypt_stored_credentials_in_tx(tx, path, key).map_err(to_sqlite)?;
+    Ok(())
+}
+
+/// Version 58: add `needs_human`, `needs_human_by`, and `needs_human_at` to
+/// `holds` as `NOT NULL` columns with no schema default, carrying over every
+/// existing row (current and released) as waiting on a person stated by
+/// `set_by` at `set_at` while preserving exact `rowid` order.
+fn migrate_v58_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE holds_v58 (
+             todo_id        TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             source         TEXT NOT NULL,
+             reason         TEXT NOT NULL,
+             needs_human    INTEGER NOT NULL CHECK (needs_human IN (0, 1)),
+             needs_human_by TEXT NOT NULL,
+             needs_human_at TEXT NOT NULL,
+             set_by         TEXT NOT NULL,
+             set_at         TEXT NOT NULL,
+             released_at    TEXT,
+             released_by    TEXT
+         );
+         INSERT INTO holds_v58 (
+             rowid, todo_id, source, reason,
+             needs_human, needs_human_by, needs_human_at,
+             set_by, set_at, released_at, released_by
+         )
+         SELECT rowid, todo_id, source, reason,
+                1, set_by, set_at,
+                set_by, set_at, released_at, released_by
+         FROM holds
+         ORDER BY rowid;
+         DROP TABLE holds;
+         ALTER TABLE holds_v58 RENAME TO holds;
+         CREATE UNIQUE INDEX holds_current ON holds (todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);",
     )
 }

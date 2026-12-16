@@ -25,7 +25,7 @@ use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
-use instrukt_runner::interfaces::ConversationPublisher;
+use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
@@ -300,6 +300,7 @@ struct Connection {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     publisher: Arc<dyn ConversationPublisher>,
+    alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     company: ProjectSlug,
     key: String,
@@ -356,8 +357,10 @@ pub struct StartConnections<'a> {
     pub connectors: Arc<dyn Connectors>,
     pub ephemeral: Arc<EphemeralTracker>,
     pub publisher: Arc<dyn ConversationPublisher>,
+    pub alert_ports: Option<Arc<dyn CompanyPorts>>,
     pub env: Env,
     pub supervise: AsyncSender<()>,
+    pub meter: instrukt_outside::CallMeter,
 }
 
 /// The connections `instrukt run` holds open, supervised by the run loop.
@@ -368,32 +371,36 @@ pub struct Connections {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     publisher: Arc<dyn ConversationPublisher>,
+    alert_ports: Option<Arc<dyn CompanyPorts>>,
     env: Env,
     supervise: AsyncSender<()>,
+    meter: instrukt_outside::CallMeter,
     hosted: Vec<Hosted>,
     published: Vec<(String, String)>,
 }
 
 impl Connections {
-    /// Open one connection per admitted connector. `supervise` tells the run
+    /// Prepare hosted company connector supervision without opening outward
+    /// connections yet; callers invoke [`Self::check`] once the conversation
+    /// stream and durable consumer are prepared. `supervise` tells the run
     /// loop that a connection task ended.
     pub fn start(args: StartConnections<'_>) -> Result<Self, conversations::ConversationError> {
         let runtime = instrukt_outside::runtime::runtime()
             .map_err(|error| ConnectorError::new(error.to_string()))?;
-        let mut connections = Self {
+        Ok(Self {
             runtime,
             home: args.home.clone(),
             current: args.current.clone(),
             connectors: args.connectors,
             ephemeral: args.ephemeral,
             publisher: args.publisher,
+            alert_ports: args.alert_ports,
             env: args.env,
             supervise: args.supervise,
+            meter: args.meter,
             hosted: Vec::new(),
             published: Vec::new(),
-        };
-        connections.check();
-        Ok(connections)
+        })
     }
 
     fn spawn(&self, company: ProjectSlug, key: String, identity: ConnectorIdentity) -> Hosted {
@@ -403,6 +410,7 @@ impl Connections {
             connectors: Arc::clone(&self.connectors),
             ephemeral: Arc::clone(&self.ephemeral),
             publisher: Arc::clone(&self.publisher),
+            alert_ports: self.alert_ports.clone(),
             env: self.env.clone(),
             company: company.clone(),
             key: key.clone(),
@@ -507,6 +515,18 @@ impl Connections {
                 }
             }
         }
+        self.flush_meter();
+    }
+
+    fn flush_meter(&self) {
+        if !self.meter.is_empty() {
+            let snapshot = self.meter.drain();
+            instrukt_runner::outside_calls::record_handover(
+                &self.home,
+                snapshot,
+                self.connectors.now(),
+            );
+        }
     }
 }
 
@@ -561,6 +581,7 @@ impl Drop for Connections {
                 self.runtime.block_on(finish);
             }
         }
+        self.flush_meter();
     }
 }
 
@@ -724,5 +745,163 @@ mod tests {
         );
         assert_eq!(status.record_state(ConnectionState::Stopped, None), None);
         assert_eq!(status.record_state(ConnectionState::Connecting, None), None);
+    }
+
+    #[test]
+    fn start_defers_opening_connectors_until_check_is_called() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        use instrukt_connector::Declaration;
+        use instrukt_core::config::{
+            COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, NativeCapabilities,
+            RuntimeDeclaration, install_connector_declarations, install_runtime_declarations,
+        };
+
+        static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
+            name: "t3",
+            purges_threads: true,
+            worktree_create: true,
+            worktree_attach: true,
+            cold_text_source: true,
+            link: false,
+            notify: false,
+            unattended_agent_selection: true,
+            native_capabilities: NativeCapabilities {
+                shared_delegation: true,
+                worktree_attach: true,
+                agent_selection: true,
+            },
+            turn_files: None,
+            shipped_yaml: "",
+            legacy_history_normalizer: None,
+        };
+        static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
+        static SLACK_DECLARATION: Declaration = Declaration {
+            key: "slack",
+            message_chars: 12_000,
+            fields: &[],
+            setup: "",
+            manifest: None,
+        };
+        static CONNECTORS: [&Declaration; 1] = [&SLACK_DECLARATION];
+
+        struct RecordingConnectors {
+            opened: Arc<AtomicUsize>,
+            signal: Arc<(Mutex<usize>, Condvar)>,
+        }
+
+        impl Connectors for RecordingConnectors {
+            fn open(
+                &self,
+                _admitted: &Admitted,
+                _company: &ProjectSlug,
+                _key: &str,
+            ) -> Result<Box<dyn Connector>, ConnectorError> {
+                let count = self.opened.fetch_add(1, Ordering::AcqRel) + 1;
+                let (lock, cvar) = &*self.signal;
+                *lock.lock().unwrap() = count;
+                cvar.notify_all();
+                Err(ConnectorError::new("stub connector stops after recording"))
+            }
+
+            fn now(&self) -> Timestamp {
+                "2030-01-01T00:00:00Z".parse().unwrap()
+            }
+        }
+
+        struct NoopPublisher;
+
+        impl ConversationPublisher for NoopPublisher {
+            fn publish(&self, _msg_id: &str, _payload: Vec<u8>) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        install_runtime_declarations(&RUNTIMES);
+        install_connector_declarations(&CONNECTORS);
+
+        let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(root.path().to_path_buf());
+        let acme = ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&acme);
+        instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
+        instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
+        instrukt_core::fsx::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"
+            ),
+        )
+        .unwrap();
+        instrukt_core::fsx::write(
+            company_dir.join(COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n"
+            ),
+        )
+        .unwrap();
+        instrukt_core::git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])
+            .unwrap();
+        instrukt_core::git::run(&company_dir, ["config", "user.email", "test@example.com"])
+            .unwrap();
+        instrukt_core::git::run(&company_dir, ["config", "user.name", "Test"]).unwrap();
+        instrukt_core::git::run(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
+        instrukt_core::git::run(&company_dir, ["commit", "--quiet", "-m", "init company"]).unwrap();
+        instrukt_core::fsx::write(
+            home.index_file(),
+            "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete, "{:?}", candidate.findings);
+        let current = Current::new(candidate.generation);
+        let opened = Arc::new(AtomicUsize::new(0));
+        let signal = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let (supervise, _supervision) = tokio::sync::mpsc::channel(4);
+
+        let mut connections = Connections::start(StartConnections {
+            home: &home,
+            current: &current,
+            connectors: Arc::new(RecordingConnectors {
+                opened: Arc::clone(&opened),
+                signal: Arc::clone(&signal),
+            }),
+            ephemeral: Arc::new(EphemeralTracker::new()),
+            publisher: Arc::new(NoopPublisher),
+            alert_ports: None,
+            env: Env::default(),
+            supervise,
+            meter: instrukt_outside::CallMeter::new(),
+        })
+        .unwrap();
+
+        assert!(
+            !home.runner_hosts_file().exists(),
+            "Connections::start must not publish hosted connectors before check() runs"
+        );
+        assert_eq!(
+            opened.load(Ordering::Acquire),
+            0,
+            "Connections::start must not open any connector before check() runs"
+        );
+
+        connections.check();
+        assert!(
+            home.runner_hosts_file().exists(),
+            "Connections::check must publish hosted connectors once admitted"
+        );
+        let (lock, cvar) = &*signal;
+        let guard = lock.lock().unwrap();
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(5), |count| *count == 0)
+            .unwrap();
+        assert!(
+            *guard >= 1,
+            "Connections::check must invoke Connectors::open for admitted demand"
+        );
+        drop(guard);
+        drop(connections);
     }
 }

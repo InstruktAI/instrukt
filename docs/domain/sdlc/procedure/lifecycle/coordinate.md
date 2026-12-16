@@ -1,6 +1,6 @@
 ---
 description: Answer a project's fleet attention as its standing coordinator — resolve operational conditions, return what is a person's to decide and work that converges to the conversations it came from, apply the settlement an origin returns, and rest when no unheld todo remains.
-visibility: internal
+visibility: local
 role: sdlc-coordinator
 subscriptions:
   - runner.attention.*
@@ -11,11 +11,12 @@ subscription_home: project
 
 ## Required reads
 
-- [general/procedure/event-handling/interruptible](../../../../general/procedure/event-handling/interruptible.md)
-- [general/principle/origin-routing](../../../../general/principle/origin-routing.md)
-- [general/principle/session-lifecycle](../../../../general/principle/session-lifecycle.md)
+- general
+- [general/procedure/event-handling/interruptible](../../../general/procedure/event-handling/interruptible.md)
+- [general/principle/origin-routing](../../../general/principle/origin-routing.md)
+- [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [general/policy/conflict-resolution](../../../../general/policy/conflict-resolution.md)
+- [general/policy/conflict-resolution](../../../general/policy/conflict-resolution.md)
 
 ## Goal
 
@@ -39,7 +40,8 @@ you rest.
   what, compatible todos that touch the same subsystem, unrelated todos
   contending for the same code, a session stalled on a prompt, the same thing
   filed twice by agents, a held todo whose stated condition outside the
-  project's todos is met, a defect of the platform itself: resolve each with
+  project's todos is met, a hold that states wrongly whether it waits on a
+  person, a defect of the platform itself: resolve each with
   the owning command or by pointing its owner, under
   `sdlc/concept/coordination-cases`.
 - **What belongs to a person goes back to the work's origin.** A decision a
@@ -112,7 +114,9 @@ Apply these configured action values to the identified assignment and session.
 
 For each delivered event, read the todos it names with `instrukt todo show
 <slug>` and the session it names through the configured status inspection and
-conversation read. An event reports a condition as it was established; when
+conversation read; for `runner.attention.main_advanced`, which names the
+project's canonical main ref rather than a todo or session, read the project's
+held todos under `NC-51`. An event reports a condition as it was established; when
 the record shows it has cleared, nothing is owed for it. Read `sdlc/concept/coordination-cases` and place the
 condition in its case; its trigger, owners, your act and its settlement govern
 what follows. Where two contracts seem to conflict, resolve it by
@@ -161,9 +165,10 @@ owns it.
    the condition needs nothing more from you until then.
 
 When the operator is the origin, ask the question with its recommendation and
-source references in this thread, and hold the todo it concerns (unless already
-held for this return) with a reason that names the question and this thread, so
-the work record shows that todo waiting on a person. The operator's answer here
+source references in this thread, and hold the todo it concerns as waiting on a
+person (unless already held that way for this return) with a reason that names
+the question and this thread, so the work record shows that todo waiting on a
+person. The operator's answer here
 is the settlement.
 
 ### 4. Apply a settlement
@@ -215,12 +220,13 @@ is the settlement.
 
 ### 6. Rest
 
-Before resting, read each held todo of the project whose manual hold waits on
-a stated condition outside the project's todos, and release every one whose
-condition the evidence its reason names shows met, under
-`sdlc/concept/coordination-cases`. While you are
-parked, whoever satisfies such a condition releases the hold or messages this
-thread, and either wakes you.
+Before resting, read each held todo of the project. Release every manual hold
+that waits on a stated condition outside the project's todos once the evidence
+its reason names shows the condition met, and correct each hold that states
+wrongly whether it waits on a person, both under
+`sdlc/concept/coordination-cases`. While you are parked, canonical main
+advancing while a manual hold exists (`runner.attention.main_advanced`), a hold
+release, or a message to this thread wakes you.
 
 At the end of every turn, read `instrukt todo list`. While a todo of the project
 is active, unheld and not a structural holder, that fleet is your active watch:
@@ -230,7 +236,13 @@ origin's answer, the operator's or an external gate — you are parked: finish
 this thread through the configured `runtime.finish_thread` action under
 `general/procedure/event-handling/overview`. A question you asked the operator
 waits on the hold of the todo it concerns, not on this thread, and does not keep
-you active. The end of an attention episode (`runner.attention.fleet_quiet`) is
+you active.
+Whenever you pause waiting on a human-only operator decision or host-level
+action in this thread, alert the operator with `instrukt events alert` under
+`general/procedure/event-handling/overview` using an episode key scoped to the
+blocker (for example `host-upgrade:<version>` or `operator-decision:<slug>`).
+
+The end of an attention episode (`runner.attention.fleet_quiet`) is
 the event that tells you this has come to hold after you last ended a turn
 active. The next attention event, a hold's release among them, or a message
 wakes this same thread in place with its context.

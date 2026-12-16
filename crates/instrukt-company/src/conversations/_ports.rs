@@ -2,11 +2,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use instrukt_core::config::Admitted;
+use instrukt_connector::{TargetKind, TargetSpec};
+use instrukt_core::config::{Admitted, ConnectorNotify, Env};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
 use instrukt_runner::interfaces::{
-    CompanyError, CompanyStart, CompanySupervision, ConversationConsumerContext,
+    CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
 };
 use jiff::Timestamp;
 
@@ -32,14 +33,16 @@ struct HostedState {
 /// tracker between the connector host and the keyed conversation consumer
 /// handler.
 pub struct Ports {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
+    meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
 }
 
 impl Ports {
-    pub fn new(builders: Vec<crate::BuildKind>) -> Self {
+    pub fn new(builders: Vec<crate::RegisteredKind>, meter: instrukt_outside::CallMeter) -> Self {
         Self {
             builders,
+            meter,
             hosted: Mutex::default(),
         }
     }
@@ -67,6 +70,146 @@ impl Ports {
 
 fn company_error(error: impl std::fmt::Display) -> CompanyError {
     CompanyError(error.to_string())
+}
+
+/// The outside-call caller an operator alert delivered through a company
+/// connector is counted under.
+const OPERATOR_ALERT_CALLER: &str = "runner.notify";
+
+/// Deliver an operator alert directly through a company home's declared
+/// connector outside any SQLite lock, reusing the hosted outside gate when
+/// inside `instrukt run`.
+fn send_operator_alert_with(
+    kinds: super::_outbound::ConnectorKinds<'_>,
+    hosted_gate: Option<instrukt_outside::Gate>,
+    home: &Home,
+    env: &Env,
+    target: &ConnectorNotify,
+    text: &str,
+    now: Timestamp,
+) -> Result<(), CompanyError> {
+    let gate = hosted_gate.unwrap_or_else(|| {
+        instrukt_outside::Gate::new(
+            Arc::new(move || now),
+            Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::to(|_| {}),
+        )
+    });
+    let env_lookup = |name: &str| env.get(name).map(str::to_owned);
+    let connector = super::_outbound::open_company_connector(
+        home,
+        &target.company,
+        target.connector.as_str(),
+        kinds,
+        &env_lookup,
+        OPERATOR_ALERT_CALLER,
+        gate,
+    )
+    .map_err(company_error)?;
+    let spec = TargetSpec::parse(&target.target).map_err(company_error)?;
+    instrukt_outside::runtime::block_on(async {
+        let resolved = connector
+            .resolve_target(&spec)
+            .await
+            .map_err(company_error)?;
+        match &resolved.kind {
+            TargetKind::Direct { recipient } => connector
+                .direct_message(recipient, text)
+                .await
+                .map(|_| ())
+                .map_err(company_error),
+            TargetKind::Channel => {
+                let parts = super::_outbound::split(text, connector.limits().message_chars);
+                for part in &parts {
+                    connector
+                        .answer(&resolved.conversation, part, None)
+                        .await
+                        .map_err(company_error)?;
+                }
+                Ok(())
+            }
+        }
+    })
+    .map_err(company_error)?
+}
+
+/// Lightweight [`CompanyPorts`] handle shared with hosted connector workers
+/// (`ConversationHandler` and `read_back`) so company-originated anomalies can
+/// deliver via connector `runner.notify` sharing the live outside gate.
+struct AlertPorts {
+    builders: Vec<crate::RegisteredKind>,
+    gate: instrukt_outside::Gate,
+    meter: instrukt_outside::CallMeter,
+}
+
+impl CompanyPorts for AlertPorts {
+    fn demand(&self, _: &Admitted) -> bool {
+        false
+    }
+    fn start(&self, _: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError> {
+        Err(CompanyError("hosting is not served by alert ports".into()))
+    }
+    fn conversation_handler(
+        &self,
+        _: ConversationConsumerContext,
+    ) -> Result<Arc<dyn KeyedHandler>, CompanyError> {
+        Err(CompanyError(
+            "handlers are not served by alert ports".into(),
+        ))
+    }
+    fn status(&self, _: &Home, _: Timestamp) -> Result<serde_json::Value, CompanyError> {
+        Err(CompanyError("status is not served by alert ports".into()))
+    }
+    fn admitted_proposal(
+        &self,
+        _: &Home,
+        _: &std::path::Path,
+        _: &instrukt_core::ids::CommitSha,
+        _: instrukt_runner::interfaces::ProposalSource,
+    ) -> Result<bool, CompanyError> {
+        Err(CompanyError(
+            "proposal queries are not served by alert ports".into(),
+        ))
+    }
+    fn unestablished_proposals(
+        &self,
+        _: &Home,
+        _: &std::path::Path,
+    ) -> Result<Vec<instrukt_runner::interfaces::UnestablishedProposal>, CompanyError> {
+        Err(CompanyError(
+            "proposal queries are not served by alert ports".into(),
+        ))
+    }
+    fn proposal_store(
+        &self,
+        _: &Home,
+        _: &std::path::Path,
+    ) -> Result<instrukt_runner::interfaces::ProposalStoreCondition, CompanyError> {
+        Err(CompanyError(
+            "proposal queries are not served by alert ports".into(),
+        ))
+    }
+    fn send_operator_alert(
+        &self,
+        home: &Home,
+        env: &Env,
+        target: &ConnectorNotify,
+        text: &str,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        send_operator_alert_with(
+            super::_outbound::ConnectorKinds {
+                builders: &self.builders,
+                meter: &self.meter,
+            },
+            Some(self.gate.clone()),
+            home,
+            env,
+            target,
+            text,
+            now,
+        )
+    }
 }
 
 impl instrukt_runner::interfaces::CompanyPorts for Ports {
@@ -169,9 +312,10 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let kinds = self
             .builders
             .iter()
-            .map(|build| {
+            .map(|entry| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
-                build(&lookup, gate.clone())
+                let caller = format!("connector.{}", entry.declaration.key);
+                (entry.build)(&lookup, gate.clone(), self.meter.clone(), &caller)
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;
@@ -181,7 +325,12 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         *self.hosted.lock().unwrap_or_else(PoisonError::into_inner) = Some(HostedState {
             connectors: Arc::clone(&directory),
             ephemeral: Arc::clone(&ephemeral),
+            gate: gate.clone(),
+        });
+        let alert_ports: Arc<dyn CompanyPorts> = Arc::new(AlertPorts {
+            builders: self.builders.clone(),
             gate,
+            meter: self.meter.clone(),
         });
         crate::connector_host::Connections::start(crate::connector_host::StartConnections {
             home: start.home,
@@ -189,8 +338,10 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             connectors: directory,
             ephemeral,
             publisher: start.publisher,
+            alert_ports: Some(alert_ports),
             env: start.env.clone(),
             supervise: start.supervise,
+            meter: self.meter.clone(),
         })
         .map(|connections| Box::new(connections) as Box<dyn CompanySupervision>)
         .map_err(company_error)
@@ -203,22 +354,51 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let (connectors, ephemeral, gate) = self
             .hosted()
             .ok_or_else(|| CompanyError("company connector host has not started yet".into()))?;
-        let transcriber = Arc::new(OpenAiTranscriber::new(gate));
+        let alert_ports: Arc<dyn CompanyPorts> = Arc::new(AlertPorts {
+            builders: self.builders.clone(),
+            gate: gate.clone(),
+            meter: self.meter.clone(),
+        });
+        let transcriber = Arc::new(OpenAiTranscriber::new(gate, self.meter.clone()));
         Ok(Arc::new(ConversationHandler::new(HandlerArgs {
             home: cx.home,
             current: cx.current,
             connectors,
             ephemeral,
             transcriber,
+            alert_ports: Some(alert_ports),
             env: cx.env,
             runtimes: Arc::new(cx.runtimes),
             clock: cx.clock,
+            session_attribution: cx.session_attribution,
         })))
     }
 
     fn status(&self, home: &Home, now: Timestamp) -> Result<serde_json::Value, CompanyError> {
         let status = status_at(home, now).map_err(company_error)?;
         serde_json::to_value(status).map_err(company_error)
+    }
+
+    fn send_operator_alert(
+        &self,
+        home: &Home,
+        env: &Env,
+        target: &ConnectorNotify,
+        text: &str,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        send_operator_alert_with(
+            super::_outbound::ConnectorKinds {
+                builders: &self.builders,
+                meter: &self.meter,
+            },
+            self.hosted().map(|(_, _, gate)| gate),
+            home,
+            env,
+            target,
+            text,
+            now,
+        )
     }
 }
 

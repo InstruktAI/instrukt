@@ -236,7 +236,11 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "excluded supporting file\n",
     )
     .unwrap();
-    std::fs::write(home.join("agents.yaml"), "profiles: {}\n").unwrap();
+    std::fs::write(
+        home.join("agents.yaml"),
+        "schema_version: 5\nprofiles: {}\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(home.join("state/eval-fingerprint")).unwrap();
     std::fs::write(home.join("state/eval-fingerprint/p.json"), "{}\n").unwrap();
     std::fs::write(home.join("state/agents-deployment.json"), "{}\n").unwrap();
@@ -294,7 +298,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
     // Excluded caches, docs, rendered, blueprint, locks, stray recovery files.
     for (rel, data) in [
         ("cache/git/repo.bin", b"cached".as_slice()),
-        ("docs/general/rule.md", b"published"),
+        ("docs/system/rule.md", b"published"),
         ("rendered/AGENTS.md", b"rendered"),
         ("state/index.yaml", b"index"),
         ("state/blueprint/p/g.json", b"graph"),
@@ -419,7 +423,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "cache/git/repo.bin",
         "cache/git/code.example/team/source/README.md",
         "workspaces/global/research/research.lock",
-        "docs/general/rule.md",
+        "docs/system/rule.md",
         "rendered/AGENTS.md",
         "state/index.yaml",
         "state/blueprint/p/g.json",
@@ -596,6 +600,11 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     fx.env.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
     let home = fx.env.instrukt_home();
 
+    // Restoring an old database must protect even unchanged machine documents.
+    let agents = "schema_version: 5\nroles: {reader: {class: agent}}\n";
+    let deployment = r#"{"schema_version":1,"digest":"earlier"}"#;
+    std::fs::write(home.join("agents.yaml"), agents).unwrap();
+    std::fs::write(home.join("state/agents-deployment.json"), deployment).unwrap();
     // The backed-up home is one an earlier release left behind: its state
     // database is at the baseline.
     let db = home.join("state/instrukt.db");
@@ -813,6 +822,53 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
         );
     }
 
+    // 5b. Live-home restore also refuses while state/activity.lock is held even
+    //     when state/activity.db does not exist yet.
+    {
+        let home_obj = instrukt_core::home::Home::at_user_home(fx.env.home().to_path_buf());
+        for side in [
+            "activity.db",
+            "activity.db-wal",
+            "activity.db-shm",
+            "activity.lock",
+        ] {
+            let p = home_obj.state_dir().join(side);
+            if p.exists() {
+                std::fs::remove_file(p).unwrap();
+            }
+        }
+        assert!(!home_obj.activity_db_file().exists());
+        let _held = LockGuard::try_acquire(&home_obj.activity_lock_file())
+            .unwrap()
+            .unwrap();
+        let busy = fx
+            .env
+            .run(
+                fx.env.home(),
+                [
+                    "backup",
+                    "restore",
+                    "--identity",
+                    fx.identity_file.to_str().unwrap(),
+                    "--yes",
+                ],
+            )
+            .failure();
+        let busy_stderr = String::from_utf8_lossy(&busy.get_output().stderr);
+        let canonical_home = home.canonicalize().unwrap();
+        let normalized_busy = busy_stderr
+            .trim()
+            .replace(&canonical_home.display().to_string(), "<home>")
+            .replace(&home.display().to_string(), "<home>");
+        insta::assert_snapshot!(
+            normalized_busy,
+            @"
+        instrukt: clock overridden to 2030-01-06T03:00:00Z
+        instrukt: cannot restore into live instrukt home while <home>/state/activity.lock is held; stop instrukt services first, or pass `--into <dir>` to extract beside the live home for inspection or selective recovery
+        "
+        );
+    }
+
     // 6. Stopped live-home restore commits cleanly, verifies DB, removes stale WAL sidecar.
     let restored = fx
         .env
@@ -850,6 +906,14 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
         .collect::<Vec<_>>();
     assert_eq!(taken.len(), 1);
     assert_eq!(user_version(&taken[0].join("state/instrukt.db")), 45);
+    assert_eq!(
+        std::fs::read_to_string(taken[0].join("agents.yaml")).unwrap(),
+        agents
+    );
+    assert_eq!(
+        std::fs::read_to_string(taken[0].join("state/agents-deployment.json")).unwrap(),
+        deployment
+    );
     // The restore tells its caller where that backup is and what migrated.
     let notices = String::from_utf8_lossy(&restored.get_output().stdout)
         .lines()
@@ -867,6 +931,7 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     insta::assert_snapshot!(notices, @"
     notice: pre-migration backup written to [BACKUP]
     notice: migrated the state database ([HOME]/state/instrukt.db) from schema version 45 to [CURRENT]
+    notice: Task model preferences retired. New starts and later firings use the role even when task text names a provider. Existing sessions keep their selection.
     ");
     let conn = Connection::open(&db).unwrap();
     let row: String = conn

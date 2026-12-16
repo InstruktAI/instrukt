@@ -1,24 +1,28 @@
 ---
 eval: true
-description: 'Feature-lane intake. Confirm observable behavior, shape the product target with its owner, and author the PRD and behavioral feature-spec contract before downstream derivation.'
-visibility: 'public'
-role: intaker
-parameters:
-  - name: slug
-    required: true
+description: 'Feature-lane intake, performed by the todo-orchestrator in its conversation with the human. Confirm observable behavior, shape the product target with its owner, and author the PRD and behavioral feature-spec contract before downstream derivation.'
+visibility: local
 ---
 
 # Intake — Procedure
 
 ## Required reads
 
+- general
 - [sdlc/concept/intake-frameworks](../../../concept/intake-frameworks.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/procedure/feature-spec-authoring](../../feature-spec-authoring.md)
-- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
+
+You are the todo's `todo-orchestrator`, and intake is your own work: you
+author the PRD and the pending feature-spec material yourself, in the
+conversation the human reaches you in, so nothing the Product Owner says
+passes through a second session on its way into the PRD. An independent
+`prd-reviewer` is the check on what you write.
 
 Your focus is to turn source intent into a reviewable product target whose
 authority is explicit. Determine the authorized horizon, use
@@ -34,10 +38,12 @@ credible intended state, and the existing todo landscape. It uses internal
 implementation detail only to avoid duplicating capabilities and to prepare
 later reconciliation; current module shapes do not veto product betterment.
 
-This procedure runs only for `kind=feature`. Before authoring, confirm that the
-intent changes behavior observable by a human, agent, or operator. A
-non-behavioral intent is a kind mismatch: reclassify it to `change` and return
-to prepare routing instead of producing feature-lane artifacts.
+This procedure runs only for `kind=feature`. On first entry, before eliciting
+or authoring, check whether the capability needs product decisions. If
+the existing input and contracts already settle the bounded outcome or the work has no
+observable behavior change, that is the evidence for a `change`: decide the
+route under the kind correction of `sdlc/procedure/lifecycle/overview` before
+writing feature artifacts.
 
 ### Output targets (per `documentation-first-development`)
 
@@ -75,7 +81,7 @@ anything in between) and produce:
 2. An authored or enriched **feature spec snippet** at the concept-named path
    above, containing business-value framing, the prose contract and any admitted
    Gherkin use cases. Human-facing and agent/operator-facing behavioral features both
-   produce this durable hub. A non-behavioral kind mismatch exits intake before
+   produce this durable hub. A kind mismatch exits intake before
    either feature-lane artifact is authored.
 3. If the input touches MULTIPLE pillars (bounded contexts) with
    independently-deliverable slices, a **proactive grouping** of this todo into
@@ -154,13 +160,14 @@ Two cases determine where the PRD's basis comes from:
   behavioral scope basis, while factual claims and named mechanisms remain
   premises to ground against current substrate and standing principles
   (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`).
-  Assess whether that basis is rich enough to write the PRD directly
-  without elicitation — if the intent, scope, and success criteria are already
-  clear, omit unnecessary elicitation and continue through the applicable
-  preparation steps. If it is sparse or ambiguous, elicit from the human in
-  the conversation before writing. With no human in the conversation, author no
-  PRD: surface the gap against `@input` and stop, rather than inventing the
-  product detail the input never carried.
+  On first entry decide a mismatch as above. For a confirmed feature,
+  elicit only the missing product decisions. If the human is unavailable,
+  name the gap against `@input`, place a hold through `instrukt todo update`
+  whose reason states the open product question and which waits on a person
+  (`sdlc/policy/todo-creation-discipline`), and stop before drafting.
+  Continue the
+  feature route when elicitation or refinement has settled those decisions.
+  The answers are the basis for the PRD and its approval.
 - **No `input` artifact, human is present.** The human is the PO. Conduct
   elicitation directly in conversation.
 
@@ -178,7 +185,7 @@ is not.
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | **Human-facing behavior**          | A capability or outcome an end user, customer, or operator experiences directly.                                                                  | Continue feature intake and author or enrich the feature spec.                                                           |
 | **Agent/operator-facing behavior** | A CLI verb, service contract, event, structured decision, invariant, validation outcome, or default observed by an agent or operator.             | Continue feature intake and author or enrich the feature spec with the appropriate typed actor.                          |
-| **Non-behavioral intent**          | A refactor, migration, dependency update, build-tooling change, data backfill, or infrastructure reshape with no observer-visible contract delta. | Run `instrukt todo update {slug} --kind change`, leave intake, and re-enter prepare routing. Author no PRD or feature spec. |
+| **Non-behavioral intent**          | A refactor, migration, dependency update, build-tooling change, data backfill, or infrastructure reshape with no observer-visible contract delta. | Decide the kind mismatch as above before authoring. |
 
 Silence is not a classification. Ground the observer and changed outcome from
 the input and current contract; if the residue is genuinely intent-owned, ask
@@ -401,17 +408,18 @@ instrukt todo artifacts write {slug} prd <content>
 The artifact follows the shaping structure above at the depth the work earns.
 It makes the horizon and consequential scope reasons easy to inspect, preserves
 assumptions, and states observable outcomes without selecting concrete proof.
-After every write, stamp `instrukt todo stamp {slug} --role-complete` and stop
-so `todo-orchestrator` can read the factual ledger; a new PRD digest requires a
+Write the PRD, and commit the pending feature-spec material in `<slug>/work`,
+while no workspace attempt is open. A new PRD digest requires a
 new independent review before human approval, except for an owner-directed
 literal correction satisfying
 `sdlc/policy/preparation-artifact-quality#owner-directed-literal-prd-corrections`.
 
 ### 6. PRD review and approval
 
-After `intaker` completes, `todo-orchestrator` inspects `instrukt todo show {slug}`
-and dispatches an independent `sdlc/procedure/lifecycle/prepare/review-prd` worker
-before human approval.
+Once the PRD is written, confirm it in `instrukt todo show {slug}` and dispatch
+an independent `sdlc/procedure/lifecycle/prepare/review-prd` worker before
+human approval. The reviewer works from the record, never from this
+conversation.
 
 The reviewer reads the input and PRD. It checks that the PRD's product and
 business scope stays within what the input carries rather than inflating beyond
@@ -421,8 +429,8 @@ and the reviewer stamps the digest-bound `prd_review` verdict.
 
 - **`needs_work`** — read `prd-review-findings` and apply the
   finding-validation, disposition and evidence-recording rules in
-  `sdlc/procedure/lifecycle/fix-review-findings`; intake retains artifact
-  authoring and advancement. Apply only established fixes, preserve unaffected
+  `sdlc/procedure/lifecycle/fix-review-findings` yourself, as the author;
+  you retain artifact authoring and advancement. Apply only established fixes, preserve unaffected
   intent, and recheck the revised PRD and its feature-spec reflection before
   advancing. A demand for product intent the input does not carry returns to its
   owner rather than becoming remediation. A revised PRD invalidates the prior
@@ -444,15 +452,13 @@ only that replacement and stamps `prd_review=approve` against the corrected
 digest. It does not dispatch `sdlc/procedure/lifecycle/prepare/review-prd`. If the human also approves the
 corrected PRD, the claimant records `prd_approved` and advances normally.
 
-### 7. Final step — complete and return to `todo-orchestrator`
+### 7. Final step — continue the feature route
 
-When the PRD (and any size-based `architecture_skipped` stamp) is written,
-stamp `instrukt todo stamp {slug} --role-complete` and return to
-`todo-orchestrator`. `todo-orchestrator` reads `instrukt todo show {slug} --json`,
-routes `prd-reviewer`, presents the reviewed PRD for the human's approval
-(unclaiming while waiting on human approval so the runner wakes it when the
-approval arrives), and advances to architecture, planning, or build once
-approved.
+When the PRD (and any size-based `architecture_skipped` stamp) is written and
+its review approves, continue under `sdlc/procedure/lifecycle/overview`:
+present the reviewed PRD for the human's approval (unclaiming while waiting
+so the runner wakes you when the approval arrives), and advance to
+architecture, planning, or build once approved.
 
 ## Outputs
 
@@ -464,7 +470,7 @@ approved.
 - **`prd` artifact** — written via `instrukt todo artifacts write {slug} prd <content>`, following the PRD template structure for every confirmed feature.
 - **Feature spec snippet** at `docs/project/spec/feature/<context>/<concept-name>.md` — produced for human-facing and agent/operator-facing behavioral features alike. Concept-named, never slug-named. Its new or changed material is pending under this slug.
 - **Domain spec / CLI-surface spec / architecture doc touchpoints noted in PRD** — when the behavioral feature also changes domain or cross-cutting design. The architecture phase authors the actual updates; intake names the affected docs in the PRD's "Docs to author or update" section.
-- **No feature-lane artifacts for a non-behavioral kind mismatch** — reclassify to `change`, leave intake, and let prepare routing derive the change lane.
+- **Kind mismatch** — a kind decision under `sdlc/procedure/lifecycle/overview` instead of feature-lane artifacts.
 - **`prd_approved` stamp** — recorded when the human confirms, or when the
   review report concludes that the human's earlier approval carries. The human
   always owns the intent it records.
@@ -487,7 +493,8 @@ approved.
   conversation and captures it in the PRD's Constraints section.
 - **No human answers an elicitation question.** Treat the `input` artifact as
   the only authorized basis. Write no PRD content the input cannot support;
-  record the gap as an Open question and stop.
+  record the gap as an Open question, place a hold through `instrukt todo
+  update` whose reason states it and which waits on a person, and stop.
 - **A related todo's session is down or flaky (step 1.6).** Do not block intake
   on the best-effort message. The recorded `after` edge is the backbone; the
   message is an enhancement. Record the edge and proceed.

@@ -14,6 +14,10 @@ impl ExecutionRevision {
     pub fn new(reference: String) -> Self {
         Self(reference)
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Identity of the addressed authenticated realization and connection generation.

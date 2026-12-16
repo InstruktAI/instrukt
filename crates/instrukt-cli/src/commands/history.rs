@@ -67,7 +67,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let env = crate::wiring::environment(ctx)?;
             let sources = history::Sources {
                 runtimes: crate::runtimes::registry(),
-                company: crate::wiring::company(),
+                company: crate::wiring::company(&ctx.meter),
             };
             let report = history::extract(&ctx.home, &env, &sources, ctx.clock.now())?;
             if json {
@@ -84,7 +84,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             let env = crate::wiring::environment(ctx)?;
             let sources = history::Sources {
                 runtimes: crate::runtimes::registry(),
-                company: crate::wiring::company(),
+                company: crate::wiring::company(&ctx.meter),
             };
             while history::maintain(&ctx.home, &env, &sources, ctx.clock.now())?
                 == history::Maintenance::Pending
@@ -100,7 +100,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         } => {
             let result = history::search(
                 &ctx.home,
-                crate::wiring::company().as_ref(),
+                crate::wiring::company(&ctx.meter).as_ref(),
                 &history::Search {
                     query: &query,
                     limit: usize::from(limit),
@@ -141,7 +141,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 }
             }
             if !result.failures.is_empty() {
-                return Ok(crate::output::could_not(&format!(
+                return ctx.out.could_not(&format!(
                     "the search is incomplete: {} could not be searched; each is named {}",
                     match result.failures.len() {
                         1 => "1 history source".to_owned(),
@@ -152,7 +152,7 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     } else {
                         "on an `incomplete:` line"
                     }
-                )));
+                ));
             }
         }
         Command::Show {
@@ -163,14 +163,4 @@ fn execute(args: HistoryArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             .json(&history::show(&ctx.home, &source, &conversation)?)?,
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// A private, finite maintenance process can outlive this caller's bounded wait.
-/// Like the existing hook worker, it inherits application roots and gets its own
-/// process group. A reaper waits if this short-lived parent remains running.
-pub(super) fn arrange(ctx: &Ctx) -> anyhow::Result<()> {
-    if !history::enabled(&ctx.home)? {
-        return Ok(());
-    }
-    super::runner::start_maintenance(ctx, &["history", "maintain"], "history")
 }

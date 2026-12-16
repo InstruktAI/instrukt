@@ -1,15 +1,15 @@
 ---
 description: Connect or manage the MCP services a company works with — usable both by the platform operator during onboarding and by a verified company administrator in a direct message; discover remote endpoints via the Official MCP Registry and vendor docs, probe OAuth capabilities live, inherit host-level shared OAuth clients where supported, verify local ingress reachability, prove each declaration, and record the services in company knowledge.
-visibility: public
+visibility: local
 ---
 
 # Company Service Connection — Procedure
 
 ## Required reads
 
-- [general/policy/commits](../../../../general/policy/commits.md)
-- [general/policy/snippet-value-contract](../../../../general/policy/snippet-value-contract.md)
-- [general/policy/onboarding](../../../../general/policy/onboarding.md)
+- [general/policy/commits](../../../general/policy/commits.md)
+- [general/policy/snippet-value-contract](../../../general/policy/snippet-value-contract.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -17,18 +17,22 @@ After this procedure the company's agent reaches each service the company
 works with that offers a remote MCP server, and the company's own documents say
 which services its work runs on.
 
-This procedure serves two callers without duplicating playbooks:
+This procedure serves two caller classes without duplicating playbooks:
 
-- **The platform operator's agent** (on the host, outside a company-agent
+- **The platform operator's agent** (on the host, outside a company connector
   session) during initial company onboarding or operator maintenance, with full
-  access to `--company <name>`, global `mcp_clients`, and `instrukt secrets`.
-- **The company's agent answering a verified workspace administrator in a
-  direct message** (`admin=true` and `direct=true` in the platform-framed
-  member envelope), scoped strictly to that company's `mcp` declarations,
+  access to `instrukt config --company <name>`, global `mcp_clients`
+  (`--global`), and `instrukt secrets`.
+- **A company-bound admin caller** — either the company's `company-agent`
+  answering a verified workspace administrator in a direct message
+  (`admin=true` and `direct=true` in the platform-framed member envelope), or a
+  company connector-bound `technical-coordinator` (`admit: admins_only`)
+  connecting an adopted or self-hosted Lanes 1–2 service — scoped strictly to
+  that company's `mcp` declarations via `instrukt config --company <name>`,
   `instrukt mcp discover`, `instrukt mcp check-ingress`, and
-  `instrukt mcp clients` (read-only names/client IDs). It never reads
-  or writes secrets, global configuration, connectors, members, or other
-  companies.
+  `instrukt mcp clients` (names/client IDs). It never reads or writes secrets,
+  machine-global or agent-selection configuration (`--global`, `--agents`),
+  connectors, members, or other companies (`general/principle/agent-boundaries`).
 
 Where the service lets a person sign in themselves (interactive OAuth), collect
 no login of theirs.
@@ -46,8 +50,10 @@ gitignored, owner-only `secrets.env` on this computer.
 - Either:
   - you are the platform operator's agent with the operator at hand to run
     host-level or secret commands outside any session; or
-  - you are the company's agent in a direct-message turn whose platform-framed
-    member envelope carries `admin=true` and `direct=true`.
+  - you are a company-bound admin caller: `company-agent` in a direct-message
+    turn whose platform-framed member envelope carries `admin=true` and
+    `direct=true`, or a company connector-bound `technical-coordinator`
+    (`admit: admins_only`) connecting an adopted or self-hosted service.
 - Someone who knows which services the company's work runs on answers you, or
   the company's documents already say it.
 
@@ -82,7 +88,10 @@ gitignored, owner-only `secrets.env` on this computer.
      - **Bucket A (`registration_supported: true`):** supports Dynamic Client
        Registration — declare `speaker_login: sign-in` with no client entry.
      - **Bucket B (`registration_supported: false`):** requires a
-       pre-registered OAuth client. Run `instrukt mcp clients --json` to check
+       pre-registered OAuth client. Where the service's guide under
+       `company/procedure/onboarding/services/overview` directs a
+       company-specific client, follow it and skip the host-client check below.
+       Otherwise run `instrukt mcp clients --json` to check
        whether this host already declares a shared global client
        (`mcp_clients.<name>`) whose pinned `issuer` equals the `issuer` that
        `discover` reports (match on that exact value, never on an
@@ -92,22 +101,29 @@ gitignored, owner-only `secrets.env` on this computer.
          verified OAuth client in one line with no vendor app registration.
        - If no host client matches that `issuer`: as the platform operator,
          register the host client once in global `mcp_clients.<name>` (setting
-         required `issuer` to the `issuer` that `discover` reports, `id`, and
-         optional `secret` referencing `~/.instrukt/secrets.env`), materialize
-         and read its single shared
+         required `issuer` to the `issuer` that `discover` reports, `id`,
+         optional `secret` referencing `~/.instrukt/secrets.env`, and
+         `signed_return: true` when `iss_parameter_supported` is `false`,
+         `signed_return_offered` is `true`, and the client is registered at the
+         vendor for `code id_token`), materialize and read its single shared
          return address via `instrukt mcp clients`, register that return
          address at the vendor (applying any vendor-specific client settings in
          the service's guide under
          `company/procedure/onboarding/services/overview`), and
-         then reference it via `sign_in.client_ref`. As a company agent in an
-         admin DM, do not invent secrets or touch global config — tell the
+         then reference it via `sign_in.client_ref`. As a company-bound admin
+         caller, do not invent secrets or touch global config — tell the
          admin cleanly that the platform operator must register a host OAuth
          client for that authorization server once before it can be attached.
    - Note any additional requirement reported by `discover`:
-     - Missing `iss_parameter_supported` requires explicit acceptance of
-       `sign_in.accept_return_without_issuer: true`.
+     - Missing `iss_parameter_supported` with `signed_return_offered: true`:
+       a dynamically registered client asks for the signed return automatically;
+       a declared client (`mcp_clients.<name>` or `sign_in.client`, platform
+       operator only) uses the signed return when registered for
+       `code id_token` at the provider and declared with `signed_return: true`.
+     - Missing both `iss_parameter_supported` and a usable signed return
+       requires explicit acceptance of `sign_in.accept_return_without_issuer: true`.
      - `openid_provider: false` requires `sign_in.identity`, which is
-       **platform operator only** — in a company-admin DM, stop before patching
+       **platform operator only** — as a company-bound admin caller, stop before patching
        and tell the admin cleanly that the platform operator must connect this
        service because it requires an operator-trusted identity endpoint.
 4. **Verify local callback reachability.** For any server using
@@ -115,10 +131,13 @@ gitignored, owner-only `secrets.env` on this computer.
    validates local `ingress.url` and the cluster NATS endpoint and proves end-to-end
    external callback reachability through the real sign-in return path without
    inspecting any other computer's configuration. If it fails, report the
-   local-boundary failure (operator resolves it on the host; in a company-admin
-   DM, report cleanly that service sign-in infrastructure is currently
+   local-boundary failure (operator resolves it on the host; as a company-bound
+   admin caller, report cleanly that service sign-in infrastructure is currently
    unavailable without exposing internal host details).
-5. **Read what a server declaration takes and current settings.** Run
+5. **Read what a server declaration takes and current settings.** Working inside
+   the separate worktree from step 2 (or a dedicated worktree of the company
+   repository off the default branch when only configuration is changing,
+   keeping the serving home on its reviewed default branch), run
    `instrukt config schema --company <name> mcp` (and `members` for the
    platform operator when a stored login is needed), then
    `instrukt config get --company <name> mcp` and
@@ -128,7 +147,8 @@ gitignored, owner-only `secrets.env` on this computer.
    1. `speaker_login: sign-in` (`authorization-code`) — with no client for
       Bucket A (DCR), `sign_in.client_ref` (preferred, matching pinned
       `issuer`) for Bucket B, or `sign_in.client` **(platform operator only)**
-      when a company-specific pre-registered client is needed (the operator
+      when a company-specific pre-registered client is needed or the service's
+      guide directs one (the operator
       materializes its return address before first sign-in with
       `instrukt mcp clients --company <name>`).
    2. `speaker_login: stored` only for a service without OAuth sign-in
@@ -136,14 +156,14 @@ gitignored, owner-only `secrets.env` on this computer.
    3. Open server for a server that needs no login.
 
    **Caller patch boundaries:**
-   - **Company-admin DM:** patches are allow-listed to plain YAML (no YAML
-     tags, no `${NAME}` secret references) under `mcp.<server>` setting only
-     `url`, `description`, `speaker_login: sign-in`, and
+   - **Company-bound admin caller:** keep patches to plain YAML (no YAML tags, no
+     `${NAME}` secret references) under `mcp.<server>` setting only `url`,
+     `description`, `speaker_login: sign-in`, and
      `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}`, or
-     `null` to remove a server. Setting `login`, `credential`,
+     `null` to remove a server. Never set `login`, `credential`,
      `speaker_login: stored`, `sign_in.client`, or `sign_in.identity` (even as
-     `null`), or changing `url` on an existing server that carries any of
-     those fields, is refused — route those changes to the platform operator.
+     `null`), and never change `url` on an existing server that carries any of
+     those fields — route those operator-only changes to the platform operator.
    - **Platform operator:** where a server is already declared under another
      choice, the patch also removes the keys the new choice does not take with
      a `null`.
@@ -157,54 +177,55 @@ gitignored, owner-only `secrets.env` on this computer.
      `instrukt secrets set` (without `--company` for host `mcp_clients`, or
      with `--company <name>` for company-only secrets) from `--from-file` or
      redirected stdin; never ask for secrets in conversation, commit them, or
-     print them (`sdlc/policy/security-awareness`).
+     print them.
    - **Vendor-specific admin approval:** where a service has a guide under
      `company/procedure/onboarding/services/overview`, complete any
      one-time vendor administrator approval it names (such as trusting a shared
      OAuth Client ID in the company's workspace admin console) so people do not
      hit unverified-app or policy blocks on their one-time sign-in.
-8. **Validate the home.** Run `instrukt config validate --company <name>`.
-   Validation checks only this computer's own configuration and secrets; it
-   never inspects another computer.
-9. **Prove what can be proven.**
-   - **Platform operator (outside any session):** run
-     `instrukt mcp list --company <name>` and, where a company login or open
-     access exists, `instrukt mcp list-tools <server> --company <name>`. A
-     returned catalog proves the address and non-speaker login; a server whose
-     calls carry only a speaker's login is proven by that person's first
-     request to the company's agent.
-   - **Company-admin DM:** run `instrukt mcp list`. Running
-     `instrukt mcp list-tools <server>` inside a DM carries the admin's own
-     speaker login (starting a one-time sign-in for the admin on a
-     `speaker_login: sign-in` server) and proves the address and the admin's own access — never a
-     company login.
+8. **Validate the home.** In the authoring worktree, run `instrukt config
+   validate --company <name>`. Validation checks the worktree's configuration
+   and rendered `AGENTS.md` against this computer's company secrets; it never
+   inspects another computer.
+9. **Commit, push, and integrate the configuration change.** `instrukt config
+   patch --company <name>` writes configuration only and runs no git commands.
+   Once validation (Step 8) succeeds, stage and commit the worktree changes
+   through `instrukt repo commit` (allowing `pre-commit` to render and stage
+   `AGENTS.md`; use `--exempt` when the commit carries only validated
+   configuration per `general/policy/commits`, or normal review when paired
+   with `docs/`), push the branch, and open its pull request so the change
+   integrates onto `main` — never commit or push directly to `main` in the
+   serving checkout. The runner admits company configuration strictly from
+   committed `main`; wait for integration (or report the open PR to the admin
+   for merge) before running live proof.
+10. **Prove what can be proven.** Once the declaration is integrated on `main`:
+    - **Platform operator (outside any session):** run
+      `instrukt mcp list --company <name>` and, where a company login or open
+      access exists, `instrukt mcp list-tools <server> --company <name>`. A
+      returned catalog proves the address and non-speaker login; a server whose
+      calls carry only a speaker's login is proven by that person's first
+      request to the company's agent.
+    - **Company-bound admin caller:** run `instrukt mcp list`. Running
+      `instrukt mcp list-tools <server>` inside that conversation carries the
+      admin's own speaker login (starting a one-time sign-in for the admin on a
+      `speaker_login: sign-in` server) and proves the address and the admin's
+      own access — never a company login.
 
-   Call a declaration connected only on a returned catalog or proven tool call
-   (`general/policy/grounding`).
-10. **Commit and push `company.yaml` to `main`.** `instrukt config patch
-    --company <name>` writes YAML only and runs no git commands. Once
-    validation (Step 8) and proof (Step 9) succeed — for both the platform
-    operator and a company agent answering a verified company-admin direct
-    message — stage and commit `company.yaml` (allowing `pre-commit` to render
-    and stage `AGENTS.md`) and push `main` via normal `git` without
-    force-pushing, so the serving checkout returns to clean immediately for
-    canonical-branch sync and CI updates `SKILL.md` on push. If `git push`
-    fails because `main` advanced concurrently, sync and retry cleanly.
+    Call a declaration connected only on a returned catalog or proven tool call
+    (`general/principle/grounding`).
 11. **Report.** Give each service with its outcome: connected, with the
     server's name and the number of tools listed; declared and awaiting a
     person's first request (or awaiting one-time vendor admin trust), with how that person's login is obtained; declared and
-    unproven, with the failure as given; or not connectable, with why. In a
-    company-admin DM, keep the reply in the company's words and never disclose
-    host internals or secrets.
+    unproven, with the failure as given; or not connectable, with why. As a
+    company-bound admin caller, keep the reply in the company's words and never
+    disclose host internals or secrets.
 
 ## Outputs
 
-- The company's documents in a separate worktree, with a commit naming the
-  services the company works with and what for, ready for pull request, review,
-  and integration.
-- A committed declaration in `company.yaml` (with `pre-commit`-rendered
-  `AGENTS.md`) pushed to `main` for each connectable service, and any secret
-  values it references stored locally in the gitignored `secrets.env`.
+- The company's documents and validated service declarations in a separate
+  worktree (with `pre-commit`-rendered `AGENTS.md`), pushed on a branch with a
+  pull request ready for review/exemption and integration onto `main`, and any
+  secret values it references stored locally in the gitignored `secrets.env`.
 - The report of step 11.
 
 ## Recovery
@@ -228,7 +249,7 @@ gitignored, owner-only `secrets.env` on this computer.
   --company <name> --email <address> <server>` (`instrukt mcp sign-out -h`),
   and the person's next request signs them in again. What a login may do is
   the service's to grant.
-- **A service no longer answers as the company.** Run steps 3 to 9 for that
+- **A service no longer answers as the company.** Run steps 3 to 10 for that
   service: its documentation may name a new address or way to log in.
 
 ## See Also

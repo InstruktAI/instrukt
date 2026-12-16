@@ -1,8 +1,11 @@
 ---
-source_sha256: e30df765c670774edcfa362c1a1153925420ada1705c7220497b091cf865a4e7
-model: gpt-6.2-sol
+source_sha256: 82259ae397fbfac907710cc944e5fd40834998ee04c198d9c4f5f404979eeee6
+model: gpt-6.3-astra
 ---
 - MUST honor repo config and conventions.
+- MUST read `sdlc/policy/code-quality-practices` before designing, writing or reviewing code incl. ad hoc changes.
+- MUST read `sdlc/policy/testing` before deciding coverage or planning, changing or reviewing tests; apply project testing ruling and check observable behavior with synthetic fixtures at smallest real boundary exposing failure.
+- MUST read core and testing policies of each language whose code the task touches before writing it (`sdlc/policy/<language>/core`, `sdlc/policy/<language>/testing`, where language has them); read `sdlc/principle/design-fundamentals` before architectural or structural decision, `sdlc/policy/ci-pipeline-conventions` before adding or changing a pipeline -- rules a change is judged by, not a remembered version.
 - MUST shape delivery through preparation design focuses in `sdlc/policy/preparation-artifact-quality` before selecting mechanisms.
 - MUST encode invariants explicitly, validate at boundaries, preserve contract fidelity across all call chains.
 - MUST keep responsibilities narrow, interfaces explicit.

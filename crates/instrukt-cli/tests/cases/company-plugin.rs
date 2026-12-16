@@ -9,6 +9,7 @@
 )]
 
 use assert_cmd::assert::Assert;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use serde_json::Value;
 
 use crate::common::{self, Repo, TestEnv};
@@ -47,7 +48,7 @@ fn company(env: &TestEnv) -> Repo {
     let repo = env.git_repo("acme");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write(
@@ -336,7 +337,7 @@ fn an_operator_learns_whether_the_held_plugin_matches_its_documents() {
 fn company_capabilities_project_into_the_published_skill_and_fail_closed() {
     let env = TestEnv::new();
     let repo = company(&env);
-    let make_company_yaml = |purpose: &str, excluded_extra: &str| {
+    let make_company_yaml = |purpose: &str, members_block: &str, excluded_extra: &str| {
         format!(
             r#"schema_version: 8
 company: acme
@@ -356,22 +357,27 @@ mcp:
     description: Operate Acme ERPNext records
     speaker_login: sign-in
 members:
-  anna:
-    name: Anna Bakker
-    email: anna@acme.example
-    credentials:
-      erpnext: "${{ANNA_ERP_KEY}}"
-  zoe:
-    email: zoe@acme.example
-webhooks:
+{members_block}webhooks:
   erp:
     secret: "${{ERP_WEBHOOK_SECRET}}"
 {excluded_extra}"#
         )
     };
+    let initial_members = r#"  anna:
+    name: Anna Bakker
+    email: anna@acme.example
+    credentials:
+      erpnext: "${ANNA_ERP_KEY}"
+  zoe:
+    email: zoe@acme.example
+"#;
     repo.write(
         "company.yaml",
-        &make_company_yaml("Deployments and incidents", "profiles: [default]\n"),
+        &make_company_yaml(
+            "Deployments and incidents",
+            initial_members,
+            "profiles: [default]\n",
+        ),
     );
 
     skills(&env, &repo, &[]).success();
@@ -385,6 +391,7 @@ webhooks:
         "company.yaml",
         &make_company_yaml(
             "Deployments, incidents, and releases",
+            initial_members,
             "profiles: [default]\n",
         ),
     );
@@ -393,11 +400,21 @@ webhooks:
     assert_ne!(repo.read(SKILL), skill);
     let v1 = version(&repo);
 
-    // Changing an excluded field leaves SKILL.md and the plugin version unchanged.
+    // Changing an excluded setting or member binding leaves SKILL.md and the plugin version unchanged.
+    let updated_members = r#"  anna:
+    name: Anna de Vries
+    email: anna@acme.example
+    credentials:
+      erpnext: "${ANNA_ERP_KEY}"
+  bram:
+    name: Bram Jansen
+    email: bram@acme.example
+"#;
     repo.write(
         "company.yaml",
         &make_company_yaml(
             "Deployments, incidents, and releases",
+            updated_members,
             "profiles: [default, night]\n",
         ),
     );
@@ -436,4 +453,145 @@ webhooks:
     assert_eq!(before_symlink.changed(), Vec::<std::path::PathBuf>::new());
     assert_eq!(repo.read(SKILL), skill_before);
     assert_eq!(repo.read(CATALOG), catalog_before);
+}
+
+// spec: project/instrukt/spec/feature/publication/company-plugin UC-CP6
+#[test]
+fn company_skill_excludes_local_snippets_and_ships_knowledge_source_of_truth_principle() {
+    let env = TestEnv::new();
+    let repo = env.git_repo("acme");
+    let doc = |title: &str, visibility: &str, reads: &str, see_also: &str| {
+        let vis = if visibility.is_empty() {
+            String::new()
+        } else {
+            format!("visibility: {visibility}\n")
+        };
+        let reads = if reads.is_empty() {
+            String::new()
+        } else {
+            format!("\n## Required reads\n\n{reads}")
+        };
+        let see_also = if see_also.is_empty() {
+            String::new()
+        } else {
+            format!("\n## See Also\n\n{see_also}")
+        };
+        format!(
+            "---\ndescription: {title} doc.\n{vis}---\n\n# {title} — Concept\n{reads}\n## What\n\n{title} body.\n\n## Why\n\nSo everyone works from it.\n{see_also}"
+        )
+    };
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
+    )
+    .write("company.yaml", "schema_version: 8\ncompany: acme\n")
+    .write(
+        "docs/project/index.yaml",
+        "expanded:\n  - project/company-acme/concept/local-expanded\n  - project/company-acme/concept/internal-expanded\n  - project/company-acme/concept/public-expanded\nlisted:\n  - project/company-acme/concept/local-listed\n  - project/company-acme/concept/internal-listed\n  - project/company-acme/concept/public-listed\n",
+    )
+    .write(
+        "docs/project/concept/local-expanded.md",
+        &doc("LocalExpanded", "local", "", ""),
+    )
+    .write(
+        "docs/project/concept/internal-expanded.md",
+        &doc("InternalExpanded", "internal", "", ""),
+    )
+    .write(
+        "docs/project/concept/public-expanded.md",
+        &doc("PublicExpanded", "public", "", ""),
+    )
+    .write(
+        "docs/project/concept/local-listed.md",
+        &doc("LocalListed", "local", "", ""),
+    )
+    .write(
+        "docs/project/concept/internal-listed.md",
+        &doc("InternalListed", "", "", ""),
+    )
+    .write(
+        "docs/project/concept/public-listed.md",
+        &doc("PublicListed", "public", "", ""),
+    )
+    .write(
+        "docs/project/procedure/local-trigger.md",
+        "---\ndescription: Local trigger.\nvisibility: local\nactivation_trigger: When on host.\n---\n\n# LocalTrigger — Procedure\n\n## Goal\n\nHost only.\n\n## Preconditions\n\nNone.\n\n## Steps\n\nRun.\n\n## Outputs\n\nDone.\n\n## Recovery\n\nRetry.\n",
+    )
+    .write(CATALOG, CATALOG_TEXT);
+
+    skills(&env, &repo, &[]).success();
+    let skill_text = repo.read(SKILL);
+    let catalog_text = repo.read(CATALOG);
+    insta::assert_snapshot!("company_plugin_visibility_skill", &skill_text);
+
+    // Every local document is omitted from references/ while internal & public listed docs are present.
+    assert!(
+        !repo
+            .path()
+            .join(format!("{PROJECT}/concept/local-expanded.md"))
+            .exists()
+    );
+    assert!(
+        !repo
+            .path()
+            .join(format!("{PROJECT}/concept/local-listed.md"))
+            .exists()
+    );
+    assert!(
+        !repo
+            .path()
+            .join(format!("{PROJECT}/procedure/local-trigger.md"))
+            .exists()
+    );
+    assert!(
+        repo.path()
+            .join(format!("{PROJECT}/concept/internal-listed.md"))
+            .is_file()
+    );
+    assert!(
+        repo.path()
+            .join(format!("{PROJECT}/concept/public-listed.md"))
+            .is_file()
+    );
+
+    // Internal document requiring a local document fails visibility closure with untouched outputs.
+    repo.write(
+        "docs/project/concept/internal-expanded.md",
+        &doc(
+            "InternalExpanded",
+            "internal",
+            "- project/company-acme/concept/local-expanded\n",
+            "",
+        ),
+    );
+    let before = untouched(&repo);
+    let req_refused = printed(&skills(&env, &repo, &[]).code(1));
+    assert_eq!(before.changed(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(repo.read(SKILL), skill_text);
+    assert_eq!(repo.read(CATALOG), catalog_text);
+
+    // Public document citing a local document in See Also fails standalone admission with untouched outputs.
+    repo.write(
+        "docs/project/concept/internal-expanded.md",
+        &doc("InternalExpanded", "internal", "", ""),
+    )
+    .write(
+        "docs/project/concept/public-expanded.md",
+        &doc(
+            "PublicExpanded",
+            "public",
+            "",
+            "- project/company-acme/concept/local-listed\n",
+        ),
+    );
+    let before = untouched(&repo);
+    let see_also_refused = printed(&skills(&env, &repo, &[]).code(1));
+    assert_eq!(before.changed(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(repo.read(SKILL), skill_text);
+    assert_eq!(repo.read(CATALOG), catalog_text);
+
+    insta::assert_snapshot!(
+        "company_plugin_visibility_refusals",
+        format!("REQUIRED_READ\n{req_refused}\nSEE_ALSO\n{see_also_refused}")
+    );
 }

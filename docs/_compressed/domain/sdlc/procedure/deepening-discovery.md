@@ -1,5 +1,5 @@
 ---
-source_sha256: 6f5c2e354d494c2533e758751066484c31fdb0d9aef81ab79bf23ecc9a2b9a61
+source_sha256: 55f5a9a5601dc2c71031e7316cfc9a3f59bf576b18237b9f292ff3d90946bfdf
 model: gpt-6.2-astra
 ---
 - MUST load required reads; know bounded contexts from `docs/project/spec/domain/*` or record absence. Require blueprint facts (`instrukt blueprint affected`, co-change history); report unknown coverage, never infer independence from missing/unsupported edges.

@@ -1,6 +1,6 @@
 ---
-source_sha256: 7b69cda68ef561a2ae514d60fe766c7c2b2c7583e7175a3a1391e084e6d391ca
-model: gemini-4-neon
+source_sha256: 9658a6c196682c491ea44533dac31b828c07372d36106be179ff8d721e0d53cc
+model: gpt-6.3-astra
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
 
@@ -53,7 +53,7 @@ model: gemini-4-neon
 ### 1d. Make no-PRD intent reviewable
 
 - MUST change/bug Intent & scope state input-authorized outcome horizon (bug sharpened by diagnosis), coherence now, consequential inclusions/exclusions with inspectable premises or named assumptions, future concerns only constraining today's design or meaningful deferral trigger, observable task outcome.
-- MUST apply six open shaping focuses of `sdlc/policy/preparation-artifact-quality`; never acquire product authority from plan; beyond authorized horizon -> feature intent path; bug betterment only coherent durable root-cause removal, not adjacent hardening/capability.
+- MUST apply six open shaping focuses of `sdlc/policy/preparation-artifact-quality`; never acquire product authority from plan; beyond authorized horizon -> feature intent path; requested `change` itself requires unresolved product decision -> MUST identify choice + consequence, release clean attempt via `instrukt todo stamp`, return evidence to `todo-orchestrator` for kind decision per `sdlc/procedure/lifecycle/overview` before drafting plan; technical design stays with planning; bug betterment only coherent durable root-cause removal, not adjacent hardening/capability.
 - MAY enrich technical implementation for safety/correctness, not add product/business limits; if another reasonable implementation meets all human intent while varying/omitting business detail, leave unspecified and outside Intent & scope.
 
 ### 1e. Structural decision absent reviewed architecture

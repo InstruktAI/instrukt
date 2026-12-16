@@ -31,7 +31,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | runtime | Vendor-neutral runtime adapter boundary, universal live spine, structured turn correlation, progressive optional capabilities, runtime declarations, and concrete runtime adapters (starting with T3) | `project/instrukt/spec/domain/runtime` |
 | workspace | Living-workspace envelopes, scoped discovery and recoverable lifecycle | `project/instrukt/spec/domain/workspace` |
 | blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
-| work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps | `project/instrukt/spec/domain/work` |
+| work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps; evaluation evidence in the activity store, its lenses and report | `project/instrukt/spec/domain/work` |
 | workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
 | runner | Runtime dispatch, standing agents (including checkout-free platform execution), event sources, scheduled ticks, agents' MCP access, per-computer searchable history, encrypted home backup with guarded restore, and channel-gated self-update with breaking-release hold | `project/instrukt/spec/domain/runner` |
 | company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, and knowledge proposals | `project/instrukt/spec/domain/company` |
@@ -59,9 +59,14 @@ context or switchable module: whenever `runner.runtime` is configured on a
 computer, event transport and standing procedure activation run automatically
 independently of `modules.todos` and todo autostart. A flavor declares its
 switchable module requirements through `requires`. Eval has no module or
-switch: stamps carry model, version and eval fingerprint; reporting uses
-`instrukt eval report` and the flavor's report procedure. There is reportable
-work only where work passes through the record.
+switch: stamps carry model, version and eval fingerprint, and work's
+evaluation evidence is kept on every home whatever `modules.todos` —
+governed actions by every invocation, session attribution and runtime-activity
+capture wherever the runner runs with a selected runtime, capture only where
+that runtime offers behavioral activity. `instrukt eval query`, `instrukt eval
+report` and the flavor's report procedure read it. Delivery outcomes exist
+only where work passes through the record; behavior measures exist wherever
+agents act.
 
 A report covering other computers reaches them through the runner's fleet query
 over the cluster connection each computer already has, whether or not history
@@ -84,11 +89,13 @@ durable evidence of each retention deletion. Their composition is
 `project/instrukt/design/architecture/overview`; each participant's decisions
 remain in its domain spec under `sdlc/policy/domain-ownership`.
 
-The independent behavioral extractor supplies completion through the
-runner-declared pre-deletion query. This is an explicit extension seam, not
-an activity-store read by runner, a new bounded context or a reverse crate
-dependency. Its collector and evaluation consumers are outside the retention
-implementation.
+Work's runtime activity is the behavioral extractor. Through the
+runner-declared behavioral-extraction interface, which work implements and
+the CLI wires, the runner's maintenance asks work to capture and retention
+reads work's completion answer. The runner reads no activity store, gains no
+bounded context and takes no crate dependency on work; capture and evaluation
+stay outside the retention implementation
+(`project/instrukt/design/architecture/evaluation-evidence`).
 
 Customer / Supplier rows name the supplier first and the customer second.
 The labels follow `sdlc/spec/domain-spec`; direction describes contract use,
@@ -106,11 +113,11 @@ not permission for an upstream module to depend on its consumer.
 | company → configuration | Published language | Each connector kind's declaration, which configuration validates a company home's `connectors:` against (`project/instrukt/spec/domain/configuration`) |
 | runtime → configuration | Published language | Each compiled runtime's declaration (`RuntimeDeclaration` values, capability flags, shipped instruction catalog, and static legacy-history normalizer hook) and environment-only caller-identity lookup, installed once at CLI startup (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/domain/configuration`) |
 | runtime → publication | Customer / Supplier | Optional configured agent runtimes and their instruction homes reported by the selected runtime's adapter for global agent files; core-declared interface wired by the CLI |
-| runtime → runner | Customer / Supplier | Universal live adapter spine (`start`/`start_or_wake` primitives, `send`, `read_state`, `caller_identity`, `execution_root`, `list`), structured active/recent turn observations with zero live runtime-database reads, and declared optional progressive capabilities (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
-| runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, plus idempotent start and send primitives |
+| runtime → runner | Customer / Supplier | Universal live adapter spine (`start`/`start_or_wake` primitives, the start taking a keyed start's in-memory turn files beside the captured request, `send`, `read_state`, `caller_identity`, `execution_root`, `list`), structured active/recent turn observations with zero live runtime-database reads, declared optional progressive capabilities, and each runtime's declared turn-file limits (`project/instrukt/spec/domain/runtime`, `project/instrukt/spec/feature/runtime/adapter`) |
+| runtime → company | Customer / Supplier | Live `read_state` with structured active/recent turn correlation and neutral opening-input data for fail-closed active-speaker resolution and live turn tracking, idempotent start and send primitives (a follow-up send carrying its turn's files; an opening's files reach the start through runner's keyed start), and the selected runtime's declared turn-file limits |
 | runtime → work | Customer / Supplier | Runtime session references stored on todos and review evidence without translating native runtime mechanics |
 | runtime → workflow | Customer / Supplier | Runtime capability vocabulary declared in `workflow.yaml` `requires` (`project/instrukt/spec/feature/runtime/adapter`) |
-| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start and present-idle rollover orchestration, identity envelopes and the state database handle |
+| runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start (which hands an opening turn's in-memory files to the runtime start on its first try and its replay, never persisting them) and present-idle rollover orchestration, identity envelopes and the state database handle |
 | company → runner | Customer / Supplier | Thin connector hosting (publishing raw addressed provider messages to `INSTRUKT_CONVERSATIONS` and running watermark-based reconnect scans), keyed conversation message handler supplied to runner's shared consumer runtime in `instrukt run`, conversation assignment lookup, upgrade-boundary watermark seeding, and a connector's direct message to one person for MCP sign-in — declared by runner, implemented by company and wired by the CLI |
 | work → company | Customer / Supplier | The state database's file, writer lock and migrations, holding the minimal restart-surviving conversation tables (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) |
 | work, runner, company → CLI admission | Published language | Owner-supplied todo attempts, standing/scheduled assignment facts and conversation assignments for the recognized caller; core-declared lookup wired by the CLI |
@@ -175,7 +182,17 @@ Fleet attention adds these crossings
 | --- | --- | --- |
 | runner → work | Customer / Supplier | The fleet-attention contract, called inside work's transaction for each change it makes on this computer to a todo's status, hold or attempts, with that change's facts; the runner decides the conditions and appends their events |
 | work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an attention episode |
-| workflow → runner | Customer / Supplier | Whether a claimed todo waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
+| workflow → runner | Customer / Supplier | Whether a claimed todo is held and whether it waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
+
+Maintenance attention adds these crossings
+(`project/instrukt/spec/feature/runner/maintenance-attention`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| publication → runner | Customer / Supplier | A project's published commit, read from publication state beside its checkout path |
+| repository → runner | Customer / Supplier | Each hook's last run in a repository — the outcome of the sync it started and of its graph handoff — through the hook-status query behind `instrukt hooks status` |
+| work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request lookup and opening answer that GitHub cannot be asked apart from a refusal, as the proposal credential's readiness does |
+| runner → workflow | Published language | The project `instrukt.upkeep.*` families wake the project's integrator, a company home's included; they authorize nothing by themselves |
 
 The evaluation report across computers adds these crossings
 (`project/instrukt/spec/feature/work/eval-report`). The runner owns the fleet
@@ -188,6 +205,14 @@ their answers pool.
 | runner → work | Customer / Supplier | The fleet query, carrying the evaluation report's request to the computers it covers and returning each answer or why there is none, and the fleet membership record, read by the report on the asking computer |
 | work → runner | Customer / Supplier | This computer's answer to an evaluation request, through the evaluation-answer interface the runner declares, work implements and the CLI wires; the runner's responder returns it unread |
 | publication → work | Customer / Supplier | The projects a home publishes and their checkout paths, read by the evaluation report on the asking computer and on each answering one |
+| runner → work | Customer / Supplier | Session attribution at the runner's start or wake of a session for a role, and the maintenance pass asking work to capture runtime activity, through interfaces the runner declares, work implements and the CLI wires |
+| work → runner | Customer / Supplier | The behavioral-extraction completion answer thread retention reads for the exact execution revisions of a loss set |
+| runtime → work | Customer / Supplier | Optional non-live behavioral activity: compact acts per session with the checkout it belongs to and the execution revision examined (`project/instrukt/spec/feature/runtime/adapter`) |
+| workspace → work | Customer / Supplier | Each living workspace's extraction entries and storage location through workspace's typed listing, read by the `workspaces` lens |
+| publication → work | Customer / Supplier | The snippets currently published, read by the `docs` lens |
+| configuration → work | Customer / Supplier | Focused-role capability admission of `eval query` and `eval report` |
+| company → runner | Customer / Supplier | The home's scope, operator or a company's, through the interface history's fleet search already reads; in a company environment the runner neither answers evaluation requests nor keeps the computer on the fleet membership record |
+| company → work | Customer / Supplier | The same home scope, supplied by the CLI to the evaluation report and lenses; in a company environment they ask no other computer |
 
 Automatic review publication and held-candidate author asks
 (`project/instrukt/spec/feature/runner/pull-request-review`) add these
@@ -245,6 +270,15 @@ home's candidate).
 | configuration → publication | Customer / Supplier | The company identity a company repository's committed project layer declares and the offline non-secret capability projection of its committed `company.yaml`, each with its findings |
 | publication → workflow | Customer / Supplier | Publication's one operation rendering a tree's agent material, from which candidate coverage reproduces a rendering commit |
 
+Operator alerting through a configured company connector and standing-agent
+human waits (`project/instrukt/spec/feature/runner/anomaly-notification`) add
+these crossings:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| company → runner | Customer / Supplier | Operator alert delivery through `CompanyPorts::send_operator_alert` (reusing the target company home's declared connector credentials, `TargetSpec` resolution, and `direct_message` / `answer` posting), wired by the CLI without reversing the `instrukt-company → instrukt-runner` dependency |
+| runtime → runner | Customer / Supplier | Best-effort optional `RuntimeAdapter::thread_link` returning a clickable runtime deep link for a session reference when the runtime supplies one |
+
 Thread retention adds these crossings; its contract is
 `project/instrukt/spec/feature/runner/thread-retention`.
 
@@ -266,8 +300,8 @@ Living workspaces add these crossings; their contract is
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` capability admission and company-assigned session refusal (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
-| workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`) |
+| configuration → workspace | Customer / Supplier | Project slug for default project scope resolution inside a repository, plus `workspace-read`/`workspace-write` focused-role capability admission (`project/instrukt/spec/feature/configuration/roles-and-capabilities`) |
+| workspace → runner | Customer / Supplier | Storage-root and mutation-lock contracts for home backup collection and live-home restore exclusion, and the pending-conversion inspection and conversion of older envelopes for the upgrade boundary (`project/instrukt/spec/domain/workspace`, `project/instrukt/spec/feature/runner/home-backup`, `project/instrukt/spec/feature/runner/module-installation`) |
 
 Per-position compression scope, domain-baseline unit rendering, and the offline
 runtime entrypoint budget check add these crossings; their contracts are
@@ -347,6 +381,19 @@ crossings; their contracts are
 | work → runner | Customer / Supplier | Shared co-review observation and admission across todo and automatic pull requests, owner-gate satisfaction in company-home `approved_head` handoff, and protected recording reviewer sessions (`review_versions.reviewer` of unmerged standing head verdicts) added to `open_work_sessions` for thread retention |
 | runner → reviewer, workflow | Published language | Coordinates-only `runner.review_input_received` (delivered via `review-delivery` to a live reviewer), `runner.review_successor_needed` (activating `review-commits` keyed by `pull_request:<project>/<number>` when the prior reviewer is `NotHeld`), and extended `runner.candidate_held` reporting revised-change-request and owner-gate holds |
 
+Learning GitHub's changes as events and counting outside calls add these
+crossings; their contracts are
+`project/instrukt/spec/feature/runner/event-activation`,
+`project/instrukt/design/architecture/outside-gate` and
+`project/instrukt/spec/domain/runner`:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Admitted global-only `runner.sweep` (a duration of at least one minute, default `30m`), read through Configuration's typed read (`project/instrukt/spec/domain/configuration`) |
+| runner → work | Customer / Supplier | Reflection's inbound pass opened for a sweep or with the issue and pull-request numbers GitHub change notices named since the last round, work mapping them to its todos (`project/instrukt/spec/feature/runner/event-activation`) |
+| runner → work, company, screening | Customer / Supplier | The runner's published outside-call count contract, through which every process hands the counts of its call meter to the runner's record at the end of each pass and when a one-shot command ends (`project/instrukt/design/architecture/outside-gate`, Counting calls) |
+| runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, every caller that spent a service's allowance, most spent first, and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
+
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into
 issues, artifacts, the work branch, its pull request and reviews, and people's
@@ -411,6 +458,9 @@ or event.
 - `project/instrukt/policy/testing` — repository test authorship and validation ruling.
 - `project/instrukt/design/architecture/outside-gate` — internal daemon utility through which long-lived retrying loops (connectors, keyed conversation consumer, background pollers) share cooldowns, wait, and report outages once per episode.
 - `project/instrukt/design/architecture/homes` — the map of homes: for each cross-cutting concern the one place that owns it, the concerns with no home yet, and the known divergences.
+
+- `project/instrukt/design/architecture/evaluation-evidence` — where evaluation evidence enters work's activity store and who reads it, across the CLI, runner, runtime, workspace, publication and configuration.
+- `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence` — evaluation evidence in `state/activity.db`, beside `state/instrukt.db` and optional `state/history.db`.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.

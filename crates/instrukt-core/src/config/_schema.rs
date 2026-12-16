@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 14;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 16;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -196,12 +196,16 @@ enum Shape {
     Regenerable,
     /// `off` or a retention window (`runner.purge_finished_after`).
     RetentionWindow,
+    /// Safety-sweep cadence (`runner.sweep`), parsed by `_sweep::parse`.
+    SweepCadence,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
     Llm,
     /// Machine release channel (`channel`: `stable` | `edge`).
     ReleaseChannel,
+    /// Anomaly and standing-wait notification route (`runner.notify`).
+    RunnerNotify,
 }
 
 enum Node {
@@ -332,13 +336,14 @@ fn schema() -> Node {
         (
             "runner",
             map(vec![
-                ("notify", Leaf(GlobalOnly, Shape::Str)),
+                ("notify", Leaf(GlobalOnly, Shape::RunnerNotify)),
                 ("runtime", Leaf(GlobalOnly, Shape::Str)),
                 ("autostart", Leaf(Both, Shape::Autostart)),
                 (
                     "purge_finished_after",
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
+                ("sweep", Leaf(GlobalOnly, Shape::SweepCadence)),
             ]),
         ),
         (
@@ -648,9 +653,11 @@ fn check_shape(
 
         Shape::Regenerable => super::_regenerable::check(value, path, out),
         Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
+        Shape::SweepCadence => super::_sweep::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
+        Shape::RunnerNotify => super::_notify::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {
@@ -817,6 +824,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
             insert_at(
                 &mut root,
+                &["runner", "sweep"],
+                Value::String(super::_sweep::default_sweep_text()),
+            );
+            insert_at(
+                &mut root,
                 &["workflow", "irreversible_sign_off"],
                 Value::Bool(false),
             );
@@ -872,7 +884,7 @@ mod tests {
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
         modules: {history: true}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         modules: {todos: false}\n\
@@ -880,7 +892,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 14\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 16\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -1280,6 +1292,7 @@ runner: {{purge_finished_after: {window}}}
                 ("runner.notify", N),
                 ("runner.runtime", N),
                 ("runner.purge_finished_after", N),
+                ("runner.sweep", N),
                 ("github.api_url", N),
             ]
         );
@@ -1589,6 +1602,94 @@ runner: {{purge_finished_after: {window}}}
         assert!(!fits(
             &layer_json_schema(LayerKind::Company),
             &as_json(&company_doc)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_connector_mapping_fits_global_schema_and_is_refused_in_project_layer() {
+        let global_doc = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
+        );
+        assert_eq!(check(&yaml(&global_doc), LayerKind::Global), []);
+        assert!(fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&global_doc)
+        ));
+
+        let project_doc = format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&project_doc), LayerKind::Project)),
+            [("runner.notify", FindingKind::NotPermittedInLayer)]
+        );
+        assert!(!fits(&editor_schema(), &as_json(&project_doc)));
+    }
+
+    #[test]
+    fn runner_notify_missing_required_key_fails_global_validator_and_json_schema() {
+        let invalid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify.target", FindingKind::Missing)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_command_string_fits_global_validator_and_json_schema() {
+        let valid =
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: notify-send\n");
+        assert_eq!(check(&yaml(&valid), LayerKind::Global), []);
+        assert!(fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&valid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_blank_string_fails_global_validator_and_json_schema() {
+        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: ''\n");
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_unknown_connector_key_fails_global_validator_and_json_schema() {
+        let invalid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify.extra", FindingKind::UnknownKey)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
+    }
+
+    #[test]
+    fn runner_notify_non_string_or_mapping_fails_global_validator_and_json_schema() {
+        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: true\n");
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.notify", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
         ));
     }
 }

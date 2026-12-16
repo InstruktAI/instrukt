@@ -48,6 +48,12 @@ and readable at the level of behavior rather than implementation.
    goal's use case. Crash and interleaving matrices are mechanism, never extensions;
    required invariants go in the prose.
 
+   When exposure changes, state the observable protection the software
+   owns, including the permitted recipient or effect and behavior when a
+   required protection is unavailable (`sdlc/policy/security-awareness`).
+   Keep internal safeguards in prose unless the user-goal rule above admits
+   a scenario.
+
    Establish the stakeholder and completed outcome before writing Gherkin.
    A capability's usefulness does not make each step supporting it a user goal.
    Configuration tasks can qualify; individual fields, parser branches and
@@ -192,4 +198,4 @@ if not this one, the clause goes and the owner is cited.
 ## See Also
 
 - [sdlc/principle/documentation-first-development](../principle/documentation-first-development.md) — hub-and-spoke placement and concept naming.
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md) — planned-marker mechanics for pending scenarios.
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md) — planned-marker mechanics for pending scenarios.

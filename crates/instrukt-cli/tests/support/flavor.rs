@@ -59,6 +59,7 @@ pub struct Tracked {
     pub github: FakeGitHub,
     pub repo: Repo,
     pub rt: FakeRuntime,
+    sweep_clock: std::sync::Mutex<Option<jiff::Timestamp>>,
 }
 
 fn procedure(name: &str, role: &str, parameters: bool) -> (String, String) {
@@ -121,15 +122,19 @@ impl Tracked {
         with_nats: bool,
     ) -> Self {
         let mut env = TestEnv::new();
-        let github = FakeGitHub::start();
-        github.add_repo(REPOSITORY).add_project("acme", 1);
+        let github = crate::common::github::start();
+        github
+            .add_repo(REPOSITORY)
+            .unwrap()
+            .add_project("acme", 1)
+            .unwrap();
         let rt = FakeRuntime::new(&env, "rt", false);
         if with_nats {
             global_layer(&env, modules, &[&rt]);
         } else {
             global_layer_without_nats(&env, modules, &[&rt], "");
         }
-        github.configure(&env);
+        env.configure_github(&github);
         env.set_env("GITHUB_TOKEN", "test-token");
         let repo = env.git_repo("demo");
         repo.write(
@@ -176,12 +181,16 @@ impl Tracked {
         let origin = env.bare_remote("demo-origin");
         repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
         repo.git(["push", "--quiet", "-u", "origin", "main"]);
+        if integrator {
+            github.set_branch(REPOSITORY, "main", &repo.head()).unwrap();
+        }
 
         Self {
             env,
             github,
             repo,
             rt,
+            sweep_clock: std::sync::Mutex::new(None),
         }
     }
 
@@ -328,6 +337,53 @@ impl Tracked {
         run
     }
 
+    /// A safety-sweep wake-up reached through the real sweep cadence by
+    /// advancing the controlled clock (`INSTRUKT_NOW`) by 31 minutes past the
+    /// prior sweep and syncing FakeGitHub's auth clock to match.
+    pub fn tick_sweep(&self) -> Assert {
+        let next = {
+            let mut guard = self.sweep_clock.lock().unwrap();
+            let next =
+                guard.unwrap_or_else(jiff::Timestamp::now) + jiff::SignedDuration::from_mins(31);
+            *guard = Some(next);
+            next
+        };
+        let at = next.to_string();
+        let mut cmd = self.env.instrukt(self.env.home());
+        cmd.env("INSTRUKT_NOW", &at).arg("tick");
+        crate::common::github::sync_auth_clock(self.env.home(), Some(&at));
+        let run = cmd.assert();
+        crate::common::github::sync_auth_clock(self.env.home(), None);
+        let output = run.get_output();
+        assert!(
+            output.status.success(),
+            "tick failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        run
+    }
+
+    /// Runs `instrukt status --json` at the controlled timestamp `at` in the
+    /// project checkout and returns the parsed JSON report.
+    pub fn status_json_at(&self, at: &str) -> serde_json::Value {
+        let out = self
+            .env
+            .instrukt(self.repo.path())
+            .env("INSTRUKT_NOW", at)
+            .args(["status", "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    }
+
+    /// Reads `(charged, uncharged)` outside-call counts for `caller` under
+    /// `service` at the controlled timestamp `at`.
+    pub fn outside_call_counts_at(&self, at: &str, service: &str, caller: &str) -> (u64, u64) {
+        let report = self.status_json_at(at);
+        outside_service(&report, service)
+            .map_or((0, 0), |entry| outside_caller_counts(entry, caller))
+    }
+
     /// An authorized task with `schedule` and `extra` creation flags.
     pub fn authorized_task(&self, slug: &str, schedule: &str, extra: &[&str]) {
         let mut args = vec![
@@ -351,4 +407,35 @@ impl Tracked {
         ]);
         self.todo(["stamp", slug, "--task-approved", "--by", "human"]);
     }
+}
+
+/// Finds one `outside_calls.services[]` entry by service name in an
+/// `instrukt status --json` report.
+pub fn outside_service<'a>(
+    report: &'a serde_json::Value,
+    service: &str,
+) -> Option<&'a serde_json::Value> {
+    report["outside_calls"]["services"]
+        .as_array()
+        .and_then(|services| {
+            services
+                .iter()
+                .find(|entry| entry["service"].as_str() == Some(service))
+        })
+}
+
+/// Extracts `(charged, uncharged)` call counts for `caller` from one
+/// `outside_calls.services[]` entry in `instrukt status --json`.
+pub fn outside_caller_counts(service: &serde_json::Value, caller: &str) -> (u64, u64) {
+    service["top_callers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["caller"].as_str() == Some(caller))
+        .map_or((0, 0), |entry| {
+            (
+                entry["charged"].as_u64().unwrap_or(0),
+                entry["uncharged"].as_u64().unwrap_or(0),
+            )
+        })
 }

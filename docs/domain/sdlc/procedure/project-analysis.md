@@ -1,7 +1,7 @@
 ---
 activation_trigger: 'Use when adopting an existing (brownfield) repository into instrukt, migrating existing docs or `.instrukt/adopted/AGENTS.md` into `docs/project/`, or analyzing or re-analyzing a codebase to build or refresh its project documentation.'
 description: 'AI-driven project analysis procedure. Guides the analysis session through codebase discovery, convention inference, and snippet generation.'
-visibility: 'public'
+visibility: local
 role: project-analyst
 ---
 
@@ -9,11 +9,12 @@ role: project-analyst
 
 ## Required reads
 
+- general
 - [sdlc/procedure/feature-spec-authoring](feature-spec-authoring.md)
 - [sdlc/principle/domain-driven-design](../principle/domain-driven-design.md)
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md)
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md)
 - [sdlc/policy/linting-requirements](../policy/linting-requirements.md)
-- [general/policy/agent-artifact-governance](../../../general/policy/agent-artifact-governance.md)
+- [general/policy/agent-artifact-governance](../../general/policy/agent-artifact-governance.md)
 - [sdlc/spec/domain-spec](../spec/domain-spec.md)
 
 ## Goal
@@ -255,6 +256,7 @@ over restating the contract.
 | `project/<slug>/spec/configuration`               | spec     | Configuration semantics are project-specific. **If the project implements a global policy, write a reverse pointer (`See also: <global policy ID>`) and stop — do not duplicate the contract.** |
 | `project/<slug>/spec/verification-substrate`      | spec     | Produced via `sdlc/procedure/verification-bootstrap`: declares the project's archetype(s), execution host, live surfaces, isolation primitive, seeders, and blind spots (`sdlc/policy/live-verification`). |
 | `project/<slug>/policy/reliability-checklist`     | policy   | Paired with `verification-substrate` via `sdlc/procedure/verification-bootstrap`: holds diff-triggered live checks born from real escapes (`sdlc/policy/live-verification`). |
+| `project/<slug>/spec/codebase-sweep-focus`        | spec     | Optional fill for `sdlc/procedure/codebase-sweep`: worth producing when the repository has recurring cross-cutting invariants, low-churn drift patterns, or custom Tier 2 partition boundaries beyond its domain specs (list under `listed:` in `docs/project/index.yaml`); otherwise omit and let `codebase-sweep` walk the fixed governing-contract entry points alone. On re-runs, refresh if present and stale. |
 
 When `project/<slug>/spec/verification-substrate` or
 `project/<slug>/policy/reliability-checklist` is absent or stale for the

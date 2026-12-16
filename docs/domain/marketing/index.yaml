@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
+description: Positioning, audience strategy, commercial copywriting, and skeptical-reader critique for websites and public-facing products — run before building public surfaces
+skill: false
+compression: everything
+expanded:
+  - marketing/principle/audience-perspective
+  - marketing/concept/positioning-and-awareness
+listed: []

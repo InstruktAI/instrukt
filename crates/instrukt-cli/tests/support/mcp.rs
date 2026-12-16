@@ -16,8 +16,8 @@
 #![allow(clippy::unwrap_used, reason = "test fixture")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -267,6 +267,8 @@ pub struct OAuthMcpOptions {
     pub pkce_s256_supported: bool,
     pub iss_parameter_supported: bool,
     pub openid_provider: bool,
+    pub signed_return_supported: bool,
+    pub id_token_algs: Option<Vec<String>>,
     pub ema_jwt_bearer_supported: bool,
     pub expected_client: Option<(String, String)>,
 }
@@ -280,7 +282,81 @@ struct IssuedCode {
     client_id: String,
 }
 
+#[derive(Debug, Clone)]
+struct ActiveSigningKey {
+    kid: String,
+    private_pem: String,
+    jwk_sig: Value,
+    jwk_enc: Value,
+}
+
+impl ActiveSigningKey {
+    fn generate(kid: &str) -> Self {
+        use base64::Engine as _;
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let keypair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                .unwrap();
+        let pub_bytes = keypair.public_key().as_ref();
+        let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
+        let y = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
+        let jwk_sig = json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": kid,
+            "x": x,
+            "y": y,
+        });
+        // Sibling encryption key in the same JWKS to verify `use: "enc"` exclusion.
+        let jwk_enc = json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "enc",
+            "alg": "ECDH-ES",
+            "kid": format!("{kid}-enc"),
+            "x": x,
+            "y": y,
+        });
+        let private_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", pkcs8.as_ref()));
+        Self {
+            kid: kid.to_owned(),
+            private_pem,
+            jwk_sig,
+            jwk_enc,
+        }
+    }
+
+    fn jwks_json(&self) -> String {
+        json!({ "keys": [self.jwk_enc, self.jwk_sig] }).to_string()
+    }
+
+    fn sign_es256(&self, claims: &Value) -> String {
+        let mut h = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        h.kid = Some(self.kid.clone());
+        let enc = jsonwebtoken::EncodingKey::from_ec_pem(self.private_pem.as_bytes()).unwrap();
+        jsonwebtoken::encode(&h, claims, &enc).unwrap()
+    }
+}
+
+/// Captured fields from a simulated OIDC hybrid signed return (`code id_token`).
+#[derive(Debug, Clone)]
+pub struct SignedReturnPayload {
+    pub redirect_uri: String,
+    pub origin: String,
+    pub state: String,
+    pub code: String,
+    pub id_token: String,
+}
+
 struct OAuthState {
+    signing_key: ActiveSigningKey,
+    key_generation: usize,
     codes: std::collections::BTreeMap<String, IssuedCode>,
     tokens: std::collections::BTreeMap<String, String>,
     refresh_tokens: std::collections::BTreeMap<String, String>,
@@ -292,14 +368,34 @@ struct OAuthState {
     userinfo_calls: usize,
     discovery_calls: usize,
     dcr_calls: usize,
+    dcr_requests: Vec<Value>,
+    dcr_grant_signed_return: bool,
+    dcr_client_secret: Option<String>,
+    dcr_issued_clients: std::collections::BTreeMap<String, String>,
     total_token_requests: usize,
+    reject_refresh_result: bool,
+    rejected_bearers: usize,
     refresh_delay_ms: u64,
     expires_in: i64,
     omit_refresh_token: bool,
     userinfo_status: Option<u16>,
     userinfo_email_override: Option<String>,
+    token_endpoint_sub_override: Option<String>,
     refresh_error: Option<(u16, String)>,
     next_token_id: usize,
+}
+
+#[derive(Default)]
+struct ExchangeGateState {
+    hold_next: bool,
+    held: bool,
+    released: bool,
+}
+
+#[derive(Default)]
+struct ExchangeGate {
+    state: Mutex<ExchangeGateState>,
+    cond: Condvar,
 }
 
 /// Real loopback HTTP server implementing RFC 9728 PRM, RFC 8414 / OIDC
@@ -308,7 +404,10 @@ struct OAuthState {
 pub struct FakeOAuthMcp {
     pub base_url: String,
     pub mcp_url: String,
+    pub authorization_endpoint: url::Url,
     state: Arc<Mutex<OAuthState>>,
+    exchange_gate: Arc<ExchangeGate>,
+    held_responder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -316,39 +415,19 @@ pub struct FakeOAuthMcp {
 impl FakeOAuthMcp {
     pub fn start(opts: OAuthMcpOptions) -> Self {
         use base64::Engine as _;
-        use ring::rand::SystemRandom;
-        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
         use sha2::{Digest, Sha256};
 
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let keypair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
-        let pub_bytes = keypair.public_key().as_ref();
-        let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
-        let y = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
-        let kid = "fake-as-kid-1".to_owned();
-        let as_jwks = json!({
-            "keys": [{
-                "kty": "EC",
-                "crv": "P-256",
-                "use": "sig",
-                "alg": "ES256",
-                "kid": kid,
-                "x": x,
-                "y": y,
-            }]
-        })
-        .to_string();
-        let as_private_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", pkcs8.as_ref()));
+        let initial_key = ActiveSigningKey::generate("fake-as-kid-1");
 
         let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = http.server_addr().to_ip().unwrap();
         let base_url = format!("http://{addr}");
         let mcp_url = format!("{base_url}/mcp");
+        let authorization_endpoint = url::Url::parse(&format!("{base_url}/authorize")).unwrap();
 
         let state = Arc::new(Mutex::new(OAuthState {
+            signing_key: initial_key,
+            key_generation: 1,
             codes: std::collections::BTreeMap::new(),
             tokens: std::collections::BTreeMap::new(),
             refresh_tokens: std::collections::BTreeMap::new(),
@@ -360,24 +439,79 @@ impl FakeOAuthMcp {
             userinfo_calls: 0,
             discovery_calls: 0,
             dcr_calls: 0,
+            dcr_requests: Vec::new(),
+            dcr_grant_signed_return: opts.signed_return_supported,
+            dcr_client_secret: None,
+            dcr_issued_clients: std::collections::BTreeMap::new(),
             total_token_requests: 0,
+            reject_refresh_result: false,
+            rejected_bearers: 0,
             refresh_delay_ms: 0,
             expires_in: 3600,
             omit_refresh_token: false,
             userinfo_status: None,
             userinfo_email_override: None,
+            token_endpoint_sub_override: None,
             refresh_error: None,
             next_token_id: 0,
         }));
+        let exchange_gate = Arc::new(ExchangeGate::default());
+        let held_responder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> =
+            Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let state = Arc::clone(&state);
+            let exchange_gate = Arc::clone(&exchange_gate);
+            let held_responder = Arc::clone(&held_responder);
             let stop = Arc::clone(&stop);
             let base = base_url.clone();
             let mcp = mcp_url.clone();
+            let authorize = authorization_endpoint.clone();
             std::thread::spawn(move || {
                 let hdr =
                     |name: &str, value: &str| tiny_http::Header::from_bytes(name, value).unwrap();
+                let respond_token =
+                    |request: tiny_http::Request,
+                     response: tiny_http::Response<std::io::Cursor<Vec<u8>>>| {
+                        let hold = {
+                            let mut g = exchange_gate.state.lock().unwrap();
+                            if g.hold_next {
+                                g.hold_next = false;
+                                g.held = true;
+                                exchange_gate.cond.notify_all();
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if hold {
+                            let gate = Arc::clone(&exchange_gate);
+                            let handle = std::thread::spawn(move || {
+                                let mut g = gate.state.lock().unwrap();
+                                let deadline = Instant::now() + Duration::from_secs(30);
+                                while !g.released {
+                                    let Some(remaining) =
+                                        deadline.checked_duration_since(Instant::now())
+                                    else {
+                                        break;
+                                    };
+                                    let (guard, timeout) =
+                                        gate.cond.wait_timeout(g, remaining).unwrap();
+                                    g = guard;
+                                    if timeout.timed_out() {
+                                        break;
+                                    }
+                                }
+                                drop(g);
+                                drop(request.respond(response));
+                            });
+                            if let Some(prev) = held_responder.lock().unwrap().replace(handle) {
+                                drop(prev.join());
+                            }
+                        } else {
+                            request.respond(response).unwrap();
+                        }
+                    };
                 while !stop.load(Ordering::Acquire) {
                     let Ok(Some(mut request)) = http.recv_timeout(Duration::from_millis(50)) else {
                         continue;
@@ -416,7 +550,7 @@ impl FakeOAuthMcp {
                         state.lock().unwrap().discovery_calls += 1;
                         let mut doc = json!({
                             "issuer": base,
-                            "authorization_endpoint": format!("{base}/authorize"),
+                            "authorization_endpoint": authorize.as_str(),
                             "token_endpoint": format!("{base}/token"),
                             "revocation_endpoint": format!("{base}/revoke"),
                             "scopes_supported": ["openid", "email", "mcp:read"],
@@ -435,7 +569,21 @@ impl FakeOAuthMcp {
                             doc["userinfo_endpoint"] = json!(format!("{base}/userinfo"));
                             doc["jwks_uri"] = json!(format!("{base}/jwks.json"));
                         }
+                        if opts.signed_return_supported {
+                            doc["response_types_supported"] = json!(["code", "code id_token"]);
+                            doc["jwks_uri"] = json!(format!("{base}/jwks.json"));
+                            let algs = opts
+                                .id_token_algs
+                                .clone()
+                                .unwrap_or_else(|| vec!["ES256".into(), "RS256".into()]);
+                            doc["id_token_signing_alg_values_supported"] = json!(algs);
+                        } else {
+                            doc["response_types_supported"] = json!(["code"]);
+                        }
                         let mut grants = vec!["authorization_code", "refresh_token"];
+                        if opts.signed_return_supported {
+                            grants.push("implicit");
+                        }
                         if opts.ema_jwt_bearer_supported {
                             grants.push("urn:ietf:params:oauth:grant-type:jwt-bearer");
                         }
@@ -450,9 +598,72 @@ impl FakeOAuthMcp {
                     }
 
                     if method == tiny_http::Method::Get && path == "/jwks.json" {
+                        let jwks_body = state.lock().unwrap().signing_key.jwks_json();
                         request
                             .respond(
-                                tiny_http::Response::from_string(as_jwks.clone())
+                                tiny_http::Response::from_string(jwks_body)
+                                    .with_header(hdr("Content-Type", "application/json")),
+                            )
+                            .unwrap();
+                        continue;
+                    }
+
+                    if method == tiny_http::Method::Post && path == "/register" {
+                        let mut body = String::new();
+                        request.as_reader().read_to_string(&mut body).unwrap();
+                        let req_doc: Value =
+                            serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                        let (client_id, grant_signed, dcr_secret) = {
+                            let mut s = state.lock().unwrap();
+                            s.dcr_calls += 1;
+                            s.dcr_requests.push(req_doc.clone());
+                            let cid = format!("dyn-client-{}", s.dcr_calls);
+                            let secret = s.dcr_client_secret.clone();
+                            if let Some(ref sec) = secret {
+                                s.dcr_issued_clients.insert(cid.clone(), sec.clone());
+                            }
+                            (cid, s.dcr_grant_signed_return, secret)
+                        };
+                        let redirect_uris = req_doc
+                            .get("redirect_uris")
+                            .cloned()
+                            .unwrap_or_else(|| json!([]));
+                        let asked_hybrid = req_doc
+                            .get("response_types")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| {
+                                arr.iter().any(|v| v.as_str() == Some("code id_token"))
+                            });
+                        let asked_implicit = req_doc
+                            .get("grant_types")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("implicit")));
+                        let (resp_types, resp_grants) =
+                            if grant_signed && asked_hybrid && asked_implicit {
+                                (
+                                    json!(["code", "code id_token"]),
+                                    json!(["authorization_code", "implicit", "refresh_token"]),
+                                )
+                            } else {
+                                (
+                                    json!(["code"]),
+                                    json!(["authorization_code", "refresh_token"]),
+                                )
+                            };
+                        let mut resp_doc = json!({
+                            "client_id": client_id,
+                            "redirect_uris": redirect_uris,
+                            "response_types": resp_types,
+                            "grant_types": resp_grants,
+                            "token_endpoint_auth_method": if dcr_secret.is_some() { "client_secret_basic" } else { "none" },
+                        });
+                        if let Some(secret) = dcr_secret {
+                            resp_doc["client_secret"] = json!(secret);
+                        }
+                        request
+                            .respond(
+                                tiny_http::Response::from_string(resp_doc.to_string())
+                                    .with_status_code(201)
                                     .with_header(hdr("Content-Type", "application/json")),
                             )
                             .unwrap();
@@ -529,24 +740,38 @@ impl FakeOAuthMcp {
                                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                                 .collect();
                         let grant = params.get("grant_type").map(String::as_str).unwrap_or("");
-                        if grant == "refresh_token" {
-                            if let Some((exp_id, exp_sec)) = &opts.expected_client {
+                        let allowed_clients: Vec<(String, String)> =
+                            if let Some(pair) = opts.expected_client.clone() {
+                                vec![pair]
+                            } else {
+                                state
+                                    .lock()
+                                    .unwrap()
+                                    .dcr_issued_clients
+                                    .iter()
+                                    .map(|(id, sec)| (id.clone(), sec.clone()))
+                                    .collect()
+                            };
+                        let client_auth_ok = allowed_clients.is_empty()
+                            || allowed_clients.iter().any(|(exp_id, exp_sec)| {
                                 let expected_basic = format!(
                                     "Basic {}",
                                     base64::engine::general_purpose::STANDARD
                                         .encode(format!("{exp_id}:{exp_sec}"))
                                 );
-                                if auth_header.as_deref() != Some(expected_basic.as_str()) {
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(
-                                                r#"{"error":"invalid_client"}"#,
-                                            )
-                                            .with_status_code(401),
+                                auth_header.as_deref() == Some(expected_basic.as_str())
+                            });
+                        if grant == "refresh_token" {
+                            if !client_auth_ok {
+                                request
+                                    .respond(
+                                        tiny_http::Response::from_string(
+                                            r#"{"error":"invalid_client"}"#,
                                         )
-                                        .unwrap();
-                                    continue;
-                                }
+                                        .with_status_code(401),
+                                    )
+                                    .unwrap();
+                                continue;
                             }
                             let (delay_ms, forced_err, expires_in) = {
                                 let s = state.lock().unwrap();
@@ -577,7 +802,9 @@ impl FakeOAuthMcp {
                                         format!("oauth-token-{}-{}", s.next_token_id, email);
                                     let next_refresh =
                                         format!("refresh-token-{}-{}", s.next_token_id, email);
-                                    s.tokens.insert(access.clone(), email.clone());
+                                    if !s.reject_refresh_result {
+                                        s.tokens.insert(access.clone(), email.clone());
+                                    }
                                     s.refresh_tokens.insert(next_refresh.clone(), email);
                                     (access, next_refresh)
                                 })
@@ -601,32 +828,24 @@ impl FakeOAuthMcp {
                                 "scope": "openid email mcp:read",
                             })
                             .to_string();
-                            request
-                                .respond(
-                                    tiny_http::Response::from_string(resp)
-                                        .with_header(hdr("Content-Type", "application/json")),
-                                )
-                                .unwrap();
+                            respond_token(
+                                request,
+                                tiny_http::Response::from_string(resp)
+                                    .with_header(hdr("Content-Type", "application/json")),
+                            );
                             continue;
                         }
                         if grant == "authorization_code" {
-                            if let Some((exp_id, exp_sec)) = &opts.expected_client {
-                                let expected_basic = format!(
-                                    "Basic {}",
-                                    base64::engine::general_purpose::STANDARD
-                                        .encode(format!("{exp_id}:{exp_sec}"))
-                                );
-                                if auth_header.as_deref() != Some(expected_basic.as_str()) {
-                                    request
-                                        .respond(
-                                            tiny_http::Response::from_string(
-                                                r#"{"error":"invalid_client"}"#,
-                                            )
-                                            .with_status_code(401),
+                            if !client_auth_ok {
+                                request
+                                    .respond(
+                                        tiny_http::Response::from_string(
+                                            r#"{"error":"invalid_client"}"#,
                                         )
-                                        .unwrap();
-                                    continue;
-                                }
+                                        .with_status_code(401),
+                                    )
+                                    .unwrap();
+                                continue;
                             }
                             let code = params.get("code").cloned().unwrap_or_default();
                             let verifier = params.get("code_verifier").cloned().unwrap_or_default();
@@ -659,7 +878,13 @@ impl FakeOAuthMcp {
                                     .unwrap();
                                 continue;
                             }
-                            let (access_token, refresh_token, expires_in) = {
+                            let (
+                                access_token,
+                                refresh_token,
+                                expires_in,
+                                signing_key,
+                                sub_override,
+                            ) = {
                                 let mut s = state.lock().unwrap();
                                 s.next_token_id += 1;
                                 s.auth_code_exchanges += 1;
@@ -676,12 +901,20 @@ impl FakeOAuthMcp {
                                     s.refresh_tokens.insert(rt.clone(), issued.email.clone());
                                     Some(rt)
                                 };
-                                (tok, rtok, s.expires_in)
+                                (
+                                    tok,
+                                    rtok,
+                                    s.expires_in,
+                                    s.signing_key.clone(),
+                                    s.token_endpoint_sub_override.clone(),
+                                )
                             };
                             let now_s = jiff::Timestamp::now().as_second();
+                            let token_sub =
+                                sub_override.unwrap_or_else(|| format!("sub:{}", issued.email));
                             let mut id_claims = json!({
                                 "iss": base,
-                                "sub": format!("sub:{}", issued.email),
+                                "sub": token_sub,
                                 "aud": issued.client_id,
                                 "email": issued.email,
                                 "email_verified": true,
@@ -691,12 +924,7 @@ impl FakeOAuthMcp {
                             if let Some(n) = issued.nonce {
                                 id_claims["nonce"] = json!(n);
                             }
-                            let mut h = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
-                            h.kid = Some(kid.clone());
-                            let enc =
-                                jsonwebtoken::EncodingKey::from_ec_pem(as_private_pem.as_bytes())
-                                    .unwrap();
-                            let id_token = jsonwebtoken::encode(&h, &id_claims, &enc).unwrap();
+                            let id_token = signing_key.sign_es256(&id_claims);
                             let mut resp_obj = json!({
                                 "token_type": "Bearer",
                                 "access_token": access_token,
@@ -704,16 +932,16 @@ impl FakeOAuthMcp {
                                 "expires_in": expires_in,
                                 "scope": "openid email mcp:read",
                             });
+                            if !opts.openid_provider && !opts.signed_return_supported {
+                                resp_obj.as_object_mut().unwrap().remove("id_token");
+                            }
                             if let Some(rt) = refresh_token {
                                 resp_obj["refresh_token"] = json!(rt);
                             }
                             let resp = resp_obj.to_string();
-                            request
-                                .respond(
-                                    tiny_http::Response::from_string(resp)
-                                        .with_header(hdr("Content-Type", "application/json")),
-                                )
-                                .unwrap();
+                            let response = tiny_http::Response::from_string(resp)
+                                .with_header(hdr("Content-Type", "application/json"));
+                            respond_token(request, response);
                             continue;
                         }
 
@@ -749,6 +977,9 @@ impl FakeOAuthMcp {
                             }
                         });
                         let Some(email) = email else {
+                            if token.is_some() {
+                                state.lock().unwrap().rejected_bearers += 1;
+                            }
                             let mut discard = Vec::new();
                             let _ = request.as_reader().read_to_end(&mut discard);
                             let www = format!(
@@ -785,6 +1016,9 @@ impl FakeOAuthMcp {
                             "notifications/initialized" => {
                                 tiny_http::Response::from_string("").with_status_code(202)
                             }
+                            "tools/list" => tiny_http::Response::from_string(
+                                json!({"jsonrpc":"2.0","id":id,"result":{"tools":[tool("whoami","Show the current account")]}}).to_string()
+                            ).with_header(hdr("Content-Type","application/json")),
                             "tools/call" => tiny_http::Response::from_string(
                                 json!({
                                     "jsonrpc": "2.0",
@@ -811,7 +1045,10 @@ impl FakeOAuthMcp {
         Self {
             base_url,
             mcp_url,
+            authorization_endpoint,
             state,
+            exchange_gate,
+            held_responder,
             stop,
             thread: Some(thread),
         }
@@ -874,12 +1111,65 @@ impl FakeOAuthMcp {
         self.state.lock().unwrap().auth_code_exchanges
     }
 
+    pub fn reject_refresh_result(&self) {
+        self.state.lock().unwrap().reject_refresh_result = true;
+    }
+    pub fn rejected_bearers(&self) -> usize {
+        self.state.lock().unwrap().rejected_bearers
+    }
+
+    pub fn active_refresh_tokens(&self) -> usize {
+        self.state.lock().unwrap().refresh_tokens.len()
+    }
+
     pub fn refresh_exchanges(&self) -> usize {
         self.state.lock().unwrap().refresh_exchanges
     }
 
     pub fn userinfo_calls(&self) -> usize {
         self.state.lock().unwrap().userinfo_calls
+    }
+
+    /// Arm a deterministic barrier so the next `/token`
+    /// response is held in flight until [`Self::release_exchange`] is called,
+    /// while the server continues serving other endpoints.
+    pub fn hold_next_exchange(&self) {
+        let mut g = self.exchange_gate.state.lock().unwrap();
+        g.hold_next = true;
+        g.held = false;
+        g.released = false;
+    }
+
+    /// Block with a bounded timeout until the held `/token`
+    /// request has arrived at the barrier.
+    pub fn wait_for_exchange_held(&self) {
+        let mut g = self.exchange_gate.state.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !g.held {
+            let remaining = deadline.checked_duration_since(Instant::now());
+            assert!(
+                remaining.is_some(),
+                "timed out waiting for /token exchange to be held"
+            );
+            let (guard, timeout) = self
+                .exchange_gate
+                .cond
+                .wait_timeout(g, remaining.unwrap())
+                .unwrap();
+            g = guard;
+            assert!(
+                !timeout.timed_out() || g.held,
+                "timed out waiting for /token exchange to be held"
+            );
+        }
+    }
+
+    /// Release any held `/token` response.
+    pub fn release_exchange(&self) {
+        let mut g = self.exchange_gate.state.lock().unwrap();
+        g.hold_next = false;
+        g.released = true;
+        self.exchange_gate.cond.notify_all();
     }
 
     pub fn set_refresh_delay_ms(&self, ms: u64) {
@@ -926,26 +1216,184 @@ impl FakeOAuthMcp {
         self.state.lock().unwrap().dcr_calls
     }
 
-    /// Issue a valid `(access_token, refresh_token)` pair for `email` directly
-    /// in the fake AS, simulating an already-completed browser sign-in without
-    /// requiring NATS/ingress.
-    pub fn issue_session_tokens(&self, email: &str) -> (String, String) {
+    pub fn dcr_requests(&self) -> Vec<Value> {
+        self.state.lock().unwrap().dcr_requests.clone()
+    }
+
+    pub fn rotate_signing_key(&self) -> String {
         let mut s = self.state.lock().unwrap();
-        s.next_token_id += 1;
-        let id = s.next_token_id;
-        let access = format!("fake-access-{id}-{}", email.replace('@', "_"));
-        let refresh = format!("fake-refresh-{id}-{}", email.replace('@', "_"));
-        s.tokens.insert(access.clone(), email.to_owned());
-        s.refresh_tokens.insert(refresh.clone(), email.to_owned());
-        (access, refresh)
+        s.key_generation += 1;
+        let kid = format!("fake-as-kid-{}", s.key_generation);
+        s.signing_key = ActiveSigningKey::generate(&kid);
+        kid
+    }
+
+    pub fn set_token_endpoint_sub_override(&self, sub: Option<String>) {
+        self.state.lock().unwrap().token_endpoint_sub_override = sub;
+    }
+
+    pub fn set_dcr_client_secret(&self, secret: Option<String>) {
+        self.state.lock().unwrap().dcr_client_secret = secret;
+    }
+
+    /// Mint a valid OIDC `code id_token` signed-return payload bound to `auth_link`'s
+    /// PKCE challenge, client_id, redirect_uri, and nonce, signed with the AS's
+    /// current active signing key.
+    pub fn mint_signed_return(&self, auth_link: &str, email: &str) -> SignedReturnPayload {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+
+        let parsed = url::Url::parse(auth_link).unwrap();
+        let params: std::collections::BTreeMap<String, String> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let state = params["state"].clone();
+        let redirect_uri = params["redirect_uri"].clone();
+        let code_challenge = params["code_challenge"].clone();
+        let client_id = params["client_id"].clone();
+        let nonce = params.get("nonce").cloned();
+        let code = format!("authcode-signed-{}", &state[..12.min(state.len())]);
+
+        let signing_key = {
+            let mut s = self.state.lock().unwrap();
+            s.codes.insert(
+                code.clone(),
+                IssuedCode {
+                    email: email.to_owned(),
+                    redirect_uri: redirect_uri.clone(),
+                    code_challenge,
+                    nonce: nonce.clone(),
+                    client_id: client_id.clone(),
+                },
+            );
+            s.signing_key.clone()
+        };
+
+        let c_hash_digest = Sha256::digest(code.as_bytes());
+        let c_hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&c_hash_digest[..16]);
+        let now_s = jiff::Timestamp::now().as_second();
+        let mut claims = json!({
+            "iss": self.base_url,
+            "sub": format!("sub:{email}"),
+            "aud": client_id,
+            "iat": now_s,
+            "exp": now_s + 300,
+            "c_hash": c_hash,
+        });
+        if let Some(n) = nonce {
+            claims["nonce"] = json!(n);
+        }
+        let id_token = signing_key.sign_es256(&claims);
+        let origin = url::Url::parse(&redirect_uri)
+            .unwrap()
+            .origin()
+            .ascii_serialization();
+        SignedReturnPayload {
+            redirect_uri,
+            origin,
+            state,
+            code,
+            id_token,
+        }
+    }
+
+    /// Simulate the browser landing on `redirect_uri#<fragment>` and executing the
+    /// receiver's same-origin form `POST` relay (without RFC 9207 `iss`).
+    pub fn approve_fragment_return(
+        &self,
+        auth_link: &str,
+        email: &str,
+    ) -> (u16, SignedReturnPayload) {
+        let payload = self.mint_signed_return(auth_link, email);
+        let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+            follow_redirects: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let redirect_uri = payload.redirect_uri.clone();
+        let origin = payload.origin.clone();
+        let form_body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", &payload.state)
+            .append_pair("code", &payload.code)
+            .append_pair("id_token", &payload.id_token)
+            .finish();
+        let status = instrukt_outside::runtime::block_on(async move {
+            // 1. Browser lands on the bare return URL (fragments are never sent on GET).
+            let page = client.get(&redirect_uri).send().await.unwrap();
+            assert_eq!(page.status().as_u16(), 200);
+            assert!(page.headers().get("content-security-policy").is_some());
+            assert_eq!(
+                page.headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            // 2. Relay script POSTs the fragment fields to the same origin.
+            client
+                .post(&redirect_uri)
+                .header("Origin", origin)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(form_body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        })
+        .unwrap();
+        (status, payload)
+    }
+
+    /// Deliver an arbitrary form-encoded fragment `POST` to `redirect_uri` with `origin`.
+    pub fn post_fragment_form(&self, redirect_uri: &str, origin: &str, form_body: &str) -> u16 {
+        let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+            follow_redirects: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let url = redirect_uri.to_owned();
+        let origin = origin.to_owned();
+        let body = form_body.to_owned();
+        instrukt_outside::runtime::block_on(async move {
+            client
+                .post(&url)
+                .header("Origin", origin)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        })
+        .unwrap()
+    }
+
+    /// Deliver a query-encoded `GET` return to `redirect_uri`.
+    pub fn send_query_return(&self, redirect_uri: &str, query: &str) -> u16 {
+        let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+            follow_redirects: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let url = format!("{redirect_uri}?{query}");
+        instrukt_outside::runtime::block_on(async move {
+            client.get(&url).send().await.unwrap().status().as_u16()
+        })
+        .unwrap()
     }
 }
 
 impl Drop for FakeOAuthMcp {
     fn drop(&mut self) {
+        self.release_exchange();
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             drop(thread.join());
+        }
+        if let Some(responder) = self.held_responder.lock().unwrap().take() {
+            drop(responder.join());
         }
     }
 }

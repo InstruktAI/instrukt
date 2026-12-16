@@ -23,6 +23,15 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - enforcement = dev binary refuses live home and cannot write live home or installed binary; build script fails release identity on non-release profile; review holds agent instructions, procedures and tooling to rules.
 - exception = recovery human operator directs on broken host, for that incident.
 
+## project/instrukt/policy/standing-agent-freedom
+
+- `standing` and `agent` sessions operate freely under briefs; NEVER add CLI, runner, or spec rules refusing, gating, or confining a standing/human-facing session by role, session binding, company binding, or working directory -- humans hold intent and bear consequences of overriding stewardship; standing-caller gates fight legitimate requests, invite workarounds, and duplicate briefs/external isolation.
+- code enforcement = strictly 3 boundaries: `focused` worker roles (`agents.yaml` capability grants for narrow unattended workers); object-integrity invariants read from object (`general/principle/trust-and-guardrails`: active worktree/attempt claims, committed-head bindings, reviewer independence, integrator-only `main`); external/tenant identity boundaries (per-speaker MCP/service logins, explicit doc visibility levels, per-company Linux guest isolation).
+- standing-role scope boundaries (company connectors, company project folders) live in procedures/briefs, NEVER CLI/runner refusals.
+- scope = every spec, implementation, and review in this repository.
+- enforcement = review treats proposed CLI, runner, or spec refusal against standing/unbound session outside the 3 boundaries as Critical finding.
+- exception = explicit human-recorded intent for a specific boundary, with reason recorded in spec.
+
 ## project/instrukt/principle/one-home-per-concern
 
 - home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.
@@ -34,10 +43,12 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - NEVER bring a table, queue, schedule or module of the feature's own for a concern that has a home -- a second mechanism is the coupling this principle removes.
 - MUST return a spec that prescribes such a mechanism: it is the defect.
 - MUST keep a change inside a known divergence the map lists in its current shape, adding no state to it; MUST report an unlisted divergence to the dispatcher.
-- local authoritative operational state lives in `state/instrukt.db` (+ optional `state/history.db` for searchable history indexing); NEVER introduce a new per-feature/per-concern SQLite database or build a local pre-effect outbox for third-party SDK/CLI/broker writes (`sdlc/policy/state-storage`).
+- local SQLite storage is capped at three databases: `state/instrukt.db` (authoritative operational state), optional `state/history.db` (searchable history indexing), and `state/activity.db` (evaluation evidence); NEVER introduce a new per-feature/per-concern SQLite database or build a local pre-effect outbox for third-party SDK/CLI/broker writes (`sdlc/policy/state-storage`).
 - NATS JetStream = single messaging spine for reactive runner features; external connectors = thin protocol adapters translating external traffic to/from internal NATS events, NEVER feature-local queues or retry loops.
 - fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
 - uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.
 
 - project/instrukt/spec/verification-substrate: Live verification substrate for instrukt — archetype classification (Rust CLI/daemon/orchestrator), real surfaces, Docker-free isolated-root primitive, concurrency cap, and declared blind spots. — `instrukt docs get project/instrukt/spec/verification-substrate`
 - project/instrukt/policy/reliability-checklist: Diff-triggered live verification checks for instrukt born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification. — `instrukt docs get project/instrukt/policy/reliability-checklist`
+- project/instrukt/spec/codebase-sweep-focus: Project extension-point fill for sdlc/procedure/codebase-sweep: instrukt-specific cross-cutting invariants, low-churn census targets, and crate-level Tier 2 partition hints. — `instrukt docs get project/instrukt/spec/codebase-sweep-focus`
+- project/instrukt/spec/security-assurance: Instrukt security officer focus, evidence sources and limits for company isolation, agent inputs, delivery and recovery. — `instrukt docs get project/instrukt/spec/security-assurance`

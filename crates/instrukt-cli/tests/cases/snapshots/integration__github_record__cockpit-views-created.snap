@@ -1,6 +1,7 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-expression: cockpit_views(&project)
+assertion_line: 2722
+expression: views
 ---
 [
   {
@@ -12,8 +13,8 @@ expression: cockpit_views(&project)
     ],
     "sort_by": [
       [
-        "Updated",
-        "desc"
+        "Needs you",
+        "asc"
       ]
     ]
   },
@@ -29,11 +30,6 @@ expression: cockpit_views(&project)
     "layout": "table",
     "filter": "needs-you:Yes",
     "columns": [],
-    "sort_by": [
-      [
-        "Updated",
-        "desc"
-      ]
-    ]
+    "sort_by": []
   }
 ]

@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::{Admission, Captured, ConnectorError, Incoming, RefusalReason, Sender};
+use instrukt_connector::{Admission, ConnectorError, Incoming, RefusalReason, Sender};
 use instrukt_core::config::{Admitted, ConnectorAdmit, Current, Env, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
@@ -20,10 +20,11 @@ use tokio::sync::watch;
 
 use crate::connector_host::Connectors;
 
-use super::_attachments::PreparedAttachment;
+use super::_attachments::{PreparedAttachment, turn_files};
+use super::_context::{CaptureScope, Captured, capture as capture_context};
 use super::_delivery::{
-    DeliveryContext, DispatchStep, diagnostic_for, dispatch_once_blocking, execute_succeed,
-    frame_delivery, is_rejected_send, replay_dispatched_send,
+    DeliveryContext, DispatchStep, ReplaySend, diagnostic_for, dispatch_once_blocking,
+    execute_succeed, frame_delivery, is_rejected_send, replay_dispatched_send,
 };
 use super::_ephemeral::{ActiveTurnRef, EphemeralTracker};
 use super::_intake::InboundConversationMessage;
@@ -34,7 +35,9 @@ use super::_store::{
     set_binding_failure,
 };
 use super::_transcribe::Transcriber;
-use super::_turns::{STANDARD_ERROR_REPLY, find_recent_turn, matches_active};
+use super::_turns::{
+    STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, find_recent_turn, matches_active,
+};
 use super::{ConversationError, LOG_TARGET};
 
 const TURN_POLL: Duration = Duration::from_millis(250);
@@ -48,9 +51,11 @@ pub struct ConversationHandler {
     connectors: Arc<dyn Connectors>,
     transcriber: Arc<dyn Transcriber>,
     ephemeral: Arc<EphemeralTracker>,
+    alert_ports: Option<Arc<dyn instrukt_runner::interfaces::CompanyPorts>>,
     env: Env,
     runtimes: Arc<RuntimeRegistry>,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    session_attribution: Option<Arc<dyn instrukt_runner::interfaces::SessionAttribution>>,
 }
 
 pub(super) struct HandlerArgs {
@@ -59,9 +64,11 @@ pub(super) struct HandlerArgs {
     pub connectors: Arc<dyn Connectors>,
     pub transcriber: Arc<dyn Transcriber>,
     pub ephemeral: Arc<EphemeralTracker>,
+    pub alert_ports: Option<Arc<dyn instrukt_runner::interfaces::CompanyPorts>>,
     pub env: Env,
     pub runtimes: Arc<RuntimeRegistry>,
     pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    pub session_attribution: Option<Arc<dyn instrukt_runner::interfaces::SessionAttribution>>,
 }
 
 impl ConversationHandler {
@@ -72,9 +79,11 @@ impl ConversationHandler {
             connectors: args.connectors,
             transcriber: args.transcriber,
             ephemeral: args.ephemeral,
+            alert_ports: args.alert_ports,
             env: args.env,
             runtimes: args.runtimes,
             clock: args.clock,
+            session_attribution: args.session_attribution,
         }
     }
 
@@ -206,9 +215,14 @@ impl ConversationHandler {
                         k.conversation,
                         &incoming.sender,
                         reason,
-                    ) && let Err(error) = connector.turn_away(k.conversation, reason).await
-                    {
-                        tracing::warn!(target: LOG_TARGET, event = "conversation_refusal_post_failed", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str(), %error);
+                    ) {
+                        let text = match reason {
+                            RefusalReason::NotOwn => TURN_AWAY,
+                            RefusalReason::NotAdmin => TURN_AWAY_NOT_ADMIN,
+                        };
+                        if let Err(error) = connector.turn_away(k.conversation, text).await {
+                            tracing::warn!(target: LOG_TARGET, event = "conversation_refusal_post_failed", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str(), %error);
+                        }
                     }
                     tracing::info!(target: LOG_TARGET, event = "conversation_sender_refused", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str());
                     return Some(None);
@@ -234,11 +248,14 @@ impl ConversationHandler {
         &self,
         k: &TurnKey<'_>,
         incoming: &Incoming,
-        cached: &mut Option<Captured>,
+        receiving_session: Option<&SessionRef>,
+        cached: &mut Option<CachedCapture>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Option<Captured> {
-        if let Some(captured) = cached.as_ref() {
-            return Some(captured.clone());
+        if let Some(entry) = cached.as_ref()
+            && entry.receiver.as_ref() == receiving_session
+        {
+            return Some(entry.captured.clone());
         }
         let state = RunnerState::new(&self.home);
         loop {
@@ -248,15 +265,27 @@ impl ConversationHandler {
             let admitted_gen = self.current.get();
             let result = match self.connectors.open(&admitted_gen, k.company, k.connector) {
                 Ok(connector) => {
-                    connector
-                        .capture(k.conversation, k.message, &incoming.text)
-                        .await
+                    capture_context(
+                        connector.as_ref(),
+                        CaptureScope {
+                            company: k.company,
+                            connector: k.connector,
+                            conversation: k.conversation,
+                            message: k.message,
+                            receiving_session,
+                        },
+                        &incoming.text,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
             match result {
                 Ok(captured) => {
-                    *cached = Some(captured.clone());
+                    *cached = Some(CachedCapture {
+                        receiver: receiving_session.cloned(),
+                        captured: captured.clone(),
+                    });
                     return Some(captured);
                 }
                 Err(error) => {
@@ -316,8 +345,8 @@ impl ConversationHandler {
         shutdown: &mut watch::Receiver<bool>,
     ) -> DispatchLoopOutcome {
         let state = RunnerState::new(&self.home);
-        let mut cached_capture: Option<Captured> = None;
-        let mut cached_attachments: Option<Vec<PreparedAttachment>> = None;
+        let mut cached_capture: Option<CachedCapture> = None;
+        let mut cached_attachments: Option<Arc<[PreparedAttachment]>> = None;
 
         loop {
             if *shutdown.borrow() {
@@ -416,7 +445,13 @@ impl ConversationHandler {
             }
 
             let Some(captured) = self
-                .capture_cached(k, incoming, &mut cached_capture, shutdown)
+                .capture_cached(
+                    k,
+                    incoming,
+                    binding.session.as_ref(),
+                    &mut cached_capture,
+                    shutdown,
+                )
                 .await
             else {
                 return DispatchLoopOutcome::Interrupted;
@@ -449,6 +484,7 @@ impl ConversationHandler {
                     }
                 };
 
+            let files = turn_files(&attachments);
             let (home, admitted_clone, incoming_clone, sender_clone, now) = (
                 self.home.clone(),
                 admitted_gen.clone(),
@@ -456,6 +492,7 @@ impl ConversationHandler {
                 sender.clone(),
                 self.now(),
             );
+            let attribution = self.session_attribution.clone();
             let step = tokio::task::spawn_blocking(move || {
                 dispatch_once_blocking(&DeliveryContext {
                     home: &home,
@@ -465,7 +502,9 @@ impl ConversationHandler {
                     incoming: &incoming_clone,
                     sender: &sender_clone,
                     framed: &framed,
+                    turn_files: &files,
                     now,
+                    session_attribution: attribution.as_deref(),
                 })
             })
             .await;
@@ -479,6 +518,7 @@ impl ConversationHandler {
                     self.attach_active(k, &binding.conversation, &session, command_id.as_deref());
                     return DispatchLoopOutcome::Attached(*binding);
                 }
+                Ok(DispatchStep::ReceiverChanged) => continue,
                 Ok(DispatchStep::WaitHealthy) => {
                     if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
                         return DispatchLoopOutcome::Interrupted;
@@ -516,11 +556,23 @@ impl ConversationHandler {
         adapter: Arc<dyn RuntimeAdapter>,
         binding: Conversation,
     ) {
-        let (home, now) = (self.home.clone(), self.now());
+        let (home, now, attribution) = (
+            self.home.clone(),
+            self.now(),
+            self.session_attribution.clone(),
+        );
         let _ = tokio::task::spawn_blocking(move || {
             let st = RunnerState::new(&home);
             if let Ok(_guard) = lock(&home, &binding) {
-                let _ = execute_succeed(&home, &admitted, adapter.as_ref(), &st, &binding, now);
+                let _ = execute_succeed(
+                    &home,
+                    &admitted,
+                    adapter.as_ref(),
+                    &st,
+                    &binding,
+                    now,
+                    attribution.as_deref(),
+                );
             }
         })
         .await;
@@ -529,8 +581,8 @@ impl ConversationHandler {
     async fn reattach_dispatched(
         &self,
         args: ReattachArgs<'_>,
-        cached_capture: &mut Option<Captured>,
-        cached_attachments: &mut Option<Vec<PreparedAttachment>>,
+        cached_capture: &mut Option<CachedCapture>,
+        cached_attachments: &mut Option<Arc<[PreparedAttachment]>>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> ReattachDecision {
         let ReattachArgs {
@@ -601,7 +653,13 @@ impl ConversationHandler {
             return ReattachDecision::Attached(binding.clone());
         };
         let Some(captured) = self
-            .capture_cached(k, incoming, cached_capture, shutdown)
+            .capture_cached(
+                k,
+                incoming,
+                binding.session.as_ref(),
+                cached_capture,
+                shutdown,
+            )
             .await
         else {
             return ReattachDecision::Interrupted;
@@ -665,6 +723,7 @@ impl ConversationHandler {
                 ReattachDecision::RetryLoop
             }
             Ok(Ok(SendEvidence::IdleWithoutInput)) => {
+                let files = turn_files(&attachments);
                 let (home, adapter_replay, binding_clone, session_replay, cmd_replay, now) = (
                     self.home.clone(),
                     Arc::clone(adapter),
@@ -675,15 +734,16 @@ impl ConversationHandler {
                 );
                 match tokio::task::spawn_blocking(move || {
                     let _guard = lock(&home, &binding_clone)?;
-                    replay_dispatched_send(
-                        &home,
-                        adapter_replay.as_ref(),
-                        &binding_clone,
-                        &session_replay,
-                        &cmd_replay,
-                        &content,
+                    replay_dispatched_send(&ReplaySend {
+                        home: &home,
+                        adapter: adapter_replay.as_ref(),
+                        binding: &binding_clone,
+                        session: &session_replay,
+                        command_id: &cmd_replay,
+                        content: &content,
+                        turn_files: &files,
                         now,
-                    )
+                    })
                 })
                 .await
                 {
@@ -899,12 +959,17 @@ impl KeyedHandler for ConversationHandler {
             .map_err(ConversationError::from)
             .and_then(|connector| {
                 let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
-                post_direct_pieces(connector.as_ref(), k.conversation, &parts, now)
+                post_direct_pieces(connector.as_ref(), k.conversation, &parts, None, now)
             })
             .err();
         let _ = self
             .finish_terminal_settlement(&admitted, &k, &incoming, &reference, failure, post_err);
     }
+}
+
+struct CachedCapture {
+    receiver: Option<SessionRef>,
+    captured: Captured,
 }
 
 struct ReattachArgs<'a> {

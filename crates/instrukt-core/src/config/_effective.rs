@@ -18,34 +18,6 @@ use super::_schema::{self, DEFAULT_GITHUB_API_URL, LayerKind};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 
-/// One model chain tier in a role or task preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tier {
-    Light,
-    Standard,
-    Strong,
-    Premium,
-}
-
-impl Tier {
-    /// `strong`, `standard` or `light`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Tier::Strong => "strong",
-            Tier::Premium => "premium",
-            Tier::Standard => "standard",
-            Tier::Light => "light",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        [Tier::Strong, Tier::Standard, Tier::Light, Tier::Premium]
-            .into_iter()
-            .find(|mode| mode.as_str() == text)
-    }
-}
-
 /// A ref the runner watches (`events.watch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedRef {
@@ -53,16 +25,7 @@ pub struct WatchedRef {
     pub git_ref: String,
 }
 
-/// How the runner reports anomalies (`runner.notify`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Notify {
-    /// `off`: no notification.
-    Off,
-    /// A configured command template, unexpanded.
-    Command(String),
-    /// Unset: the selected runtime's own notification capability.
-    RuntimeDefault,
-}
+use super::_notify::{Notify, parse_notify};
 
 /// A defaults-only project view with no machine, home or write capability.
 #[derive(Debug, Clone)]
@@ -196,15 +159,28 @@ impl Configuration {
     /// In a runner serving its admitted generation, only an admitted company
     /// home is one, as it was admitted.
     pub fn load_company(home: &Home, name: &ProjectSlug) -> Result<Self, ConfigError> {
-        let layer = Layer::Company(name.clone());
-        if let Some(admitted) = super::_admitted::served(home) {
+        Self::load_company_layer(home, &Layer::company(name.clone()))
+    }
+
+    /// Loads a company settings document from `layer` (either the primary
+    /// company home or a linked worktree of that company's repository).
+    pub fn load_company_layer(home: &Home, layer: &Layer) -> Result<Self, ConfigError> {
+        let Layer::Company { name, checkout } = layer else {
+            return Err(ConfigError::InvalidValue {
+                key: "company".into(),
+                message: "expected a company configuration layer".into(),
+            });
+        };
+        if checkout.is_none()
+            && let Some(admitted) = super::_admitted::served(home)
+        {
             if let Some(company) = admitted.company(name) {
                 return Ok(company.config.clone());
             }
             // A home the runner did not admit is refused as its file refuses
             // it; one its file would serve waits for the next wake to admit it.
             let path = layer.path(home);
-            let Some(value) = read_usable(home, &layer)? else {
+            let Some(value) = read_usable(home, layer)? else {
                 return Err(ConfigError::NoLayer {
                     path,
                     door: layer.init_door(),
@@ -217,7 +193,7 @@ impl Configuration {
             });
         }
         let path = layer.path(home);
-        let Some(value) = read_usable(home, &layer)? else {
+        let Some(value) = read_usable(home, layer)? else {
             return Err(ConfigError::NoLayer {
                 path,
                 door: layer.init_door(),
@@ -725,11 +701,16 @@ impl Configuration {
 
     /// `runner.notify`.
     pub fn runner_notify(&self) -> Result<Notify, ConfigError> {
-        Ok(match self.str_at(&["runner", "notify"])? {
-            None => Notify::RuntimeDefault,
-            Some("off") => Notify::Off,
-            Some(command) => Notify::Command(command.to_owned()),
-        })
+        parse_notify(self.at(&["runner", "notify"]))
+    }
+
+    /// `runner.sweep` safety-sweep cadence (defaults to [`super::_sweep::DEFAULT_SWEEP`]).
+    pub fn runner_sweep(&self) -> Result<std::time::Duration, ConfigError> {
+        match self.str_at(&["runner", "sweep"])? {
+            None => Ok(super::_sweep::DEFAULT_SWEEP),
+            Some(text) => super::_sweep::parse(text)
+                .map_err(|refusal| invalid(super::_sweep::RUNNER_SWEEP_KEY, &refusal.reason())),
+        }
     }
 
     /// `blueprint.engine`; `None` selects the shipped adapter.
@@ -893,7 +874,11 @@ mod tests {
     fn offline_project_reads_refuse_machine_owned_settings() {
         assert!(matches!(
             OfflineDefaults::from_project_bytes(Some(
-                b"schema_version: 6\nproject: demo\nagents: {order: [claude]}\n"
+                format!(
+                    "schema_version: {}\nproject: demo\nagents: {{order: [claude]}}\n",
+                    crate::config::PROJECT_SCHEMA_VERSION
+                )
+                .as_bytes()
             )),
             Err(ConfigError::Invalid(_))
         ));
@@ -914,7 +899,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 14\nmodules: {history: false}\n\
+    const GLOBAL: &str = "schema_version: 16\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
@@ -1122,7 +1107,10 @@ mod tests {
     fn workflow_domain_configured_is_false_when_the_project_omits_it() {
         let cfg = config(
             "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\n"),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(!cfg.workflow_domain_configured());
     }
@@ -1137,7 +1125,10 @@ mod tests {
     fn workflow_domain_configured_is_false_when_project_declares_null() {
         let cfg = config(
             "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\nworkflow: {domain: ~}\n"),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\nworkflow: {{domain: ~}}\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(!cfg.workflow_domain_configured());
     }
@@ -1146,7 +1137,10 @@ mod tests {
     fn workflow_domain_configured_is_true_when_project_declares_a_domain() {
         let cfg = config(
             "schema_version: 10\n",
-            Some("schema_version: 6\nproject: demo\nworkflow: {domain: sdlc}\n"),
+            Some(&format!(
+                "schema_version: {}\nproject: demo\nworkflow: {{domain: sdlc}}\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            )),
         );
         assert!(cfg.workflow_domain_configured());
     }

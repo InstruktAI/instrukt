@@ -7,8 +7,8 @@ description: Decide whether a todo should exist, audit that decision at preparat
 
 ## Required reads
 
-- [general/policy/documentation-discipline](../../../general/policy/documentation-discipline.md)
-- [general/policy/human-contract](../../../general/policy/human-contract.md)
+- [general/policy/documentation-discipline](../../general/policy/documentation-discipline.md)
+- [general/policy/human-contract](../../general/policy/human-contract.md)
 
 ## Rules
 
@@ -42,6 +42,25 @@ Apply these configured action values to the identified assignment and session.
   dependency. Whoever satisfies the condition releases the hold or tells the
   project's coordinator, which releases it once it reads the evidence
   (**Coordinator pauses and retirements**).
+- **State whether the hold waits on a person.** Every hold is placed with an
+  explicit statement that it waits on a person or that it does not
+  (`instrukt todo create`, `instrukt todo update`); there is no default, and
+  the placer decides it from what releases the hold. A hold waits on a person
+  when lifting it takes something only a person can supply: a decision
+  `general/policy/human-contract` leaves with the human, an approval, their
+  own release of work they had parked, or an act on something agents have no
+  access or authority to perform, such as a host operator's installation or a
+  credential. It does not when agents can read the releasing evidence and act
+  on it themselves: a branch merge, a published release, an upstream fix, a
+  completed synchronization, another session's work. A hold that waits on both
+  waits on a person. The holds this policy places for a person's answer wait
+  on a person: a discrepancy returned to an originating conversation, scope
+  waiting on the platform operator's settlement, and a coordinator's pause for
+  a settlement.
+- **Correct that statement in place.** When a hold's record shows the value
+  wrong, the session that placed the hold or the project's coordinator changes
+  it with `instrukt todo update`. The hold and its reason stay as recorded. The
+  value is never changed by releasing the hold and placing another.
 - **Bound investigation by an obtainable next observation.** Missing evidence
   can justify a concrete, bounded acquisition step. When the available inquiry
   is exhausted and no such step or admissible unblock condition remains,
@@ -120,13 +139,21 @@ once, deduplicated, while preserving the existing restoration obligation.
 - **A todo enters the lifecycle once its outcome has converged.** Contracts
   still to be written or reviewed are preparation work (above) and never delay
   filing. An outcome still forming does not enter the lifecycle.
+- **Give preparation a starting kind.** For an agreed request that belongs in
+  the lifecycle as a `feature` or `change`, use the conversation and the
+  bounded creation check. Is the outcome already settled? File a `change`
+  for bounded work. If defining the capability still takes product decisions
+  with the human, file a `feature` and name what remains open in `input`.
+  In either case preserve the outcome, constraints and origin
+  (`general/policy/human-contract`). Leave technical investigation to
+  preparation when only the kind is at issue.
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo is created with `--after <slugs>`, and leaves the wait on its own when
   they deliver. Converged work waiting on a concrete condition outside the
   project's todos — the merge of a branch carrying its written-ahead
-  contracts included — is created with `--hold --reason <text>`, the reason
-  naming that condition under the hold rule above, so it is held from its
-  first revision.
+  contracts included — is created held (`instrukt todo create`), its reason
+  naming that condition and its hold stating whether it waits on a person
+  under the hold rules above, so it is held from its first revision.
 - **Run the bounded creation check before every `instrukt todo create` and
   before starting ad-hoc work.** Read `instrukt todo list`, which lists the
   live work — the todos a new one could overlap with. For each plausible
@@ -180,17 +207,11 @@ once, deduplicated, while preserving the existing restoration obligation.
   gate.
 
 
-- **Fix bounded findings in context.** An agent that finds a
-  documentation-only change, or a bounded code change of about five minutes
-  (approach known, edit bounded, needing neither a plan, a builder nor a
-  handoff), makes it itself at once where `general/policy/commits` places ad hoc
-  work (a short-lived one-off worktree when `modules.todos` is `true` in an
-  adopted project) and files nothing; finding it supplies the authority.
-  Importance does not decide this boundary; remaining judgment does. A change
-  whose correctness is genuinely contested still belongs in the lifecycle. A
-  company's agent never holds repair authority and reports instead. A `change`
-  todo created despite meeting these criteria may still take the in-context path
-  at prepare entry (`sdlc/procedure/lifecycle/overview`).
+- **Fix bounded findings in context.** A documentation-only change, or a
+  bounded code change of about five minutes, is made at once by the agent that
+  finds it and files nothing (`general/policy/commits`). A `change` todo
+  created despite meeting those criteria may still take the in-context path at
+  prepare entry (`sdlc/procedure/lifecycle/overview`).
 
 - **Use the todo's `log` artifact for a breadcrumb.** A minimal FYI that
   changes neither scope nor a decision does not justify a new todo or a rewrite
@@ -280,6 +301,13 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   preparation confirm it against its sources and spend no peer on what the
   filing already settles (`sdlc/procedure/lifecycle/prepare/diagnose`).
 
+- **Every durable todo record honors public-surface privacy from its first
+  write.** Keep slugs, titles, `input`, observations, comments, and artifacts
+  within the destination's privacy boundary
+  (`system/policy/public-surface-privacy`). Account for eventual reflection
+  before creating even a held record. Route unsafe disclosures through
+  `general/procedure/exposure-response` before filing.
+
 - **What a human asks for in their own words is authorized intent, not a defect
   claim.** It is filed by its content under the rest of this policy, and
   preparation recovers it from the creating session and never retires it for
@@ -336,8 +364,8 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   conversation excerpts or private runtime paths. When the comparison finds a
   concrete discrepancy — a dropped restriction, a revived rejected direction, a
   contradiction with what was agreed, or an unresolved human-owned choice —
-  place a hold on only the affected work (`instrukt todo update <slug> --hold
-  --reason <text>`) naming the publishable discrepancy and its release
+  place a hold on only the affected work with `instrukt todo update`, stated
+  as waiting on a person and naming the publishable discrepancy and its release
   condition (a revised `input` from the authorizing settlement when material
   intent changes, or a confirmation in `log` when the existing `input` stands
   unchanged), release any execution claim you hold (`instrukt todo update
@@ -417,6 +445,14 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   authorizing-conversation rule; revising a derived requirement, architecture,
   or plan leaves the earlier comparison intact.
 
+- **Confirm the route at entry.** The `todo-orchestrator` checks the
+  starting kind against the outcome above using the evidence already in the
+  entry audit, before dispatching even a fast-track build. Observable
+  behavior determines documentation obligations. Complexity and blast radius
+  determine engineering depth. Neither alone calls for product decisions.
+  Revisit the kind when preparation exposes a mismatch. A routing correction
+  changes no intent and does not repeat a cleared origin comparison. A
+  discrepancy in the intent itself follows the origin path above.
 - **Perform the kind's deeper landscape judgment at its actual phase.** These
   checks are not equivalent and do not all occur at creation:
   - `feature` — intake reconciles the broader todo landscape before scoping
@@ -459,10 +495,11 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
     A defense is not a request for the flagger's permission: after sending the
     grounded basis, the claimant resumes preparation. A permitted follow-up
     reopens the pause once.
-  - **Hold.** Run `instrukt todo update <slug> --hold --reason <text>`
-    to set the todo's automatic dispatch brake, then write the flag's source
-    address and the reason the premise may become valid later to the todo's
-    `log` artifact. The log retains the reason for parking and the reconciliation breadcrumb.
+  - **Hold.** Hold the todo with `instrukt todo update`, stating whether the
+    hold waits on a person, to set the todo's automatic dispatch brake, then
+    write the flag's source address and the reason the premise may become valid
+    later to the todo's `log` artifact. The log retains the reason for parking
+    and the reconciliation breadcrumb.
   - **Stand down.** Settle the claimant's preparation children through their
     recorded sessions. Before releasing the claim, make the todo tell the truth
     by holding it with the log entry above, or — for agent-originated work
@@ -552,9 +589,10 @@ acts on todos it does not hold, within these bounds alone.
 
 - **A pause waits for a named settlement.** When work it returned to an origin
   (`general/principle/origin-routing`) must not advance until that origin
-  answers, the coordinator sets `hold` on the affected todo with a reason that
-  names what releases it, and tells the live claimant, which stops building on
-  the challenged premise at its next safe point. The coordinator releases the
+  answers, the coordinator sets `hold` on the affected todo, stated as waiting
+  on a person, with a reason that names what releases it, and tells the live
+  claimant, which stops building on the challenged premise at its next safe
+  point. The coordinator releases the
   hold when the settlement is applied. It pauses only the work the settlement
   concerns and never parks work without its release.
 - **A stated unblock condition is released once it is met.** A manual hold
@@ -566,6 +604,12 @@ acts on todos it does not hold, within these bounds alone.
   releases none on age, on a message alone, or on its own judgment that the
   condition stopped mattering, and a hold whose evidence it cannot read stays
   as it is.
+- **A hold's statement of who it waits on is corrected once it is wrong.**
+  Whether a hold waits on a person is the coordinator's to correct, whoever
+  placed the hold. Whenever it is woken, the coordinator reads each hold's
+  reason against the value it records and corrects a value that **State
+  whether the hold waits on a person** above contradicts. A hold whose reason
+  names no readable evidence keeps the value it has.
 - **A redundant agent filing is retired by the coordinator.** A todo that
   agents filed and that duplicates another carries no person's request. The
   coordinator writes into the surviving todo's `log` what the redundant filing
@@ -620,10 +664,10 @@ unblock conditions keep the workflow tied to an achievable outcome; retained
 records preserve what was learned without turning uncertainty into permanent
 work or speculative infrastructure.
 
-Creation stays intentionally cheap. Its bounded check prevents obvious waste
-without forcing every creator to perform the preparation worker's deeper
-landscape analysis. The entry audit then reads the actual todo and current landscape before
-derivation. Comparing a human-lineage input against its originating
+Creation stays intentionally cheap. The starting kind guides pickup without
+making the filer repeat preparation's technical investigation. The bounded
+check catches obvious overlap. The entry audit then reads the actual todo
+and current landscape before derivation. Comparing a human-lineage input against its originating
 conversation once at entry catches dropped restrictions or contradictions
 before execution derives from them, without adding a separate checker role, a
 verification stamp, or downstream intent rewrites; keeping human-attended
@@ -723,6 +767,16 @@ one standing reader of every todo's hold, and releasing on the evidence the
 hold itself names applies the condition as recorded rather than judging it, so
 no placer's absence keeps the work waiting.
 
+A hold says that work waits; it does not say on whom. Read as a person's wait
+by default, every pause for an upstream release or a branch merge lands in
+front of a person who can do nothing about it, and the holds that do need them
+are lost among the rest. Read as nobody's wait by default, a decision only
+they can make stops reaching them. So the placer states it, with no default,
+at the moment it knows what releases the hold. The statement is a judgment
+about the reason, and a reason outlives its placer: the coordinator, already
+the standing reader of every hold, corrects it in place, because releasing a
+hold to place a corrected one hands the todo to the runner in between.
+
 ## Scope
 
 All todo creation and preparation, every kind, every human or agent creator,
@@ -747,8 +801,8 @@ this policy.
   withdrawing its own agent-originated filing is not a flagger.
 - A filer that leaves its own disproven filing in preparation, or withdraws a
   filing that carries a human's request, violates this policy.
-- Parking a flagged todo with `instrukt todo update <slug> --hold --reason <text>` without
-  the associated todo-log explanation is incomplete reconciliation.
+- Parking a flagged todo on hold (`instrukt todo update`) without the
+  associated todo-log explanation is incomplete reconciliation.
 - Reviewers apply **Coordinator pauses and retirements** to the coordinator's
   holds, releases, log writes and withdrawals as the work record shows them. A
   coordinator acting within it is not a flagger.
@@ -756,6 +810,9 @@ this policy.
   it waits on** to the placement it chose. The project's coordinator, reading a
   hold under `sdlc/concept/coordination-cases`, points a hold whose reason
   names another todo's delivery back to the session that recorded it.
+- Reviewers and peers reading a hold apply **State whether the hold waits on
+  a person** to the value it records, and the project's coordinator reads it
+  under `sdlc/concept/coordination-cases`.
 
 ## Exceptions
 

@@ -474,7 +474,11 @@ pub(super) mod tests {
             Ok(false)
         }
 
-        fn create_thread(&self, _request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+        fn create_thread(
+            &self,
+            _request: &RuntimeStart,
+            _files: &[instrukt_runtime::TurnFile],
+        ) -> Result<SessionRef, RuntimeError> {
             Err(RuntimeError::Refused("unused".into()))
         }
 
@@ -537,6 +541,7 @@ pub(super) mod tests {
             _session: &SessionRef,
             _command_id: &str,
             _text: &str,
+            _files: &[instrukt_runtime::TurnFile],
             _before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
         ) -> Result<(), DispatchError> {
             Ok(())

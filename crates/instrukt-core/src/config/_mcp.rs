@@ -27,6 +27,9 @@ pub struct SignInClient {
     pub id: String,
     /// Optional `${NAME}` reference in the company home's `secrets.env`.
     pub secret: Option<String>,
+    /// Whether the operator states this client's registration at the
+    /// authorization server permits the OIDC `code id_token` signed return.
+    pub signed_return: bool,
 }
 
 /// Custom identity endpoint for a non-OpenID Provider authorization server.
@@ -69,7 +72,7 @@ pub struct McpServer {
     /// A `${NAME}` reference: the company's own login in a company home, the
     /// machine's own login in the global layer.
     pub login: Option<String>,
-    /// Company home only, with `speaker_login: sign-in`: sign-in options.
+    /// The operator's sign-in options or those of the company's speakers.
     pub sign_in: Option<McpSignIn>,
 }
 
@@ -79,6 +82,7 @@ impl McpServer {
         self.speaker_login == SpeakerLogin::Stored
             && self.credential.is_none()
             && self.login.is_none()
+            && self.sign_in.is_none()
     }
 }
 
@@ -94,6 +98,9 @@ pub struct McpClient {
     pub secret: Option<String>,
     /// Optional one-line description.
     pub description: Option<String>,
+    /// Whether the operator states this client's registration at the
+    /// authorization server permits the OIDC `code id_token` signed return.
+    pub signed_return: bool,
 }
 
 /// Whether a login may be sent to `url`: an `https` address, or an `http`
@@ -230,11 +237,20 @@ pub(super) fn check_clients(value: &Value, path: &str, out: &mut Vec<KeyFinding>
                         format!("mcp client `{name}`: `description` expects nonempty text"),
                     )),
                 },
+                "signed_return" => {
+                    if !value.is_bool() {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            format!("mcp client `{name}`: `signed_return` expects true or false"),
+                        ));
+                    }
+                }
                 _ => out.push(finding(
                     &field_at,
                     FindingKind::UnknownKey,
                     format!(
-                        "mcp client `{name}`: unknown field; a host OAuth client takes issuer, id, secret and description"
+                        "mcp client `{name}`: unknown field; a host OAuth client takes issuer, id, secret, description and signed_return"
                     ),
                 )),
             }
@@ -362,13 +378,13 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                         "server `{name}`: `credential` expects the name under members.<member>.credentials"
                     ),
                 )),
-                "sign_in" if layer != LayerKind::Company => out.push(finding(
+                "sign_in" if layer == LayerKind::Project => out.push(finding(
                     &field_at,
                     FindingKind::NotPermittedInLayer,
-                    format!("server `{name}`: `sign_in` is declared in a company home only"),
+                    format!("server `{name}`: `sign_in` requires the global layer or a company home"),
                 )),
                 "sign_in" => {
-                    if !is_sign_in {
+                    if layer == LayerKind::Company && !is_sign_in {
                         out.push(finding(
                             &field_at,
                             FindingKind::InvalidValue,
@@ -377,7 +393,10 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                             ),
                         ));
                     } else {
-                        check_sign_in(&name, value, &field_at, out);
+                        if layer == LayerKind::Global && fields.contains_key("login") {
+                            out.push(finding(&field_at, FindingKind::InvalidValue, format!("server `{name}`: choose either `login` or `sign_in`")));
+                        }
+                        check_sign_in(&name, value, &field_at, layer, out);
                     }
                 }
                 "login" => {
@@ -411,7 +430,13 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
     }
 }
 
-fn check_sign_in(server: &str, value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
+fn check_sign_in(
+    server: &str,
+    value: &Value,
+    path: &str,
+    layer: LayerKind,
+    out: &mut Vec<KeyFinding>,
+) {
     let Some(fields) = value.as_mapping() else {
         out.push(finding(
             path,
@@ -420,7 +445,15 @@ fn check_sign_in(server: &str, value: &Value, path: &str, out: &mut Vec<KeyFindi
         ));
         return;
     };
-    if fields.contains_key("client") && fields.contains_key("client_ref") {
+    if layer == LayerKind::Global {
+        if !fields.contains_key("client_ref") {
+            out.push(finding(
+                &join(path, "client_ref"),
+                FindingKind::Missing,
+                format!("server `{server}`: machine sign-in requires `sign_in.client_ref`"),
+            ));
+        }
+    } else if fields.contains_key("client") && fields.contains_key("client_ref") {
         out.push(finding(
             &join(path, "client_ref"),
             FindingKind::InvalidValue,
@@ -469,6 +502,9 @@ fn check_sign_in(server: &str, value: &Value, path: &str, out: &mut Vec<KeyFindi
                     ));
                 }
             }
+            "client" | "identity" if layer == LayerKind::Global => out.push(finding(
+                &field_at, FindingKind::NotPermittedInLayer, format!("server `{server}`: `sign_in.{field}` is only available in a company home"),
+            )),
             "client" => check_sign_in_client(server, value, &field_at, out),
             "accept_return_without_issuer" => {
                 if !value.is_bool() {
@@ -524,10 +560,23 @@ fn check_sign_in_client(server: &str, value: &Value, path: &str, out: &mut Vec<K
                     ));
                 }
             }
+            "signed_return" => {
+                if !value.is_bool() {
+                    out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        format!(
+                            "server `{server}`: `sign_in.client.signed_return` expects true or false"
+                        ),
+                    ));
+                }
+            }
             _ => out.push(finding(
                 &field_at,
                 FindingKind::UnknownKey,
-                format!("server `{server}`: unknown `sign_in.client` field; takes id and secret"),
+                format!(
+                    "server `{server}`: unknown `sign_in.client` field; takes id, secret and signed_return"
+                ),
             )),
         }
     }
@@ -595,14 +644,13 @@ fn check_sign_in_identity(server: &str, value: &Value, path: &str, out: &mut Vec
     }
 }
 
-/// Cross-document checks for a company home's `mcp` declarations:
-/// - `sign_in.client_ref` must name a declared global `mcp_clients.<name>` key.
-pub(super) fn check_company_cross_refs(
-    company_doc: &Value,
+/// Both machine and company references resolve against the global catalog.
+pub(super) fn check_client_refs(
+    source: &Value,
     global_doc: Option<&Value>,
     out: &mut Vec<KeyFinding>,
 ) {
-    let Some(servers) = company_doc.get("mcp").and_then(Value::as_mapping) else {
+    let Some(servers) = source.get("mcp").and_then(Value::as_mapping) else {
         return;
     };
     let global_clients = global_doc
@@ -627,7 +675,7 @@ pub(super) fn check_company_cross_refs(
                     &format!("mcp.{name}.sign_in.client_ref"),
                     FindingKind::UnresolvedReference,
                     format!(
-                        "server `{name}`: `sign_in.client_ref` names `{client_ref}`, which is not declared under global `mcp_clients`"
+                        "server `{name}`: `sign_in.client_ref` must name a client declared under global `mcp_clients`"
                     ),
                 ));
             }
@@ -712,6 +760,10 @@ fn parse_sign_in(raw: &Value) -> McpSignIn {
             .get("secret")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_owned()),
+        signed_return: c
+            .get("signed_return")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     });
     let accept_return_without_issuer = raw
         .get("accept_return_without_issuer")
@@ -775,6 +827,10 @@ pub(super) fn clients(
                 id: text("id").unwrap_or_default(),
                 secret: text("secret"),
                 description: text("description"),
+                signed_return: declaration
+                    .get("signed_return")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
         );
     }
@@ -823,62 +879,76 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
                 "description": "With `speaker_login: stored`, the credential key under `members.<member>.credentials`."
             }),
         );
-        properties.insert(
-            "sign_in".into(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Sign-in options when `speaker_login: sign-in`.",
-                "properties": {
-                    "mode": {
-                        "enum": ["authorization-code"],
-                        "default": "authorization-code",
-                        "description": "`authorization-code` (interactive browser sign-in)."
-                    },
-                    "scopes": {
-                        "type": "array",
-                        "items": {"type": "string", "minLength": 1},
-                        "description": "OAuth scopes requested during sign-in."
-                    },
-                    "client_ref": {
-                        "type": "string",
-                        "description": "Key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>`. Mutually exclusive with `client`."
-                    },
-                    "client": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["id"],
-                        "description": "Company-local pre-registered OAuth client. Mutually exclusive with `client_ref`.",
-                        "properties": {
-                            "id": secret_reference(
-                                "The identifier of a client registered with the authorization \
-                                 server beforehand; required when `client` is declared",
-                                LayerKind::Company,
-                            ),
-                            "secret": secret_reference(
-                                "That client's secret, only for a client that has one",
-                                LayerKind::Company,
-                            )
-                        }
-                    },
-                    "accept_return_without_issuer": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Accept an OAuth return without RFC 9207 `iss` parameter."
-                    },
-                    "identity": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["url", "email_field"],
-                        "description": "Identity lookup request for non-OpenID Provider authorization servers.",
-                        "properties": {
-                            "url": {"type": "string", "description": "Absolute https URL without credentials or fragment."},
-                            "email_field": {"type": "string", "description": "Dot-separated JSON field path to the email address."}
+    }
+    if layer != LayerKind::Project {
+        let mut sign_in = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Sign-in options when `speaker_login: sign-in`.",
+            "properties": {
+                "mode": {
+                    "enum": ["authorization-code"],
+                    "default": "authorization-code",
+                    "description": "`authorization-code` (interactive browser sign-in)."
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "OAuth scopes requested during sign-in."
+                },
+                "client_ref": {
+                    "type": "string",
+                    "description": "Key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>`. Mutually exclusive with `client`."
+                },
+                "client": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id"],
+                    "description": "Company-local pre-registered OAuth client. Mutually exclusive with `client_ref`.",
+                    "properties": {
+                        "id": secret_reference(
+                            "The identifier of a client registered with the authorization \
+                             server beforehand; required when `client` is declared",
+                            LayerKind::Company,
+                        ),
+                        "secret": secret_reference(
+                            "That client's secret, only for a client that has one",
+                            LayerKind::Company,
+                        ),
+                        "signed_return": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Whether this client's registration at the authorization server permits the signed return (`code id_token`)."
                         }
                     }
+                },
+                "accept_return_without_issuer": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Accept an OAuth return without RFC 9207 `iss` parameter."
+                },
+                "identity": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["url", "email_field"],
+                    "description": "Identity lookup request for non-OpenID Provider authorization servers.",
+                    "properties": {
+                        "url": {"type": "string", "description": "Absolute https URL without credentials or fragment."},
+                        "email_field": {"type": "string", "description": "Dot-separated JSON field path to the email address."}
+                    }
                 }
-            }),
-        );
+            }
+        });
+        if layer == LayerKind::Global {
+            sign_in["description"] = json!("Sign in as the machine operator with a host client.");
+            sign_in["required"] = json!(["client_ref"]);
+            if let Some(fields) = sign_in["properties"].as_object_mut() {
+                fields.remove("client");
+                fields.remove("identity");
+                fields.insert("client_ref".into(),json!({"type":"string","pattern":r"\S","description":"Client declared under global mcp_clients."}));
+            }
+        }
+        properties.insert("sign_in".into(), sign_in);
     }
     let servers = match layer {
         LayerKind::Company => {
@@ -891,7 +961,7 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
              each; a company home's declaration of the same name replaces it for that company."
         }
     };
-    json!({
+    let mut schema = json!({
         "type": "object",
         "description": servers,
         "additionalProperties": {
@@ -901,7 +971,11 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
             "description": "One server, under a name following the grammar of a project slug.",
             "properties": properties
         }
-    })
+    });
+    if layer == LayerKind::Global {
+        schema["additionalProperties"]["not"] = json!({"required":["login","sign_in"]});
+    }
+    schema
 }
 
 /// JSON Schema for global `mcp_clients`.
@@ -909,7 +983,7 @@ pub(super) fn mcp_clients_json_schema() -> serde_json::Value {
     let secret_ref = json!({"type": "string", "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"});
     json!({
         "type": "object",
-        "description": "Reusable host-level OAuth clients shared across companies via `sign_in.client_ref`.",
+        "description": "Reusable host-level OAuth clients available to machine and company servers via `sign_in.client_ref`.",
         "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
@@ -928,6 +1002,11 @@ pub(super) fn mcp_clients_json_schema() -> serde_json::Value {
                 "description": {
                     "type": "string",
                     "description": "Optional one-line description of this shared host OAuth client."
+                },
+                "signed_return": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether this client's registration at the authorization server permits the signed return (`code id_token`)."
                 }
             }
         }
@@ -947,6 +1026,56 @@ mod tests {
             &mut out,
         );
         out.into_iter().map(|f| (f.key, f.kind)).collect()
+    }
+
+    #[test]
+    fn machine_sign_in_requires_a_host_client() {
+        let errors = judged(
+            "files: {url: 'https://files.example', description: Files, sign_in: {}}",
+            LayerKind::Global,
+        );
+        assert!(matches!(errors.as_slice(), [(_, FindingKind::Missing)]));
+    }
+
+    #[test]
+    fn machine_client_must_exist_in_the_same_document() {
+        let doc = serde_yaml_ng::from_str("mcp: {files: {sign_in: {client_ref: absent}}}").unwrap();
+        let mut findings = Vec::new();
+        check_client_refs(&doc, Some(&doc), &mut findings);
+        assert!(matches!(
+            findings.as_slice(),
+            [KeyFinding {
+                kind: FindingKind::UnresolvedReference,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn machine_login_cannot_override_consent() {
+        let errors = judged(
+            "files: {url: 'https://files.example', description: Files, login: '${TOKEN}', sign_in: {client_ref: files}}",
+            LayerKind::Global,
+        );
+        assert!(matches!(
+            errors.as_slice(),
+            [(_, FindingKind::InvalidValue)]
+        ));
+    }
+
+    #[test]
+    fn machine_sign_in_rejects_company_options_even_when_null() {
+        let errors = judged(
+            "files: {url: 'https://files.example', description: Files, sign_in: {client_ref: files, identity: null, client: null}}",
+            LayerKind::Global,
+        );
+        assert!(matches!(
+            errors.as_slice(),
+            [
+                (_, FindingKind::NotPermittedInLayer),
+                (_, FindingKind::NotPermittedInLayer)
+            ]
+        ));
     }
 
     #[test]
@@ -1076,13 +1205,86 @@ mod tests {
             "mcp_clients: {google: {issuer: 'https://accounts.google.com', id: '${GOOGLE_ID}'}}\n",
         )
         .unwrap();
-        check_company_cross_refs(&company_doc, Some(&global_doc), &mut out);
+        check_client_refs(&company_doc, Some(&global_doc), &mut out);
         let pairs: Vec<_> = out.into_iter().map(|f| (f.key, f.kind)).collect();
         assert_eq!(
             pairs,
             [(
                 "mcp.drive.sign_in.client_ref".to_owned(),
                 FindingKind::UnresolvedReference
+            )]
+        );
+    }
+
+    #[test]
+    fn sign_in_client_signed_return_parses_explicit_true() {
+        let yaml = "\
+enabled:
+  url: 'https://b.example/mcp'
+  description: B
+  speaker_login: sign-in
+  sign_in:
+    client: {id: '${B_ID}', signed_return: true}
+";
+        let parsed = servers(
+            Some(&serde_yaml_ng::from_str(yaml).unwrap()),
+            LayerKind::Company,
+        )
+        .unwrap();
+        assert!(
+            parsed[&ProjectSlug::parse("enabled").unwrap()]
+                .sign_in
+                .as_ref()
+                .unwrap()
+                .client
+                .as_ref()
+                .unwrap()
+                .signed_return
+        );
+    }
+
+    #[test]
+    fn sign_in_client_signed_return_rejects_non_boolean_value() {
+        let yaml = "\
+a:
+  url: 'https://a.example/mcp'
+  description: A
+  speaker_login: sign-in
+  sign_in:
+    client: {id: '${A_ID}', signed_return: 'yes'}
+";
+        assert_eq!(
+            judged(yaml, LayerKind::Company),
+            [(
+                "mcp.a.sign_in.client.signed_return".to_owned(),
+                FindingKind::InvalidValue
+            )]
+        );
+    }
+
+    #[test]
+    fn mcp_clients_signed_return_parses_explicit_true() {
+        let yaml = "enabled: {issuer: 'https://id.example', id: '${B_ID}', signed_return: true}\n";
+        let parsed = clients(Some(&serde_yaml_ng::from_str(yaml).unwrap())).unwrap();
+        assert!(parsed[&ProjectSlug::parse("enabled").unwrap()].signed_return);
+    }
+
+    #[test]
+    fn mcp_clients_signed_return_rejects_non_boolean_value() {
+        let invalid_yaml =
+            "str_val: {issuer: 'https://id.example', id: '${A_ID}', signed_return: 'yes'}\n";
+        let mut out = Vec::new();
+        check_clients(
+            &serde_yaml_ng::from_str(invalid_yaml).unwrap(),
+            "mcp_clients",
+            &mut out,
+        );
+        let pairs: Vec<_> = out.into_iter().map(|f| (f.key, f.kind)).collect();
+        assert_eq!(
+            pairs,
+            [(
+                "mcp_clients.str_val.signed_return".to_owned(),
+                FindingKind::InvalidValue
             )]
         );
     }

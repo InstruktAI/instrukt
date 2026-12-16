@@ -1,5 +1,7 @@
 ---
 description: MCP access — agents reach declared MCP servers through `instrukt mcp list|list-tools|call`; a server is declared machine-wide or in a company home, its tools load only when listed, and a call carries the speaker's login, stored or signed in once in the person's own browser, or the company's own when nobody is asking.
+binding_reservations:
+  UC-MA16: remove-mcp-on-behalf-of-access
 ---
 # MCP Access — Spec
 
@@ -9,10 +11,11 @@ An agent reaches an MCP server through `instrukt mcp`, never through its
 agent program's own settings. A server is declared once, for the machine or
 for one company. Listing servers costs one line each; a server's tools enter
 the agent's context only when it lists them. A call carries the right login by
-code: the person being answered, or the company itself when nobody is asking.
-A person's login is either a value stored for them or one they sign in for
-once, in their own browser, when a call first needs it; instrukt keeps a
-signed-in login and renews it itself for as long as the server lets it.
+code: the person being answered, the company itself when nobody is asking, or
+the machine operator's own login on a machine-wide server. A signed-in login is
+obtained once in the person's or operator's own browser when a call first needs
+it; instrukt keeps that login encrypted at rest and renews it itself for as
+long as the server lets it.
 
 ## Canonical fields
 
@@ -44,13 +47,15 @@ mcp:
 | `description` | One line saying what the server is for; `list` shows it. Required. A description that spans lines is a validation finding. |
 | `speaker_login` | Company home only: how a speaker's login is obtained. `stored`, the default: the value stored for the speaker's member entry under `credential`. `sign-in`: the speaker signs in to the server once, and instrukt keeps that login (see Sign-in). |
 | `credential` | Company home only, with `speaker_login: stored`: the name under `members.<member>.credentials` whose value a speaker's call carries (`project/instrukt/spec/feature/configuration/company-homes`). |
-| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own login, references that home's secrets file, requires `credential` or `speaker_login: sign-in`, and is carried only by a call with no speaker; it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own login and references the machine's secrets file. |
-| `sign_in.mode` | With `speaker_login: sign-in`, optional: `authorization-code`, the default and only mode: interactive per-speaker browser sign-in. |
-| `sign_in.scopes` | With `speaker_login: sign-in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
-| `sign_in.client_ref` | With `speaker_login: sign-in`, optional: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across every company that references it, without exposing the host's secrets to any company home. |
-| `sign_in.client.id`, `sign_in.client.secret` | With `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
-| `sign_in.accept_return_without_issuer` | With `speaker_login: sign-in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
-| `sign_in.identity.url`, `sign_in.identity.email_field` | With `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own login, references that home's secrets file, requires `credential` or `speaker_login: sign-in`, and is carried only by a call with no speaker; it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own static login, references the machine's secrets file, and is mutually exclusive with `sign_in`. |
+| `sign_in` | In a company home with `speaker_login: sign-in`, or directly in the global layer (mutually exclusive with `login`): enables and configures interactive OAuth browser sign-in (see Sign-in). Declaring `sign_in` on a global server marks it authenticated (not open), so it is never offered to company sessions. |
+| `sign_in.mode` | Under `sign_in`, optional: `authorization-code`, the default and only mode: interactive browser sign-in. |
+| `sign_in.scopes` | Under `sign_in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
+| `sign_in.client_ref` | Required for global `sign_in`, optional for company sign-in: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across the host and every company that references it, without exposing the host's secrets to any company home. |
+| `sign_in.client.id`, `sign_in.client.secret` | Company home only, with `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
+| `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
+| `sign_in.accept_return_without_issuer` | Under `sign_in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
+| `sign_in.identity.url`, `sign_in.identity.email_field` | Company home only, with `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
 
 Global `mcp_clients.<name>` (declared only in `~/.instrukt/instrukt.yaml`) holds
 reusable host-level OAuth clients whose `issuer` (required authorization server
@@ -64,28 +69,38 @@ secret to another server. The discovered issuer is the one the authorization
 server's own metadata names, compared character for character; `instrukt mcp
 discover` reports it as `issuer`.
 
+A global `mcp_clients.<name>` may also carry `signed_return`, `true` or `false`
+(the default), with the meaning `sign_in.client.signed_return` has for a
+company's declared client: the operator's statement that the host client is
+registered with its authorization server for the `code id_token` response
+type. It holds for every company that references the host client.
+
 `instrukt config schema --company <name> mcp` shows these fields with their
 contracts for a company home, and `instrukt config schema --global mcp` (and
 `mcp_clients`) for the computer
 (`project/instrukt/spec/feature/configuration/configuration-editing`).
 
-A declaration that carries none of `credential`, `login` and `speaker_login:
-sign-in` is an open server: its calls carry no login. A company home's
-declaration takes the place of a machine-wide declaration of the same name for
-that company's work.
+A declaration that carries none of `credential`, `login`, `speaker_login:
+sign-in` and `sign_in` is an open server: its calls carry no login. A company
+home's declaration takes the place of a machine-wide declaration of the same
+name for that company's work.
 
 A shared company API key impersonating arbitrary users is not supported;
 `speaker_login` takes only `stored` or `sign-in`.
 
 These are validation findings naming the server and the field: an unknown
 field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
-`credential` or `sign_in` in the global layer; `mcp_clients` outside the global
-layer; `speaker_login: stored` without
-`credential`; `speaker_login: sign-in` together with `credential`; `sign_in`
-without `speaker_login: sign-in`; both `sign_in.client` and `sign_in.client_ref`
-set together; `sign_in.client_ref` naming no declared global `mcp_clients.<name>`
-key; `sign_in.mode` other than `authorization-code`; `sign_in.client` without
-`id`; an `accept_return_without_issuer` that is not `true` or `false`; one of
+`credential`, `sign_in.client` or `sign_in.identity` in the global layer;
+global `sign_in` without `client_ref`;
+`login` and `sign_in` set together in the global layer; `mcp_clients` outside
+the global layer; `speaker_login: stored` without `credential`;
+`speaker_login: sign-in` together with `credential`; `sign_in` without
+`speaker_login: sign-in` in a company home; both `sign_in.client` and
+`sign_in.client_ref` set together; `sign_in.client_ref` naming no declared
+global `mcp_clients.<name>` key (in either a company home or the global layer);
+`sign_in.mode` other than `authorization-code`; `sign_in.client` without `id`;
+an `accept_return_without_issuer`, a client's `signed_return` or a
+`mcp_clients.<name>.signed_return` that is not `true` or `false`; one of
 the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; a `login`
 without `credential` or `speaker_login: sign-in` in a company home; and a
@@ -99,18 +114,17 @@ recorded assignment for that session.
 
 | Caller | Declarations |
 | --- | --- |
-| A session whose recorded assignment names a company home | That company's, and the machine-wide open servers it does not replace. A machine-wide server that carries a login is offered there only when the company home declares that server itself. `--company` naming another company is refused. |
+| A session whose recorded assignment names a company home | That company's, and the machine-wide open servers it does not replace. An authenticated machine-wide server (carrying either static `login` or interactive `sign_in`) is offered there only when the company home declares that server itself. `--company` naming another company is refused. |
 | The local operator, outside any session, with `--company <name>` | The same as that company's sessions see. |
 | Any other caller | Every machine-wide declaration. |
 
-A recognized session working in a company home is not served as any other
-caller while its assignment is not recorded: `list-tools` and `call` are
-refused there, before any secret is read or any server contacted, naming the
-company and the missing binding, until the session's recorded assignment names
-that company. A session without an assignment outside company homes, and
-the local operator outside any session, are served as the table says. The
-working directory only withholds access; it never gives a session a company,
-a role or a login.
+A session without a recorded company assignment is served as any other caller
+regardless of its working directory; the working directory neither withholds
+access nor gives a session a company, a role or a login
+(`project/instrukt/policy/standing-agent-freedom`). An in-flight company
+conversation whose runtime binding is already recorded before its conversation
+record settles still fails closed through the company speaker lookup before
+any secret is read or any server contacted (`project/instrukt/spec/domain/company`).
 
 ### The login a call carries
 
@@ -127,9 +141,11 @@ fail-closed active-speaker lookup (`project/instrukt/spec/domain/company`,
   per the table below without inheriting any prior member's identity or
   credentials.
 
-Except for an authenticated workspace administrator invoking `list-tools` or
-`call` with `--obo <email>` (see On-behalf-of access below), no argument and no
-value the agent passes selects a speaker or a member.
+The active speaker determines whose member login `list-tools` and `call`
+use, including when a workspace administrator asks. Neither command accepts
+a member selector. An invocation that supplies one fails before credential
+lookup or server contact, so it cannot run under a different login. Tool
+arguments are data for the service and never select the connection.
 
 A speaker's stored logins are those of the one member entry of that company
 (`project/instrukt/spec/feature/configuration/company-homes`) whose email
@@ -151,6 +167,7 @@ needed for it.
 | A company's, with `login` | None | The company's `login`. |
 | A company's, without `login` | None | The call is refused naming the server and the missing company login. |
 | Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
+| Machine-wide, with `sign_in` | None: it is offered to no session that has a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
 
 A call that has a speaker never carries a company's or the machine's login. A
 stored value is sent as the request's `Authorization` header; a signed-in login
@@ -161,38 +178,6 @@ that person. instrukt adds no restriction of its own, by tool, by kind of call
 or by where the message came from: what the person may do is decided by the
 server's own permissions for the login they signed in with. The server's
 answer, a refusal included, reaches the caller as it does for any call.
-
-#### On-behalf-of access (`--obo <email>`)
-
-During an active company conversation turn whose verified speaker is a workspace
-administrator (`is_admin = true` from the company context's fail-closed speaker
-lookup), `instrukt mcp list-tools` and `instrukt mcp call` accept
-`--obo <email>` to act on behalf of another company member identified by
-canonical email address (compared without regard to case), enforced in code
-before any credential is read or any server is contacted:
-
-- **Caller authorization:** Only a verified active company conversation speaker
-  with `is_admin = true` may pass `--obo <email>`. A non-administrator speaker,
-  a direct operator turn with no addressed member speaker, an unbound session,
-  or any caller outside a company conversation turn is refused before reading a
-  credential or contacting a server (`general/principle/trust-and-guardrails`).
-- **Target credential isolation (no fallback):** The call resolves strictly the
-  target member's own login for that company and server — their existing usable
-  signed-in login (renewed when needed) for `speaker_login: sign-in`, or their
-  matching stored member credential for `speaker_login: stored`. When the target
-  member has no usable login for that server (has not signed in yet, or lacks a
-  matching member entry or stored credential), the call is refused naming the
-  target member and the server; it never falls back to the administrator's own
-  login or the company's service login, and never starts an interactive sign-in
-  on the target member's behalf.
-- **Dual audit:** Every `list-tools` and `call` invoked with `--obo <email>`
-  attributes the operation in the audit record to both the calling administrator
-  and the `on_behalf_of` target email, disclosing no credential values
-  (`project/instrukt/spec/feature/configuration/logging`,
-  `sdlc/policy/security-awareness`).
-- **Scope:** `--obo <email>` applies only to `list-tools` and `call`. Signing
-  out another person remains the local operator's outside-session `sign-out`
-  command.
 
 ### Sign-in
 
@@ -225,33 +210,40 @@ followed by that path. Each registration is kept in the state database with its
 issuer, client identifier, return id and return address, and for a declared
 client the SHA-256 digest of its secret.
 
-The client is the one referenced by `sign_in.client_ref` (global
-`mcp_clients.<name>`) or declared under `sign_in.client` when there is one. A
+A machine-wide sign-in always uses the host client named by `sign_in.client_ref`.
+A company can reference a host client, declare its own `sign_in.client` or use
+dynamic registration where offered. A
 global `mcp_clients.<name>` registration is host-scoped: instrukt creates one
 stable `<return id>` and return address for that host client and reuses it
-across every company home referencing it, so the host operator registers the
-redirect URI with the vendor (such as Google Cloud or Microsoft Entra) once
-rather than per company. State binding and `iss` verification keep each
-company's and speaker's sign-ins isolated. The client authenticates at the
-token and revocation endpoints with its secret by HTTP Basic authentication, or
-in the request body when the authorization server lists only
-`client_secret_post`; a client declared without a secret sends only its
-identifier. The operator registers a declared client's return address with the
-authorization server; `instrukt mcp clients` (for global clients) and
-`instrukt mcp list --company <company>` show it along with the non-secret
-client identifier (never the secret). When `ingress.url` changes, the operator
-updates it there. When a declared client's identifier or secret no longer
-matches its registration, that registration is retired and a new one, with a
-new return id, is made for the declared client as it now is. The logins and
-open sign-ins of the retired registration become unusable: they are removed and
-cancelled without a revocation request, and the next call starts a sign-in. A
-code or refresh token issued to one client is never sent with another client's
-credentials.
+across the machine home and every company home referencing it, so the host
+operator registers the redirect URI with the vendor (such as Google Cloud or
+Microsoft Entra) once rather than per server or per company. State binding and
+`iss` verification keep machine-wide and per-company, per-speaker sign-ins
+isolated. The client authenticates at the token and revocation endpoints with
+its secret by HTTP Basic authentication, or in the request body when the
+authorization server lists only `client_secret_post`; a client declared without
+a secret sends only its identifier. The operator registers a declared client's
+return address with the authorization server. `instrukt mcp clients` initializes
+registrations. For declared and referenced clients, `instrukt mcp list` reports
+an uninitialized registration until one exists. Once initialized it shows the
+non-secret client identifier and, when ingress is configured, the return
+address. When `ingress.url` changes, the operator updates the registered
+address. When a declared client's
+identifier or secret no longer matches its registration, that registration is
+retired and a new one, with a new return id, is made for the declared client as
+it now is. The logins and open sign-ins of the retired registration become
+unusable: they are removed and cancelled without a revocation request, and the
+next call starts a sign-in. A code or refresh token issued to one client is
+never sent with another client's credentials.
 
 Without a declared client instrukt registers one where the authorization
 server offers registration: a public client (`token_endpoint_auth_method:
 none`) whose one redirect address is the return address, for the authorization
-code and refresh token grants, named `instrukt <company>`. The registration is
+code and refresh token grants, named `instrukt <company>`; for a server that
+may take a signed return (see The signed return), it also asks for the `code
+id_token` response type and the `implicit` grant that OpenID Connect Dynamic
+Client Registration pairs with it, and the registration permits the signed
+return only when its answer grants both. The registration is
 refused when the authorization server's answer states something that
 contradicts what was asked: another redirect address, grant types without the
 authorization code grant, or a client authentication method that needs a
@@ -260,10 +252,11 @@ refused registration refuses the call naming the server and the declared
 client it needs; a server that offers no registration and has no declared
 client refuses the call the same way. A server that issues no refresh token
 gives logins that cannot be renewed (see Keeping and renewing a login). A
-dynamic registration is made again when the return address changes or the
-authorization server no longer knows the client; a new registration has a new
-return id. A login and a pending sign-in keep the registration they began
-with.
+dynamic registration is made again when the return address changes, when the
+authorization server no longer knows the client, or when a registration made
+without asking for the signed return is needed for a sign-in that takes one; a
+new registration has a new return id. A login and a pending sign-in keep the
+registration they began with.
 
 #### Discovery
 
@@ -281,11 +274,15 @@ authorization server whose metadata does not list `S256` among its code
 challenge methods is not used; a call that needs it is refused naming the
 server and the missing `S256`.
 
-Who signed in is learned in one of two ways (see Who signed in). Without
-`sign_in.identity`, the authorization server must be an OpenID Provider: its
-OpenID Connect discovery document names a UserInfo endpoint and a key set.
-When it is not, the call is refused naming the server and the missing
-`sign_in.identity`.
+In a company home, who signed in is learned in one of two ways (see Exchange
+and who signed in). Without `sign_in.identity`, the authorization server must
+be an OpenID Provider: its OpenID Connect discovery document names a UserInfo
+endpoint and a key set. When it is not, the call is refused naming the server
+and the missing `sign_in.identity`. A machine-wide sign-in serves the single
+machine operator with no speaker address to match against, so it does not
+require an OpenID Provider UserInfo endpoint or `sign_in.identity` (while still
+enforcing PKCE `S256`, `resource`, host-client issuer pinning, and issuer proof
+as below).
 
 #### Live OAuth discovery and ingress reachability check
 
@@ -298,9 +295,11 @@ When it is not, the call is refused naming the server and the missing
   `scopes_supported`, `registration_supported` (whether
   dynamic client registration is offered — Bucket A vs. pre-registered client
   Bucket B), `pkce_s256_supported`, `iss_parameter_supported` (RFC 9207),
-  `openid_provider` (whether UserInfo and JWKS are published), and
-  `ema_jwt_bearer_supported` (whether `urn:ietf:params:oauth:grant-type:jwt-bearer`
-  is advertised). It writes no configuration or state.
+  `openid_provider` (whether UserInfo and JWKS are published),
+  `signed_return_offered` (whether the provider offers the signed return: see
+  The signed return), and `ema_jwt_bearer_supported` (whether
+  `urn:ietf:params:oauth:grant-type:jwt-bearer` is advertised). It writes no
+  configuration or state.
 - **`instrukt mcp check-ingress [--json]`** verifies local-boundary callback
   reachability without inspecting any other computer's configuration: it checks
   that `ingress.url` is configured locally and the cluster NATS endpoint is
@@ -356,12 +355,44 @@ they are signed in and can ask again. No turn is started for it. A pending
 sign-in that is not completed within ten minutes of its making expires, and
 the next call starts a new one.
 
+#### Machine-wide sign-in
+
+A `call` or `list-tools` to a machine-wide server declared with `sign_in`
+follows the same MCP authorization discovery, PKCE (`S256`), `resource`
+indicator, host-client issuer pinning, issuer-proof checks (`iss`, signed
+return, or operator acceptance), cluster return claim, and encrypted storage
+under `INSTRUKT_STATE_KEY`, scoped strictly to the single-operator machine home
+and isolated from every company home (never colliding with any company name and
+never read or messaged by any company connector worker):
+
+- **Direct link surface** — When a sign-in needs browser approval, instrukt
+  promptly presents its single-use link on the invoking terminal or thread
+  without a company connector. The caller gets a bounded outcome and can
+  continue under the operator's login once the operator completes sign-in
+  within the pending lifetime. No code, verifier, client secret or token is
+  printed or logged.
+- **Single-operator exchange and renewal:** Because the machine home has one
+  operator and no speaker email address to match against, exchange and renewal
+  perform no speaker-email matching (when a signed return is taken, full
+  signed-return ID token validation still runs before and after code exchange).
+  The local operator and platform sessions authorized to use that server
+  share the stored login. Instrukt renews it proactively before expiry and
+  once on HTTP `401`, with one renewal at a time across concurrent callers.
+  When renewal is needed but no refresh token was issued or the provider
+  returns `invalid_grant`, instrukt removes the login and starts a fresh sign-in.
+  If the state key is unavailable or cannot decrypt the login, access
+  fails closed. The operator can clear the affected server's login even when
+  unreadable and sign in again with a working key.
+
 #### The link
 
 The link is the authorization server's authorization endpoint with:
-`response_type=code`, the client, the registration's return address, the
-scopes, a state, a code challenge with `code_challenge_method=S256`,
-`resource` (the server's `url`), and, without `sign_in.identity`, a nonce. The
+`response_type=code`, or `code id_token` for a sign-in that takes a signed
+return (see The signed return), the client, the registration's return
+address, the scopes, with `openid` among them whenever the sign-in takes a
+signed return, a state, a code challenge with
+`code_challenge_method=S256`, `resource` (the server's `url`), and a nonce
+whenever the sign-in takes a signed return or has no `sign_in.identity`. The
 state, the nonce and the code verifier are each the base64url form of 256
 random bits, made for this one sign-in; the code challenge is the base64url
 form of the SHA-256 digest of the verifier. The state is bound to the company,
@@ -373,38 +404,49 @@ usable once, within the sign-in's ten minutes.
 #### The return
 
 The authorization server sends the person's browser to the registration's
-return address. The ingress computer's receiver
+return address, with the return in the address's query, or, for a sign-in
+that takes a signed return, in the address's fragment, which the browser does
+not send. The ingress computer's receiver
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`)
 takes it without a signature and knows no company or pending sign-in. It
 checks only the request:
 
-- The method is `GET`; another method is answered `405`.
+- The method is `GET` or `POST`; another method is answered `405`.
 - The path is the sign-in path followed by one return id in its form;
   another path is not found.
+- A `POST` is taken only from the return page itself: its origin is the
+  return address's own origin and its body is a form. Another `POST` is
+  answered `403`.
 - A return without a `state` belongs to no pending sign-in: it is received
-  and discarded, nothing is written, and the browser is shown the same page as
-  for any return. The pending sign-in it may have come from ends by its own
-  lifetime, and the person is told nothing that the return did not establish.
-- Otherwise the query is decoded once and carries one nonempty `state`, and
-  exactly one of `code` and `error`, each once; `iss` at most once. Other
-  parameters are ignored. A repeated, missing or undecodable parameter, or a
-  request larger than the receiver takes, is answered `400`.
+  and discarded, nothing is written, and the browser is shown the return page.
+  The pending sign-in it may have come from ends by its own lifetime, and the
+  person is told nothing that the return did not establish.
+- Otherwise the query of a `GET`, or the form of a `POST`, is decoded once
+  and carries one nonempty `state`, and exactly one of `code` and `error`,
+  each once; `iss` at most once, and `id_token` at most once and only with
+  `code`. Other parameters are ignored. A repeated, missing or undecodable
+  parameter, or a request larger than the receiver takes, is answered `400`.
 
-It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256 digest of the
-state and carrying the return id, the code or the error code, and `iss` when
-present. The entry is written only when no entry holds that key, and expires
-after ten minutes unclaimed. At most 1,000 sign-in entries exist at once;
-beyond that a return is answered `503` and nothing is written. The entry is no
-event: nothing is published to the event stream and nothing can subscribe to
-it.
+It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256
+digest of the state and carrying the return id, whether the return came in
+the query or in the fragment, the code or the error code, `iss` when present,
+and the ID token when present. The entry is written only when no entry holds
+that key, and expires after ten minutes unclaimed. At most 1,000 sign-in
+entries exist at once; beyond that a return is answered `503` and nothing is
+written. The entry is no event: nothing is published to the event stream and
+nothing can subscribe to it.
 
-The browser is shown a plain page saying that the return was received and
-that the person can go back to the conversation. It does not say that a login
-was accepted, loads nothing from elsewhere, and is sent with
-`Cache-Control: no-store` and `Referrer-Policy: no-referrer`. The receiver,
-the runner and their logs, status and recorded causes never hold a return's
-query, code, state, verifier or token. The operator's edge filters abuse of
-the sign-in path as it does for sources.
+The browser is shown the return page: a plain page saying that the return was
+received and that the person can go back to the conversation. When the
+browser's address carries a fragment, the page sends the fragment's fields
+once to the same address as a form `POST`, removes the fragment from the
+address, and says instead whether the receiver took the return. It does not
+say that a login was accepted, loads nothing from elsewhere, runs no script
+but the receiver's own, and is sent with `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. The receiver, the runner and their logs,
+status and recorded causes never hold a return's query, fragment, form, code,
+state, ID token, verifier or token. The operator's edge filters abuse of the
+sign-in path as it does for sources.
 
 #### Claiming a return
 
@@ -413,11 +455,16 @@ own open sign-ins. It claims an entry by reading and removing it in one
 operation, and then, in one transaction, moves the sign-in from `open` to
 `exchanging`, only when it is still open and unexpired; a sign-in that is no
 longer open is never exchanged, and an entry made again for it expires
-unread. A return whose return id is not the sign-in's registration's, or whose
-`iss` differs from the issuer, is not accepted: the sign-in closes as `failed`.
-Where the authorization server's metadata says it sends `iss`, a return
-without it is not accepted either. A return carrying an error closes the
-sign-in as `declined`.
+unread. A return whose return id is not the sign-in's registration's, or that
+came otherwise than its sign-in's response mode allows, is not accepted: the
+sign-in closes as `failed`. A sign-in that takes a signed return allows a
+return only in the fragment, and any other sign-in only in the query. A return
+that passes these checks and carries an error closes the sign-in as
+`declined`; it carries no code, and nothing is exchanged. Otherwise a return
+whose `iss` differs from the issuer is not accepted: the sign-in closes as
+`failed`. Where the authorization server's metadata says it sends `iss`, a
+return without it is not accepted either. A return of a sign-in that takes a
+signed return is accepted only as The signed return says.
 
 #### The return path and the issuer
 
@@ -425,24 +472,84 @@ A return path of its own shows only which registration a return claims to
 belong to. It does not show which authorization server sent the return: an
 authorization server that knows its own return path can register that path
 for a client of its own at another authorization server. Only `iss` on the
-return names the authorization server that issued the code.
+return, or the issuer of an ID token signed for the returned code (see The
+signed return), names the authorization server that issued the code.
 
-A server whose authorization server announces in its metadata that it names
-itself on the return (`authorization_response_iss_parameter_supported: true`)
-is always checked by that: a return without `iss`, or with another one, is not
-accepted. A server whose authorization server does not announce it is signed
-in to only when its declaration has `sign_in.accept_return_without_issuer:
-true`; without it a call that needs a sign-in is refused naming the server and
-the missing acceptance, and once the server's metadata is known to the
-computer, `instrukt config validate --company <company>` reports the same.
-Declaring it means that the operator trusts that authorization server not to
-misuse the return path and state it learns. A compromised one can register
-that return path for a client of its own at any other authorization server
-that accepts such a registration and names no issuer on its return, whether
-or not that server belongs to the company home or is declared in instrukt at
-all; it can then send a person there to sign in, receive the code and the
-verifier at its own token endpoint, and use the person's login at that
-server.
+Whether a return must name its issuer, and how, is decided when the sign-in
+starts, in this order:
+
+1. A server whose authorization server announces in its metadata that it
+   names itself on the return
+   (`authorization_response_iss_parameter_supported: true`) is always checked
+   by that: a return without `iss`, or with another one, is not accepted.
+2. Otherwise, a server whose declaration has
+   `sign_in.accept_return_without_issuer: true` is signed in to with a return
+   that does not name its issuer, as the operator accepted.
+3. Otherwise, where the authorization server and the client's registration
+   offer it, the sign-in takes a signed return (see The signed return).
+4. Otherwise a call that needs a sign-in is refused naming the server, the
+   missing acceptance and the missing signed return, and once the server's
+   metadata is known to the computer, `instrukt config validate --company
+   <company>` reports the same.
+
+Declaring `sign_in.accept_return_without_issuer: true` means that the operator
+trusts that authorization server not to misuse the return path and state it
+learns. A compromised one can register that return path for a client of its
+own at any other authorization server that accepts such a registration and
+names no issuer on its return, whether or not that server belongs to the
+company home or is declared in instrukt at all; it can then send a person
+there to sign in, receive the code and the verifier at its own token
+endpoint, and use the person's login at that server.
+
+#### The signed return
+
+A server's authorization server and the client's registration offer the
+signed return when, at the sign-in's start, both hold:
+
+- The authorization server is an OpenID Provider whose discovery document
+  lists `code id_token` among its response types, names a key set, and lists
+  the algorithms it signs ID tokens with, at least one of them a supported
+  one: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256` or
+  `ES384`. No other algorithm is used for a signed return: not a symmetric
+  `HS*` one, nor `EdDSA` or `ES512`.
+- The client's registration permits `code id_token`: the answer to a dynamic
+  registration states it, or, for a declared client, the operator's
+  declaration of that client states it (see Registrations).
+
+A sign-in that takes a signed return records with its pending sign-in that
+it does, together with the issuer, the client, that its return comes in the
+fragment, the address of the key set the issuer's metadata names, and the
+supported algorithms the provider lists for ID tokens.
+Nothing a return carries changes these, and such a sign-in never accepts a
+return checked less strictly.
+
+Its return is accepted only when, before its code is exchanged, all of these
+hold:
+
+- It came in the fragment, and carries a code and an ID token.
+- An `iss` on the return, when it carries one, equals the issuer.
+- The ID token is signed, with one of the recorded algorithms, by a key in
+  the key set at the recorded address, as that key set stands when the return
+  is claimed.
+- Its `iss` is the issuer and its `aud` contains the client; when `aud`
+  names others besides the client it carries `azp`, and an `azp` it carries
+  is the client.
+- It has not expired and was issued no earlier than the sign-in's start, each
+  within the small clock-skew allowance OpenID Connect Core §3.1.3.7 permits,
+  and its `nonce` is the sign-in's.
+- Its `c_hash` is the hash of the returned code that OpenID Connect requires
+  for this response type, and it names a subject.
+
+Any other return of such a sign-in closes it as `failed`, naming the check it
+failed: its code is never exchanged, and no weaker check is tried. A return
+carrying an error is decided as Claiming a return says.
+
+After the exchange, who signed in is asked as Exchange and who signed in
+says; an ID token in the token answer names the same issuer and subject as
+the returned one, or the login is discarded and revoked where the authorization
+server offers revocation and the sign-in closes as `failed`. The returned ID
+token is used for these checks only: it is kept in no state, log, status or
+recorded cause.
 
 #### Exchange and who signed in
 
@@ -481,9 +588,19 @@ request closes it as `failed`.
 
 A login is kept in the state database for the company, the person's address
 and the server, with the resource it was issued for (the server's `url` at
-sign-in), its registration, the access token and when it runs out, the refresh token and the scopes. It is never written to
-the company home. No value of it is shown to the agent: the output rule below
-removes it from everything a server returns.
+sign-in), its registration, the access token and when it runs out, the refresh
+token and the scopes. Access tokens, refresh tokens, confidential dynamic
+client secrets, and active sign-in PKCE verifiers are encrypted at rest under
+the machine-local `INSTRUKT_STATE_KEY`
+(`project/instrukt/spec/feature/work/state-database`,
+`project/instrukt/spec/feature/configuration/owned-files`); neither the tokens
+nor their encryption key are ever written to the company home. A call whose
+stored login cannot be decrypted fails closed naming `INSTRUKT_STATE_KEY` and
+recovery (`instrukt mcp sign-out`) without disclosing ciphertext or key bytes;
+`instrukt mcp sign-out` still deletes an undecryptable login and skips
+best-effort revocation so the person or operator can recover and sign in again.
+No value of it is shown to the agent: the output rule below removes it from
+everything a server returns.
 
 A login is used only for the resource it was issued for, and renewed only at
 its own authorization server with its own client.
@@ -533,8 +650,9 @@ failed one does not keep a removed login.
 
 | Who | Does |
 | --- | --- |
-| The person | Asks the agent to be signed out of a server, or of all; the agent runs `instrukt mcp sign-out [<name>]`, which acts for the speaker of its turn: their company, their address and the named server or every server. |
-| The local operator | Removes a person's logins for a company with `instrukt mcp sign-out --company <company> --email <address> [<name>]`, outside any session; inside a session this form is refused, and no caller selects another person that way. |
+| A company speaker | Asks the company agent to be signed out of a server, or of all; the agent runs `instrukt mcp sign-out [<name>]`, which acts for the speaker of its turn: their company, their address and the named server or every server. |
+| The local operator (machine-wide) | Directly or through a session acting for the operator in machine scope, clears the named machine server's login even if unreadable and cancels its pending sign-in. Other servers and company logins are unaffected. Remote revocation is best effort when the token is readable. |
+| The local operator (for a company) | Removes a person's logins for a company with `instrukt mcp sign-out --company <company> --email <address> [<name>]`, outside any session; inside a session this form is refused, and no caller selects another person that way. |
 | The authorization server | Refuses a renewal with `invalid_grant`. |
 
 A removal covers the login and every sign-in of that company, person and
@@ -593,13 +711,14 @@ the local operator's.
 
 | Command | Does |
 | --- | --- |
-| `instrukt mcp list` | Names each server the caller sees with its description and where it is declared, and for a server with a declared or host-referenced sign-in client the client identifier and return address to register for it (never any secret). Contacts no server and reads no secret. |
-| `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Outside any session (local operator), materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in; in an admin DM, strictly read-only (never reads secrets). |
-| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider). Writes nothing. |
-| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration. |
-| `instrukt mcp list-tools [--obo <email>] <name>` | Returns that server's tool catalog: each tool's name, description and input shape. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
-| `instrukt mcp call [--obo <email>] <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. With `--obo <email>` (verified workspace administrator callers only), runs under that target member's own login and dual-audits caller and `on_behalf_of`. |
-| `instrukt mcp sign-out [<name>]` | Removes the speaker's signed-in login for that server, or for every server of the company. Refused in a session with no speaker. |
+| `instrukt mcp list` | Names each visible server with its description and origin. Shows available registration details for declared and host-referenced clients as described in Registrations. Contacts no server, initializes no registration and reads no secret. |
+| `instrukt mcp clients [--company <name>] [--json]` | Without `--company`, lists global `mcp_clients.<name>` entries declared on this host with their pinned issuers, non-secret client identifiers, descriptions and stable shared return addresses; with `--company <name>`, lists company-declared `mcp.<server>.sign_in.client` entries with their client identifiers and return addresses. Materializes or refreshes those registrations so the return address can be registered at the vendor before first sign-in, never disclosing secrets, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp discover <url> [--json]` | Probes a remote MCP server's OAuth/OIDC/EMA metadata live (Bucket A DCR vs. Bucket B pre-registered client vs. EMA `jwt-bearer`, PKCE `S256`, RFC 9207 `iss`, OpenID Provider, signed return). Writes nothing, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
+| `instrukt mcp list-tools <name>` | Returns that server's tool catalog with each tool's name, description and input shape. |
+| `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
+| `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
+| `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
 
 - `list` and `list-tools` accept `--json`.
@@ -641,12 +760,14 @@ the local operator's.
 
 ```gherkin
 Given a company member asks the company's agent for work that needs a server the company declares with stored logins
-When the agent calls a tool of that server
-Then the call reaches the server under that member's own login
+When the agent lists the server's tools and calls one of them
+Then both requests reach the server under that member's own login, including when the member is a workspace administrator
 And the agent supplied no credential
 But when that member has no stored login for the server
 Then the call is refused naming the member and the missing login
 And no other login is used
+But when the agent requests either operation under another member's login
+Then the request fails without contacting the server
 ```
 
 ### UC-MA2: Run a company's unattended work under the company's own login
@@ -764,7 +885,7 @@ And speakers' tokens remain isolated by company and email address
 ```gherkin
 Given an operator or admin is connecting a remote MCP server URL
 When they run `instrukt mcp discover <url>`
-Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata and EMA `jwt-bearer`
+Then instrukt reports whether the server supports dynamic registration, PKCE S256, RFC 9207 `iss`, OpenID Provider metadata, the signed return and EMA `jwt-bearer`
 When they run `instrukt mcp check-ingress`
 Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end through the real external sign-in return path without reading any other computer's configuration
 ```
@@ -775,24 +896,70 @@ Then instrukt verifies local `ingress.url` and the cluster endpoint end-to-end t
 Given a company member whose connector record marks them as a workspace administrator sends a direct message to the company's agent asking to connect a service
 When the company agent inspects `mcp` config and patches `mcp.<name>` for its own company
 Then the patch is accepted and validated
-But when a non-administrator asks, or when an administrator asks in a shared channel rather than a direct message, or when a patch touches keys outside `mcp`
-Then instrukt refuses the command naming the direct-message administrator requirement
 ```
 
 ### UC-MA15
 
-### UC-MA16: Administrator calls an MCP server on behalf of another company member
+### UC-MA16
+
+### UC-MA17: Sign in to a server whose provider proves its return by signature
 
 ```gherkin
-Given a company workspace administrator addresses the company's agent asking it to inspect tools or act on behalf of another company member
-When the agent runs an MCP tool listing or tool call on behalf of that member by canonical email
-And that member holds a usable login for that server
-Then the call reaches the server under that member's own login and permissions
-And the recorded audit trail attributes the operation to both the calling administrator and the target member
-But when that target member has not signed in to or lacks a login for that server
-Then the call is refused naming the target member and neither the administrator's login nor the company's login is used
-But when a non-administrator speaker attempts to act on behalf of another member
-Then the call is refused before contacting the server
+Given a company declares a server with sign-in whose authorization server does not name itself on the return but signs its returns as an OpenID Provider for the company's client
+And the operator has not accepted returns without an issuer for that server
+And a company member who has never signed in to it asks the agent for work that needs it
+When the member signs in with their own address from the link they receive
+Then the call reaches the server under the member's own login
+And the same turn answers
+But when the return of that sign-in carries no signed proof, or a proof that is not for that sign-in, that code or that authorization server
+Then the code is not exchanged, no login is kept, and the agent's call learns that the sign-in failed
+```
+
+### UC-MA18: Stored MCP sign-in credentials are encrypted at rest and fail closed without their key
+
+```gherkin
+Given a company member signs in to an MCP server (including renewal and confidential dynamic client registration)
+When instrukt persists the resulting access token, refresh token, dynamic client secret, or active PKCE verifier in `state/instrukt.db`
+Then the raw SQLite rows and database bytes hold authenticated ciphertext under `INSTRUKT_STATE_KEY` in machine-local `secrets.env` and never plaintext tokens or secrets
+And neither the tokens nor `INSTRUKT_STATE_KEY` is written to the company home
+And subsequent calls and token renewals decrypt and use the login transparently
+But when `INSTRUKT_STATE_KEY` is missing, malformed, or replaced, or a stored ciphertext is tampered with or unencrypted
+Then a call using that login fails closed naming `INSTRUKT_STATE_KEY` without disclosing ciphertext or key material
+And `instrukt mcp sign-out` still removes the unusable login so the member can sign in again
+```
+
+### UC-MA19: Operator signs in once to a machine-wide MCP server and platform sessions reuse the login
+
+```gherkin
+Given the machine operator has declared a machine-wide MCP server configured for interactive OAuth sign-in
+And the operator has never signed in to that server
+When the operator or a platform session lists that server's tools or calls one of its tools
+Then instrukt initiates OAuth sign-in through the ingress return path without requiring a company chat connector
+And presents the single-use sign-in link directly on the command surface without disclosing codes, verifiers, client secrets, or tokens
+When the operator completes sign-in in their browser through that link
+Then the operator or platform session can complete the requested operation under the signed-in login
+And the credentials are stored encrypted at rest under the machine-local state key
+And subsequent platform sessions reuse that login without prompting the operator to sign in again
+```
+
+### UC-MA20: Renew an expired or rejected machine-wide MCP login automatically
+
+```gherkin
+Given the machine operator has signed in to a machine-wide MCP server
+When the stored access token nears expiry or the server rejects it as unauthorized during a tool listing or tool call
+Then instrukt renews the login automatically using its refresh token and completes the call without prompting the operator again
+But when the authorization server refuses the renewal or no refresh token was issued
+Then the unusable login is removed and a new interactive sign-in starts with a fresh link on the command surface
+```
+
+### UC-MA21: Keep authenticated machine-wide MCP servers invisible to company sessions
+
+```gherkin
+Given the machine operator has declared an authenticated machine-wide MCP server (with interactive sign-in or a static machine login) and an open machine-wide MCP server
+When a company-scoped session lists visible MCP servers
+Then it sees the open machine-wide server (unless replaced by that company) and never sees the authenticated machine-wide server
+When that company-scoped session attempts to list tools or call the authenticated machine-wide server by name
+Then the call is refused without exposing the server or the machine operator's login
 ```
 
 ## Known caveats
@@ -801,8 +968,6 @@ Then the call is refused before contacting the server
   local program, or that keeps state between calls, is not.
 - A credential value a server returns changed, encoded or in pieces is not
   recognised and is not removed.
-- Refusing a session in a company home until it is bound holds for a session
-  that stays where the runner started it; it is not confinement.
 - A speaker's login is a stored value or a sign-in (interactive OAuth). A
   shared company API key impersonating arbitrary users is not supported.
 - A sign-in needs the person to open the link in a browser that reaches the
@@ -819,11 +984,11 @@ Then the call is refused before contacting the server
   differently than asked, or, without `sign_in.identity`, an authorization
   server that is no OpenID Provider. Each is refused with its reason.
 - A server whose authorization server does not announce that it names itself
-  on the return is signed in to only on the operator's acceptance; a
-  compromised authorization server could then capture a person's sign-in at
-  any other authorization server that accepts a registration of its return
-  path and names no issuer on its return, inside the company home or outside
-  it, declared in instrukt or not.
+  on the return is signed in to only on the operator's acceptance or by a
+  signed return. On the operator's acceptance a compromised authorization
+  server could capture a person's sign-in at any other authorization server
+  that accepts a registration of its return path and names no issuer on its
+  return, inside the company home or outside it, declared in instrukt or not.
 - The address comparison relies on what the server reports: with OpenID
   Connect a verified address, with a declared identity request what the
   operator's declaration asserts. It does not prove that one person holds the
@@ -843,18 +1008,39 @@ Then the call is refused before contacting the server
 - A person who can no longer reach the agent keeps their logins in the state
   database until they sign out, the operator removes them, or the
   authorization server refuses a renewal.
-- Logins lie in the state database, where any process of the same
-  operating-system user can read them; an isolated company guest holds no other
-  company's logins
-  (`project/instrukt/design/architecture/company-hosting`). With a person's own login the agent
-  holds that person's rights at the server, and in a channel text of other
-  people accompanies the speaker's message and can steer what happens under
-  the speaker's name.
+- Stored logins, dynamic client secrets, and active PKCE verifiers are
+  encrypted at rest in `state/instrukt.db` under `INSTRUKT_STATE_KEY` in
+  machine-local `secrets.env` (`project/instrukt/spec/feature/work/state-database`);
+  any process of the same operating-system user that can read both files shares
+  that OS-user trust boundary, while an isolated company guest holds no other
+  company's logins or key
+  (`project/instrukt/design/architecture/company-hosting`). With a person's own
+  login the agent holds that person's rights at the server, and in a channel
+  text of other people accompanies the speaker's message and can steer what
+  happens under the speaker's name.
 - The agent program's own MCP settings are untouched and unknown to instrukt:
   a server configured there is reached by that program, without these rules.
 - A speaker's logins are found by the email address the connector's provider
   holds for them. Two accounts the provider gives one address reach the same
   member entry.
+
+
+- A signed return carries an ID token through the person's browser and the
+  cluster endpoint until it is claimed, with the subject and whatever other
+  claims the provider puts in it; it is checked and then dropped.
+- An authorization server that lists the signed return but cannot produce it
+  for the client fails each sign-in that takes one; the operator's acceptance
+  of returns without an issuer, or an authorization server that names itself
+  on the return, is then the way to sign in.
+- An authorization server that signs ID tokens only with algorithms outside
+  the supported ones, such as `EdDSA` or `ES512`, does not offer the signed
+  return: its sign-ins are refused unless it names itself on the return or
+  the operator accepts returns without an issuer.
+- A machine-wide sign-in grants no additional MCP access. Platform and
+  unbound sessions already permitted to call the server under
+  `project/instrukt/spec/feature/configuration/roles-and-capabilities`
+  use the operator's scopes until sign-out or revocation. The machine home
+  has one operator, so there is no speaker email to match.
 
 ## See Also
 
@@ -866,6 +1052,10 @@ Then the call is refused before contacting the server
 - [project/instrukt/spec/feature/company/conversations](../company/conversations.md)
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](single-ingress-webhook-termination.md) — the receiver that serves the sign-in return.
 - [project/instrukt/spec/feature/work/state-database](../work/state-database.md) — where logins, clients and pending sign-ins are kept.
+
+- [project/instrukt/adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration](../../../adr/0008-signed-return-on-jsonwebtoken-and-direct-dynamic-registration.md) — why the signed return is verified on `jsonwebtoken` and registered by a direct RFC 7591 request rather than through `openidconnect`.
+
+- [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md) — why stored state-database credentials use application-level `ring` AES-256-GCM AEAD with `INSTRUKT_STATE_KEY` in `secrets.env` rather than SQLCipher or per-column `age`.
 - https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization — MCP authorization: protected resource metadata, authorization server discovery order, client registration, PKCE with `S256` required, `resource` in authorization and token requests, scope selection, the bearer header.
 - https://www.rfc-editor.org/rfc/rfc6749 — OAuth 2.0: the authorization code grant, `state`, optional refresh tokens, the refresh token grant and replacing a refresh token, `invalid_grant`; a code lifetime of at most ten minutes is recommended. The ten minutes of a pending sign-in are instrukt's own.
 - https://www.rfc-editor.org/rfc/rfc7636 — PKCE: a verifier of 43 to 128 unreserved characters with at least 256 bits of entropy, and `S256`, the base64url form of the verifier's SHA-256 digest.
@@ -877,3 +1067,6 @@ Then the call is refused before contacting the server
 - https://www.rfc-editor.org/rfc/rfc9207 — the `iss` authorization response parameter, compared exactly, and refused when missing from a server that says it sends it.
 - https://www.rfc-editor.org/rfc/rfc9700 — OAuth security best current practice: mix-up attacks between authorization servers and their defenses, among them a distinct return address per authorization server.
 - https://openid.net/specs/openid-connect-core-1_0.html — the ID token and its validation (§3.1.3.7), the UserInfo endpoint and its `sub` agreeing with the ID token's (§5.3.2), the `openid` and `email` scopes, `email` and `email_verified`.
+
+- https://openid.net/specs/openid-connect-core-1_0.html#HybridFlowAuth — the hybrid flow: `code id_token`, its ID token's `c_hash` and `nonce` checked before the code is used, and the token endpoint's ID token naming the same issuer and subject.
+- https://openid.net/specs/oauth-v2-multiple-response-types-1_0.html — `code id_token` and its default encoding in the fragment.

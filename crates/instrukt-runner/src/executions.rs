@@ -9,14 +9,15 @@
 //!
 //! - the workflow state moved on since the last look: the session is
 //!   making progress; its recovery starts afresh;
-//! - the todo waits on a person (a hold, or an approval gate that waits for
-//!   a human): the next evidence is not the session's to produce, so this
+//! - the todo is held (whether its hold waits on a person or on a condition)
+//!   or waits on a person (a person-wait hold, or an approval gate that waits
+//!   for a human): the next evidence is not the session's to produce, so this
 //!   observation sends no recovery input and reports no stopped execution;
 //!   a `Gone` session with an eligible keyed assignment still takes the
 //!   succession below, which is decided first;
 //! - a role attempt of the todo is live: the session waits for the helper
 //!   it started, whose ending reaches it through the runtime, and is left
-//!   alone as in a person wait;
+//!   alone as in a hold or person wait;
 //! - the session is `running` or `needs-input`: it is working or waiting
 //!   in its own thread;
 //! - its status cannot be observed: retried next tick, never an anomaly;
@@ -28,8 +29,9 @@
 //! The same transaction that saves a tick's observations appends their
 //! fleet-attention conditions (`fleet-attention`, "Attention conditions"):
 //! an execution newly reported as stopped, and a session that begins a wait
-//! for input while its todo does not wait on a person. Each session's waits
-//! on a todo are numbered in `input_waits`, which outlives the claim.
+//! for input while its todo is neither held nor waiting on a person. Each
+//! session's waits on a todo are numbered in `input_waits`, which outlives
+//! the claim.
 
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
@@ -85,6 +87,8 @@ pub enum Step {
 pub struct Look {
     /// The workflow state moved on since the last look.
     pub progressed: bool,
+    /// The todo carries any dispatch hold, as workflow's assignment relays it.
+    pub held: bool,
     /// The todo waits on a person, as workflow's assignment relays it.
     pub waits_on_person: bool,
     /// A role attempt of the todo is live, as workflow's assignment states.
@@ -97,15 +101,15 @@ pub struct Look {
 }
 
 /// The step for `execution` after the tick read `look`: progress first;
-/// then a todo waiting on a person or on a live role attempt is left
-/// alone, whatever its thread shows or an earlier recovery input became;
-/// then an unconfirmed recovery input is reported; then the session's state
-/// decides.
+/// then a held todo, a todo waiting on a person, or a todo with a live role
+/// attempt is left alone, whatever its thread shows or an earlier recovery
+/// input became; then an unconfirmed recovery input is reported; then the
+/// session's state decides.
 pub fn step(execution: &Execution, look: &Look) -> Step {
     if look.progressed {
         return Step::Progressed;
     }
-    if look.waits_on_person || look.role_attempt_live {
+    if look.held || look.waits_on_person || look.role_attempt_live {
         return Step::Wait;
     }
     if look.unconfirmed && !execution.anomaly_raised {
@@ -178,7 +182,7 @@ enum Transition {
 /// What the tick's look says of the session's wait for input: begun,
 /// ended, or not observed either way.
 fn waiting(look: &Look) -> Option<bool> {
-    if look.progressed || look.waits_on_person {
+    if look.progressed || look.held || look.waits_on_person {
         return Some(false);
     }
     match &look.observed {
@@ -506,6 +510,11 @@ impl<'a> Executions<'a> {
                 match sessions.adapter().and_then(|adapter| {
                     let mut request =
                         crate::keyed::request(self.state.home(), adapter.as_ref(), &key)?;
+                    request.candidates = Some(
+                        config
+                            .agents()?
+                            .select(Some(execution.role.as_str()), None)?,
+                    );
                     request.title = if key.starts_with("instrukt:task:") {
                         format!("task · {}", execution.todo)
                     } else {
@@ -526,8 +535,17 @@ impl<'a> Executions<'a> {
                         },
                     )
                 }) {
-                    Ok(thread) => {
-                        execution.session = thread.session;
+                    Ok(launch) => {
+                        crate::interfaces::record_session_attribution(
+                            cx.invocation.attribution(),
+                            self.state.home(),
+                            launch.thread.session.clone(),
+                            execution.role.clone(),
+                            launch.selection.as_ref(),
+                            crate::interfaces::AttributionScope::Project(project.slug.clone()),
+                            cx.now,
+                        );
+                        execution.session = launch.thread.session;
                         execution.recovery_sent = false;
                         execution.anomaly_raised = false;
                     }
@@ -540,9 +558,11 @@ impl<'a> Executions<'a> {
             }
             let recovery_id = format!("recovery:{}:{}", execution.session, execution.state);
             // The recovery input's outcome is read only where it can decide
-            // the step: progress, a person wait and a live role attempt come
-            // first, and an execution already reported is not reported again.
+            // the step: progress, a dispatch hold, a person wait and a live
+            // role attempt come first, and an execution already reported is
+            // not reported again.
             let unconfirmed = !progressed
+                && !assignment.held
                 && !assignment.waits_on_person
                 && !assignment.role_attempt_live
                 && !execution.anomaly_raised
@@ -554,6 +574,7 @@ impl<'a> Executions<'a> {
                 );
             let look = Look {
                 progressed,
+                held: assignment.held,
                 waits_on_person: assignment.waits_on_person,
                 role_attempt_live: assignment.role_attempt_live,
                 unconfirmed,
@@ -601,21 +622,48 @@ impl<'a> Executions<'a> {
                         execution.recovery_sent = true;
                         execution.anomaly_raised = true;
                         tracing::warn!(event="execution_incomplete", todo=%execution.todo, session=%execution.session);
-                        anomaly::notify(config, env, &execution.session.to_string(), None);
+                        let deep_link = sessions.adapter().ok().and_then(|adapter| {
+                            anomaly::best_effort_thread_link(adapter.as_ref(), &execution.session)
+                        });
+                        anomaly::notify(
+                            self.state.home(),
+                            config,
+                            env,
+                            cx.company,
+                            &execution.session.to_string(),
+                            deep_link.as_deref(),
+                            cx.now,
+                        );
                     }
                     Err(err @ SessionsError::Gone(_)) => {
                         tracing::warn!(event = "execution_recovery_undeliverable", todo = %execution.todo, session = %execution.session, error = %err);
                         gone_on_send = true;
                         execution.recovery_sent = true;
                         execution.anomaly_raised = true;
-                        anomaly::notify(config, env, &execution.session.to_string(), None);
+                        anomaly::notify(
+                            self.state.home(),
+                            config,
+                            env,
+                            cx.company,
+                            &execution.session.to_string(),
+                            None,
+                            cx.now,
+                        );
                     }
                     Err(err) => {
                         if look.observed == Observation::State(SessionState::Gone) {
                             execution.recovery_sent = true;
                             execution.anomaly_raised = true;
                             tracing::warn!(event = "execution_recovery_undeliverable", todo = %execution.todo, session = %execution.session, error = %err);
-                            anomaly::notify(config, env, &execution.session.to_string(), None);
+                            anomaly::notify(
+                                self.state.home(),
+                                config,
+                                env,
+                                cx.company,
+                                &execution.session.to_string(),
+                                None,
+                                cx.now,
+                            );
                         } else {
                             tracing::warn!(event = "execution_recovery_pending", todo = %execution.todo, session = %execution.session, error = %err);
                         }
@@ -625,7 +673,25 @@ impl<'a> Executions<'a> {
                     execution.recovery_sent = true;
                     execution.anomaly_raised = true;
                     tracing::warn!(event = "execution_incomplete", todo = %execution.todo, session = %execution.session);
-                    anomaly::notify(config, env, &execution.session.to_string(), None);
+                    let deep_link = (look.observed != Observation::State(SessionState::Gone))
+                        .then(|| {
+                            sessions.adapter().ok().and_then(|adapter| {
+                                anomaly::best_effort_thread_link(
+                                    adapter.as_ref(),
+                                    &execution.session,
+                                )
+                            })
+                        })
+                        .flatten();
+                    anomaly::notify(
+                        self.state.home(),
+                        config,
+                        env,
+                        cx.company,
+                        &execution.session.to_string(),
+                        deep_link.as_deref(),
+                        cx.now,
+                    );
                 }
             }
             if execution.anomaly_raised && !reported {
@@ -695,6 +761,7 @@ mod tests {
     fn seen(observed: Observation) -> Look {
         Look {
             progressed: false,
+            held: false,
             waits_on_person: false,
             role_attempt_live: false,
             unconfirmed: false,
@@ -784,6 +851,14 @@ mod tests {
             _: &TodoSlug,
         ) -> Result<bool, WorkInterfaceError> {
             Ok(true)
+        }
+
+        fn has_manual_hold(
+            &self,
+            _: &Transaction<'_>,
+            _: &ProjectSlug,
+        ) -> Result<bool, WorkInterfaceError> {
+            Ok(false)
         }
     }
 
@@ -896,6 +971,41 @@ mod tests {
             &home,
             &Look {
                 waits_on_person: true,
+                ..seen(Observation::State(SessionState::NeedsInput))
+            },
+        );
+        assert!(logged(&home).is_empty());
+    }
+
+    #[test]
+    fn an_ended_session_whose_todo_is_condition_held_is_left_alone() {
+        let look = Look {
+            held: true,
+            waits_on_person: false,
+            ..seen(Observation::State(SessionState::InputReady))
+        };
+        assert_eq!(step(&execution(false, false), &look), Step::Wait);
+    }
+
+    #[test]
+    fn an_unconfirmed_recovery_input_on_a_condition_held_todo_is_left_alone() {
+        let look = Look {
+            held: true,
+            waits_on_person: false,
+            unconfirmed: true,
+            ..seen(Observation::State(SessionState::Running))
+        };
+        assert_eq!(step(&execution(true, false), &look), Step::Wait);
+    }
+
+    #[test]
+    fn a_session_waiting_while_its_todo_is_condition_held_appends_nothing() {
+        let (_dir, home) = home();
+        tick(
+            &home,
+            &Look {
+                held: true,
+                waits_on_person: false,
                 ..seen(Observation::State(SessionState::NeedsInput))
             },
         );

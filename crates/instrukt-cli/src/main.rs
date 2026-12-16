@@ -77,7 +77,7 @@ enum Command {
     Blueprint(blueprint::BlueprintArgs),
     /// The work record and workflow (todos module).
     Todo(todo::TodoArgs),
-    /// Evaluation reports from the work record.
+    /// Evaluation reports and read-only queries over recorded evidence.
     Eval(eval::EvalArgs),
     /// Independent review evidence of exact commits, and moving it between computers.
     Review(review::ReviewArgs),
@@ -97,7 +97,7 @@ enum Command {
     Fleet(fleet::FleetArgs),
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),
-    /// Converge/check machine backup timer and module infrastructure across adopted projects; repair with the same command.
+    /// Converge/check machine backup timer, module infrastructure, and macOS local speech-to-text server across adopted projects and company homes; repair with the same command.
     ///
     /// It is also the upgrade of a home an earlier release left behind: owned
     /// stores and machine configuration older than this build, which every
@@ -166,6 +166,30 @@ fn run() -> ExitCode {
     if let Some(code) = unloadable_machine_layer(&matches) {
         return code;
     }
+    let opening = match authorization::opening(&matches) {
+        Ok(opening) => opening,
+        Err(error) => return report(&error),
+    };
+    if opening.older_documents() == instrukt_core::home::OlderDocuments::Refuse {
+        let home = match instrukt_core::home::Home::from_env() {
+            Ok(home) => home,
+            Err(error) => return report(&error.into()),
+        };
+        if let Err(error) = instrukt_core::config::Agents::check_current(&home) {
+            return report(&error.into());
+        }
+    } else if opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_)) {
+        let home = match instrukt_core::home::Home::from_env() {
+            Ok(home) => home,
+            Err(error) => return report(&error.into()),
+        };
+        match instrukt_core::config::Agents::inspection_notice(&home.opened(opening)) {
+            Ok(Some(notice)) => eprintln!("instrukt: {notice}"),
+            Ok(None) => {}
+            // Diagnostics must still run so validation can report unreadable documents.
+            Err(error) => tracing::debug!(event="inspection_notice_unavailable",%error),
+        }
+    }
     if let Command::Status(args) = &cli.command {
         return match Ctx::open(Opening::Diagnostic).and_then(|mut ctx| {
             let caller_error = match authorization::check(&ctx, &matches) {
@@ -214,10 +238,6 @@ fn run() -> ExitCode {
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
     let company_init = authorization::company_init(&matches);
-    let opening = match authorization::opening(&matches) {
-        Ok(opening) => opening,
-        Err(error) => return report(&error),
-    };
     let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
@@ -270,7 +290,9 @@ fn run() -> ExitCode {
             if let Command::Config(config_args) = &cli.command
                 && let Some(company) = config_args.validated_company()
             {
-                layers.push(instrukt_core::config::Layer::Company(company.clone()));
+                layers.push(instrukt_core::config::Layer::company_at(
+                    &ctx.home, company, &ctx.cwd,
+                )?);
             }
             for layer in layers {
                 if let Some(notice) =
@@ -294,11 +316,40 @@ fn run() -> ExitCode {
             Err(error) => return report(&error),
         }
     }
+    let governed = authorization::governed_classification(&matches);
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
+    let (caller_session, caller_recorded) = match authorization::caller_identity(&ctx) {
+        Ok(identity) => identity,
+        Err(error) if authorization::strict_inspection(&matches) => {
+            tracing::debug!(event = "inspection_caller_undetermined", %error);
+            (None, None)
+        }
+        Err(error) => {
+            if let Some(cmd) = &governed
+                && !authorization::is_version_refusal(&error)
+            {
+                let (outcome, code) = authorization::classify_error(&error);
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: None,
+                    caller_recorded: None,
+                }
+                .record(cmd, outcome, Some(code));
+            }
+            return report(&error);
+        }
+    };
     let admission = match &workspace_scope {
-        Some(scope) => authorization::check_workspace(&ctx, &matches, scope),
-        None => authorization::check(&ctx, &matches),
+        Some(scope) => authorization::check_workspace_with_caller(
+            &ctx,
+            &matches,
+            scope,
+            caller_recorded.as_ref(),
+        ),
+        None => authorization::check_with_caller(&ctx, &matches, caller_recorded.as_ref()),
     };
     match admission {
         Ok(()) => {}
@@ -308,7 +359,22 @@ fn run() -> ExitCode {
         {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
         }
-        Err(error) => return report(&error),
+        Err(error) => {
+            if let Some(cmd) = &governed
+                && !authorization::is_version_refusal(&error)
+            {
+                let (outcome, code) = authorization::classify_error(&error);
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: caller_session.as_ref(),
+                    caller_recorded: caller_recorded.as_ref(),
+                }
+                .record(cmd, outcome, Some(code));
+            }
+            return report(&error);
+        }
     }
     if matches!(&cli.command, Command::Workspace(args) if args.writes()) {
         ctx.home = ctx.home.opened(Opening::Write);
@@ -338,7 +404,16 @@ fn run() -> ExitCode {
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
         Command::Company(args) => company::run(args, &mut ctx),
-        Command::Mcp(args) => mcp::run(args, &mut ctx),
+        Command::Mcp(args) => mcp::run(
+            args,
+            &mut ctx,
+            instrukt_runner::mcp::Caller {
+                session: caller_session.clone(),
+                company: caller_recorded
+                    .as_ref()
+                    .and_then(|(assignment, _)| assignment.company.clone()),
+            },
+        ),
         Command::Agents(args) => agents::run(args, &mut ctx),
         Command::Secrets(args) => secrets::run(args, &mut ctx),
         Command::Config(args) => config::run(args, &mut ctx),
@@ -356,21 +431,142 @@ fn run() -> ExitCode {
         Command::Todo(args) => todo::run(args, &mut ctx),
         Command::Eval(args) => eval::run(args, &mut ctx),
         Command::Review(args) => review::run(args, &mut ctx),
-        Command::Events(args) => events::run(args, &mut ctx),
+        Command::Events(args) => events::run(
+            args,
+            &mut ctx,
+            instrukt_runner::events::SignalCaller {
+                session: caller_session.as_ref(),
+                recorded: caller_recorded.as_ref(),
+            },
+        ),
         Command::History(args) => history::run(args, &mut ctx),
         Command::Webhooks(args) => webhooks::run(args, &mut ctx),
         Command::Run(args) => runner::run_run(args, &mut ctx),
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
         Command::Fleet(args) => fleet::run(args, &mut ctx),
-        Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
+        Command::Sessions(args) => runner::run_sessions(
+            args,
+            &mut ctx,
+            caller_session.as_ref(),
+            caller_recorded.as_ref().map(|(_, caps)| caps),
+        ),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
     };
-    match outcome.and_then(|code| ctx.out.flush().map(|()| code)) {
-        Ok(code) => code,
-        Err(err) => report(&err),
+    let result = outcome.and_then(|code| ctx.out.flush().map(|()| code));
+    if !ctx.meter.is_empty()
+        && !instrukt_core::fsx::fence_refused()
+        && (ctx.home.opening() == Opening::Write || ctx.home.state_db_file().exists())
+    {
+        instrukt_runner::outside_calls::record_handover(
+            &ctx.home,
+            ctx.meter.drain(),
+            ctx.clock.now(),
+        );
+    }
+    match result {
+        Ok(code) => {
+            if let Some(cmd) = &governed {
+                let (act_outcome, act_code) = if code == ExitCode::SUCCESS {
+                    (instrukt_todos::activity::ActionOutcome::Completed, None)
+                } else {
+                    (
+                        instrukt_todos::activity::ActionOutcome::Failed,
+                        Some(instrukt_todos::activity::OutcomeCode::Unknown),
+                    )
+                };
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: caller_session.as_ref(),
+                    caller_recorded: caller_recorded.as_ref(),
+                }
+                .record(cmd, act_outcome, act_code);
+            }
+            code
+        }
+        Err(err) => {
+            if let Err(flush_err) = ctx.out.flush() {
+                tracing::debug!(event = "stdout_flush_before_error_failed", error = %flush_err);
+            }
+            if let Some(cmd) = &governed
+                && !authorization::is_version_refusal(&err)
+            {
+                let (act_outcome, act_code) = authorization::classify_error(&err);
+                RecordContext {
+                    ctx: &ctx,
+                    matches: &matches,
+                    workspace_scope: workspace_scope.as_ref(),
+                    caller_session: caller_session.as_ref(),
+                    caller_recorded: caller_recorded.as_ref(),
+                }
+                .record(cmd, act_outcome, Some(act_code));
+            }
+            report(&err)
+        }
+    }
+}
+
+struct RecordContext<'a> {
+    ctx: &'a Ctx,
+    matches: &'a clap::ArgMatches,
+    workspace_scope: Option<&'a instrukt_core::workspace::Scope>,
+    caller_session: Option<&'a instrukt_core::ids::SessionRef>,
+    caller_recorded: Option<&'a authorization::Recorded>,
+}
+
+impl RecordContext<'_> {
+    fn record(
+        &self,
+        cmd: &authorization::GovernedCommand,
+        outcome: instrukt_todos::activity::ActionOutcome,
+        code: Option<instrukt_todos::activity::OutcomeCode>,
+    ) {
+        // If an earlier write in this invocation already hit the write fence,
+        // the process is aborting with `FENCE_EXIT` and must attempt no further writes.
+        if instrukt_core::fsx::fence_refused() {
+            return;
+        }
+        let machine_id = instrukt_core::machine::existing_machine_id(&self.ctx.home)
+            .ok()
+            .flatten()
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let eval_fingerprint = instrukt_core::publication::EvalFingerprint::current(&self.ctx.home)
+            .ok()
+            .flatten()
+            .map(|fp| fp.fingerprint);
+        let scope = authorization::resolve_entry_scope(
+            self.ctx,
+            self.matches,
+            self.workspace_scope,
+            self.caller_recorded,
+        );
+        let role = self
+            .caller_recorded
+            .map(|(assignment, _)| assignment.role.to_string());
+        let entry = instrukt_todos::activity::GovernedEntry {
+            occurred_at: self.ctx.clock.now(),
+            machine_id,
+            session_id: self.caller_session.map(ToString::to_string),
+            role,
+            human_involved: cmd.human_involved,
+            scope,
+            eval_fingerprint,
+            action: cmd.action,
+            subject: self
+                .ctx
+                .activity_subject
+                .clone()
+                .or_else(|| cmd.subject.clone()),
+            outcome,
+            code,
+            result_ref: self.ctx.activity_ref.clone(),
+        };
+        instrukt_todos::activity::record_best_effort(&self.ctx.home, entry);
     }
 }
 

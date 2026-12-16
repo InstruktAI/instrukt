@@ -82,9 +82,8 @@ classify() {
     Cargo.toml | Cargo.lock) known=true rust=true deps=true graphify=true t3=true ;;
     # A crate's manifest names its dependencies and its licence.
     crates/*/Cargo.toml) known=true rust=true deps=true ;;
-    # The toolchain, cargo and nextest configuration, and the shared test
-    # support compiled into the CLI's integration tests.
-    rust-toolchain* | .cargo/* | .config/* | tests/*)
+    # The toolchain, cargo and nextest configuration.
+    rust-toolchain* | .cargo/* | .config/*)
         known=true rust=true graphify=true t3=true ;;
     clippy.toml | schemas/*) known=true rust=true ;;
     deny.toml) known=true deps=true ;;
@@ -97,14 +96,14 @@ classify() {
     # engine and its pin (instrukt-blueprint), module installation and the
     # generation the runner drives, the runtime facade and T3 adapter, and the
     # crates those build on.
-    crates/instrukt-cli/* | crates/instrukt-blueprint/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/*)
+    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-blueprint/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/*)
         graphify=true ;;
     esac
     case $1 in
     # What the T3 contract test runs: the CLI and its harness, the runtime
     # facade and T3 adapter with its pin (instrukt-runtime-t3), the crates it
     # builds on (instrukt-blueprint among them), and dispatch.
-    crates/instrukt-cli/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-blueprint/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/* | crates/instrukt-todos/*)
+    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-blueprint/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/* | crates/instrukt-todos/*)
         t3=true ;;
     esac
     case $1 in
@@ -116,12 +115,13 @@ classify() {
     # Shipped documents the workspace tests read: the instrukt-todos unit
     # tests run against the workflow flavor (docs/domain/sdlc/workflow/), the
     # CLI's integration tests read every Markdown document under
-    # docs/domain/sdlc/ and docs/general/, and the instrukt-company unit tests
-    # compile docs/domain/company/procedure/assistance.md and
-    # docs/general/procedure/technical-coordinator.md in. In a case pattern `*`
-    # also matches `/`, so the Markdown patterns reach every depth.
-    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/general/*.md | \
-        docs/domain/company/procedure/assistance.md)
+    # docs/domain/sdlc/, docs/system/ and docs/domain/general/, and the
+    # instrukt-company unit tests compile
+    # docs/domain/company/procedure/assistance.md and
+    # docs/domain/general/procedure/technical-coordinator.md in. In a case
+    # pattern `*` also matches `/`, so the Markdown patterns reach every depth.
+    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/system/*.md | \
+        docs/domain/general/*.md | docs/domain/company/procedure/assistance.md)
         known=true rust=true docs=true ;;
     # Documents no test reads (the index and schema files of those trees
     # among them), the rendered instruction file and skills, the

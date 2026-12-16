@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'How the todo orchestrator takes a design judgment still uncertain after grounding to one adversarial peer, and why no dispatched session invokes one.'
-visibility: 'public'
+visibility: local
 ---
 
 # Peer Invocation — Policy
@@ -46,7 +46,7 @@ visibility: 'public'
 ## Enforcement
 
 - An orchestrator that observes a dispatched session consulting another session
-  stops it under `general/procedure/orchestration`.
+  stops it under `sdlc/procedure/orchestration`.
 
 ## Exceptions
 

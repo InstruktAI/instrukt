@@ -1,6 +1,6 @@
 ---
-source_sha256: f7f84d2ed94c091b36933c7c73fed9d4019a8526dd31396cd54334d6abcb23a7
-model: gemini-4-neon
+source_sha256: ca8f10192b7f596c5d683234d2936a4cc26ee8ff117c98b2af93d9793ef5bd13
+model: gpt-6.3-astra
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and situation-specific shaping, preparation quality not DoD lane.
@@ -47,6 +47,7 @@ model: gemini-4-neon
 ### 5. Grounding
 - MUST apply preparation artifact quality grounding and `sdlc/policy/substrate-anchoring`, verify against step 1 domain specs; nonexistent APIs/wrong fields/dirs defective.
 - MUST for external protocol/API client/auth/OAuth/retry/backoff/general library machinery verify outward assessment of established SDKs/libraries and grounded ADR if declined, including change/bug without architecture; hand-rolling or wrapping hand-rolled protocol without grounding Critical (`sdlc/policy/substrate-anchoring`).
+- MUST where plan adds/changes outside-service caller or request-less loop verify stated idle/per-change/growth cost in owning contract and count-based verification (`sdlc/policy/outside-call-cost`).
 - MUST independently derive ownership from domain meaning/reason to change, never chosen module/caller/adapter/runner/scheduler/storage/todo boundary/adjacent pattern; consumers use owner's published contract, no duplicate validation/defaults/recovery/state transitions.
 - MUST apply ownership to operational prerequisites and establishing acts incl one-time readiness/migration; upstream clause/prior approval no ownership evidence; check act against owner contract and role authority; MAY cross-context invoke contract; takeover/replication Critical under domain ownership; unmet prerequisite routed via dependency/blocker provisions.
 - MUST when changing waited-on operation verify caller wait statements vs cited code: shared resources held, other holders, outcome within deadline (`sdlc/policy/preparation-artifact-quality`); missing/contradicted statement finding.
@@ -67,7 +68,7 @@ model: gemini-4-neon
 ### 6. Review lane anticipation
 - MUST write `Lane anticipation` in `plan-review-findings.md`, every catalog lane (`sdlc/policy/definition-of-done-lanes`) one line satisfied (how), triggered-but-unmet (finding), or `N/A` (reason); deliverable lanes name artifact and producing phase, task only when work produces it.
 - MUST assess planned test evidence under project ruling and `sdlc/policy/testing`: scenario bindings, internal test eligibility and owner, reason for any task adding no test.
-- security = validation point, auth check and adding task.
+- MUST apply shared security lane (`sdlc/policy/definition-of-done-lanes`); locate applicable validation and authorization, tasks delivering changed protections and planned evidence for affected path.
 - documentation hard gate = prepare-authored pending snippet/section or `doc_impact_none` | `doc_deferred` (`sdlc/procedure/lifecycle/prepare/plan-draft`); no work-phase doc task required; change has no PRD, behavioral delta without update or explicit `doc_impact_none: <reason>` -> blocking Requirement-Violation until reflected/justified.
 - MUST owner-local check each pending feature-spec region per `sdlc/policy/preparation-artifact-quality`; other context decides predicate -> Important, remove or one-sentence owner pointer.
 - MUST accept `doc_deferred: <holding-slug> -- <inline-snippet-reference>#<section>` only if region in target `<slug>/work` enclosed by holder's pending marker, holder already in todo `after`, inline reference per `general/policy/referencing-doc-snippets` points to held snippet and populates referenced-snippet provenance (holder fold -> upstream drift -> redraft), replacement text directly beneath; any failed condition Requirement-Violation; never undeclared collision/nested marker/untracked wait.

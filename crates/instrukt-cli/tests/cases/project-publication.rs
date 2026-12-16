@@ -7,6 +7,7 @@
 )]
 
 use crate::common;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +30,7 @@ fn policy(title: &str, extra: &str) -> String {
 
 /// A project layer declaring `slug`.
 fn layer(slug: &str) -> String {
-    format!("schema_version: 6\nproject: {slug}\n")
+    format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\n")
 }
 
 /// A repository `name` declaring project `name`, publishing `domains`, with
@@ -107,7 +108,9 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     let env = TestEnv::new();
     let repo = project(&env, "demo", &["acme"]);
     let committed = policy("Testing", "");
-    repo.write("docs/domain/acme/policy/testing.md", &committed);
+    let local_only = policy("LocalOnly", "visibility: local\n");
+    repo.write("docs/domain/acme/policy/testing.md", &committed)
+        .write("docs/domain/acme/policy/local-only.md", &local_only);
     let sha = repo.commit("add testing");
     repo.write("docs/domain/acme/policy/testing.md", &policy("Edited", ""))
         .write("docs/domain/acme/policy/draft.md", &policy("Draft", ""));
@@ -116,7 +119,7 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     insta::assert_snapshot!(text(&run.get_output().stdout, &[&sha]), @"
     published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
-    .instrukt/schemas/general-index.schema.json: schema written
+    .instrukt/schemas/system-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
@@ -127,6 +130,10 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
     assert_eq!(
         std::fs::read_to_string(docs.join("acme/policy/testing.md")).unwrap(),
         committed
+    );
+    assert_eq!(
+        std::fs::read_to_string(docs.join("acme/policy/local-only.md")).unwrap(),
+        local_only
     );
     assert!(!docs.join("acme/policy/draft.md").exists());
     let index = index(&env);
@@ -139,13 +146,29 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
         (
             entry.scope,
             entry.path.as_path(),
-            entry.source_project.as_str()
+            entry.source_project.as_str(),
+            entry.visibility.as_deref(),
+            entry.visibility_level(),
         ),
         (
             IndexScope::Global,
             Path::new("acme/policy/testing.md"),
-            "demo"
+            "demo",
+            Some("internal"),
+            instrukt_core::docs::Visibility::Internal,
         )
+    );
+    let local_vis = index
+        .snippets
+        .iter()
+        .find(|e| e.id.as_str() == "acme/policy/local-only")
+        .unwrap();
+    assert_eq!(
+        (
+            local_vis.visibility.as_deref(),
+            local_vis.visibility_level()
+        ),
+        (Some("local"), instrukt_core::docs::Visibility::Local)
     );
     assert!(!ids(&index).contains(&"acme/policy/draft"));
     let local = index
@@ -154,10 +177,17 @@ fn a_committed_snippet_is_published_and_indexed_while_uncommitted_changes_stay_o
         .find(|e| e.id.as_str() == "project/demo/policy/house")
         .unwrap();
     assert_eq!(
-        (local.scope, local.path.clone()),
+        (
+            local.scope,
+            local.path.clone(),
+            local.visibility.as_deref(),
+            local.visibility_level(),
+        ),
         (
             IndexScope::Local,
-            PathBuf::from("project/demo/policy/house.md")
+            PathBuf::from("project/demo/policy/house.md"),
+            Some("public"),
+            instrukt_core::docs::Visibility::Public,
         )
     );
     let record = PublishedRecord::load(&home(&env), &entry.source_project)
@@ -200,7 +230,7 @@ fn a_linked_worktree_publishes_the_committed_main_of_its_project() {
     insta::assert_snapshot!(text(&run.get_output().stdout, &[&main]), @"
     published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
-    .instrukt/schemas/general-index.schema.json: schema written
+    .instrukt/schemas/system-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
@@ -262,14 +292,14 @@ fn a_domain_named_after_a_reserved_name_is_refused_naming_its_directory_and_the_
     sync(&env, &repo).success();
     let before = published_tree(&env);
     let before_index = std::fs::read(home(&env).index_file()).unwrap();
-    repo.write("docs/domain/general/policy/x.md", &policy("X", ""))
+    repo.write("docs/domain/system/policy/x.md", &policy("X", ""))
         .write("docs/domain/project/policy/y.md", &policy("Y", ""));
     let sha = repo.commit("reserved names");
 
     let refused = sync(&env, &repo).failure();
     insta::assert_snapshot!(
         text(&refused.get_output().stderr, &[&sha]),
-        @"instrukt: demo at [SHA] is not published: `docs/domain/general/` and `docs/domain/project/` are named after a reserved name: `general` and `project` are reserved, so no domain may take them"
+        @"instrukt: demo at [SHA] is not published: `docs/domain/project/` and `docs/domain/system/` are named after a reserved name: `system` and `project` are reserved, so no domain may take them"
     );
     assert_eq!(published_tree(&env), before);
     assert_eq!(
@@ -317,7 +347,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
         )],
         serde_json::json!({}),
     );
-    let repo = project(&env, "demo", &["acme", "legacy", "general"]);
+    let repo = project(&env, "demo", &["acme", "legacy", "system"]);
     env.run(repo.path(), ["hooks", "install"]).success();
     repo.write("docs/domain/acme/policy/retired.md", &policy("Retired", ""))
         .write(
@@ -327,7 +357,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     repo.commit("retired");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
     sync(&env, &repo).success();
-    assert!(repo.read("AGENTS.md").starts_with(GENERATED_LINE));
+    assert_eq!(repo.read("AGENTS.md").lines().next(), Some(GENERATED_LINE));
     let kept_instructions = repo.read("AGENTS.md");
     let global_file = env.home().join(".claude/CLAUDE.md");
     let global_text = std::fs::read(&global_file).unwrap();
@@ -344,7 +374,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     // rendering as it is.
     std::fs::remove_file(repo.path().join("docs/domain/acme/policy/retired.md")).unwrap();
     std::fs::remove_dir_all(repo.path().join("docs/domain/legacy")).unwrap();
-    std::fs::remove_dir_all(repo.path().join("docs/general")).unwrap();
+    std::fs::remove_dir_all(repo.path().join("docs/system")).unwrap();
     repo.commit("retire");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
     assert_eq!(repo.read("AGENTS.md"), kept_instructions);
@@ -355,7 +385,7 @@ fn retired_docs_and_instructions_are_retracted_and_nothing_else() {
     let docs = env.instrukt_home().join("docs");
     assert!(!docs.join("acme/policy/retired.md").exists());
     assert!(!docs.join("legacy").exists());
-    assert!(!docs.join("general").exists());
+    assert!(!docs.join("system").exists());
     assert_eq!(
         std::fs::read(&global_file).unwrap(),
         global_text,
@@ -636,12 +666,12 @@ fn an_unresolvable_configured_value_fails_the_sync_and_keeps_the_previous_public
     // configuration does not hold.
     repo.write("docs/domain/acme/policy/later.md", &policy("Later", ""))
         .write(
-            "docs/general/policy/house.md",
+            "docs/system/policy/house.md",
             &policy("House", "").replace("Follow House.", "<!-- @config: no.such.setting -->"),
         )
         .write(
-            "docs/general/index.yaml",
-            "compression: off\nexpanded:\n  - general/policy/house\n",
+            "docs/system/index.yaml",
+            "compression: off\nexpanded:\n  - system/policy/house\n",
         );
     repo.commit("unresolvable value");
 
@@ -678,7 +708,7 @@ fn an_output_that_is_a_symbolic_link_is_replaced_and_its_target_left_alone() {
     published demo at [SHA]
     notice: docs/domain/acme/: domain-without-index: `acme` has no index.yaml: it is absent from the global agent files and found only through `instrukt docs index --domain acme`
     .instrukt/schemas: a symbolic link, replaced; what it pointed to is left as it is
-    .instrukt/schemas/general-index.schema.json: schema written
+    .instrukt/schemas/system-index.schema.json: schema written
     .instrukt/schemas/domain-index.schema.json: schema written
     .instrukt/schemas/project-index.schema.json: schema written
     .instrukt/schemas/snippet-schema.schema.json: schema written
@@ -870,8 +900,7 @@ fn project_positions_publish_committed_files_and_pending_companions() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
         ),
     )
     .write("docs/project/policy/house.md", &current)

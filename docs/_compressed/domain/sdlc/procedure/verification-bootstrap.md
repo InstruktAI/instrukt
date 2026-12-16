@@ -1,6 +1,6 @@
 ---
-source_sha256: 1e88bb1d0cae4496a114e0168621b7da81aa4950d571ce0e696a94775112fcb0
-model: gpt-6.2-sol
+source_sha256: f777bfac0079d919cebffb611b2cccdc3ea95d2659c0d0270f106696b47780ca
+model: gemini-4-neon
 ---
 - goal = autonomous repeatable isolated live verification substrate + initial Layer 1/2 fills, no manual first-run prototyping.
 - preconditions = readable manifests/runtime entrypoints/`docs/project/` snippets; clean adoption/greenfield (`sdlc/procedure/project-analysis` | `sdlc/procedure/greenfield-intake`) one session Steps 1-5 | tracked todo creator authors/reviews/merges Steps 1,4 while held per `sdlc/policy/todo-creation-discipline`, then `planner`/`plan-reviewer` + admitted `builder` Steps 2-3 in `<slug>/work`.
@@ -14,7 +14,7 @@ model: gpt-6.2-sol
 - 3. MUST deterministic Setup account/tenant/fixture seed helpers under `verification/seed/`.
 - 4. MUST CI image publish + reusable live execution composing shared workflows per `sdlc/policy/ci-pipeline-conventions`, parameterized runner labels portable hosted/self-hosted; build/push `<registry>/<repo>-verify:<sha256-prefix>` on Dockerfile/lockfile changes; Setup -> blind Driver -> Checker on ephemeral CI VMs.
 - MUST thin verification event trigger delegate Setup -> Driver -> evidence to one reusable shared entrypoint (`sdlc/policy/no-inline-logic`), both trusted default-branch `workflow_dispatch` accepting `candidate_ref`, `candidate_sha`, read-only Layer 3 handoff and explicitly checkout `inputs.candidate_sha` | branch `push`/`pull_request` default baseline-smoke inputs exact candidate head SHA -- workflow edits exercise shared path.
-- MUST enforce `sdlc/policy/live-verification` publication boundary: private repo raw evidence MAY upload CI artifacts with retention TTL; public repo in-job Checker uploads only sanitized publication-safe verdicts/summaries valid only trusted default-branch runs; first bootstrap/workflow-changing candidates raw CI evidence exclusively private authorized storage for independent host Checker audit, `BLOCKED` if unavailable; local probe never substitutes required CI evidence.
+- MUST enforce `sdlc/policy/live-verification` publication boundary: private repo raw evidence MAY upload CI artifacts with retention TTL; public repo in-job Checker uploads only sanitized publication-safe verdicts/summaries valid only trusted default-branch runs; first bootstrap/workflow-changing candidates deliver raw CI evidence for independent host Checker audit over channel boundary admits (private authorized storage | run's public logs for read-only workflow running only synthetic tests holding no secrets/credentials), `BLOCKED` when none admitted; local probe never substitutes required CI evidence.
 - MUST mobile native iOS Simulator/Android Emulator boot + deterministic app-state seeding + reusable CI runner (`macos-latest` / emulator runner, portable self-hosted), same artifact boundary, no forced Compose.
 - MUST ERP/business-ops ephemeral/staging tenant provision + deterministic helpers under `verification/seed/`; Compose only locally containerized ERP stack.
 - MUST CLI/daemon/library omit containers, document exact candidate binary/isolated-root/corpus entrypoints in Layer 1.
@@ -33,7 +33,7 @@ model: gpt-6.2-sol
 - 2. MUST author `docs/project/policy/reliability-checklist.md` (`project/<project>/policy/reliability-checklist`) Layer 2 diff-triggered incident catalog, empty initially | only confirmed historical real occurrences with inspectable source addresses (`sdlc/concept/defect-evidence`).
 - 3. MUST lifecycle by route: direct adoption/greenfield (`sdlc/procedure/project-analysis` | `sdlc/procedure/greenfield-intake`) live fills, both IDs under `listed` in `docs/project/index.yaml`, `instrukt docs render`, verify `instrukt docs validate` and `instrukt docs render --check`.
 - tracked todo = creating/filing session writes ahead (`sdlc/policy/todo-creation-discipline`):
-- 3.1 MUST create held `<slug>` via `instrukt todo create <slug> --kind change --hold --reason ...` zero mixed application changes, reason names one-off branch and merge to main.
+- 3.1 MUST create held `<slug>` via `instrukt todo create` (kind `change`, zero mixed application changes), reason names one-off branch and merge to main, hold states whether it waits on person (`sdlc/policy/todo-creation-discipline`).
 - 3.2 MUST in one-off worktree (`general/policy/commits`) author pending fills (`delivered_by: [<slug>]` for new, omit from `docs/project/index.yaml` while pending per `general/spec/snippet-authoring-schema`, `general/procedure/doc-snippet-authoring`; pending markers/sibling companions for delivered fill edits); verify `instrukt docs validate`, `instrukt docs render --check`, commit `instrukt repo commit --todo <slug> --review`.
 - 3.3 MUST obtain independent commit-review `APPROVE` (`sdlc/procedure/lifecycle/work/review-commits`) exact commit SHA, resolve required changes; submit reviewed head to integrator `instrukt repo submit` (`general/policy/commits`).
 - 3.4 MUST after integrator merge main release `instrukt todo update <slug> --release`; runner removes one-off worktree/branches (`general/policy/shared-machine-resources`); orchestrator creates `<slug>/work` from main on start.

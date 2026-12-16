@@ -3,7 +3,8 @@
 //! schedule"), against the interfaces work and workflow implement.
 //!
 //! Per project with `todos` on, each tick: purge expired retained records,
-//! start a reflection pass, read inbound GitHub controls before pickup,
+//! start a reflection pass, read noticed or swept inbound GitHub controls
+//! before pickup,
 //! then — for the kinds `runner.autostart` enables — take work's pickup
 //! candidates in order and ask workflow for each one's assignment, and
 //! finish the reflection pass after pickup. A lane is dispatched into the
@@ -22,7 +23,6 @@ use instrukt_core::state_db::rusqlite::{Transaction, params};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::agents::role_order;
 use crate::anomaly;
 use crate::events::{Event, StalledCause};
 use crate::executions::{Execution, Executions};
@@ -44,6 +44,7 @@ pub struct DispatchContext<'a> {
     pub home: &'a Home,
     pub env: &'a Env,
     pub runtimes: &'a crate::runtime::RuntimeRegistry,
+    pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
     pub now: Timestamp,
     pub tz: &'a TimeZone,
     pub previous_wake: Option<Timestamp>,
@@ -90,6 +91,9 @@ pub struct DispatchOutcome {
     /// Number of newly appended co-review events that must be published to NATS
     /// before delivery runs on this tick.
     pub events_appended: usize,
+    /// True when inbound reflection could not complete (lock busy, error, or
+    /// GitHub unavailable) so noticed issue/PR numbers stay owed in memory.
+    pub reflection_incomplete: bool,
 }
 
 /// Dispatches `project`'s eligible todos.
@@ -98,12 +102,14 @@ pub fn dispatch_project(
     config: &Configuration,
     wiring: &RunnerWiring,
     project: &ProjectRef,
+    reflection_scope: &crate::interfaces::ReflectionScope,
 ) -> DispatchOutcome {
     let (Some(work), Some(workflow)) = (&wiring.work, &wiring.workflow) else {
         tracing::debug!(event = "dispatch_unavailable", project = %project.slug);
         return DispatchOutcome {
             dispatched: Vec::new(),
             events_appended: 0,
+            reflection_incomplete: false,
         };
     };
     match work.retention.purge_expired(project) {
@@ -117,18 +123,24 @@ pub fn dispatch_project(
     }
     let standing =
         crate::_mention_dispatch::build_mention_standing(config, work, workflow.as_ref(), project);
+    let mut reflection_incomplete = false;
     let mut pass = match work.reflection.begin_pass(project) {
         Ok(pass) => Some(pass),
         Err(err) => {
             tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
+            reflection_incomplete = true;
             None
         }
     };
     let inbound = if let Some(pass) = pass.as_mut() {
-        match pass.pull_inbound(&standing) {
-            Ok(inbound) => inbound,
+        match pass.pull_inbound(&standing, reflection_scope) {
+            Ok(inbound) => {
+                reflection_incomplete |= inbound.incomplete;
+                inbound
+            }
             Err(err) => {
                 tracing::warn!(event = "reflection_failed", project = %project.slug, error = %err);
+                reflection_incomplete = true;
                 crate::interfaces::InboundPull::default()
             }
         }
@@ -198,6 +210,7 @@ pub fn dispatch_project(
     DispatchOutcome {
         dispatched,
         events_appended,
+        reflection_incomplete,
     }
 }
 
@@ -359,18 +372,6 @@ fn dispatch_one(
             return None;
         }
     };
-    let order = match role_order(
-        config,
-        candidate.agent.as_ref(),
-        prepared.role.as_ref().map(|r| r.as_str()),
-        None,
-    ) {
-        Ok(order) => order,
-        Err(error) => {
-            tracing::warn!(event="selection_invalid",error=%error);
-            return None;
-        }
-    };
     let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
     let runtime = match sessions.runner_runtime() {
         Ok(runtime) => runtime,
@@ -417,14 +418,14 @@ fn dispatch_one(
     };
     let started = match existing {
         Some(binding) => sessions.followup(
-            &order,
+            bind_role.as_str(),
             work.bindings.as_ref(),
             &binding.session,
             binding.worktree.as_deref(),
             binding.title.as_deref(),
             &request,
         ),
-        None => sessions.start(&order, work.bindings.as_ref(), &request),
+        None => sessions.start(bind_role.as_str(), work.bindings.as_ref(), &request),
     };
     let started = match started {
         Ok(started) => started,
@@ -445,7 +446,15 @@ fn dispatch_one(
                     tracing::warn!(event = "runner_claim_release_failed", project = %project.slug, todo = %todo, error = %err);
                 }
             }
-            anomaly::notify(config, cx.env, &format!("{}/{todo}", project.slug), None);
+            anomaly::notify(
+                cx.home,
+                config,
+                cx.env,
+                cx.company,
+                &format!("{}/{todo}", project.slug),
+                None,
+                cx.now,
+            );
             let stalled = Event::AttentionExecutionStalled {
                 project: project.slug.clone(),
                 todo: todo.clone(),
@@ -489,6 +498,15 @@ fn dispatch_one(
         tracing::warn!(event="dispatch_result_pending",todo=%todo,error=%err);
         return Some(Dispatched::StartUncertain { todo: todo.clone() });
     }
+    crate::interfaces::record_session_attribution(
+        cx.invocation.attribution(),
+        cx.home,
+        started.session.clone(),
+        bind_role.clone(),
+        started.selection.as_ref(),
+        crate::interfaces::AttributionScope::Project(project.slug.clone()),
+        cx.now,
+    );
     let observed_state = match workflow.assignment(project, todo) {
         Ok(Some(current)) => current.state,
         Ok(None) => return Some(Dispatched::Started { todo: todo.clone() }),
@@ -761,7 +779,21 @@ fn notify_task_failures(cx: &DispatchContext<'_>, config: &Configuration, projec
                 Ok(Observation::State(_)) => session.to_string(),
             },
         };
-        anomaly::notify(config, cx.env, &reference, None);
+        let deep_link = failure.session.as_ref().and_then(|session| {
+            sessions
+                .adapter()
+                .ok()
+                .and_then(|adapter| anomaly::best_effort_thread_link(adapter.as_ref(), session))
+        });
+        anomaly::notify(
+            cx.home,
+            config,
+            cx.env,
+            cx.company,
+            &reference,
+            deep_link.as_deref(),
+            cx.now,
+        );
         failure.notified = true;
         if let Err(err) = save_task_failure(cx.state, failure) {
             tracing::warn!(event = "task_failures_unwritable", error = %err);

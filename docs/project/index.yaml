@@ -4,7 +4,10 @@ expanded:
   - project/instrukt/concept/purpose
   - project/instrukt/policy/shared-workflows
   - project/instrukt/policy/deployment-authority
+  - project/instrukt/policy/standing-agent-freedom
   - project/instrukt/principle/one-home-per-concern
 listed:
   - project/instrukt/spec/verification-substrate
   - project/instrukt/policy/reliability-checklist
+  - project/instrukt/spec/codebase-sweep-focus
+  - project/instrukt/spec/security-assurance

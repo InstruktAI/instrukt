@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Quality rules for preparation artifacts (PRD, architecture, and plans). Shared by creators and reviewers.'
-visibility: 'public'
+visibility: internal
 ---
 
 # Preparation Artifact Quality — Policy
@@ -127,6 +127,15 @@ that artifact owns. Scale the depth to the work; a focus earns no extra feature,
 research project, report, or not-applicable catalogue. Author and challenger
 derive their own reading before reconciling it (`general/policy/leadership`).
 
+When work changes exposure, author and challenger independently trace the
+affected boundary under `sdlc/policy/security-awareness`. Requirements
+identify the protected outcome and intended audience. Design accounts for
+the protection that survives a failure. The plan connects changed obligations
+to tasks and existing verification, including continued legitimate use.
+Carry irreversible consequences in the existing classification and recovery
+analysis where applicable. A route without a separate design artifact keeps
+the decision in the artifact that makes it.
+
 Every consequential inclusion and exclusion explains why it belongs here. Its
 reason rests on an inspectable premise, or names an assumption only for what
 cannot be inspected against current substrate now (`general/policy/grounding`);
@@ -205,7 +214,7 @@ Concrete signals of leakage in `input` — each is a defect:
 - **Naming specific feature-spec, domain-spec, or design-doc paths.** Inputs
   that say "author `docs/project/spec/feature/<x>/<y>.md`" are prescribing
   doc routing the author may have classified wrong. Especially toxic when
-  the path contains the todo slug, because the intake worker takes the
+  the path contains the todo slug, because intake takes the
   string literally and creates a slug-named non-feature snippet — exactly
   the failure that
   `documentation-first-development` section 8a/8b exists to prevent.

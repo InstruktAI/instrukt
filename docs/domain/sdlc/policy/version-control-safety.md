@@ -1,14 +1,14 @@
 ---
 eval: true
 description: 'Safety rules for git operations and handling uncommitted work.'
-visibility: 'public'
+visibility: local
 ---
 
 # Version Control Safety — Policy
 
 ## Required reads
 
-- [general/policy/shared-machine-resources](../../../general/policy/shared-machine-resources.md)
+- [general/policy/shared-machine-resources](../../general/policy/shared-machine-resources.md)
 
 ## Rules
 

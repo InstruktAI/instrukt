@@ -3,6 +3,7 @@
 use crate::common;
 use crate::fixtures::event_transport as transport_support;
 use common::TestEnv;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use std::os::unix::fs::PermissionsExt;
 
@@ -92,30 +93,30 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
 
     // Sync and a scheduled tick are refused, the machine layer left as found.
     let sync = env.run(repo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Reading the configuration or the documentation is refused too.
     let read = env
         .run(repo.path(), ["config", "get", "ticks", "--global"])
         .failure();
-    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     let docs = env
         .run(
             repo.path(),
             ["docs", "get", "project/migrating/policy/kept"],
         )
         .failure();
-    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 14; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Validation reads it converted in memory and says what converts it.
     let validated = env
         .run(repo.path(), ["config", "validate", "--global"])
         .success();
-    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 14; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // A company home also holds an older valid committed v7 company.yaml:
@@ -134,9 +135,33 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     env.git(&company_dir, ["add", ".gitignore", "company.yaml"]);
     env.git(&company_dir, ["commit", "--quiet", "-m", "v7 company"]);
 
+    let agents = env.instrukt_home().join("agents.yaml");
+    let old_agents = "schema_version: 4\ndefault: {tier: light}\nroles: {custom: {}, planner: {order: [codex, codex]}}\nprofiles: {codex: {strong: [{model: custom, effort: high, serviceTier: priority}]}}";
+    std::fs::write(&agents, old_agents).unwrap();
+    env.run(repo.path(), ["agents", "list"]).failure();
+    env.run(repo.path(), ["docs", "index"]).failure();
+    env.run(repo.path(), ["config", "validate", "--global"])
+        .success();
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), old_agents);
     // The upgrade boundary converts the machine layer with every setting kept;
     // the committed project layer and company document stay as committed.
     env.upgrade().success();
+    let upgraded = std::fs::read_to_string(&agents).unwrap();
+    let choices = instrukt_core::config::Agents::parse(&upgraded).unwrap();
+    assert_eq!(
+        choices.select(Some("custom"), None).unwrap(),
+        choices.select(None, None).unwrap()
+    );
+    let planner = choices.select(Some("planner"), None).unwrap();
+    assert_eq!(planner.len(), 1);
+    insta::assert_snapshot!(planner[0].model, @"custom");
+    insta::assert_json_snapshot!(planner[0].options, @r#"
+    {
+      "serviceTier": "priority"
+    }
+    "#);
+    env.upgrade().success();
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), upgraded);
     let converted: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
     assert_eq!(
@@ -179,9 +204,9 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     use assert_cmd::assert::OutputAssertExt;
     let mut env = TestEnv::new();
     let repo = env.git_repo("development");
-    repo.write("instrukt.yaml","schema_version: 6\nproject: development\n")
-        .write("docs/general/index.yaml","expanded: []\n")
-        .write("docs/general/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
+    repo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: development\n"))
+        .write("docs/system/index.yaml","expanded: []\n")
+        .write("docs/system/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
         .write("scripts/dev-instrukt",include_str!("../../../../scripts/dev-instrukt"))
         .write("scripts/with-build-lock.sh",include_str!("../../../../scripts/with-build-lock.sh"));
     repo.write(".gitignore", "/.instrukt-home/\n");
@@ -204,8 +229,8 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     ]);
     env.git(&two, ["config", "user.name", "Test Developer"]);
     env.git(&two, ["config", "user.email", "developer@example.test"]);
-    std::fs::write(two.join("docs/general/concept/sample.md"),"---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nSecond source.\n\n## Why\n\nIsolation.\n").unwrap();
-    env.git(&two, ["add", "docs/general/concept/sample.md"]);
+    std::fs::write(two.join("docs/system/concept/sample.md"),"---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nSecond source.\n\n## Why\n\nIsolation.\n").unwrap();
+    env.git(&two, ["add", "docs/system/concept/sample.md"]);
     env.git(
         &two,
         ["commit", "--quiet", "-m", "second development source"],
@@ -233,6 +258,7 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
         .write_stdin("machine-only")
         .assert()
         .success();
+    let original_secrets = std::fs::read(normal.join("secrets.env")).unwrap();
     let machine_config = std::fs::read(normal.join("instrukt.yaml")).unwrap();
     for root in [repo.path(), two.as_path()] {
         env.command(&root.join("scripts/dev-instrukt"), root)
@@ -248,17 +274,17 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     assert_ne!(
         std::fs::read(
             repo.path()
-                .join(".instrukt-home/docs/general/concept/sample.md")
+                .join(".instrukt-home/docs/system/concept/sample.md")
         )
         .unwrap(),
-        std::fs::read(two.join(".instrukt-home/docs/general/concept/sample.md")).unwrap()
+        std::fs::read(two.join(".instrukt-home/docs/system/concept/sample.md")).unwrap()
     );
     let private_a = repo.path().join(".instrukt-home");
     let private_b = two.join(".instrukt-home");
-    let a_before = std::fs::read(private_a.join("docs/general/concept/sample.md")).unwrap();
-    let b_before = std::fs::read(private_b.join("docs/general/concept/sample.md")).unwrap();
+    let a_before = std::fs::read(private_a.join("docs/system/concept/sample.md")).unwrap();
+    let b_before = std::fs::read(private_b.join("docs/system/concept/sample.md")).unwrap();
     let b_index = std::fs::read(private_b.join("state/index.yaml")).unwrap();
-    repo.write("docs/general/concept/sample.md","---\ndescription: Updated development source.\n---\n# Sample — Concept\n\n## What\n\nUpdated source.\n\n## Why\n\nIsolation.\n");
+    repo.write("docs/system/concept/sample.md","---\ndescription: Updated development source.\n---\n# Sample — Concept\n\n## What\n\nUpdated source.\n\n## Why\n\nIsolation.\n");
     repo.commit("update the first worktree source after seeding");
     env.command(&repo.path().join("scripts/dev-instrukt"), repo.path())
         .args(["sync"])
@@ -266,14 +292,14 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
         .unwrap()
         .assert()
         .success();
-    let a_after = std::fs::read(private_a.join("docs/general/concept/sample.md")).unwrap();
+    let a_after = std::fs::read(private_a.join("docs/system/concept/sample.md")).unwrap();
     assert_ne!(a_after, a_before);
     assert_eq!(
         a_after,
-        std::fs::read(repo.path().join("docs/general/concept/sample.md")).unwrap()
+        std::fs::read(repo.path().join("docs/system/concept/sample.md")).unwrap()
     );
     assert_eq!(
-        std::fs::read(private_b.join("docs/general/concept/sample.md")).unwrap(),
+        std::fs::read(private_b.join("docs/system/concept/sample.md")).unwrap(),
         b_before
     );
     assert_eq!(
@@ -336,9 +362,8 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     assert!(normal.join("secrets.env").exists());
     assert!(private_a.join("secrets.env").exists());
     assert!(
-        !std::fs::read_to_string(normal.join("secrets.env"))
-            .unwrap()
-            .contains("GENERATED")
+        std::fs::read(normal.join("secrets.env")).unwrap() == original_secrets,
+        "machine secrets changed"
     );
     assert!(!private_b.join("secrets.env").exists());
 }

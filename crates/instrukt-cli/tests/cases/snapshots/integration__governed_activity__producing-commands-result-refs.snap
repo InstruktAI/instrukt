@@ -1,0 +1,38 @@
+---
+source: crates/instrukt-cli/tests/cases/governed-activity.rs
+expression: observed
+---
+[
+  {
+    "action": "sync",
+    "result_ref": "[HEAD_SHA]"
+  },
+  {
+    "action": "workspace.init",
+    "result_ref": "project/demo/result-ref-ws"
+  },
+  {
+    "action": "todo.create",
+    "result_ref": "[TODO_ID]"
+  },
+  {
+    "action": "todo.artifacts.write",
+    "result_ref": "prd@sha256:939f54666f4869a7e1701b92eb14af3f8fad15c083e40bfd75de01996b30bdca"
+  },
+  {
+    "action": "todo.stamp",
+    "result_ref": "stamp:ref-todo:3"
+  },
+  {
+    "action": "repo.commit",
+    "result_ref": "[COMMIT_SHA]"
+  },
+  {
+    "action": "docs.get",
+    "result_ref": null
+  },
+  {
+    "action": "todo.list",
+    "result_ref": null
+  }
+]

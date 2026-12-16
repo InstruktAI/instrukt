@@ -37,14 +37,31 @@
     reason = "test harness: a failed setup step fails the test"
 )]
 
-#[path = "../../../../tests/support/wait.rs"]
-mod polling;
-pub use polling::{wait_until, wait_until_with_interval};
+pub use instrukt_test_support::wait::DEFAULT_INTERVAL as DEFAULT_WAIT_INTERVAL;
+
+pub fn wait_until(what: &str, bound: std::time::Duration, condition: impl FnMut() -> bool) {
+    instrukt_test_support::wait::wait_until(what, bound, condition)
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+pub fn wait_until_with_context(
+    what: &str,
+    bound: std::time::Duration,
+    interval: std::time::Duration,
+    condition: impl FnMut() -> bool,
+    on_timeout: impl Fn() -> String,
+) {
+    instrukt_test_support::wait::wait_until_with_context(
+        what, bound, interval, condition, on_timeout,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+}
 
 pub mod clock;
 pub mod github;
 pub mod nats;
 pub mod nats_proxy;
+pub mod stt_timings;
 pub mod t3_readiness;
 
 /// `text` with every published commit a source line names
@@ -72,22 +89,92 @@ pub fn mask_published_commits(text: &str) -> String {
     out
 }
 
+/// Select the procedure component regardless of the standing home or subject.
+pub fn standing_procedure(key: &str, procedure: &str) -> bool {
+    key.split_once('@').is_some_and(|(issued, _)| {
+        issued
+            == format!(
+                "instrukt:standing:{}",
+                instrukt_runner::keyed::encode(procedure)
+            )
+    })
+}
+
+pub fn stdout(assert: &Assert) -> String {
+    std::str::from_utf8(&assert.get_output().stdout)
+        .unwrap()
+        .to_owned()
+}
+
+pub fn stderr(assert: &Assert) -> String {
+    std::str::from_utf8(&assert.get_output().stderr)
+        .unwrap()
+        .to_owned()
+}
+
+pub fn lossy_stdout(assert: &Assert) -> String {
+    String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
+}
+
+pub fn lossy_stderr(assert: &Assert) -> String {
+    String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
+}
+
+pub struct Run {
+    pub out: String,
+    pub err: String,
+    pub success: bool,
+}
+
+impl TestEnv {
+    pub fn capture<I, S>(&self, cwd: &Path, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = self.instrukt(cwd).args(args).output().unwrap();
+        Run {
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+            success: output.status.success(),
+        }
+    }
+
+    pub fn normalized_text(&self, text: &str) -> String {
+        text.replace(self.base().to_string_lossy().trim_end_matches('/'), "[TMP]")
+    }
+
+    pub fn normalized_bytes(&self, bytes: &[u8]) -> String {
+        self.normalized_text(&String::from_utf8_lossy(bytes))
+    }
+
+    pub fn normalized_stdout(&self, assert: &Assert) -> String {
+        self.normalized_bytes(&assert.get_output().stdout)
+    }
+
+    pub fn normalized_stderr(&self, assert: &Assert) -> String {
+        self.normalized_bytes(&assert.get_output().stderr)
+    }
+}
+
 /// The repository root of the published position `domain` addresses:
-/// `docs/general` for `general`, `docs/domain/<domain>` for any other.
+/// `docs/system` for `system`, `docs/domain/<domain>` for any other.
 pub fn position_dir(domain: &str) -> String {
-    if domain == "general" {
-        "docs/general".to_owned()
+    if domain == "system" {
+        "docs/system".to_owned()
     } else {
         format!("docs/domain/{domain}")
     }
 }
 
+use anyhow::{Context as _, Result as ProbeResult};
+use instrukt_core::repository::{Hook, HookRunRecord, SyncOutcome};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use assert_cmd::Command;
 use assert_cmd::assert::Assert;
@@ -169,12 +256,17 @@ impl TestEnv {
         let tmp = base.join("tmp");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&tmp).unwrap();
+        // Disable automatic background git maintenance/gc so commits and pushes
+        // in ephemeral test repos never spawn a detached `git maintenance run
+        // --auto` that races with repository snapshots
+        // (`.git/objects/maintenance.lock`) or fixture teardown.
         std::fs::write(
             home.join(".gitconfig"),
             format!(
                 "[user]\n\tname = {DEVELOPER_NAME}\n\temail = {DEVELOPER_EMAIL}\n\
                  [init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n\
-                 [tag]\n\tgpgsign = false\n"
+                 [tag]\n\tgpgsign = false\n\
+                 [maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"
             ),
         )
         .unwrap();
@@ -371,21 +463,16 @@ impl TestEnv {
         repo: &Path,
         hook: instrukt_core::repository::Hook,
     ) -> instrukt_core::repository::HookRunRecord {
-        use instrukt_core::repository::{HookRunRecord, SyncOutcome};
         let path = self.hook_record_path(repo, hook);
         let mut finished = None;
         wait_until(
             &format!("{hook} sync in {}", repo.display()),
             std::time::Duration::from_secs(60),
             || {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    let record: HookRunRecord = serde_yaml_ng::from_str(&text).unwrap();
-                    if record.sync != Some(SyncOutcome::Running) {
-                        finished = Some(record);
-                        return true;
-                    }
-                }
-                false
+                finished = hook_record(&path)
+                    .unwrap()
+                    .filter(|record| !sync_running(record));
+                finished.is_some()
             },
         );
         finished.unwrap()
@@ -622,7 +709,20 @@ impl TestEnv {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.instrukt(cwd).args(args).assert()
+        let args: Vec<std::ffi::OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        let mut guard = if args.first().is_some_and(|first| first == "install") {
+            stt_timings::time_install(&args)
+        } else {
+            None
+        };
+        let assert = self.instrukt(cwd).args(&args).assert();
+        if let Some(guard) = guard.as_mut() {
+            guard.set_status(assert.get_output().status);
+        }
+        assert
     }
 
     /// Runs `git <args>` in `dir` with this test's environment; returns
@@ -646,42 +746,175 @@ impl Default for TestEnv {
     }
 }
 
-impl TestEnv {
-    /// Waits, within a bound, for what this fixture started and left behind
-    /// running: a process holding the fixture's path, or a detached hook
-    /// worker, would write into the directory while it is removed.
-    fn settle_children(&self) {
-        let name = self.root.path().file_name().unwrap().to_string_lossy();
-        let hooks = self.instrukt_home().join("state/hook-runs");
-        let running = || {
-            let table = StdCommand::new(tool_executable("ps"))
-                .args(["-axo", "command"])
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&table.stdout).contains(&*name)
-                || StdCommand::new(tool_executable("grep"))
-                    .args(["-rqsE", "state: running"])
-                    .arg(&hooks)
-                    .status()
-                    .is_ok_and(|status| status.success())
+fn hook_record(path: &Path) -> ProbeResult<Option<HookRunRecord>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_yaml_ng::from_slice(&bytes)
+            .map(Some)
+            .with_context(|| format!("decode hook record {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("read hook record {}", path.display())),
+    }
+}
+
+fn sync_running(record: &HookRunRecord) -> bool {
+    record.sync == Some(SyncOutcome::Running)
+}
+
+fn hooks_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
+    for entry in walkdir::WalkDir::new(root)
+        .follow_root_links(false)
+        .min_depth(2)
+        .max_depth(2)
+    {
+        if Instant::now() >= deadline {
+            return Ok(true);
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error)
+                if error
+                    .io_error()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect hook runs {}", root.display()));
+            }
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while running() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let path = entry.path();
+        if entry.file_type().is_file()
+            && path.extension() == Some(OsStr::new("yaml"))
+            && path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .and_then(Hook::parse)
+                .is_some()
+            && hook_record(path)?.as_ref().is_some_and(sync_running)
+        {
+            return Ok(true);
         }
-        if running() {
-            eprintln!("{name}: still written to after 30 s; the fixture may be left behind");
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let gone_or_private = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        ) || e.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
+    };
+    let this = std::process::id();
+    for entry in std::fs::read_dir("/proc").context("enumerate processes")? {
+        if Instant::now() >= deadline {
+            return Ok(true);
         }
+        let entry = entry.context("read process entry")?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == this {
+            continue;
+        }
+        let dir = entry.path();
+        match std::fs::read_link(dir.join("cwd")) {
+            Ok(path) if path.starts_with(root) => return Ok(true),
+            Ok(_) => (),
+            Err(e) if gone_or_private(&e) => (),
+            Err(e) => return Err(e).with_context(|| format!("read cwd of {pid}")),
+        }
+        if Instant::now() >= deadline {
+            return Ok(true);
+        }
+        let args = match std::fs::read(dir.join("cmdline")) {
+            Ok(args) => args,
+            Err(e) if gone_or_private(&e) => continue,
+            Err(e) => return Err(e).with_context(|| format!("read arguments of {pid}")),
+        };
+        if args.split(|&byte| byte == 0).any(|arg| {
+            Path::new(OsStr::from_bytes(arg))
+                .components()
+                .any(|part| Some(part.as_os_str()) == root.file_name())
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
+    // darwin-libproc exposes cwd and executable path, but detached helpers can
+    // refer to the fixture only in argv, which requires the process listing.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Ok(true);
+    }
+    let table = Command::new(tool_executable("ps"))
+        .args(["-axo", "command"])
+        .timeout(remaining)
+        .output()
+        .context("list process arguments")?;
+    if Instant::now() >= deadline {
+        return Ok(true);
+    }
+    anyhow::ensure!(table.status.success(), "ps failed with {}", table.status);
+    let name = root
+        .file_name()
+        .context("fixture root has no name")?
+        .to_string_lossy();
+    Ok(String::from_utf8_lossy(&table.stdout).contains(name.as_ref()))
+}
+
+impl TestEnv {
+    /// Confirm two quiet observations before checking the fence and releasing the root.
+    fn settle_children(&self) -> ProbeResult<()> {
+        let root = self.root.path();
+        let hooks = self.instrukt_home().join("state/hook-runs");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut quiet = false;
+        while Instant::now() < deadline {
+            let busy = processes_busy(root, deadline)? || hooks_busy(&hooks, deadline)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if !busy && quiet {
+                return Ok(());
+            }
+            quiet = !busy;
+            if busy {
+                std::thread::sleep(Duration::from_millis(50).min(remaining));
+            }
+        }
+        eprintln!(
+            "{}: still written to after 30 s; the fixture may be left behind",
+            root.display()
+        );
+        Ok(())
     }
 }
 
 impl Drop for TestEnv {
     fn drop(&mut self) {
-        self.settle_children();
+        let settled = self.settle_children();
         if std::thread::panicking() {
+            if let Err(error) = settled {
+                eprintln!("fixture teardown failed: {error:#}");
+            }
             return;
         }
         let refused = self.refusals();
+        if let Err(error) = settled {
+            panic!("fixture teardown failed: {error:#}, refusals: {refused:#?}");
+        }
         assert!(
             refused.is_empty(),
             "the test tried to write outside its fixture directory ({}): {refused:#?}",
@@ -853,6 +1086,21 @@ struct Stat {
     target: Option<(u64, Option<SystemTime>)>,
 }
 
+/// Whether `path` is one of the governed-activity store files (`state/activity.db*`
+/// or `state/activity.lock`) under `instrukt_home`.
+pub fn is_activity_store_path(instrukt_home: &Path, path: &Path) -> bool {
+    let state = instrukt_home.join("state");
+    [
+        state.join("activity.db"),
+        state.join("activity.db-wal"),
+        state.join("activity.db-shm"),
+        state.join("activity.db-journal"),
+        state.join("activity.lock"),
+    ]
+    .iter()
+    .any(|allowed| allowed == path)
+}
+
 /// A snapshot of files and directory trees of a test's own directory,
 /// compared later to show a command left them as they were. Symlinks are
 /// compared both as links and through their targets; any inspection
@@ -896,6 +1144,27 @@ impl Snapshot {
         now.into_iter()
             .filter(|(path, state)| self.entries.get(path).unwrap_or(&absent) != state)
             .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// Paths that appeared, disappeared or changed since the snapshot,
+    /// excluding `state/activity.db*`, `state/activity.lock`, and directory
+    /// mtime/creation entries on `home` / `home/state` caused by recording
+    /// governed activity. Every other file (owned config, `state/instrukt.db`,
+    /// `state/writer.lock`, `log_dir`, `.t3`) remains strictly checked.
+    pub fn changed_excluding_activity(&self, instrukt_home: &Path) -> Vec<PathBuf> {
+        let state = instrukt_home.join("state");
+        self.changed()
+            .into_iter()
+            .filter(|path| {
+                if is_activity_store_path(instrukt_home, path) {
+                    return false;
+                }
+                if (path == instrukt_home || path == &state) && path.is_dir() {
+                    return false;
+                }
+                true
+            })
             .collect()
     }
 
@@ -980,8 +1249,7 @@ pub fn agent_profiles(env: &TestEnv, patch: &str) {
         for (field, source) in [
             ("class", capabilities),
             ("can", capabilities),
-            ("order", &default),
-            ("tier", &default),
+            ("candidates", &default),
         ] {
             if !entry.contains_key(field) {
                 entry.insert(field.into(), source[field].clone());
@@ -1005,7 +1273,8 @@ pub fn agent_profiles(env: &TestEnv, patch: &str) {
     };
     t3_readiness::update(env, |snapshot| {
         let providers = snapshot["providers"].as_array_mut().unwrap();
-        for profile in profiles.profiles.values() {
+        for (name, models) in profiles.inventory() {
+            let profile = &profiles.profiles[name];
             if providers
                 .iter()
                 .any(|provider| provider["instanceId"] == profile.instance.as_str())
@@ -1019,16 +1288,6 @@ pub fn agent_profiles(env: &TestEnv, patch: &str) {
                 kind.as_str().unwrap()
             };
             let mut provider = t3_readiness::provider(profile.instance.as_str(), driver, true);
-            let models = [
-                &profile.light,
-                &profile.standard,
-                &profile.strong,
-                &profile.premium,
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry["model"].as_str())
-            .collect::<std::collections::BTreeSet<_>>();
             provider["models"] = serde_json::json!(
                 models
                     .into_iter()

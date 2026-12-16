@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use super::_source::Committed;
 use super::_units::{RepositoryUnits, source_digest};
-use crate::docs::{Corpus, DocDomain, Scope, Snippet, Visibility, published_destination};
+use crate::docs::{Corpus, DocDomain, Scope, Snippet, published_destination};
 use crate::ids::{DomainName, ProjectSlug};
 use crate::index::{GlobalIndex, IndexEntry, IndexParameter, IndexScope};
 
@@ -124,13 +124,7 @@ fn entry(project: &ProjectSlug, snippet: &Snippet, domains: &[DomainName]) -> Op
         domain: snippet.domain().to_string(),
         path,
         source_project: project.clone(),
-        visibility: Some(
-            match frontmatter.visibility {
-                Visibility::Public => "public",
-                Visibility::Internal => "internal",
-            }
-            .to_owned(),
-        ),
+        visibility: Some(frontmatter.visibility.as_str().to_owned()),
         delivered_by: snippet.delivered_by().to_vec(),
         superseded_by: snippet.superseded_by().into_iter().collect(),
         activation_trigger: procedure.activation_trigger.clone(),
@@ -236,12 +230,12 @@ mod tests {
     use super::*;
     use crate::ids::SnippetId;
 
-    /// The general entries a project publishing `files` contributes, with
+    /// The system entries a project publishing `files` contributes, with
     /// their lineage recorded.
     fn lineage(files: &[(&str, &str)]) -> Vec<IndexEntry> {
         let committed = Committed::of(files);
         let corpus = Corpus::from_sources(Some(slug("demo")), None, committed.doc_sources());
-        let mut contribution = Contribution::of(&slug("demo"), &corpus, &[domain("general")]);
+        let mut contribution = Contribution::of(&slug("demo"), &corpus, &[domain("system")]);
         contribution.record_lineage(&committed, &corpus);
         contribution.snippets
     }
@@ -257,10 +251,10 @@ mod tests {
             "0".repeat(64)
         );
         let entries = lineage(&[
-            ("docs/general/policy/a.md", text),
-            ("docs/general/policy/b.md", text),
-            ("docs/general/policy/p.md", pending),
-            ("docs/_compressed/general/policy/a.md", &unit),
+            ("docs/system/policy/a.md", text),
+            ("docs/system/policy/b.md", text),
+            ("docs/system/policy/p.md", pending),
+            ("docs/_compressed/system/policy/a.md", &unit),
         ]);
         /// An entry's id with its three lineage facts.
         type Facts<'e> = (&'e str, Option<String>, Option<&'e str>, Option<&'e str>);
@@ -286,13 +280,13 @@ mod tests {
             facts,
             [
                 (
-                    "general/policy/a",
+                    "system/policy/a",
                     Some(prose.clone()),
                     Some(zeros.as_str()),
                     Some(body.as_str())
                 ),
-                ("general/policy/b", Some(prose), None, None),
-                ("general/policy/p", None, None, None),
+                ("system/policy/b", Some(prose), None, None),
+                ("system/policy/p", None, None, None),
             ]
         );
     }

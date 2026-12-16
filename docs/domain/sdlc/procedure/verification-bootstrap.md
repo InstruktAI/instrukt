@@ -1,7 +1,7 @@
 ---
 eval: true
 description: Autonomously bootstrap a project's live verification substrate (archetype classification, portable CI-first verification stack and seeders where earned, live self-healing probe, and Layer 1/Layer 2 project fills).
-visibility: public
+visibility: local
 ---
 
 # Verification Bootstrap — Procedure
@@ -9,8 +9,8 @@ visibility: public
 ## Required reads
 
 - [sdlc/policy/live-verification](../policy/live-verification.md)
-- [general/procedure/doc-snippet-authoring](../../../general/procedure/doc-snippet-authoring.md)
-- [general/policy/shared-machine-resources](../../../general/policy/shared-machine-resources.md)
+- [general/procedure/doc-snippet-authoring](../../general/procedure/doc-snippet-authoring.md)
+- [general/policy/shared-machine-resources](../../general/policy/shared-machine-resources.md)
 
 ## Goal
 
@@ -86,10 +86,11 @@ surface to its cheapest honest oracle and execution host using
      repositories, an in-job Checker uploading only sanitized, publication-safe
      verdicts/summaries is valid only for trusted default-branch runs, whereas
      first-time bootstrap and workflow-modifying candidates deliver raw CI run
-     evidence exclusively to private authorized storage for independent host
-     Checker audit (returning `BLOCKED` if private authorized storage is
-     unavailable; a local probe never substitutes for required CI run
-     evidence).
+     evidence for independent host Checker audit over a channel that boundary
+     admits — private authorized storage, or the run's public logs for a
+     read-only workflow that runs only synthetic tests and holds no secrets or
+     credentials (returning `BLOCKED` when no channel is admitted; a local
+     probe never substitutes for required CI run evidence).
 - **Mobile app archetypes:** configure the native iOS Simulator / Android
   Emulator boot, deterministic app-state seeding, and reusable CI runner
   workflow (`macos-latest` / emulator runner, portable to self-hosted hosts,
@@ -175,9 +176,10 @@ Following `general/procedure/doc-snippet-authoring`,
      `instrukt docs render --check`.
    - **Tracked repository todo lifecycle:** The creating/filing session writes
      the fills ahead (`sdlc/policy/todo-creation-discipline`):
-     1. Creates `<slug>` held (`instrukt todo create <slug> --kind change --hold --reason ...`,
+     1. Creates `<slug>` held with `instrukt todo create` (kind `change`,
         carrying zero mixed application changes), the reason naming the
-        one-off branch below and its merge onto main.
+        one-off branch below and its merge onto main, and the hold stating
+        whether it waits on a person (`sdlc/policy/todo-creation-discipline`).
      2. In a one-off worktree (`general/policy/commits`), authors both fills as
         pending documentation (`delivered_by: [<slug>]` for new fills, omitted
         from `docs/project/index.yaml` while pending per

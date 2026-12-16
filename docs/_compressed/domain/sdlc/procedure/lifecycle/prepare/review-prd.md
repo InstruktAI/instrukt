@@ -1,6 +1,6 @@
 ---
-source_sha256: bb591132da5e5dd947ac85c55a183ad48a62fcbe5e44d4014b128e451af9c0b7
-model: gemini-4-neon
+source_sha256: 57c85eb90126340f1fedb186795307fe0444d345e2f606799b3dcfd4080ab2d6
+model: claude-fable-5-2
 ---
 - goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
 - preconditions = `feature` todo, drafted `prd`, not entered human approval, independent dispatch from drafting context.
@@ -30,7 +30,7 @@ model: gemini-4-neon
 - MUST in `## Approval carry` state each change's carry ground or why returns to human, conclude `carries` | `returns to the approval gate`; uncertain change returns; carry preserves attribution/evidence; human-owned decisions return to human; judgment not finding or verdict input.
 ## 7. Report and stamp
 - MUST write complete `prd-review-findings` every pass incl clean, all review sections/verdict, approval carry conclusion whenever earlier approval exists; apply finding validity, citation, severity and arithmetic of `sdlc/procedure/lifecycle/review`.
-- MUST stamp `needs_work` | `approve` for `prd_review`, binding current PRD + report digests; `todo-orchestrator` reads updated factual ledger, routes `needs_work` to `intaker`, presents current approved PRD for human approval.
+- MUST stamp `needs_work` | `approve` for `prd_review`, binding current PRD + report digests; `todo-orchestrator` reads updated factual ledger, handles `needs_work` as PRD author, presents current approved PRD for human approval.
 - NEVER edit PRD/downstream artifacts; semantic outcome not ritual; recommendations never product authority.
 ## Recovery
 - MUST insufficient source intent -> record unresolved human-owned decision, never invent; authorized outcome omitted/contradicted = finding under shared validity rules; optional proposal needing fresh judgment = open decision not finding; shared verdict arithmetic.

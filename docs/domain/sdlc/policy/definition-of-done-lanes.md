@@ -3,7 +3,7 @@ eval: true
 description: The review lanes — the review-time enforcement of the Definition of Done.
   Defined once here; referenced by the build reviewer, the commit reviewer, and anticipated
   by the planner.
-visibility: public
+visibility: internal
 ---
 
 # Review Lanes — Policy
@@ -53,7 +53,7 @@ this catalog applies in full.
 | paradigm                | § Paradigm-fit assessment                                                                         | Check data flow, component reuse, pattern consistency, forward-migration of owned data                                                                                           |
 | principles              | § Principle violation hunt; `sdlc/procedure/lifecycle/work/principle-violation-hunt`              | Structural violation hunt against design principles                                                                                                                              |
 | intelligence-boundaries | `general/principle/intelligence-boundaries`                                                       | Find code or staged checks that grade free-text content, and contracts that make prose a test subject                                                                            |
-| security                | § Security review                                                                                 | Check for secrets, injection, auth gaps, and repository-privacy leakage                                                                                                          |
+| security                | § Security review                                                                                 | Trace changes in exposure, protection, CI and publication                                                                                                          |
 | tests                   | § Test coverage check; `sdlc/policy/quality-predicate-registry`                                   | Evaluate behavioral value, weak-test anti-patterns, and coverage                                                                                                                 |
 | errors                  | § Error handling review; `sdlc/procedure/lifecycle/work/silent-failure-audit`                     | Find silent failures and inadequate error handling                                                                                                                               |
 | types                   | § Type design review (when types added/modified)                                                  | Validate type invariants, encapsulation, and enforcement                                                                                                                         |
@@ -288,6 +288,16 @@ Check whether the implementation follows existing codebase paradigms:
    additional database for an external handoff is **Critical**. Any other
    `sdlc/policy/state-storage` breach is **Important**.
 
+8. **Outside call cost**: For any change that adds or modifies a caller of a
+   service the project does not run, or a loop, schedule, retry or sweep that
+   runs without a request, verify that the design states its charged calls when
+   nothing changes, per change, and how both grow with the number of subjects,
+   that calls are counted per caller where they leave, and that the counted
+   calls match the stated cost (`sdlc/policy/outside-call-cost`). An uncounted
+   caller, an idle charged call contradicting the stated cost, or a periodic
+   read replacing an available service event without a declared fallback is
+   **Critical**; a missing cost statement is **Important**.
+
 Paradigm violations are **Important** at minimum. An introduced or worsened
 violation on the change path is Important. Where the reviewer establishes
 structural debt on the change path, absence of a preparatory deepening or a
@@ -337,9 +347,17 @@ same **Critical** finding.
 
 #### Security review
 
-**Authority:** `sdlc/policy/definition-of-done` on security, `sdlc/policy/security-awareness`.
+**Authority:** `sdlc/policy/definition-of-done` on security, `sdlc/policy/security-awareness`, `system/policy/public-surface-privacy`.
 
-Check the diff for security issues against the Definition of Done security gates:
+Trace any change in exposure, including the effects of directive text on
+existing downstream recipients. For preparation judge the proposed path
+at the artifact's level. For build and commit review follow the actual
+change through its callers and outputs. For changed exposure name
+the affected boundary, the protection and its basis, including what still
+protects the asset after a failure. Apply the static review boundary in
+`sdlc/procedure/lifecycle/review`.
+
+Check the applicable security gates:
 
 1. **Secrets**: No hardcoded credentials, API keys, tokens, or passwords in the diff.
 2. **Sensitive data in logs**: Log statements must not emit PII, tokens, or credentials.
@@ -347,16 +365,22 @@ Check the diff for security issues against the Definition of Done security gates
 4. **Injection**: No untrusted data interpolated into shell commands, SQL, templates, or another executable language.
 5. **Authorization**: Access control checks present where required.
 6. **Error messages**: Stack traces and internal paths not exposed to end users.
-7. **Repository privacy**: Inspect every changed text surface — including documentation,
-   comments, examples, tests, fixtures, configuration samples, artifacts, and
-   generated-looking files — for environment-derived computer or host names, usernames,
-   internal addresses, absolute machine-local paths, session or transcript exports, debug
-   dumps, or private topology. Operational documentation uses placeholders and points to
-   the runtime discovery surface instead of copying current values.
+7. **Public-surface privacy**: Inspect changed text surfaces, introduced commit
+   messages, effective author and committer identities, and intermediate changes
+   semantically against `system/policy/public-surface-privacy`.
+8. **Agent input and disclosure** — Follow outside content into a decision
+   and information through secondary destinations. Check that authority
+   and audience are preserved and legitimate delegated work remains possible
+   (`system/policy/information-boundaries`).
+9. **Supply chain and CI** — For a changed workflow or relied-on control,
+   check third-party reference integrity, credential scope, permissions,
+   recipients and what the check actually covers. Distinguish selection,
+   execution and enforcement. Apply `sdlc/policy/ci-pipeline-conventions`
+   and verify any relaxation follows `sdlc/policy/process-change-authority`.
 
-Repository privacy is semantic reviewer judgment. Do not automate it with regex, keyword,
-denylist, or other prose scanning; credential secret scanning remains a separate mechanical
-control. Security violations are **Critical** findings.
+Security violations are **Critical** findings. Apply the existing finding
+standard to a missing obligation. A hypothetical compromise alone supplies
+no defect evidence (`sdlc/concept/defect-evidence`).
 
 #### Test coverage check
 
@@ -604,6 +628,19 @@ role or permission boundary is **Critical**; other boundary drift in company
 home knowledge is **Important**. When the diff touches neither company home
 knowledge nor company-facing shared doctrine, record this check as `N/A`.
 
+**Visibility classification check.** When the diff adds or changes any snippet
+under `docs/**` (including company home knowledge), confirm its `visibility`
+(`local`, `internal` default, or `public`) against `general/policy/artifact-scope`
+(voice decides `public`, source test, never-public list, split mixed snippets
+with stricter level winning until split, `local` vs `internal`, more private
+when unsure, and visibility closure). Raising a snippet to `public` is confirmed
+by independent review here and requires no separate human approval once a
+company's public line is established. A snippet exposing never-public or internal
+material as `public`, or computer-only operational material to published skills
+as `internal`, is **Critical**; an ambiguous or unsplit mixed snippet is
+**Important**. This is semantic reviewer judgment, never a type validator
+(`general/principle/intelligence-boundaries`).
+
 **Use-case changes.** Apply `sdlc/procedure/feature-spec-authoring` to each
 changed representation, including a retirement. Verify the retained stakeholder
 outcome or necessary invariant at its actual owner, together with affected
@@ -714,7 +751,7 @@ keyword scanner.
 **Snippet command check.** For every changed snippet region (`docs/**`), verify
 that CLI commands sit inside backticks or fenced code blocks
 (`general/spec/snippet-authoring-schema`). For changed regions in shared
-doctrine (`docs/general/`, `docs/domain/**`), additionally verify compliance
+doctrine (`docs/system/`, `docs/domain/**`), additionally verify compliance
 with the shared-doctrine command rules in
 `general/policy/snippet-value-contract`.
 

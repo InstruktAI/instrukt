@@ -270,3 +270,507 @@ fn a_confirmed_gone_thread_is_replaced_for_an_eligible_execution() {
     assert_ne!(fake.native_id("s2"), old);
     assert!(project.rt.notifications().is_empty());
 }
+
+fn setup_slack_alert_company(
+    env: &mut crate::common::TestEnv,
+    target: &str,
+) -> crate::fixtures::slack::FakeSlack {
+    let slack = crate::fixtures::slack::FakeSlack::start();
+    slack.add_person(crate::fixtures::slack::Person::member(
+        "UOPERATOR",
+        "Operator",
+        "Test Operator",
+        "operator@example.test",
+    ));
+    slack.set_dm_channel("UOPERATOR", "D_OPERATOR");
+    slack.add_channel("C_OPS", "ops", false, false, true);
+    env.set_env("INSTRUKT_SLACK_API_URL", &slack.api_url);
+    crate::fixtures::conversing::company_home(
+        env,
+        "acme",
+        crate::fixtures::slack::APP_TOKEN,
+        crate::fixtures::slack::BOT_TOKEN,
+        &crate::fixtures::conversing::slack_settings("{}", ""),
+    );
+    set_connector_notify(env, target);
+    slack
+}
+
+fn set_connector_notify(env: &crate::common::TestEnv, target: &str) {
+    let path = env.instrukt_home().join("instrukt.yaml");
+    let mut settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    settings["schema_version"] =
+        serde_yaml_ng::Value::from(instrukt_core::config::GLOBAL_SCHEMA_VERSION);
+    let runner = settings["runner"].as_mapping_mut().unwrap();
+    runner.insert(
+        serde_yaml_ng::Value::from("notify"),
+        serde_yaml_ng::from_str(&format!(
+            "company: acme\nconnector: slack\ntarget: '{target}'\n"
+        ))
+        .unwrap(),
+    );
+    std::fs::write(&path, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+}
+
+// spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN2
+#[test]
+fn unattended_anomalies_deliver_through_company_slack_connector() {
+    let mut project = dispatched_task();
+    let slack = setup_slack_alert_company(&mut project.env, "operator@example.test");
+
+    let status_out = project
+        .env
+        .run(project.repo.path(), ["events", "status", "--json"])
+        .success();
+    let status: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    assert_eq!(status["notification_configured"], true);
+
+    project.todo_in_session(
+        "s1",
+        [
+            "stamp",
+            "weekly-status",
+            "--task-outcome",
+            "error",
+            "--reason",
+            "upstream timeout",
+        ],
+    );
+    project.rt.set_status("s1", "ended failed");
+    project.tick_at("2030-01-06T09:02:20Z");
+    project.tick_at("2030-01-06T09:03:20Z");
+
+    let messages = slack.stored_messages();
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected exactly one DM alert, got: {messages:?}"
+    );
+    let native_id = project.rt.native_id("s1");
+    insta::assert_json_snapshot!(snapshot_dm(&messages[0], &native_id), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt anomaly alert\nRef: t3:[SESSION]\nLink: https://example.test/threads/[SESSION]"
+    }
+    "#);
+    assert_eq!(slack.conversations_open_calls(), 0);
+}
+
+fn snapshot_dm(message: &serde_json::Value, session_id: &str) -> serde_json::Value {
+    redacted_dm(message, session_id, "[SESSION]")
+}
+fn redacted_dm(
+    message: &serde_json::Value,
+    session_id: &str,
+    placeholder: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "channel": message["channel"],
+        "metadata": message["metadata"],
+        "text": message["text"].as_str().unwrap().replace(session_id,placeholder),
+    })
+}
+
+struct StandingAlertEnv {
+    computer: crate::fixtures::event_transport::Computer,
+    _nats: crate::common::nats::NatsServer,
+    t3: crate::fixtures::t3::FakeT3,
+    slack: crate::fixtures::slack::FakeSlack,
+    session_id: String,
+}
+
+impl StandingAlertEnv {
+    fn start() -> Self {
+        let procedure = crate::fixtures::documented::snippet(
+            "procedure",
+            "Host Upgrade",
+            "Inspect host release holds.",
+            "role: installation-inspector\nsubscription_home: platform\nsubscriptions: [example.changed]\n",
+            &[],
+            "Inspect and alert the operator when needed.\n",
+        );
+        let mut computer = crate::fixtures::event_transport::Computer::without_upstream(&[(
+            "docs/domain/ops/procedure/host-upgrade.md",
+            procedure,
+        )]);
+        let t3 = crate::fixtures::t3::FakeT3::create(&computer.env);
+        let nats = crate::common::nats::NatsServer::new();
+        computer.config(&nats, None);
+        let slack = setup_slack_alert_company(&mut computer.env, "operator@example.test");
+        // First tick prepares streams and retained consumers (including operator-alert).
+        computer.tick();
+        let event = serde_json::json!({
+            "id": "init-standing-1",
+            "type": "example.changed",
+            "source": computer.computer(),
+            "subject": "todo:demo",
+            "home": "none",
+            "home_owner": "none",
+            "time": "2030-01-06T09:00:00Z",
+            "data": {}
+        });
+        nats.publish(
+            instrukt_runner::transport::EventScope::Local.subject(),
+            "init-standing-1",
+            event.to_string().as_bytes(),
+        );
+        computer.tick();
+        let target: String = computer
+            .db()
+            .query_row(
+                "SELECT session FROM procedure_responsibilities WHERE session IS NOT NULL LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let session_id = target.strip_prefix("t3:").unwrap().to_owned();
+        Self {
+            computer,
+            _nats: nats,
+            t3,
+            slack,
+            session_id,
+        }
+    }
+}
+
+fn explicit(
+    env: &crate::common::TestEnv,
+    cwd: &std::path::Path,
+    session: Option<&str>,
+    episode: &str,
+    summary: &str,
+) -> String {
+    let mut command = env.instrukt(cwd);
+    if let Some(session) = session {
+        command.env("T3CODE_THREAD_ID", session);
+    }
+    let result = command
+        .args([
+            "events",
+            "alert",
+            "--episode",
+            episode,
+            "--summary",
+            summary,
+        ])
+        .assert()
+        .success();
+    String::from_utf8(result.get_output().stdout.clone()).unwrap()
+}
+
+// spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN3
+#[test]
+fn explicit_operator_attention_reaches_the_operator_once_per_episode() {
+    let env = StandingAlertEnv::start();
+    let send = || {
+        explicit(
+            &env.computer.env,
+            env.computer.project.path(),
+            None,
+            "backup",
+            "  Review backup  ",
+        )
+    };
+    send();
+    assert!(env.slack.stored_messages().is_empty());
+    env.computer.tick();
+    let messages = env.slack.stored_messages();
+    assert_eq!(messages.len(), 1);
+    insta::assert_json_snapshot!(redacted_dm(&messages[0], &env.computer.computer(), "[COMPUTER]"), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt operator attention needed\nReview backup\nRef: computer:[COMPUTER]"
+    }
+    "#);
+    send();
+    env.computer.tick();
+    assert_eq!(env.slack.stored_messages(), messages);
+}
+
+#[test]
+fn an_unassigned_session_delivers_its_own_reference_and_link() {
+    let env = StandingAlertEnv::start();
+    let runtime = crate::fixtures::runtime::FakeRuntime::new(&env.computer.env, "rt", false);
+    runtime.open_session("unassigned");
+    env.t3.change(
+        "unassigned",
+        "link",
+        "https://example.test/threads/unassigned".into(),
+    );
+    explicit(
+        &env.computer.env,
+        env.computer.project.path(),
+        Some("unassigned"),
+        "review",
+        "Review required",
+    );
+    env.computer.tick();
+    let messages = env.slack.stored_messages();
+    assert_eq!(messages.len(), 1);
+    insta::assert_snapshot!(messages[0]["text"].as_str().unwrap(), @"
+    Instrukt operator attention needed
+    Review required
+    Ref: t3:unassigned
+    Link: https://example.test/threads/unassigned
+    ");
+}
+
+#[test]
+fn without_event_transport_a_repeated_request_remains_pending() {
+    let mut env = crate::common::TestEnv::new();
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let slack = setup_slack_alert_company(&mut env, "operator@example.test");
+    let send = || explicit(&env, &env.path(""), None, "offline", "Review needed");
+    let first = send();
+    let repeated = send();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let (id, count): (String, usize) = db.query_row(
+        "SELECT id,count(*) FROM events WHERE publication_state='pending' AND json_extract(payload,'$.episode')='offline'",
+        [],
+        |row| Ok((row.get(0)?,row.get(1)?)),
+    ).unwrap();
+    assert_eq!(count, 1);
+    insta::assert_snapshot!(first.replace(&id, "[ID]"), @"alerted [ID]");
+    insta::assert_snapshot!(repeated.replace(&id, "[ID]"), @"already alerted [ID]");
+    assert!(slack.stored_messages().is_empty());
+}
+
+#[test]
+fn a_bound_standing_session_preserves_its_link_and_episode() {
+    let env = StandingAlertEnv::start();
+    let cwd = env.computer.project.path();
+
+    let send = || {
+        explicit(
+            &env.computer.env,
+            cwd,
+            Some(&env.session_id),
+            "host-upgrade:0.1.0",
+            "Host binary upgrade required",
+        )
+    };
+    let first_stdout = send();
+    let event_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT id FROM events WHERE name = 'runner.operator_attention_needed' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    insta::assert_snapshot!(
+        first_stdout.replace(&event_id, "[EVENT_ID]"),
+        @"alerted [EVENT_ID]"
+    );
+    env.computer.tick();
+
+    let messages = env.slack.stored_messages();
+    assert_eq!(messages.len(), 1, "expected 1 Slack DM, got: {messages:?}");
+    insta::assert_json_snapshot!(snapshot_dm(&messages[0], &env.session_id), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt operator attention needed (installation-inspector · platform)\nHost binary upgrade required\nRef: t3:[SESSION]\nLink: https://example.test/threads/[SESSION]"
+    }
+    "#);
+
+    let repeat_stdout = send();
+    insta::assert_snapshot!(
+        repeat_stdout.replace(&event_id, "[EVENT_ID]"),
+        @"already alerted [EVENT_ID]"
+    );
+    env.computer.tick();
+    assert_eq!(env.slack.stored_messages().len(), 1);
+}
+
+#[test]
+fn a_focused_builder_cannot_record_or_deliver_an_alert() {
+    let mut project = Tracked::new(false);
+    project.todo([
+        "create",
+        "sample",
+        "Improve parser.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "lead")
+        .args(["todo", "work", "sample"])
+        .assert()
+        .success();
+    project.native_worker(
+        "sample",
+        "builder",
+        "acme/procedure/build",
+        "lead",
+        "worker-builder",
+    );
+    let slack = setup_slack_alert_company(&mut project.env, "operator@example.test");
+    project.tick();
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "worker-builder")
+        .args([
+            "events",
+            "alert",
+            "--episode",
+            "refused-builder",
+            "--summary",
+            "Should be refused",
+        ])
+        .assert()
+        .failure();
+    project.tick();
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE json_extract(payload,'$.episode')='refused-builder'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    assert!(slack.stored_messages().is_empty());
+}
+
+// spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN4
+#[test]
+fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_alert_in_same_run()
+{
+    let env = StandingAlertEnv::start();
+    let cwd = env.computer.project.path();
+
+    // (a) Transition the standing session to `needs-input` on its active run and tick twice.
+    env.t3.set_status(&env.session_id, "running");
+    env.t3.set_pending(&env.session_id, 1);
+    env.computer.tick();
+    env.computer.tick();
+
+    let messages = env.slack.stored_messages();
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected exactly one automatic wait alert across two ticks, got: {messages:?}"
+    );
+    insta::assert_json_snapshot!(snapshot_dm(&messages[0], &env.session_id), @r#"
+    {
+      "channel": "D_OPERATOR",
+      "metadata": {
+        "event_type": "instrukt_private",
+        "event_payload": {}
+      },
+      "text": "Instrukt operator attention needed (installation-inspector · platform)\nStanding session is waiting for operator input.\nRef: t3:[SESSION]\nLink: https://example.test/threads/[SESSION]"
+    }
+    "#);
+
+    let first_wait_run_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT json_extract(payload, '$.run_id') FROM events
+             WHERE name = 'runner.operator_attention_needed'
+             ORDER BY seq ASC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // (b) End the first turn and open a fresh run via a real user message, alert explicitly first,
+    // then enter `needs-input` on that same new run: the explicit alert delivers once and the
+    // safety net suppresses any duplicate for that run.
+    env.t3.set_pending(&env.session_id, 0);
+    env.t3
+        .finish(&env.session_id, "idle", "Answered first wait");
+    env.t3.person_sends(
+        &env.computer.env,
+        &env.session_id,
+        "Proceed with cutover check",
+    );
+
+    env.computer
+        .env
+        .instrukt(cwd)
+        .env("T3CODE_THREAD_ID", &env.session_id)
+        .args([
+            "events",
+            "alert",
+            "--episode",
+            "explicit-turn-2",
+            "--summary",
+            "Please approve host cutover",
+        ])
+        .assert()
+        .success();
+    let explicit_run_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT json_extract(payload, '$.run_id') FROM events
+             WHERE name = 'runner.operator_attention_needed'
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(
+        explicit_run_id, first_wait_run_id,
+        "fresh turn must advance the projected run_id so same-run suppression is non-vacuous"
+    );
+    env.computer.tick();
+    assert_eq!(env.slack.stored_messages().len(), 2);
+
+    // Now the standing session pauses in `needs-input` on the exact same new run.
+    env.t3.set_pending(&env.session_id, 1);
+    env.computer.tick();
+    let total_attention_events: i64 = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE name = 'runner.operator_attention_needed'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        total_attention_events, 2,
+        "safety net must suppress a duplicate wait event for the already-alerted run"
+    );
+    assert_eq!(
+        env.slack.stored_messages().len(),
+        2,
+        "safety net must suppress duplicate wait alert when explicit alert already ran in the same turn"
+    );
+}

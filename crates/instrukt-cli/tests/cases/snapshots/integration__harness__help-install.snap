@@ -2,8 +2,8 @@
 source: crates/instrukt-cli/tests/cases/harness.rs
 expression: help
 ---
-Converge/check machine backup timer and module infrastructure across adopted projects; repair with
-the same command.
+Converge/check machine backup timer, module infrastructure, and macOS local speech-to-text server
+across adopted projects and company homes; repair with the same command.
 
 It is also the upgrade of a home an earlier release left behind: owned stores and machine
 configuration older than this build, which every other command refuses and the diagnostic reads
@@ -18,8 +18,9 @@ Options:
           packages, services or data; nonzero while anything is unmet or pending
 
       --module <MODULE>
-          Limit convergence to one scope's dependencies. Full demand still protects shared resources
-          and leaves the global home backup timer untouched
+          Limit convergence to one scope's dependencies (`conversations` converges the runner
+          service and, on macOS, the local speech-to-text server). Full demand still protects shared
+          resources and leaves the global home backup timer untouched
           
           [possible values: todos, events, history, conversations]
 

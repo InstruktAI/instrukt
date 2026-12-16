@@ -8,39 +8,25 @@
 
 use crate::common;
 use crate::fixtures::documented;
-use assert_cmd::assert::Assert;
 use common::{Repo, TestEnv};
 use documented::{project, snippet, sync};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use sha2::{Digest, Sha256};
-
-/// Command output with the test's temporary directory shown as `[TMP]`.
-fn text(env: &TestEnv, bytes: &[u8]) -> String {
-    let base = env.home().parent().unwrap().display().to_string();
-    common::mask_published_commits(&String::from_utf8_lossy(bytes).replace(&base, "[TMP]"))
-}
-
-fn stdout(env: &TestEnv, assert: &Assert) -> String {
-    text(env, &assert.get_output().stdout)
-}
-
-fn stderr(env: &TestEnv, assert: &Assert) -> String {
-    text(env, &assert.get_output().stderr)
-}
 
 const CARE: &str = "- acme/principle/care";
 const RULES: &str = "- acme/policy/rules";
 const TERMS: &str = "- acme/concept/terms";
-const GENERAL: &str = "- general";
+const SYSTEM: &str = "- system";
 
-/// Project `platform`, committed and published: it owns `general`, whose
+/// Project `platform`, committed and published: it owns `system`, whose
 /// index expands one spec that `acme`'s procedures read by domain name.
-fn publish_general(env: &TestEnv) {
+fn publish_system(env: &TestEnv) {
     let platform = project(
         env,
         "platform",
         &[
             (
-                "docs/general/spec/ground.md",
+                "docs/system/spec/ground.md",
                 snippet(
                     "spec",
                     "Ground",
@@ -51,18 +37,18 @@ fn publish_general(env: &TestEnv) {
                 ),
             ),
             (
-                "docs/general/index.yaml",
-                "compression: off\nexpanded: [general/spec/ground]\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: off\nexpanded: [system/spec/ground]\n".to_owned(),
             ),
         ],
     );
     sync(env, &platform);
 }
 
-/// Project `demo` with `files` committed, on a computer where `general` is
+/// Project `demo` with `files` committed, on a computer where `system` is
 /// published.
 fn demo_project(env: &TestEnv, files: &[(&str, String)]) -> Repo {
-    publish_general(env);
+    publish_system(env);
     project(env, "demo", files)
 }
 
@@ -105,7 +91,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Work",
                 "How the work is done.",
                 "activation_trigger: When work arrives.\n",
-                &[RULES, GENERAL],
+                &[RULES, SYSTEM],
                 "Work.\n",
             ),
         ),
@@ -116,7 +102,7 @@ fn demo_files() -> Vec<(&'static str, String)> {
                 "Start",
                 "Starts a session.",
                 "role: starter\n",
-                &[RULES, TERMS, GENERAL],
+                &[RULES, TERMS, SYSTEM],
                 "Start.\n",
             ),
         ),
@@ -201,7 +187,10 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
             ],
         )
         .success();
-    insta::assert_snapshot!("filtered-index", stdout(&env, &listed));
+    insta::assert_snapshot!(
+        "filtered-index",
+        common::mask_published_commits(&env.normalized_stdout(&listed))
+    );
 
     // Retrieval serves the published contract, not the author’s working copy.
     demo.write(
@@ -211,7 +200,10 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
     let read = env
         .run(demo.path(), ["docs", "get", "acme/procedure/work"])
         .success();
-    insta::assert_snapshot!("procedure-with-reads-not-loaded", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "procedure-with-reads-not-loaded",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 
     // A required read that was asked for is loaded, not listed; the
     // stripped section shows the read pipeline.
@@ -221,7 +213,10 @@ fn an_agent_lists_what_its_task_concerns_and_reads_only_what_it_selects() {
             ["docs", "get", "acme/policy/rules", "acme/principle/care"],
         )
         .success();
-    insta::assert_snapshot!("policy-with-its-read", stdout(&env, &both));
+    insta::assert_snapshot!(
+        "policy-with-its-read",
+        common::mask_published_commits(&env.normalized_stdout(&both))
+    );
 }
 
 #[test]
@@ -239,30 +234,42 @@ fn an_agent_sees_its_own_project_and_reads_another_projects_local_documentation(
     sync(&env, &other);
 
     let in_demo = env.run(demo.path(), ["docs", "index"]).success();
-    insta::assert_snapshot!("default-index-in-a-project", stdout(&env, &in_demo));
+    insta::assert_snapshot!(
+        "default-index-in-a-project",
+        common::mask_published_commits(&env.normalized_stdout(&in_demo))
+    );
 
     let outside = env.path("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
     let published_only = env.run(&outside, ["docs", "index"]).success();
     insta::assert_snapshot!(
         "default-index-outside-projects",
-        stdout(&env, &published_only)
+        common::mask_published_commits(&env.normalized_stdout(&published_only))
     );
 
     let others = env
         .run(&outside, ["docs", "index", "--project", "other"])
         .success();
-    insta::assert_snapshot!("other-project-index", stdout(&env, &others));
+    insta::assert_snapshot!(
+        "other-project-index",
+        common::mask_published_commits(&env.normalized_stdout(&others))
+    );
 
     let read = env
         .run(&outside, ["docs", "get", "project/other/concept/notes"])
         .success();
-    insta::assert_snapshot!("other-project-local-read", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "other-project-local-read",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 
     let local = env
         .run(demo.path(), ["docs", "get", "project/demo/spec/feature/x"])
         .success();
-    insta::assert_snapshot!("own-local-read", stdout(&env, &local));
+    insta::assert_snapshot!(
+        "own-local-read",
+        common::mask_published_commits(&env.normalized_stdout(&local))
+    );
 }
 
 #[test]
@@ -276,7 +283,7 @@ fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     let listed = env
         .run(demo.path(), ["docs", "index", "--domain", "beta"])
         .success();
-    let listed = stdout(&env, &listed)
+    let listed = common::mask_published_commits(&env.normalized_stdout(&listed))
         .replace(&main, "[MAIN]")
         .replace(&published, "[PUBLISHED]");
     insta::assert_snapshot!("index-behind-main", listed);
@@ -284,7 +291,7 @@ fn an_agent_is_warned_when_main_is_ahead_of_what_was_published() {
     let read = env
         .run(demo.path(), ["docs", "get", "beta/spec/thing"])
         .success();
-    let read = stdout(&env, &read)
+    let read = common::mask_published_commits(&env.normalized_stdout(&read))
         .replace(&main, "[MAIN]")
         .replace(&published, "[PUBLISHED]");
     insta::assert_snapshot!("get-behind-main", read);
@@ -296,11 +303,17 @@ fn an_agent_asking_for_what_is_not_there_is_told_so() {
     let cwd = env.path("");
 
     let nothing = env.run(&cwd, ["docs", "index"]).success();
-    insta::assert_snapshot!("nothing-published-index", stdout(&env, &nothing));
+    insta::assert_snapshot!(
+        "nothing-published-index",
+        common::mask_published_commits(&env.normalized_stdout(&nothing))
+    );
     let unpublished = env
         .run(&cwd, ["docs", "get", "acme/policy/rules"])
         .failure();
-    insta::assert_snapshot!("nothing-published-get", stderr(&env, &unpublished));
+    insta::assert_snapshot!(
+        "nothing-published-get",
+        common::mask_published_commits(&env.normalized_stderr(&unpublished))
+    );
 
     let demo = published_demo(&env);
     let unknown = env
@@ -313,7 +326,10 @@ fn an_agent_asking_for_what_is_not_there_is_told_so() {
         unknown.get_output().stdout.is_empty(),
         "known ids are not rendered"
     );
-    insta::assert_snapshot!("unknown-id", stderr(&env, &unknown));
+    insta::assert_snapshot!(
+        "unknown-id",
+        common::mask_published_commits(&env.normalized_stderr(&unknown))
+    );
 
     let domain = env
         .run(
@@ -321,18 +337,27 @@ fn an_agent_asking_for_what_is_not_there_is_told_so() {
             ["docs", "index", "--domain", "acme", "--domain", "delta"],
         )
         .failure();
-    insta::assert_snapshot!("unknown-domain", stderr(&env, &domain));
+    insta::assert_snapshot!(
+        "unknown-domain",
+        common::mask_published_commits(&env.normalized_stderr(&domain))
+    );
 
     let nobody = env
         .run(demo.path(), ["docs", "index", "--project", "nobody"])
         .success();
-    insta::assert_snapshot!("unknown-project", stdout(&env, &nobody));
+    insta::assert_snapshot!(
+        "unknown-project",
+        common::mask_published_commits(&env.normalized_stdout(&nobody))
+    );
 
     std::fs::remove_file(env.instrukt_home().join("docs/project/demo/design/y.md")).unwrap();
     let missing = env
         .run(demo.path(), ["docs", "get", "project/demo/design/y"])
         .failure();
-    insta::assert_snapshot!("missing-local-file", stderr(&env, &missing));
+    insta::assert_snapshot!(
+        "missing-local-file",
+        common::mask_published_commits(&env.normalized_stderr(&missing))
+    );
 }
 
 /// A shared dependency graph read as design context and as an executable procedure.
@@ -360,7 +385,7 @@ fn published_closures(env: &TestEnv) -> Repo {
                 &[
                     RULES,
                     TERMS,
-                    GENERAL,
+                    SYSTEM,
                     "- beta",
                     "- acme/spec/coming",
                     "- elsewhere/spec/absent",
@@ -393,8 +418,7 @@ fn published_closures(env: &TestEnv) -> Repo {
         (
             "instrukt.yaml",
             format!(
-                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
-                instrukt_core::config::PROJECT_SCHEMA_VERSION
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
             ),
         ),
     ]);
@@ -412,7 +436,7 @@ fn refused_closure(env: &TestEnv, demo: &Repo, id: &str) -> String {
         .run(demo.path(), ["docs", "get", "--closure", id])
         .failure();
     assert!(refused.get_output().stdout.is_empty(), "{id}");
-    stderr(env, &refused)
+    common::mask_published_commits(&env.normalized_stderr(&refused))
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR2
@@ -426,7 +450,10 @@ fn an_agent_reads_design_context_but_cannot_start_its_blocked_procedure() {
             ["docs", "get", "--closure", "project/demo/design/overview"],
         )
         .success();
-    insta::assert_snapshot!("closure-of-an-overview", stdout(&env, &overview));
+    insta::assert_snapshot!(
+        "closure-of-an-overview",
+        common::mask_published_commits(&env.normalized_stdout(&overview))
+    );
     insta::assert_snapshot!(
         "closure-refused-pending",
         refused_closure(&env, &demo, "project/demo/procedure/blocked")
@@ -461,7 +488,10 @@ fn a_closure_is_read_for_exactly_one_snippet() {
             ],
         )
         .failure();
-    insta::assert_snapshot!("closure-of-two-ids", stderr(&env, &two));
+    insta::assert_snapshot!(
+        "closure-of-two-ids",
+        common::mask_published_commits(&env.normalized_stderr(&two))
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR4
@@ -475,22 +505,28 @@ fn an_agent_reads_a_domain_with_what_it_shows_in_full_and_what_it_lists() {
         serde_json::json!({}),
     );
     let demo = published_demo(&env);
-    // Global instructions are rendered by the owner of general doctrine.
+    // Global instructions are rendered by the owner of system doctrine.
     env.run(&env.path("platform"), ["sync"]).success();
     let global = std::fs::read_to_string(env.home().join(".codex/AGENTS.md")).unwrap();
     insta::assert_snapshot!("domain-global-instructions", global);
 
     // `acme` expands `work`, which requires `rules` (requiring `care`) and
-    // domain `general`; it lists `terms` and has the triggered `greet`.
+    // domain `system`; it lists `terms` and has the triggered `greet`.
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "acme"])
         .success();
-    insta::assert_snapshot!("domain-read", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "domain-read",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 
     let read = env
         .run(demo.path(), ["docs", "get", "--domain", "gamma"])
         .success();
-    insta::assert_snapshot!("domain-without-index", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "domain-without-index",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 }
 
 #[test]
@@ -501,7 +537,10 @@ fn an_agent_reading_a_reserved_name_as_a_domain_is_told_the_valid_ones() {
     let reserved = env
         .run(demo.path(), ["docs", "get", "--domain", "project"])
         .failure();
-    insta::assert_snapshot!("domain-reserved", stderr(&env, &reserved));
+    insta::assert_snapshot!(
+        "domain-reserved",
+        common::mask_published_commits(&env.normalized_stderr(&reserved))
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR7
@@ -523,7 +562,10 @@ fn an_agent_finds_where_a_domain_is_authored() {
             ["docs", "index", "--domain", "beta", "--domain", "acme"],
         )
         .success();
-    insta::assert_snapshot!("domain-sources", stdout(&env, &listed));
+    insta::assert_snapshot!(
+        "domain-sources",
+        common::mask_published_commits(&env.normalized_stdout(&listed))
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR8
@@ -537,10 +579,13 @@ fn an_agent_finds_the_file_behind_a_snippet_it_read() {
     let read = env
         .run(&outside, ["docs", "get", "beta/spec/thing"])
         .success();
-    insta::assert_snapshot!("snippet-source", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "snippet-source",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 }
 
-const RUNTIMES: &str = "schema_version: 14\nrunner: {runtime: t3}\n";
+const RUNTIMES: &str = "schema_version: 16\nrunner: {runtime: t3}\n";
 
 /// A machine whose runtime mapping knows one agent CLI.
 fn machine(env: &TestEnv) {
@@ -587,12 +632,18 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
     let first = env
         .run(demo.path(), ["docs", "get", "acme/procedure/report"])
         .success();
-    insta::assert_snapshot!("first-session", stdout(&env, &first));
+    insta::assert_snapshot!(
+        "first-session",
+        common::mask_published_commits(&env.normalized_stdout(&first))
+    );
     env.set_env("T3CODE_THREAD_ID", "session-two");
     let second = env
         .run(demo.path(), ["docs", "get", "acme/procedure/report"])
         .success();
-    insta::assert_snapshot!("second-session", stdout(&env, &second));
+    insta::assert_snapshot!(
+        "second-session",
+        common::mask_published_commits(&env.normalized_stdout(&second))
+    );
 
     let published =
         std::fs::read_to_string(env.instrukt_home().join("docs/acme/procedure/report.md")).unwrap();
@@ -604,7 +655,10 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
     let failed = env
         .run(demo.path(), ["docs", "get", "acme/procedure/fragile"])
         .failure();
-    insta::assert_snapshot!("unresolved-values", stdout(&env, &failed));
+    insta::assert_snapshot!(
+        "unresolved-values",
+        common::mask_published_commits(&env.normalized_stdout(&failed))
+    );
 
     let marker = env.path("command-ran");
     let runs = |title: &str| {
@@ -625,8 +679,12 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
     let refused = env.run(demo.path(), ["sync"]).failure();
     insta::assert_snapshot!(
         "command-refused-at-publication",
-        format!("{}{}", stdout(&env, &refused), stderr(&env, &refused))
-            .replace(&demo.head(), "[SHA]")
+        format!(
+            "{}{}",
+            common::mask_published_commits(&env.normalized_stdout(&refused)),
+            common::mask_published_commits(&env.normalized_stderr(&refused))
+        )
+        .replace(&demo.head(), "[SHA]")
     );
     assert!(
         !env.instrukt_home()
@@ -664,7 +722,10 @@ fn each_agent_reads_the_value_of_its_own_session_when_it_reads() {
         .run(demo.path(), ["docs", "get", "project/demo/procedure/later"])
         .success();
     assert!(!marker.exists(), "the leftover command never ran");
-    insta::assert_snapshot!("leftover-command-inert", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "leftover-command-inert",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR10
@@ -723,9 +784,9 @@ fn agents_read_compressed_domain_values_in_their_own_sessions() {
         "compressed_domain_values",
         format!(
             "FIRST\n{}\nSECOND\n{}\nDIRECT\n{}",
-            stdout(&env, &first),
-            stdout(&env, &second),
-            stdout(&env, &direct)
+            common::mask_published_commits(&env.normalized_stdout(&first)),
+            common::mask_published_commits(&env.normalized_stdout(&second)),
+            common::mask_published_commits(&env.normalized_stdout(&direct))
         )
     );
 }
@@ -748,30 +809,30 @@ fn each_agent_reads_the_value_of_the_project_it_stands_in() {
     );
     demo.write(
         "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: demo\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\n"),
     );
     demo.commit("chore: project configuration");
     sync(&env, &demo);
     let other = project(&env, "other", &[]);
     other.write(
         "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: other\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\n"),
     );
 
     let in_demo = env
         .run(demo.path(), ["docs", "get", "acme/procedure/verify"])
         .success();
-    insta::assert_snapshot!("value-of-demo", stdout(&env, &in_demo));
+    insta::assert_snapshot!(
+        "value-of-demo",
+        common::mask_published_commits(&env.normalized_stdout(&in_demo))
+    );
     let in_other = env
         .run(other.path(), ["docs", "get", "acme/procedure/verify"])
         .success();
-    insta::assert_snapshot!("value-of-other", stdout(&env, &in_other));
+    insta::assert_snapshot!(
+        "value-of-other",
+        common::mask_published_commits(&env.normalized_stdout(&in_other))
+    );
 
     // Outside every project the global layer alone answers, and it has no
     // project identity.
@@ -780,7 +841,10 @@ fn each_agent_reads_the_value_of_the_project_it_stands_in() {
     let refused = env
         .run(&outside, ["docs", "get", "acme/procedure/verify"])
         .failure();
-    insta::assert_snapshot!("value-outside-projects", stdout(&env, &refused));
+    insta::assert_snapshot!(
+        "value-outside-projects",
+        common::mask_published_commits(&env.normalized_stdout(&refused))
+    );
 }
 
 /// Publish linked references in both a domain and the project position.
@@ -834,13 +898,19 @@ fn linked_references_render_as_ids_in_a_closure_and_agent_instructions() {
             ["docs", "get", "acme/procedure/start", "--closure"],
         )
         .success();
-    insta::assert_snapshot!("linked-closure", stdout(&env, &read));
+    insta::assert_snapshot!(
+        "linked-closure",
+        common::mask_published_commits(&env.normalized_stdout(&read))
+    );
 
     env.run(demo.path(), ["hooks", "install"]).success();
     demo.commit("instructions");
     env.finished_hook_run(demo.path(), instrukt_core::repository::Hook::PostCommit);
     let agents = demo.git(["show", "HEAD:AGENTS.md"]);
-    insta::assert_snapshot!("linked-root-agents", text(&env, agents.as_bytes()));
+    insta::assert_snapshot!(
+        "linked-root-agents",
+        common::mask_published_commits(&env.normalized_text(&agents))
+    );
 }
 
 #[test]
@@ -860,7 +930,10 @@ fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_ed
     std::fs::remove_dir_all(demo.path().join("docs/project")).unwrap();
     let removed = env.run(env.home(), args).success();
     assert_eq!(removed.get_output().stdout, expected);
-    insta::assert_snapshot!("project-store-with-source", stdout(&env, &removed));
+    insta::assert_snapshot!(
+        "project-store-with-source",
+        common::mask_published_commits(&env.normalized_stdout(&removed))
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR13
@@ -895,17 +968,17 @@ fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
         "retired-collection",
         format!(
             "{}\n{}\n{}\n{}",
-            stdout(&env, &listing),
-            stdout(&env, &reading),
-            stderr(&env, &former),
-            stderr(&env, &selector)
+            common::mask_published_commits(&env.normalized_stdout(&listing)),
+            common::mask_published_commits(&env.normalized_stdout(&reading)),
+            common::mask_published_commits(&env.normalized_stderr(&former)),
+            common::mask_published_commits(&env.normalized_stderr(&selector))
         )
     );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
 #[test]
-fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads_stay_prose() {
+fn closure_renders_compressed_units_and_omits_ambient_system_while_direct_reads_stay_prose() {
     let mut env = TestEnv::new();
     machine(&env);
 
@@ -928,13 +1001,13 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         "Core",
         "Ambient baseline policy.",
         "",
-        &["- general/principle/ground"],
+        &["- system/principle/ground"],
         "Follow core.\n",
     );
     let extra = snippet(
         "policy",
         "Extra",
-        "Non-ambient listed general policy.",
+        "Non-ambient listed system policy.",
         "",
         &[],
         "Apply extra when needed.\n",
@@ -942,30 +1015,47 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
     let audit = snippet(
         "procedure",
         "Audit",
-        "Audit general doctrine.",
+        "Audit system doctrine.",
         "",
-        &["- general/policy/core"],
+        &["- system/policy/core"],
         "Run the audit.\n",
+    );
+    let doctrine = snippet(
+        "policy",
+        "Doctrine",
+        "On-demand general doctrine.",
+        "",
+        &[],
+        "Follow general doctrine.\n",
     );
     let platform = project(
         &env,
         "platform",
         &[
             (
-                "docs/general/index.yaml",
-                "compression: baseline\nexpanded:\n  - general/policy/core\nlisted:\n  - general/policy/extra\n".to_owned(),
+                "docs/system/index.yaml",
+                "compression: baseline\nexpanded:\n  - system/policy/core\nlisted:\n  - system/policy/extra\n".to_owned(),
             ),
-            ("docs/general/principle/ground.md", ground.clone()),
-            ("docs/general/policy/core.md", core.clone()),
-            ("docs/general/policy/extra.md", extra),
-            ("docs/general/procedure/audit.md", audit),
+            ("docs/system/principle/ground.md", ground.clone()),
+            ("docs/system/policy/core.md", core.clone()),
+            ("docs/system/policy/extra.md", extra),
+            ("docs/system/procedure/audit.md", audit),
             (
-                "docs/_compressed/general/principle/ground.md",
+                "docs/_compressed/system/principle/ground.md",
                 unit_for(&ground, "- MUST stand on ground\n"),
             ),
             (
-                "docs/_compressed/general/policy/core.md",
+                "docs/_compressed/system/policy/core.md",
                 unit_for(&core, "- MUST follow core\n"),
+            ),
+            (
+                "docs/domain/general/index.yaml",
+                "description: Shared operating doctrine.\ncompression: baseline\nexpanded:\n  - general/policy/doctrine\n".to_owned(),
+            ),
+            ("docs/domain/general/policy/doctrine.md", doctrine.clone()),
+            (
+                "docs/_compressed/domain/general/policy/doctrine.md",
+                unit_for(&doctrine, "- MUST follow general doctrine\n"),
             ),
         ],
     );
@@ -993,8 +1083,9 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
         "Run domain work.",
         "",
         &[
+            "- system",
+            "- system/policy/extra",
             "- general",
-            "- general/policy/extra",
             "- acme/policy/rules",
             "- project/demo/policy/local",
         ],
@@ -1038,10 +1129,10 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
             ["docs", "get", "--closure", "project/demo/procedure/run"],
         )
         .success();
-    let general_closure = env
+    let system_closure = env
         .run(
             demo.path(),
-            ["docs", "get", "--closure", "general/procedure/audit"],
+            ["docs", "get", "--closure", "system/procedure/audit"],
         )
         .success();
     let direct_read = env
@@ -1067,11 +1158,11 @@ fn closure_renders_compressed_units_and_omits_ambient_general_while_direct_reads
     insta::assert_snapshot!(
         "compressed-closure-and-ambient-omission",
         format!(
-            "PROJECT_CLOSURE\n{}\nGENERAL_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
-            stdout(&env, &project_closure),
-            stdout(&env, &general_closure),
-            stdout(&env, &direct_read),
-            stdout(&env, &degraded_closure),
+            "PROJECT_CLOSURE\n{}\nSYSTEM_CLOSURE\n{}\nDIRECT_READ\n{}\nDEGRADED_CLOSURE\n{}",
+            common::mask_published_commits(&env.normalized_stdout(&project_closure)),
+            common::mask_published_commits(&env.normalized_stdout(&system_closure)),
+            common::mask_published_commits(&env.normalized_stdout(&direct_read)),
+            common::mask_published_commits(&env.normalized_stdout(&degraded_closure)),
         )
     );
 }
@@ -1112,5 +1203,269 @@ fn docs_get_reports_why_a_requested_published_entry_was_dropped() {
     let shown = env
         .run(demo.path(), ["docs", "get", id, "acme/procedure/unknown"])
         .failure();
-    insta::assert_snapshot!("requested-dropped-and-unknown-entry", stderr(&env, &shown));
+    insta::assert_snapshot!(
+        "requested-dropped-and-unknown-entry",
+        common::mask_published_commits(&env.normalized_stderr(&shown))
+    );
+}
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR15
+#[test]
+fn retrieval_gates_snippets_by_visibility_and_caller_relationship() {
+    let mut env = TestEnv::new();
+    machine(&env);
+    let platform = project(
+        &env,
+        "platform",
+        &[
+            (
+                "docs/domain/ops/index.yaml",
+                "description: Ops.\ncompression: off\nskill: false\nexpanded:\n  - ops/policy/loc\n  - ops/policy/int\n  - ops/policy/pub\n".to_owned(),
+            ),
+            (
+                "docs/domain/ops/policy/loc.md",
+                snippet("policy", "Loc", "Local ops.", "visibility: local\n", &[], "Ops local.\n"),
+            ),
+            (
+                "docs/domain/ops/policy/int.md",
+                snippet("policy", "Int", "Internal ops.", "visibility: internal\n", &[], "Ops internal.\n"),
+            ),
+            (
+                "docs/domain/ops/policy/pub.md",
+                snippet("policy", "Pub", "Public ops.", "visibility: public\n", &[], "Ops public.\n"),
+            ),
+            (
+                "docs/domain/ops/procedure/run-loc.md",
+                snippet(
+                    "procedure",
+                    "RunLoc",
+                    "Local ops run.",
+                    "visibility: local\n",
+                    &["- ops/policy/int"],
+                    "Run local ops.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &platform);
+
+    let company_repo = |name: &str, files: &[(&str, String)]| {
+        let slug = format!("company-{name}");
+        let repo = env.git_repo(&slug);
+        repo.write(
+            "instrukt.yaml",
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {slug}\ncompany_repository: true\ncompany_name: {name}\n"
+            ),
+        )
+        .write(
+            "company.yaml",
+            &format!("schema_version: 8\ncompany: {name}\n"),
+        );
+        for (path, body) in files {
+            repo.write(path, body);
+        }
+        repo.commit("company docs");
+        repo
+    };
+
+    let acme = company_repo(
+        "acme",
+        &[
+            (
+                "docs/project/concept/loc.md",
+                snippet(
+                    "concept",
+                    "AcmeLoc",
+                    "Acme local.",
+                    "visibility: local\n",
+                    &["- project/company-acme/concept/int"],
+                    "Acme local body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/int.md",
+                snippet(
+                    "concept",
+                    "AcmeInt",
+                    "Acme internal.",
+                    "visibility: internal\n",
+                    &["- project/company-acme/concept/pub"],
+                    "Acme internal body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/pub.md",
+                snippet(
+                    "concept",
+                    "AcmePub",
+                    "Acme public.",
+                    "visibility: public\n",
+                    &[],
+                    "Acme public body.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &acme);
+
+    let beta = company_repo(
+        "beta",
+        &[
+            (
+                "docs/project/concept/loc.md",
+                snippet(
+                    "concept",
+                    "BetaLoc",
+                    "Beta local.",
+                    "visibility: local\n",
+                    &[],
+                    "Beta local body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/int.md",
+                snippet(
+                    "concept",
+                    "BetaInt",
+                    "Beta internal.",
+                    "visibility: internal\n",
+                    &[],
+                    "Beta internal body.\n",
+                ),
+            ),
+            (
+                "docs/project/concept/pub.md",
+                snippet(
+                    "concept",
+                    "BetaPub",
+                    "Beta public.",
+                    "visibility: public\n",
+                    &[],
+                    "Beta public body.\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &beta);
+
+    let gamma = company_repo(
+        "gamma",
+        &[(
+            "docs/project/concept/int.md",
+            snippet(
+                "concept",
+                "GammaInt",
+                "Gamma internal.",
+                "visibility: internal\n",
+                &[],
+                "Gamma internal body.\n",
+            ),
+        )],
+    );
+    sync(&env, &gamma);
+
+    // 1. Unrestricted caller (Full): sees local, internal, and public across
+    //    the global domain and both companies.
+    let full_ops_index = env
+        .run(env.home(), ["docs", "index", "--domain", "ops"])
+        .success();
+    let full_beta_index = env
+        .run(env.home(), ["docs", "index", "--project", "company-beta"])
+        .success();
+    let full_get_all = env
+        .run(
+            env.home(),
+            [
+                "docs",
+                "get",
+                "ops/policy/loc",
+                "project/company-acme/concept/loc",
+                "project/company-beta/concept/loc",
+                "project/company-beta/concept/int",
+                "project/company-beta/concept/pub",
+            ],
+        )
+        .success();
+
+    // 2. Record a company-bound conversation session (`company: acme`) in state/instrukt.db.
+    {
+        let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-acme','t3:acme-conv','company-agent')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+    env.set_env("T3CODE_THREAD_ID", "acme-conv");
+
+    let acme_own_index = env.run(acme.path(), ["docs", "index"]).success();
+    let acme_ops_domain = env
+        .run(acme.path(), ["docs", "get", "--domain", "ops"])
+        .success();
+    let acme_own_closure = env
+        .run(
+            acme.path(),
+            [
+                "docs",
+                "get",
+                "--closure",
+                "project/company-acme/concept/loc",
+            ],
+        )
+        .success();
+    let acme_ops_closure = env
+        .run(
+            acme.path(),
+            ["docs", "get", "--closure", "ops/procedure/run-loc"],
+        )
+        .success();
+    let acme_beta_index = env
+        .run(acme.path(), ["docs", "index", "--project", "company-beta"])
+        .success();
+    let acme_beta_pub = env
+        .run(
+            acme.path(),
+            ["docs", "get", "project/company-beta/concept/pub"],
+        )
+        .success();
+    let acme_beta_loc = env
+        .run(
+            acme.path(),
+            ["docs", "get", "project/company-beta/concept/loc"],
+        )
+        .failure();
+    let acme_beta_int = env
+        .run(
+            acme.path(),
+            ["docs", "get", "project/company-beta/concept/int"],
+        )
+        .failure();
+    let acme_gamma_index = env
+        .run(acme.path(), ["docs", "index", "--project", "company-gamma"])
+        .success();
+
+    insta::assert_snapshot!(
+        "visibility-gating-by-caller-relationship",
+        format!(
+            "=== FULL_OPS_INDEX ===\n{}\n=== FULL_BETA_INDEX ===\n{}\n=== FULL_GET_ALL ===\n{}\n=== ACME_OWN_INDEX ===\n{}\n=== ACME_OPS_DOMAIN ===\n{}\n=== ACME_OWN_CLOSURE ===\n{}\n=== ACME_OPS_CLOSURE ===\n{}\n=== ACME_BETA_INDEX ===\n{}\n=== ACME_BETA_PUB ===\n{}\n=== ACME_BETA_LOC_ERR ===\n{}\n=== ACME_BETA_INT_ERR ===\n{}\n=== ACME_GAMMA_INDEX ===\n{}",
+            common::mask_published_commits(&env.normalized_stdout(&full_ops_index)),
+            common::mask_published_commits(&env.normalized_stdout(&full_beta_index)),
+            common::mask_published_commits(&env.normalized_stdout(&full_get_all)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_own_index)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_ops_domain)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_own_closure)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_ops_closure)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_beta_index)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_beta_pub)),
+            common::mask_published_commits(&env.normalized_stderr(&acme_beta_loc)),
+            common::mask_published_commits(&env.normalized_stderr(&acme_beta_int)),
+            common::mask_published_commits(&env.normalized_stdout(&acme_gamma_index)),
+        )
+    );
 }

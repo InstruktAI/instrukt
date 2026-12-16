@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Architecture derivation phase. Ground the approved PRD in code reality, author structural design decisions directly into the affected domain-spec or architecture design snippets, and write a reviewer-approved architecture delivery-reasoning artifact for downstream plan derivation.'
-visibility: 'public'
+visibility: local
 role: architect
 parameters:
   - name: slug
@@ -12,12 +12,14 @@ parameters:
 
 ## Required reads
 
-- [general/principle/agent-boundaries](../../../../../general/principle/agent-boundaries.md)
-- [general/principle/intelligence-boundaries](../../../../../general/principle/intelligence-boundaries.md)
+- general
+- [general/principle/agent-boundaries](../../../../general/principle/agent-boundaries.md)
+- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [general/policy/command-contract-read](../../../../../general/policy/command-contract-read.md)
+- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 

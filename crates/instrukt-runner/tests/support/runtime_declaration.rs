@@ -15,6 +15,7 @@ static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
         worktree_attach: true,
         agent_selection: true,
     },
+    turn_files: None,
     shipped_yaml: "",
     legacy_history_normalizer: None,
 };

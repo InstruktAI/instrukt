@@ -1,6 +1,11 @@
 use super::*;
 
-const LAYER: &str = "schema_version: 6\nproject: demo\n";
+fn project_layer() -> String {
+    format!(
+        "schema_version: {}\nproject: demo\n",
+        crate::config::PROJECT_SCHEMA_VERSION
+    )
+}
 const INDEX: &str = "expanded:\n  - project/demo/policy/house\n";
 const PROSE_INDEX: &str = "compression: off\nexpanded:\n  - project/demo/policy/house\n";
 
@@ -20,8 +25,9 @@ fn policy(rule: &str, reads: &[&str]) -> String {
 /// A project tree: its layer and prose-only index, `house` as `house`, and `more`
 /// files beside them.
 fn plan(house: &str, more: &[(&str, &str)]) -> RenderPlan {
+    let layer = project_layer();
     let mut files = vec![
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, layer.as_str()),
         ("docs/project/index.yaml", PROSE_INDEX),
         ("docs/project/policy/house.md", house),
     ];
@@ -60,7 +66,7 @@ fn unit_of(source: &str, current: bool, body: &str) -> String {
 /// with the unit `units` gives it.
 fn with_units(house_unit: Option<String>, style_unit: Option<String>) -> Committed {
     let mut files: Vec<(&str, String)> = vec![
-        (CONFIG_FILE_NAME, LAYER.to_owned()),
+        (CONFIG_FILE_NAME, project_layer()),
         ("docs/project/index.yaml", INDEX.to_owned()),
         ("docs/project/policy/house.md", house()),
         ("docs/project/policy/style.md", style()),
@@ -141,7 +147,7 @@ fn stale_missing_and_orphaned_units_leave_the_root_file_as_it_is() {
     ));
 
     let orphan_tree = Committed::of(&[
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, &project_layer()),
         ("docs/project/index.yaml", INDEX),
         ("docs/project/policy/house.md", &house()),
         ("docs/project/policy/style.md", &style()),
@@ -197,7 +203,7 @@ fn the_commit_the_index_and_the_working_tree_render_the_same_units() {
     let dir = tempfile::tempdir().unwrap();
     let root_dir = dir.path();
     let files = [
-        (CONFIG_FILE_NAME, LAYER.to_owned()),
+        (CONFIG_FILE_NAME, project_layer()),
         ("docs/project/index.yaml", INDEX.to_owned()),
         ("docs/project/policy/house.md", house()),
         ("docs/project/policy/style.md", style()),
@@ -415,8 +421,8 @@ fn an_absent_in_scope_foreign_unit_fails_closed_as_a_unit_finding() {
 
 #[test]
 fn a_unit_keeping_a_reference_for_an_agent_program_fails_closed_as_a_unit_finding() {
-    let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n@docs/general/policy/other.md\n";
-    let unit = unit_of(care, true, "@docs/general/policy/other.md\n");
+    let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n@docs/system/policy/other.md\n";
+    let unit = unit_of(care, true, "@docs/system/policy/other.md\n");
     assert!(matches!(
         foreign_holding(care, Some(&unit), false),
         Err(PublicationError::UnitFindings { findings })
@@ -469,13 +475,13 @@ fn a_held_snippet_is_inlined() {
 fn a_required_read_keeps_its_place_whether_held_or_named() {
     let care = "---\ndescription: Care.\n---\n\n# Care — Policy\n\n## Rules\n\nTake care.\n";
     let plan = plan(
-        &policy("Be kind.", &["general", "sdlc", "sdlc/policy/tests"]),
+        &policy("Be kind.", &["system", "sdlc", "sdlc/policy/tests"]),
         &[
             (
-                "docs/general/index.yaml",
-                "expanded:\n  - general/policy/care\n",
+                "docs/system/index.yaml",
+                "expanded:\n  - system/policy/care\n",
             ),
-            ("docs/general/policy/care.md", care),
+            ("docs/system/policy/care.md", care),
         ],
     );
     assert_eq!(plan.findings, []);
@@ -523,7 +529,7 @@ fn a_root_file_without_the_line_is_written_over_without_a_finding() {
 #[test]
 fn an_index_selecting_nothing_renders_the_generated_line_alone() {
     let plan = rendered(Committed::of(&[
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, &project_layer()),
         ("docs/project/index.yaml", ""),
     ]));
     assert_eq!(root(&plan).text, format!("{GENERATED_LINE}\n"));
@@ -532,7 +538,7 @@ fn an_index_selecting_nothing_renders_the_generated_line_alone() {
 #[test]
 fn any_other_project_layer_stays_a_project_whatever_docs_holds() {
     let plan = rendered(Committed::of(&[
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, &project_layer()),
         ("docs/index.yaml", "expanded: []\nlisted: []\n"),
     ]));
     assert_eq!(plan.writes, []);
@@ -576,7 +582,7 @@ fn every_rendering_below_the_root_is_removed_and_nothing_else() {
 #[test]
 fn a_root_rendering_is_removed_only_without_an_index() {
     let without = rendered(Committed::of(&[
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, &project_layer()),
         ("AGENTS.master.md", "## Purpose\n\nThe demo project.\n"),
         (AGENTS_FILE, &earlier_rendering()),
     ]));
@@ -616,7 +622,7 @@ fn an_unmigrated_company_home_keeps_the_rendering_it_committed() {
 #[test]
 fn a_linked_index_is_a_finding_naming_it_and_the_root_file_stays() {
     let tree = Committed::of(&[
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, &project_layer()),
         (AGENTS_FILE, &earlier_rendering()),
     ])
     .with_link("docs/project/index.yaml");
@@ -634,7 +640,7 @@ fn a_linked_index_is_a_finding_naming_it_and_the_root_file_stays() {
     );
     let below = rendered(
         Committed::of(&[
-            (CONFIG_FILE_NAME, LAYER),
+            (CONFIG_FILE_NAME, &project_layer()),
             (AGENTS_FILE, &earlier_rendering()),
         ])
         .with_link("docs"),
@@ -717,7 +723,7 @@ fn render_tree_excludes_only_expanded_triggered_procedures_not_listed_ones() {
     let listed = procedure("Listed", "When listed.");
     let other = procedure("Other", "When other.");
     let plan = rendered(Committed::of(&[
-        (CONFIG_FILE_NAME, LAYER),
+        (CONFIG_FILE_NAME, &project_layer()),
         (
             "docs/project/index.yaml",
             "compression: off\nexpanded:\n  - project/demo/procedure/expanded\nlisted:\n  - project/demo/procedure/listed\n",
@@ -786,12 +792,13 @@ fn company_repository_fails_closed_before_absent_index_and_derives_company_key()
         }] if path == Path::new(COMPANY_DOCUMENT)
     ));
 
-    // Valid company.yaml matching derived key `acme` appends Company Capabilities.
+    // Valid company.yaml matching derived key `acme` appends Company Capabilities
+    // for declared services while excluding stored-login member bindings.
     let valid = rendered(Committed::of(&[
         (CONFIG_FILE_NAME, company_layer),
         (
             COMPANY_DOCUMENT,
-            "schema_version: 8\ncompany: acme\nmembers:\n  alex:\n    name: Alex\n    email: alex@acme.test\n",
+            "schema_version: 8\ncompany: acme\nmcp:\n  erp:\n    url: https://erp.acme.test/mcp\n    description: ERP records\nmembers:\n  alex:\n    name: Alex\n    email: alex@acme.test\n",
         ),
         (
             "docs/project/index.yaml",
@@ -803,8 +810,27 @@ fn company_repository_fails_closed_before_absent_index_and_derives_company_key()
     <!-- Generated by instrukt from the documentation its index.yaml selects; change that documentation or that index, not this file. -->
     ## Company Capabilities
 
-    ### Company People
+    ### Connected Services
 
-    - Alex — `alex@acme.test`
+    - `erp` (`https://erp.acme.test/mcp`) — ERP records
     ");
+
+    // A members-only company.yaml validates cleanly and omits Company Capabilities.
+    let members_only = rendered(Committed::of(&[
+        (CONFIG_FILE_NAME, company_layer),
+        (
+            COMPANY_DOCUMENT,
+            "schema_version: 8\ncompany: acme\nmembers:\n  alex:\n    name: Alex\n    email: alex@acme.test\n",
+        ),
+        (
+            "docs/project/index.yaml",
+            "compression: off\nexpanded: []\n",
+        ),
+    ]));
+    assert!(
+        members_only.findings.is_empty(),
+        "{:?}",
+        members_only.findings
+    );
+    assert_eq!(root(&members_only).text, format!("{GENERATED_LINE}\n"));
 }

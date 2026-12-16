@@ -124,6 +124,7 @@ pub(crate) fn flush(
     opts: &FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending || opts.issue_sync_owed {
+        let issue_newly_bound = item.reflection.issue.is_none();
         let Some(issue) = ensure_issue(gh, item, opts.irreversible_sign_off)? else {
             // GitHub refused the issue itself: kept with its reason, and
             // not sent again until the record changes it.
@@ -131,7 +132,7 @@ pub(crate) fn flush(
             return Ok(());
         };
         if item.reflection.pending && !opts.preserve_remote_bidirectional_labels {
-            upload_artifacts(gh, item, issue)?;
+            upload_artifacts(gh, item, issue, issue_newly_bound)?;
         }
         let mut fields = _envelope::issue(&item.record, opts.irreversible_sign_off);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
@@ -241,6 +242,7 @@ fn reflect_board(
         Err(
             err @ (GitHubError::RateLimited { .. }
             | GitHubError::Unreachable(_)
+            | GitHubError::TransportInterrupted(_)
             | GitHubError::App(
                 instrukt_core::github::AppError::RateLimited { .. }
                 | instrukt_core::github::AppError::Unreachable,
@@ -402,6 +404,48 @@ fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
     }
 }
 
+enum UploadError {
+    MissingAddress,
+    GitHub(GitHubError),
+}
+
+fn clear_artifact_remote(artifact: &mut super::_model::Artifact) {
+    artifact.address = None;
+    for version in &mut artifact.versions {
+        version.remote = None;
+    }
+}
+
+/// Verifies every recorded artifact address on `item` against `existing` (the
+/// artifacts currently on `issue`), clearing any recorded address that does
+/// not exist on `issue` or names a different artifact there. Returns `true`
+/// when any artifact's remote bindings were cleared.
+fn reconcile_recorded_addresses(item: &mut LocalItem, issue: IssueRef, existing: &[Value]) -> bool {
+    let mut cleared = false;
+    for artifact in &mut item.record.artifacts {
+        let Some(stale_address) = artifact.address else {
+            continue;
+        };
+        let matches = existing.iter().any(|a| {
+            a["number"].as_u64() == Some(stale_address)
+                && a["name"].as_str() == Some(artifact.name.as_str())
+        });
+        if !matches {
+            tracing::warn!(
+                event = "work_artifact_reconcile",
+                todo = %item.record.slug,
+                issue = issue.number,
+                artifact = %artifact.name,
+                stale_address,
+                "recorded artifact address does not match issue; clearing bindings to reconcile"
+            );
+            clear_artifact_remote(artifact);
+            cleared = true;
+        }
+    }
+    cleared
+}
+
 /// Uploads every artifact version not yet on GitHub and learns the
 /// provider's version numbers by digest. An upload to an artifact whose
 /// address the record holds reads no earlier version: it is confirmed by
@@ -409,133 +453,213 @@ fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
 /// artifact's history (SC-11). The versions newer than the last one
 /// confirmed are read only to recover: for an address just found on the
 /// issue (a creation whose answer was lost), whose versions a retry then
-/// reuses instead of uploading them twice, and for a confirmation that
-/// does not match.
-fn upload_artifacts(gh: &GitHub, item: &mut LocalItem, issue: IssueRef) -> Result<(), GitHubError> {
+/// reuses instead of uploading them twice, for a confirmation that does not
+/// match, or when a newly bound issue or a `NotFound` PATCH reveals recorded
+/// artifact addresses missing or mismatched on GitHub (`github-record`,
+/// Reflection retains unfinished work across retries).
+fn upload_artifacts(
+    gh: &GitHub,
+    item: &mut LocalItem,
+    issue: IssueRef,
+    issue_newly_bound: bool,
+) -> Result<(), GitHubError> {
     let number = issue.number;
     let mut listed: Option<Vec<Value>> = None;
-    for artifact in &mut item.record.artifacts {
-        if artifact.versions.iter().all(|v| v.remote.is_some()) {
+    let mut reconciled = false;
+
+    if issue_newly_bound && item.record.artifacts.iter().any(|a| a.address.is_some()) {
+        let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
+        reconcile_recorded_addresses(item, issue, &existing);
+        listed = Some(existing);
+        reconciled = true;
+    }
+
+    'pass: loop {
+        for idx in 0..item.record.artifacts.len() {
+            if item.record.artifacts[idx]
+                .versions
+                .iter()
+                .all(|v| v.remote.is_some())
+            {
+                continue;
+            }
+            if item.record.artifacts[idx].address.is_none() && !reconciled {
+                let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
+                let cleared = reconcile_recorded_addresses(item, issue, &existing);
+                listed = Some(existing);
+                reconciled = true;
+                if cleared {
+                    continue 'pass;
+                }
+            }
+            let artifact = &mut item.record.artifacts[idx];
+            match upload_artifact_once(
+                gh,
+                &mut item.reflection,
+                number,
+                artifact,
+                &mut listed,
+                !reconciled,
+            ) {
+                Ok(()) => {}
+                Err(UploadError::MissingAddress) => {
+                    let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
+                    let stale_address = item.record.artifacts[idx].address;
+                    let cleared = reconcile_recorded_addresses(item, issue, &existing);
+                    if !cleared && let Some(stale_address) = stale_address {
+                        tracing::warn!(
+                            event = "work_artifact_reconcile",
+                            todo = %item.record.slug,
+                            issue = issue.number,
+                            artifact = %item.record.artifacts[idx].name,
+                            stale_address,
+                            "recorded artifact address returned NotFound on PATCH; clearing bindings to reconcile"
+                        );
+                        clear_artifact_remote(&mut item.record.artifacts[idx]);
+                    }
+                    listed = Some(existing);
+                    reconciled = true;
+                    continue 'pass;
+                }
+                Err(UploadError::GitHub(err)) => return Err(err),
+            }
+        }
+        return Ok(());
+    }
+}
+
+fn upload_artifact_once(
+    gh: &GitHub,
+    reflection: &mut ReflectionState,
+    number: u64,
+    artifact: &mut super::_model::Artifact,
+    listed: &mut Option<Vec<Value>>,
+    allow_reconcile: bool,
+) -> Result<(), UploadError> {
+    let recovered = artifact.address.is_none();
+    if recovered {
+        let existing = match listed {
+            Some(list) => list,
+            None => listed.insert(
+                gh.list(&format!("/issues/{number}/artifacts"))
+                    .map_err(UploadError::GitHub)?,
+            ),
+        };
+        artifact.address = existing.iter().find_map(|a| {
+            (a["name"].as_str() == Some(artifact.name.as_str()))
+                .then(|| a["number"].as_u64())
+                .flatten()
+        });
+    }
+    let confirmed = artifact
+        .versions
+        .iter()
+        .filter_map(|v| v.remote)
+        .max()
+        .unwrap_or(0);
+    let mut remote = match artifact.address {
+        Some(address) if recovered => {
+            remote_versions(gh, number, address, confirmed).map_err(UploadError::GitHub)?
+        }
+        _ => Vec::new(),
+    };
+    // Uploaded or matched versions map strictly after `floor`; a version
+    // repeating its predecessor's content inherits its remote version or refusal.
+    let mut floor = 0;
+    for i in 0..artifact.versions.len() {
+        let (before, rest) = artifact.versions.split_at_mut(i);
+        let version = &mut rest[0];
+        if let Some(n) = version.remote {
+            floor = floor.max(n);
             continue;
         }
-        let recovered = artifact.address.is_none();
-        if recovered {
-            let existing = match &listed {
-                Some(list) => list.clone(),
-                None => {
-                    let list = gh.list(&format!("/issues/{number}/artifacts"))?;
-                    listed = Some(list.clone());
-                    list
-                }
-            };
-            artifact.address = existing.iter().find_map(|a| {
-                (a["name"].as_str() == Some(artifact.name.as_str()))
-                    .then(|| a["number"].as_u64())
-                    .flatten()
-            });
-        }
-        let confirmed = artifact
-            .versions
+        if let Some((n, _)) = remote
             .iter()
-            .filter_map(|v| v.remote)
-            .max()
-            .unwrap_or(0);
-        let mut remote = match artifact.address {
-            Some(address) if recovered => remote_versions(gh, number, address, confirmed)?,
-            _ => Vec::new(),
-        };
-        // Uploaded or matched versions map strictly after `floor`; a version
-        // repeating its predecessor's content inherits its remote version or refusal.
-        let mut floor = 0;
-        for i in 0..artifact.versions.len() {
-            let (before, rest) = artifact.versions.split_at_mut(i);
-            let version = &mut rest[0];
-            if let Some(n) = version.remote {
-                floor = floor.max(n);
-                continue;
-            }
-            if let Some((n, _)) = remote
-                .iter()
-                .find(|(n, digest)| *n > floor && *digest == version.digest.as_str())
-            {
-                version.remote = Some(*n);
-                floor = *n;
-                continue;
-            }
-            // Content that does not change does not move: a version repeating the
-            // one before it takes that version's place on GitHub, or its refusal.
-            if let Some(previous) = before.last().filter(|p| p.digest == version.digest) {
-                version.remote = previous.remote;
-                continue;
-            }
-            let Some(content) = version.content.clone() else {
-                item.reflection.failure = Some(format!(
-                    "artifact `{}` holds a version whose content this computer does not have",
-                    artifact.name
-                ));
-                break;
-            };
-            let target = RefusedTarget::Artifact {
-                name: artifact.name.clone(),
-                sequence: version.sequence,
-            };
-            // What an artifact version sends is its content, whichever
-            // request carries it: a version refused as a new artifact is not
-            // sent again as an update of one.
-            let version_identity = version.digest.as_str().to_owned();
-            let sent = match artifact.address {
-                None => {
-                    let path = format!("/issues/{number}/artifacts");
-                    let body = json!({
-                        "type": _envelope::artifact_type(artifact.name.as_str()),
-                        "name": artifact.name.as_str(),
-                        "body": content,
-                    });
-                    let identity = version_identity.clone();
-                    match send(&mut item.reflection, target, identity, || {
-                        gh.post(&path, &body)
-                    })? {
-                        Sent::Accepted(created) => {
-                            artifact.address = created["number"].as_u64();
-                            true
-                        }
-                        Sent::Refused => false,
-                    }
-                }
-                Some(address) => {
-                    let path = format!("/issues/{number}/artifacts/{address}");
-                    let body = json!({"body": content});
-                    let identity = version_identity.clone();
-                    matches!(
-                        send(&mut item.reflection, target, identity, || gh
-                            .patch(&path, &body))?,
-                        Sent::Accepted(_)
-                    )
-                }
-            };
-            if !sent {
-                // A refused version is followed by the next.
-                continue;
-            }
-            let Some(address) = artifact.address else {
-                return Err(GitHubError::Decode {
-                    path: format!("/issues/{number}/artifacts"),
-                    message: "a created artifact without a number".to_owned(),
-                });
-            };
-            version.remote = match newest_version(gh, number, address)? {
-                Some((n, digest)) if n > floor && digest == version.digest.as_str() => Some(n),
-                _ => {
-                    remote = remote_versions(gh, number, address, floor)?;
-                    remote
-                        .iter()
-                        .rev()
-                        .find(|(n, digest)| *n > floor && *digest == version.digest.as_str())
-                        .map(|(n, _)| *n)
-                }
-            };
-            floor = version.remote.unwrap_or(floor);
+            .find(|(n, digest)| *n > floor && *digest == version.digest.as_str())
+        {
+            version.remote = Some(*n);
+            floor = *n;
+            continue;
         }
+        // Content that does not change does not move: a version repeating the
+        // one before it takes that version's place on GitHub, or its refusal.
+        if let Some(previous) = before.last().filter(|p| p.digest == version.digest) {
+            version.remote = previous.remote;
+            continue;
+        }
+        let Some(content) = version.content.clone() else {
+            reflection.failure = Some(format!(
+                "artifact `{}` holds a version whose content this computer does not have",
+                artifact.name
+            ));
+            break;
+        };
+        let target = RefusedTarget::Artifact {
+            name: artifact.name.clone(),
+            sequence: version.sequence,
+        };
+        // What an artifact version sends is its content, whichever
+        // request carries it: a version refused as a new artifact is not
+        // sent again as an update of one.
+        let version_identity = version.digest.as_str().to_owned();
+        let sent = match artifact.address {
+            None => {
+                let path = format!("/issues/{number}/artifacts");
+                let body = json!({
+                    "type": _envelope::artifact_type(artifact.name.as_str()),
+                    "name": artifact.name.as_str(),
+                    "body": content,
+                });
+                match send(reflection, target, version_identity, || {
+                    gh.post(&path, &body)
+                })
+                .map_err(UploadError::GitHub)?
+                {
+                    Sent::Accepted(created) => {
+                        artifact.address = created["number"].as_u64();
+                        true
+                    }
+                    Sent::Refused => false,
+                }
+            }
+            Some(address) => {
+                let path = format!("/issues/{number}/artifacts/{address}");
+                let body = json!({"body": content});
+                match send(reflection, target, version_identity, || {
+                    gh.patch(&path, &body)
+                }) {
+                    Ok(Sent::Accepted(_)) => true,
+                    Ok(Sent::Refused) => false,
+                    Err(GitHubError::NotFound { .. }) if allow_reconcile => {
+                        return Err(UploadError::MissingAddress);
+                    }
+                    Err(err) => return Err(UploadError::GitHub(err)),
+                }
+            }
+        };
+        if !sent {
+            // A refused version is followed by the next.
+            continue;
+        }
+        let Some(address) = artifact.address else {
+            return Err(UploadError::GitHub(GitHubError::Decode {
+                path: format!("/issues/{number}/artifacts"),
+                message: "a created artifact without a number".to_owned(),
+            }));
+        };
+        version.remote = match newest_version(gh, number, address).map_err(UploadError::GitHub)? {
+            Some((n, digest)) if n > floor && digest == version.digest.as_str() => Some(n),
+            _ => {
+                remote =
+                    remote_versions(gh, number, address, floor).map_err(UploadError::GitHub)?;
+                remote
+                    .iter()
+                    .rev()
+                    .find(|(n, digest)| *n > floor && *digest == version.digest.as_str())
+                    .map(|(n, _)| *n)
+            }
+        };
+        floor = version.remote.unwrap_or(floor);
     }
     Ok(())
 }
@@ -727,18 +851,40 @@ fn reflect_pull_request(
             }
             let link = match links.get(&address) {
                 Some(link) => link.clone(),
-                None => {
-                    let read = gh.read(&format!(
-                        "/issues/{}/artifacts/{address}?per_page=1&page=1",
-                        issue.number
-                    ))?;
-                    let link = read["artifact"]["html_url"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                    links.insert(address, link.clone());
-                    link
-                }
+                None => match gh.read(&format!(
+                    "/issues/{}/artifacts/{address}?per_page=1&page=1",
+                    issue.number
+                )) {
+                    Ok(read) => {
+                        let link = read["artifact"]["html_url"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        links.insert(address, link.clone());
+                        link
+                    }
+                    Err(GitHubError::NotFound { .. }) => {
+                        if let Some(artifact) = item.record.artifacts.iter_mut().find(|a| {
+                            a.name.as_str() == crate::evidence::artifact_names::REVIEW_FINDINGS
+                        }) {
+                            tracing::warn!(
+                                event = "work_artifact_reconcile",
+                                todo = %item.record.slug,
+                                issue = issue.number,
+                                artifact = %artifact.name,
+                                stale_address = address,
+                                "recorded review-findings artifact address returned NotFound; clearing bindings to reconcile"
+                            );
+                            clear_artifact_remote(artifact);
+                        }
+                        item.reflection.pending = true;
+                        waiting = Some(format!(
+                            "the review of commit {commit} waits for its review findings on the issue"
+                        ));
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                },
             };
             let reviewer = gh.for_role(role.as_deref(), instrukt_core::github::Operation::Review);
             let bot = reviewer.bot()?;
@@ -1047,6 +1193,9 @@ mod tests {
         let sample_hold = HoldRecord {
             source: HoldSource::Manual,
             reason: "waiting".into(),
+            needs_human: true,
+            needs_human_by: Actor::Person { name: "dev".into() },
+            needs_human_at: jiff::Timestamp::UNIX_EPOCH,
             by: Actor::Person { name: "dev".into() },
             at: jiff::Timestamp::UNIX_EPOCH,
         };
@@ -1077,7 +1226,6 @@ mod tests {
                         group: None,
                         schedule: None,
                         catch_up: CatchUp::Once,
-                        agent: None,
                         branch: None,
                         delivery: None,
                         removal: None,

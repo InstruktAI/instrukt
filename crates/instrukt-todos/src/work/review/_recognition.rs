@@ -7,11 +7,16 @@
 //! HTTP I/O. No local pre-effect publication mirror or recognition cache is
 //! stored (`sdlc/policy/state-storage`).
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use instrukt_core::github::Bot;
+use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
+use instrukt_runner::events::GateHoldCause;
+use instrukt_runner::interfaces::PublishTrigger;
 use instrukt_runner::validators::{CachedValidator, RequestValidators};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::_publication::{
@@ -19,26 +24,28 @@ use super::_publication::{
     parse_link, pending_owner_description, review_event, review_verdict, status_state,
     status_verdict,
 };
+use super::_publication_store::{
+    self, CommitStatusRecord, CommitStatusState, PublicationKey, PublicationRecord,
+    PullReviewRecord, StatusSource,
+};
 use super::ReviewError;
+use crate::work::_apps::GitHubAccess;
 use crate::work::_github::{Fetched, GitHub, GitHubError};
 
 /// Page size for conditional GitHub list reads; a shorter page ends the listing.
 const PAGE_SIZE: usize = 100;
 
-/// Optional commit-status override when an owner gate or candidate hold
-/// governs `instrukt/review` without changing the reviewer's PR review.
+/// Optional commit-status override when an owner gate withholds `success` on
+/// `instrukt/review` without changing the reviewer's PR review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StatusOverride {
     PendingOwnerApproval,
-    HeldRevisedChangesRequested,
-    HeldOwnerGate,
 }
 
 impl StatusOverride {
-    fn state(self) -> &'static str {
+    fn state(self) -> CommitStatusState {
         match self {
-            StatusOverride::PendingOwnerApproval | StatusOverride::HeldOwnerGate => "pending",
-            StatusOverride::HeldRevisedChangesRequested => "failure",
+            StatusOverride::PendingOwnerApproval => CommitStatusState::Pending,
         }
     }
 
@@ -47,8 +54,6 @@ impl StatusOverride {
             StatusOverride::PendingOwnerApproval => {
                 pending_owner_description(&published.name, published.moment)
             }
-            StatusOverride::HeldRevisedChangesRequested => "held: revised change request".into(),
-            StatusOverride::HeldOwnerGate => "held: awaiting owner approval".into(),
         }
     }
 }
@@ -65,14 +70,38 @@ pub(super) struct Target {
     pub status_override: Option<StatusOverride>,
 }
 
-impl Target {
-    fn desired_status(&self) -> (&'static str, String) {
-        match self.status_override {
-            Some(ov) => (ov.state(), ov.description(&self.published)),
-            None => (
-                status_state(self.published.verdict),
-                description(&self.published.name, self.published.moment),
+/// Closed commit-status target: either a verdict status or a candidate gate hold.
+pub(super) enum StatusTarget<'a> {
+    Verdict(&'a Target),
+    GateHold(GateHoldCause),
+}
+
+impl StatusTarget<'_> {
+    pub(super) fn desired_status(&self) -> (CommitStatusState, String) {
+        match self {
+            StatusTarget::Verdict(target) => match target.status_override {
+                Some(ov) => (ov.state(), ov.description(&target.published)),
+                None => (
+                    CommitStatusState::parse(status_state(target.published.verdict))
+                        .unwrap_or(CommitStatusState::Failure),
+                    description(&target.published.name, target.published.moment),
+                ),
+            },
+            StatusTarget::GateHold(GateHoldCause::RevisedChangesRequested) => (
+                CommitStatusState::Failure,
+                "held: revised change request".into(),
             ),
+            StatusTarget::GateHold(GateHoldCause::OwnerGate) => (
+                CommitStatusState::Pending,
+                "held: awaiting owner approval".into(),
+            ),
+        }
+    }
+
+    pub(super) fn source(&self) -> StatusSource {
+        match self {
+            StatusTarget::Verdict(target) => StatusSource::Verdict(target.published.clone()),
+            StatusTarget::GateHold(cause) => StatusSource::GateHold(*cause),
         }
     }
 }
@@ -86,15 +115,95 @@ pub(super) struct Recognised {
 }
 
 /// One publication pass: where a verdict's destinations are and who may show it.
+///
+/// The GitHub client is initialized lazily ONLY when a read or write is owed,
+/// after checking local `review_publications`, so idle rounds perform zero
+/// credential lookups and zero GitHub calls.
 pub(super) struct Publication<'a> {
-    pub validators: RequestValidators,
-    pub gh: &'a GitHub,
+    home: &'a Home,
+    access: &'a GitHubAccess,
+    validators: RequestValidators,
+    client: OnceCell<GitHub>,
+    recorded: RefCell<BTreeMap<PublicationKey, PublicationRecord>>,
+    project: &'a ProjectSlug,
+    repository: &'a str,
+    reviewer: &'a Bot,
+    now: Timestamp,
+    clock: &'a dyn Fn() -> Timestamp,
+}
+
+/// Inputs needed to open a lazy [`Publication`] pass.
+pub(super) struct PublicationContext<'a> {
+    pub home: &'a Home,
+    pub access: &'a GitHubAccess,
     pub project: &'a ProjectSlug,
     pub repository: &'a str,
     pub reviewer: &'a Bot,
+    pub now: Timestamp,
+    pub clock: &'a dyn Fn() -> Timestamp,
 }
 
-impl Publication<'_> {
+impl<'a> Publication<'a> {
+    pub(super) fn new(cx: PublicationContext<'a>) -> Result<Self, ReviewError> {
+        let recorded = _publication_store::load_project(cx.home, cx.project)?;
+        Ok(Self {
+            home: cx.home,
+            access: cx.access,
+            validators: RequestValidators::for_home(cx.home),
+            client: OnceCell::new(),
+            recorded: RefCell::new(recorded),
+            project: cx.project,
+            repository: cx.repository,
+            reviewer: cx.reviewer,
+            now: cx.now,
+            clock: cx.clock,
+        })
+    }
+
+    fn gh(&self) -> Result<&GitHub, GitHubError> {
+        if let Some(gh) = self.client.get() {
+            return Ok(gh);
+        }
+        let gh = self
+            .access
+            .review_client(self.repository, self.clock)
+            .map_err(GitHubError::App)?;
+        Ok(self.client.get_or_init(|| gh))
+    }
+
+    fn record_written(&self, row: PublicationRecord) {
+        if let Err(error) = _publication_store::upsert(self.home, self.project, &row) {
+            let (commit, kind, pull) = row.log_fields();
+            tracing::warn!(
+                event = "review_publication_record_failed",
+                project = %self.project,
+                commit = %commit,
+                kind,
+                pull,
+                error = %error
+            );
+            return;
+        }
+        let key = row.key();
+        self.recorded.borrow_mut().insert(key, row);
+    }
+
+    fn forget_recorded(&self, key: &PublicationKey) {
+        if self.recorded.borrow_mut().remove(key).is_none() {
+            return;
+        }
+        if let Err(error) = _publication_store::delete_destination(self.home, self.project, key) {
+            tracing::warn!(
+                event = "review_publication_invalidate_failed",
+                project = %self.project,
+                error = %error
+            );
+        }
+    }
+
+    fn recorded_get(&self, key: &PublicationKey) -> Option<PublicationRecord> {
+        self.recorded.borrow().get(key).cloned()
+    }
     fn list_conditional(
         &self,
         base_path: &str,
@@ -114,7 +223,7 @@ impl Publication<'_> {
             let key = format!("{key_prefix}{page}");
             let path = format!("{base_path}?per_page={PAGE_SIZE}&page={page}");
             let etag = cached.get(&key).map(|entry| entry.etag.as_str());
-            let items: Vec<Value> = match self.gh.get(&path, etag)? {
+            let items: Vec<Value> = match self.gh()?.get(&path, etag)? {
                 Fetched::NotModified => {
                     let entry = cached.get(&key).ok_or_else(|| GitHubError::Decode {
                         path: path.clone(),
@@ -164,7 +273,10 @@ impl Publication<'_> {
                     path: path.to_owned(),
                     message: error.to_string(),
                 })?;
-        match self.gh.get(path, cached.as_ref().map(|c| c.etag.as_str())) {
+        match self
+            .gh()?
+            .get(path, cached.as_ref().map(|c| c.etag.as_str()))
+        {
             Ok(Fetched::NotModified) => {
                 let entry = cached.ok_or_else(|| GitHubError::Decode {
                     path: path.to_owned(),
@@ -211,44 +323,141 @@ impl Publication<'_> {
         }
     }
 
+    /// Reads already-cached pages for `key_prefix` strictly from
+    /// `request_validators` without opening `review_client` or making any
+    /// GitHub request.
+    fn list_cached(&self, key_prefix: &str) -> Result<Option<Vec<Value>>, GitHubError> {
+        let cached = self
+            .validators
+            .load_prefix(self.project, key_prefix)
+            .map_err(|error| GitHubError::Decode {
+                path: key_prefix.to_owned(),
+                message: error.to_string(),
+            })?;
+        if cached.is_empty() {
+            return Ok(None);
+        }
+        let mut all = Vec::new();
+        for page in 1.. {
+            let key = format!("{key_prefix}{page}");
+            let Some(entry) = cached.get(&key) else {
+                break;
+            };
+            let items: Vec<Value> =
+                serde_json::from_str(&entry.body).map_err(|error| GitHubError::Decode {
+                    path: key,
+                    message: error.to_string(),
+                })?;
+            let full = items.len() == PAGE_SIZE;
+            all.extend(items);
+            if !full {
+                break;
+            }
+        }
+        Ok(Some(all))
+    }
+
+    fn read_cached(&self, key: &str) -> Result<Option<Value>, GitHubError> {
+        let Some(entry) =
+            self.validators
+                .get(self.project, key)
+                .map_err(|error| GitHubError::Decode {
+                    path: key.to_owned(),
+                    message: error.to_string(),
+                })?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_str(&entry.body)
+            .map(Some)
+            .map_err(|error| GitHubError::Decode {
+                path: key.to_owned(),
+                message: error.to_string(),
+            })
+    }
+
     /// The reviewer bot's latest review of exactly `commit` on pull request
     /// `number`, the one GitHub lists last there.
-    fn latest_review(&self, number: u64, commit: &CommitSha) -> Result<Option<Value>, GitHubError> {
-        Ok(self
-            .list_conditional(
-                &format!("/pulls/{number}/reviews"),
-                &format!("review:pull_reviews:{number}:page:"),
-            )?
-            .into_iter()
-            .rfind(|review| {
-                self.reviewer.matches(&review["user"]) && review["commit_id"] == commit.as_str()
-            }))
+    fn latest_review(
+        &self,
+        number: u64,
+        commit: &CommitSha,
+        live: bool,
+    ) -> Result<Option<Value>, GitHubError> {
+        let prefix = format!("review:pull_reviews:{number}:page:");
+        let reviews = if live {
+            self.list_conditional(&format!("/pulls/{number}/reviews"), &prefix)?
+        } else {
+            self.list_cached(&prefix)?.unwrap_or_default()
+        };
+        Ok(reviews.into_iter().rfind(|review| {
+            self.reviewer.matches(&review["user"]) && review["commit_id"] == commit.as_str()
+        }))
     }
 
     /// The reviewer bot's newest review status on `commit`.
-    fn newest_status(&self, commit: &CommitSha) -> Result<Option<Value>, GitHubError> {
-        Ok(self
-            .list_conditional(
-                &format!("/commits/{commit}/statuses"),
-                &format!("review:statuses:{commit}:page:"),
-            )?
-            .into_iter()
-            .find(|status| {
-                status["context"] == STATUS_CONTEXT && self.reviewer.matches(&status["creator"])
-            }))
+    fn newest_status(&self, commit: &CommitSha, live: bool) -> Result<Option<Value>, GitHubError> {
+        let prefix = format!("review:statuses:{commit}:page:");
+        let statuses = if live {
+            self.list_conditional(&format!("/commits/{commit}/statuses"), &prefix)?
+        } else {
+            self.list_cached(&prefix)?.unwrap_or_default()
+        };
+        Ok(statuses.into_iter().find(|status| {
+            status["context"] == STATUS_CONTEXT && self.reviewer.matches(&status["creator"])
+        }))
     }
 
     /// Whether GitHub's newest `instrukt/review` status on `commit` by the
-    /// reviewer bot already shows `target`'s verdict, name, and moment.
+    /// reviewer bot already shows `target`, deciding local hit vs idle skip vs
+    /// live conditional read via `_publication_store::commit_status_presence`.
     pub(super) fn status_shows(
         &self,
         commit: &CommitSha,
         target: &Target,
+        trigger: &PublishTrigger,
+        read_if_unrecorded: bool,
     ) -> Result<bool, GitHubError> {
-        Ok(self
-            .newest_status(commit)?
+        use _publication_store::StatusPresence;
+
+        let status_target = StatusTarget::Verdict(target);
+        let current = self.recorded_get(&PublicationKey::Status(commit.clone()));
+        let recorded = current
             .as_ref()
-            .is_some_and(|status| status_matches(status, target, self.repository, None)))
+            .and_then(PublicationRecord::as_commit_status);
+        match _publication_store::commit_status_presence(
+            recorded,
+            &status_target,
+            commit,
+            trigger,
+            read_if_unrecorded,
+        ) {
+            StatusPresence::ConfirmedLocally => return Ok(true),
+            StatusPresence::UnconfirmedIdle => return Ok(false),
+            StatusPresence::ReadLive => {}
+        }
+        let Some(status) = self.newest_status(commit, true)? else {
+            return Ok(false);
+        };
+        if status_matches(&status, &status_target, self.repository, None) {
+            let (desired_state, desired_desc) = status_target.desired_status();
+            let review_url = status["target_url"].as_str().map(str::to_owned);
+            let needs_sync = !recorded.is_some_and(|row| {
+                row.matches_ignoring_link(&status_target) && row.review_url == review_url
+            });
+            if needs_sync {
+                self.record_written(PublicationRecord::CommitStatus(CommitStatusRecord {
+                    commit_id: commit.clone(),
+                    source: status_target.source(),
+                    state: desired_state,
+                    description: desired_desc,
+                    review_url,
+                    written_at: self.now,
+                }));
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// The verdict a review carries when it counts: by the reviewer bot, of
@@ -270,18 +479,22 @@ impl Publication<'_> {
     /// Delivers `target` to `commit`'s status and to a review on each of
     /// `pulls`, the eligible pull requests whose head it is.
     ///
-    /// For head verdicts (`status_first == false`), reviews are written before
-    /// the status, which links the lowest-numbered one. For derived approvals
-    /// (`status_first == true`), the status is written first and pull reviews
-    /// are written only once GitHub shows that status.
+    /// Consults `review_publications` first: skips GitHub when the recorded
+    /// destination already matches and no foreign-change trigger applies;
+    /// writes directly without reading GitHub first when an existing record
+    /// differs; and reads conditionally before writing whenever no record
+    /// exists (first write or unknown prior outcome) or a foreign-change
+    /// trigger applies (`github-apps`, Verdict publication).
     pub(super) fn deliver(
         &self,
         commit: &CommitSha,
         target: &Target,
         pulls: &[u64],
+        trigger: &PublishTrigger,
     ) -> Result<(), ReviewError> {
+        let status_target = StatusTarget::Verdict(target);
         if target.status_first {
-            match self.ensure_status(commit, target, None) {
+            match self.ensure_status(commit, &status_target, None, trigger) {
                 Ok(()) => {}
                 Err(error) => {
                     tracing::warn!(
@@ -301,32 +514,69 @@ impl Publication<'_> {
         sorted_pulls.dedup();
         let mut links: Vec<(u64, String)> = Vec::new();
         for number in sorted_pulls {
-            let latest = match self.latest_review(number, commit) {
-                Ok(latest) => latest,
-                Err(error) => {
-                    let transient = is_transient(&error, false);
-                    tracing::warn!(
-                        event = "review_publication_failed",
-                        project = %self.project,
-                        commit = %commit,
-                        pull = number,
-                        transient,
-                        error = %error
-                    );
-                    if transient {
-                        return Ok(());
-                    }
-                    continue;
-                }
+            let key = PublicationKey::PullReview {
+                commit: commit.clone(),
+                pull_request: number,
             };
-            if let Some(review) = latest.filter(|review| {
-                self.review_counts(review, commit).as_ref() == Some(&target.published)
-            }) {
-                if let Some(link) = review["html_url"].as_str().map(str::to_owned) {
+            let recorded = self.recorded_get(&key).and_then(|rec| match rec {
+                PublicationRecord::PullReview(r) => Some(r),
+                PublicationRecord::CommitStatus(_) => None,
+            });
+            let need = _publication_store::pull_review_need(
+                recorded.as_ref(),
+                &target.published,
+                commit,
+                number,
+                trigger,
+            );
+            if !need.is_owed() {
+                if let Some(link) = recorded.and_then(|row| row.review_url) {
                     links.push((number, link));
                 }
                 continue;
             }
+            if let Some(already_matches) = need.read_first_local_matches() {
+                let latest = match self.latest_review(number, commit, true) {
+                    Ok(latest) => latest,
+                    Err(error) => {
+                        let transient = is_transient(&error, false);
+                        tracing::warn!(
+                            event = "review_publication_failed",
+                            project = %self.project,
+                            commit = %commit,
+                            pull = number,
+                            transient,
+                            error = %error
+                        );
+                        if transient {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                };
+                if let Some(review) = latest.filter(|review| {
+                    self.review_counts(review, commit).as_ref() == Some(&target.published)
+                }) {
+                    let link = review["html_url"].as_str().map(str::to_owned);
+                    let needs_sync = !already_matches
+                        || recorded.as_ref().and_then(|r| r.review_url.as_deref())
+                            != link.as_deref();
+                    if needs_sync {
+                        self.record_written(PublicationRecord::PullReview(PullReviewRecord {
+                            commit_id: commit.clone(),
+                            pull_request: number,
+                            published: target.published.clone(),
+                            review_url: link.clone(),
+                            written_at: self.now,
+                        }));
+                    }
+                    if let Some(link) = link {
+                        links.push((number, link));
+                    }
+                    continue;
+                }
+            }
+
             let Some(body) = &target.body else {
                 tracing::debug!(
                     event = "review_publication_body_unavailable",
@@ -336,16 +586,27 @@ impl Publication<'_> {
                 );
                 continue;
             };
-            match self.gh.post(
-                &format!("/pulls/{number}/reviews"),
-                &json!({
-                    "commit_id": commit.as_str(),
-                    "event": review_event(target.published.verdict),
-                    "body": body,
-                }),
-            ) {
+            let post_result = self.gh().and_then(|gh| {
+                gh.post(
+                    &format!("/pulls/{number}/reviews"),
+                    &json!({
+                        "commit_id": commit.as_str(),
+                        "event": review_event(target.published.verdict),
+                        "body": body,
+                    }),
+                )
+            });
+            match post_result {
                 Ok(review) => {
-                    if let Some(link) = review["html_url"].as_str().map(str::to_owned) {
+                    let link = review["html_url"].as_str().map(str::to_owned);
+                    self.record_written(PublicationRecord::PullReview(PullReviewRecord {
+                        commit_id: commit.clone(),
+                        pull_request: number,
+                        published: target.published.clone(),
+                        review_url: link.clone(),
+                        written_at: self.now,
+                    }));
+                    if let Some(link) = link {
                         links.push((number, link));
                     }
                     tracing::info!(
@@ -357,15 +618,20 @@ impl Publication<'_> {
                 }
                 Err(error) => {
                     let transient = is_transient(&error, false);
+                    let outcome_unknown = error.write_outcome_unknown();
                     tracing::warn!(
                         event = "review_publication_failed",
                         project = %self.project,
                         commit = %commit,
                         pull = number,
                         transient,
+                        outcome_unknown,
                         error = %error
                     );
-                    if transient {
+                    if outcome_unknown {
+                        self.forget_recorded(&key);
+                    }
+                    if transient || outcome_unknown {
                         return Ok(());
                     }
                 }
@@ -379,7 +645,7 @@ impl Publication<'_> {
         if target.status_first && link.is_none() {
             return Ok(());
         }
-        if let Err(error) = self.ensure_status(commit, target, link.as_deref()) {
+        if let Err(error) = self.ensure_status(commit, &status_target, link.as_deref(), trigger) {
             tracing::warn!(
                 event = "review_status_failed",
                 project = %self.project,
@@ -394,27 +660,75 @@ impl Publication<'_> {
     fn ensure_status(
         &self,
         commit: &CommitSha,
-        target: &Target,
+        target: &StatusTarget<'_>,
         link: Option<&str>,
+        trigger: &PublishTrigger,
     ) -> Result<(), GitHubError> {
-        let wanted_link = link.and_then(|l| parse_link(l, self.repository));
-        let newest = self.newest_status(commit)?;
-        if newest
-            .as_ref()
-            .is_some_and(|status| status_matches(status, target, self.repository, wanted_link))
-        {
+        let key = PublicationKey::Status(commit.clone());
+        let recorded = self.recorded_get(&key).and_then(|rec| match rec {
+            PublicationRecord::CommitStatus(r) => Some(r),
+            PublicationRecord::PullReview(_) => None,
+        });
+        let need = _publication_store::commit_status_need(
+            recorded.as_ref(),
+            target,
+            link,
+            commit,
+            trigger,
+        );
+        if !need.is_owed() {
             return Ok(());
         }
+
+        let wanted_link = link.and_then(|l| parse_link(l, self.repository));
         let (desired_state, desired_desc) = target.desired_status();
+
+        if let Some(already_matches) = need.read_first_local_matches() {
+            let newest = self.newest_status(commit, true)?;
+            if let Some(status) = newest
+                .as_ref()
+                .filter(|status| status_matches(status, target, self.repository, wanted_link))
+            {
+                let observed_url = status["target_url"].as_str().map(str::to_owned);
+                let needs_sync = !already_matches
+                    || recorded.as_ref().and_then(|r| r.review_url.as_deref())
+                        != observed_url.as_deref();
+                if needs_sync {
+                    self.record_written(PublicationRecord::CommitStatus(CommitStatusRecord {
+                        commit_id: commit.clone(),
+                        source: target.source(),
+                        state: desired_state,
+                        description: desired_desc,
+                        review_url: observed_url,
+                        written_at: self.now,
+                    }));
+                }
+                return Ok(());
+            }
+        }
+
         let mut status = json!({
-            "state": desired_state,
+            "state": desired_state.as_str(),
             "context": STATUS_CONTEXT,
             "description": desired_desc,
         });
         if let Some(link) = link {
             status["target_url"] = json!(link);
         }
-        self.gh.post(&format!("/statuses/{commit}"), &status)?;
+        if let Err(error) = self.gh()?.post(&format!("/statuses/{commit}"), &status) {
+            if error.write_outcome_unknown() {
+                self.forget_recorded(&key);
+            }
+            return Err(error);
+        }
+        self.record_written(PublicationRecord::CommitStatus(CommitStatusRecord {
+            commit_id: commit.clone(),
+            source: target.source(),
+            state: desired_state,
+            description: desired_desc,
+            review_url: link.map(str::to_owned),
+            written_at: self.now,
+        }));
         tracing::info!(event = "review_status_written", project = %self.project, commit = %commit);
         Ok(())
     }
@@ -425,25 +739,10 @@ impl Publication<'_> {
     pub(super) fn publish_gate_hold_status(
         &self,
         commit: &CommitSha,
-        cause: instrukt_runner::events::GateHoldCause,
+        cause: GateHoldCause,
+        trigger: &PublishTrigger,
     ) -> Result<(), GitHubError> {
-        let ov = match cause {
-            instrukt_runner::events::GateHoldCause::RevisedChangesRequested => {
-                StatusOverride::HeldRevisedChangesRequested
-            }
-            instrukt_runner::events::GateHoldCause::OwnerGate => StatusOverride::HeldOwnerGate,
-        };
-        let dummy = Target {
-            published: Published {
-                verdict: super::Verdict::NeedsWork,
-                name: crate::evidence::ContentDigest::of(""),
-                moment: super::Moment::at(jiff::Timestamp::UNIX_EPOCH),
-            },
-            body: None,
-            status_first: true,
-            status_override: Some(ov),
-        };
-        self.ensure_status(commit, &dummy, None)
+        self.ensure_status(commit, &StatusTarget::GateHold(cause), None, trigger)
     }
 
     /// The verdict the reviewer bot published last for `commit`, from its
@@ -454,8 +753,28 @@ impl Publication<'_> {
         commit: &CommitSha,
         pulls: &[u64],
     ) -> Result<Option<Recognised>, GitHubError> {
+        self.recognise_with(commit, pulls, true)
+    }
+
+    /// Pure local recognition from already-cached `request_validators` bodies
+    /// (zero GitHub calls, zero credentials) so a head recognised on an earlier
+    /// sweep or notice stays unasked for review on idle rounds between sweeps.
+    pub(super) fn recognise_cached(
+        &self,
+        commit: &CommitSha,
+        pulls: &[u64],
+    ) -> Result<Option<Recognised>, GitHubError> {
+        self.recognise_with(commit, pulls, false)
+    }
+
+    fn recognise_with(
+        &self,
+        commit: &CommitSha,
+        pulls: &[u64],
+        live: bool,
+    ) -> Result<Option<Recognised>, GitHubError> {
         let mut found: Vec<(Published, Option<String>)> = Vec::new();
-        if let Some(status) = self.newest_status(commit)? {
+        if let Some(status) = self.newest_status(commit, live)? {
             if let (Some(verdict), Some((name, moment))) = (
                 status_verdict(status["state"].as_str().unwrap_or_default()),
                 status["description"].as_str().and_then(parse_description),
@@ -472,17 +791,22 @@ impl Publication<'_> {
             if let Some((number, id)) = status["target_url"]
                 .as_str()
                 .and_then(|link| parse_link(link, self.repository))
-                && let Some(review) = self.read_conditional(
-                    &format!("/pulls/{number}/reviews/{id}"),
-                    &format!("review:pull_review:{number}:{id}"),
-                )?
-                && let Some(published) = self.review_counts(&review, commit)
             {
-                found.push((published, review["body"].as_str().map(str::to_owned)));
+                let key = format!("review:pull_review:{number}:{id}");
+                let linked = if live {
+                    self.read_conditional(&format!("/pulls/{number}/reviews/{id}"), &key)?
+                } else {
+                    self.read_cached(&key)?
+                };
+                if let Some(review) = linked
+                    && let Some(published) = self.review_counts(&review, commit)
+                {
+                    found.push((published, review["body"].as_str().map(str::to_owned)));
+                }
             }
         }
         for number in pulls {
-            if let Some(review) = self.latest_review(*number, commit)?
+            if let Some(review) = self.latest_review(*number, commit, live)?
                 && let Some(published) = self.review_counts(&review, commit)
             {
                 found.push((published, review["body"].as_str().map(str::to_owned)));
@@ -551,7 +875,7 @@ impl Publication<'_> {
 
 fn status_matches(
     status: &Value,
-    target: &Target,
+    target: &StatusTarget<'_>,
     repository: &str,
     wanted_link: Option<(u64, u64)>,
 ) -> bool {
@@ -560,15 +884,29 @@ fn status_matches(
             .as_str()
             .and_then(|link| parse_link(link, repository))
             == wanted_link;
-    if let Some(ov) = target.status_override {
-        return status["state"].as_str() == Some(ov.state())
-            && status["description"].as_str() == Some(ov.description(&target.published).as_str())
-            && link_matches;
+    let (desired_state, desired_desc) = target.desired_status();
+    match target {
+        StatusTarget::GateHold(_) => {
+            status["state"].as_str() == Some(desired_state.as_str())
+                && status["description"].as_str() == Some(desired_desc.as_str())
+                && link_matches
+        }
+        StatusTarget::Verdict(verdict_target) => {
+            if verdict_target.status_override.is_some() {
+                return status["state"].as_str() == Some(desired_state.as_str())
+                    && status["description"].as_str() == Some(desired_desc.as_str())
+                    && link_matches;
+            }
+            status_verdict(status["state"].as_str().unwrap_or_default())
+                == Some(verdict_target.published.verdict)
+                && status["description"].as_str().and_then(parse_description)
+                    == Some((
+                        verdict_target.published.name.clone(),
+                        verdict_target.published.moment,
+                    ))
+                && link_matches
+        }
     }
-    status_verdict(status["state"].as_str().unwrap_or_default()) == Some(target.published.verdict)
-        && status["description"].as_str().and_then(parse_description)
-            == Some((target.published.name.clone(), target.published.moment))
-        && link_matches
 }
 
 /// Whether a GitHub error is transient (retry on next tick, pause further
@@ -608,11 +946,21 @@ mod tests {
             "description": description(&name, moment),
             "target_url": "https://github.com/acme/demo/pull/7#pullrequestreview-42",
         });
-        assert!(status_matches(&status, &target, "acme/demo", None));
-        assert!(status_matches(&status, &target, "acme/demo", Some((7, 42))));
+        assert!(status_matches(
+            &status,
+            &StatusTarget::Verdict(&target),
+            "acme/demo",
+            None
+        ));
+        assert!(status_matches(
+            &status,
+            &StatusTarget::Verdict(&target),
+            "acme/demo",
+            Some((7, 42))
+        ));
         assert!(!status_matches(
             &status,
-            &target,
+            &StatusTarget::Verdict(&target),
             "acme/demo",
             Some((8, 42))
         ));
@@ -628,13 +976,13 @@ mod tests {
         });
         assert!(status_matches(
             &pending_status,
-            &pending_target,
+            &StatusTarget::Verdict(&pending_target),
             "acme/demo",
             Some((7, 42))
         ));
         assert!(!status_matches(
             &status,
-            &pending_target,
+            &StatusTarget::Verdict(&pending_target),
             "acme/demo",
             Some((7, 42))
         ));

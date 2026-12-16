@@ -9,6 +9,7 @@
 
 use crate::common;
 use common::{Repo, TestEnv};
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 
 /// A snippet of `taxonomy` with every required section, `extra`
 /// frontmatter lines and `body` appended to its last section.
@@ -50,7 +51,7 @@ fn snippet(taxonomy: &str, extra: &str, body: &str) -> String {
 
 /// The machine's runtime mapping: one agent CLI, `claude`, that dispatch
 /// defaults may name.
-const MACHINE: &str = "schema_version: 14\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// A repository declaring project `demo` that publishes the `acme` domain,
 /// on a machine whose runtime mapping can start `claude`.
@@ -61,7 +62,9 @@ fn project(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {todos: false}\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
+        ),
     );
     repo
 }
@@ -79,7 +82,7 @@ fn valid_tree(repo: &Repo) {
     );
     repo.write(
         "docs/domain/acme/principle/care.md",
-        &snippet("principle", "", ""),
+        &snippet("principle", "visibility: public\n", ""),
     )
     .write(
         "docs/domain/acme/policy/rules.md",
@@ -167,24 +170,11 @@ fn valid_tree(repo: &Repo) {
     );
 }
 
-struct Run {
-    out: String,
-    err: String,
-    success: bool,
-}
-
-fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> Run {
-    let output = env
-        .instrukt(repo.path())
-        .args(["docs", "validate"])
-        .args(args)
-        .output()
-        .unwrap();
-    Run {
-        out: String::from_utf8(output.stdout).unwrap(),
-        err: String::from_utf8(output.stderr).unwrap(),
-        success: output.status.success(),
-    }
+fn validate(env: &TestEnv, repo: &Repo, args: &[&str]) -> common::Run {
+    env.capture(
+        repo.path(),
+        ["docs", "validate"].into_iter().chain(args.iter().copied()),
+    )
 }
 
 // spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV1
@@ -194,7 +184,7 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
     let repo = project(&env);
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ncompany_repository: true\nmodules: {{todos: false}}\n"),
     );
     valid_tree(&repo);
     let clean = validate(&env, &repo, &[]);
@@ -302,11 +292,11 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         );
     // References against the direction, beside upward ones that pass.
     repo.write(
-        "docs/general/index.yaml",
-        "expanded: [general/principle/base]\nlisted: [general/concept/down]\n",
+        "docs/system/index.yaml",
+        "expanded: [system/principle/base]\nlisted: [system/concept/down]\n",
     )
     .write(
-        "docs/general/principle/base.md",
+        "docs/system/principle/base.md",
         &snippet("principle", "", ""),
     )
     .write(
@@ -317,15 +307,15 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         "docs/domain/ops/principle/far.md",
         &snippet("principle", "", ""),
     )
-    // Against the direction: general -> a domain snippet and a domain by
+    // Against the direction: system -> a domain snippet and a domain by
     // name; a domain -> a project snippet and another domain's snippet,
     // linked, under See Also; the project -> another project.
     .write(
-        "docs/general/concept/down.md",
+        "docs/system/concept/down.md",
         &referring(
             "concept",
             "- ops/principle/far\n- acme\n",
-            "- general/principle/base\n",
+            "- system/principle/base\n",
         ),
     )
     .write(
@@ -341,24 +331,24 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         &referring(
             "concept",
             "- project/other/design/shape\n",
-            "- general/principle/base\n",
+            "- system/principle/base\n",
         ),
     )
-    // Upward: a domain -> general and itself; the project -> itself,
-    // general and a domain.
+    // Upward: a domain -> system and itself; the project -> itself,
+    // system and a domain.
     .write(
         "docs/domain/acme/concept/fine.md",
         &referring(
             "concept",
-            "- general\n- acme/principle/care\n",
-            "- general/principle/base\n",
+            "- system\n- acme/principle/care\n",
+            "- system/principle/base\n",
         ),
     )
     .write(
         "docs/project/concept/home.md",
         &referring(
             "concept",
-            "- project/demo/design/shape\n- general/principle/base\n- ops/principle/far\n",
+            "- project/demo/design/shape\n- system/principle/base\n- ops/principle/far\n",
             "- [project/demo/design/retired](../design/retired.md)\n",
         ),
     );
@@ -374,7 +364,7 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
         "docs/domain/portable/concept/dependency.md",
         &referring(
             "concept",
-            "- general/principle/base\n- portable/concept/absent\n",
+            "- system/principle/base\n- portable/concept/absent\n",
             "",
         )
         .replace("## Why", "<!-- @config: missing.generic -->\n\n## Why"),
@@ -385,7 +375,7 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
     )
     .write(
         "docs/domain/local/concept/work.md",
-        &referring("concept", "- general/principle/base\n", ""),
+        &referring("concept", "- system/principle/base\n", ""),
     );
     repo.write(
         "docs/project/concept/way.md",
@@ -459,7 +449,9 @@ fn findings_print_as_a_json_list_with_file_code_and_value() {
     // The valid tree names its project snippets as project `demo`'s.
     clean.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {todos: false}\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\n"
+        ),
     );
     valid_tree(&clean);
     let run = validate(&env, &clean, &["--json"]);
@@ -502,7 +494,10 @@ fn named_paths_limit_the_run_to_those_files_and_their_cross_snippet_checks() {
 fn publish_crew_flavor(env: &TestEnv) {
     let flows = env.git_repo("flows");
     flows
-        .write("instrukt.yaml", "schema_version: 6\nproject: flows\n")
+        .write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: flows\n"),
+        )
         .write(
             "docs/domain/crew/workflow/workflow.yaml",
             "orchestrator: lead\nrequires: []\nroles: [lead, reviewer, checker]\n",
@@ -533,7 +528,7 @@ fn with_todos_on_a_procedure_role_the_selected_flavor_does_not_declare_is_report
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: true}}\nworkflow: {{domain: crew}}\n"),
     )
     .write(
         "docs/domain/crew/workflow/workflow.yaml",
@@ -617,33 +612,37 @@ fn a_publisher_learns_everything_their_indexes_cannot_say_in_one_run() {
     // A company's repository validates by the same ordinary position rules.
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\ncompany_repository: true\nmodules: {todos: false}\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ncompany_repository: true\nmodules: {{todos: false}}\n"),
     )
     .write(
-        "docs/general/principle/root.md",
+        "docs/system/principle/root.md",
         &snippet("principle", "", ""),
     )
     .write(
-        "docs/general/policy/top.md",
+        "docs/system/policy/top.md",
         &snippet("policy", "", "").replace(
             "# Sample — Policy\n",
-            "# Sample — Policy\n\n## Required reads\n\n- general/principle/root\n",
+            "# Sample — Policy\n\n## Required reads\n\n- system/principle/root\n",
         ),
     )
     .write(
-        "docs/general/spec/coming.md",
+        "docs/system/spec/coming.md",
         &snippet("spec", "delivered_by: [build-coming]\n", ""),
     )
     .write(
-        "docs/general/index.yaml",
-        "expanded: [general/policy/top, general/spec/coming, general/policy/absent, acme/policy/rules]\n\
-         listed: [general/principle/root, not an id]\n\
-         agents:\n  claude: [general/policy/top]\n  cursor: [general/policy/top]\n  1invalid: [general/policy/top]\n\
+        "docs/system/index.yaml",
+        "expanded: [system/policy/top, system/spec/coming, system/policy/absent, acme/policy/rules]\n\
+         listed: [system/principle/root, not an id]\n\
+         agents:\n  claude: [system/policy/top]\n  cursor: [system/policy/top]\n  1invalid: [system/policy/top]\n\
          bundles: [x]\ncompression: invalid\nskill: true\n",
     )
     .write(
+        "docs/domain/general/index.yaml",
+        "description: Shared doctrine.\nskill: false\n",
+    )
+    .write(
         "docs/domain/acme/index.yaml",
-        "agents: {}\nexpanded: [general/policy/top]\nlisted: [acme/procedure/listen, acme/procedure/work/overview]\ncompression: [baseline]\nskill: null\n",
+        "agents: {}\nexpanded: [system/policy/top]\nlisted: [acme/procedure/listen, acme/procedure/work/overview]\ncompression: [baseline]\nskill: null\n",
     )
     .write(
         "docs/project/index.yaml",
@@ -803,8 +802,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nmodules: {{todos: true}}\nworkflow: {{domain: crew}}\ngithub: {{repository: acme/demo}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: true}}\nworkflow: {{domain: crew}}\ngithub: {{repository: acme/demo}}\n"
         ),
     )
     .write(
@@ -901,8 +899,7 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     work.repo.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\nworkflow:\n  domain: crew\ngithub:\n  repository: {}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION,
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nboard: acme/1\nmodules:\n  todos: true\nworkflow:\n  domain: crew\ngithub:\n  repository: {}\n",
             crate::fixtures::work::REPOSITORY
         ),
     );
@@ -975,4 +972,111 @@ fn pending_docs_validate_without_a_todo_store_and_without_writing_home_state() {
     for sidecar in &sidecars {
         assert!(!sidecar.exists(), "{}", sidecar.display());
     }
+}
+
+// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV9
+#[test]
+fn visibility_levels_and_required_read_closure_are_enforced() {
+    let env = TestEnv::new();
+    let repo = project(&env);
+    let with_reads = |taxonomy: &str, extra: &str, reads: &str| {
+        let title = format!(
+            "# Sample — {}{}\n",
+            taxonomy[..1].to_uppercase(),
+            &taxonomy[1..]
+        );
+        snippet(taxonomy, extra, "")
+            .replace(&title, &format!("{title}\n## Required reads\n\n{reads}"))
+    };
+    repo.write(
+        "docs/domain/acme/index.yaml",
+        "description: The acme way.\nskill: false\nlisted:\n  - acme/principle/loc-base\n  - acme/policy/loc-ok\n  - acme/policy/int-ok\n  - acme/policy/pub-ok\n",
+    )
+    .write(
+        "docs/domain/acme/principle/pub-base.md",
+        &snippet("principle", "visibility: public\n", ""),
+    )
+    .write(
+        "docs/domain/acme/principle/int-omitted.md",
+        &snippet("principle", "", ""),
+    )
+    .write(
+        "docs/domain/acme/principle/int-explicit.md",
+        &snippet("principle", "visibility: internal\n", ""),
+    )
+    .write(
+        "docs/domain/acme/principle/loc-base.md",
+        &snippet("principle", "visibility: local\n", ""),
+    )
+    .write(
+        "docs/domain/acme/policy/loc-ok.md",
+        &with_reads(
+            "policy",
+            "visibility: local\n",
+            "- acme/principle/int-omitted\n- acme/principle/pub-base\n",
+        ),
+    )
+    .write(
+        "docs/domain/acme/policy/int-ok.md",
+        &with_reads(
+            "policy",
+            "visibility: internal\n",
+            "- acme/principle/int-explicit\n- acme/principle/pub-base\n",
+        ),
+    )
+    .write(
+        "docs/domain/acme/policy/pub-ok.md",
+        &with_reads("policy", "visibility: public\n", "- acme/principle/pub-base\n"),
+    );
+
+    let clean = validate(&env, &repo, &[]);
+    assert!(clean.success, "{}{}", clean.out, clean.err);
+    assert!(clean.out.is_empty(), "{}", clean.out);
+
+    // Narrower-visibility required reads (direct and via bare-domain expansion)
+    // and an unrecognized visibility value all fail validation.
+    repo.write(
+        "docs/domain/narrow/index.yaml",
+        "description: Narrow domain.\nskill: false\nexpanded: [narrow/principle/only-local]\n",
+    )
+    .write(
+        "docs/domain/narrow/principle/only-local.md",
+        &snippet("principle", "visibility: local\n", ""),
+    )
+    .write(
+        "docs/domain/acme/policy/pub-bad.md",
+        &with_reads(
+            "policy",
+            "visibility: public\n",
+            "- acme/principle/int-omitted\n- acme/principle/loc-base\n",
+        ),
+    )
+    .write(
+        "docs/domain/acme/policy/int-bad.md",
+        &with_reads(
+            "policy",
+            "visibility: internal\n",
+            "- acme/principle/loc-base\n",
+        ),
+    )
+    .write(
+        "docs/project/spec/int-domain-bad.md",
+        &with_reads("spec", "", "- narrow\n"),
+    )
+    .write(
+        "docs/project/spec/pub-domain-bad.md",
+        &with_reads("spec", "visibility: public\n", "- narrow\n"),
+    )
+    .write(
+        "docs/domain/acme/concept/bad-vis.md",
+        &snippet("concept", "visibility: restricted\n", ""),
+    )
+    .write(
+        "docs/project/index.yaml",
+        "listed:\n  - project/demo/spec/int-domain-bad\n  - project/demo/spec/pub-domain-bad\n",
+    );
+
+    let failed = validate(&env, &repo, &[]);
+    assert!(!failed.success, "{}", failed.err);
+    insta::assert_snapshot!("visibility_gating_and_closure_findings", failed.out);
 }
