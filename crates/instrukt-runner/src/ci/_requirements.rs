@@ -576,7 +576,7 @@ pub fn cached_candidate_checks(
         match walk_branch_requirements(api_url, repository, canonical_branch, |url| {
             Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
         }) {
-            Ok(Some((reqs, _))) => evaluate_requirements(
+            Ok(Some((reqs, _))) => match evaluate_requirements(
                 &reqs,
                 &evidence.status,
                 &evidence.runs,
@@ -589,9 +589,32 @@ pub fn cached_candidate_checks(
                     };
                     parse_app_record(&url, slug, &entry.body).map(AppResolution::Resolved)
                 },
-            )
-            .unwrap_or(CandidateRequirements::Unavailable),
-            Ok(None) | Err(_) => CandidateRequirements::Unavailable,
+            ) {
+                Ok(requirements) => requirements,
+                Err(error) => {
+                    // Fail closed on positive completion while preserving raw
+                    // commit evidence (such as Red failures) for the caller.
+                    tracing::warn!(
+                        event = "ci_cached_requirements_unreadable",
+                        project = %project,
+                        commit = %commit,
+                        error = %error
+                    );
+                    CandidateRequirements::Unavailable
+                }
+            },
+            Ok(None) => CandidateRequirements::Unavailable,
+            Err(error) => {
+                // Fail closed on positive completion while preserving raw
+                // commit evidence (such as Red failures) for the caller.
+                tracing::warn!(
+                    event = "ci_cached_requirements_unreadable",
+                    project = %project,
+                    commit = %commit,
+                    error = %error
+                );
+                CandidateRequirements::Unavailable
+            }
         };
     Ok(Some(CandidateChecks {
         checks: evidence.checks,
