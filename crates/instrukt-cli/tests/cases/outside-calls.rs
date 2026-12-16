@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::common::github::{CannedResponse, CheckRun, Conclusion, StatusState};
 use crate::fixtures::documented::sync;
-use crate::fixtures::flavor::{REPOSITORY, Tracked};
+use crate::fixtures::flavor::{REPOSITORY, Tracked, outside_caller_counts, outside_service};
 use crate::fixtures::reviewed::Reviewed;
 use crate::fixtures::webhooks as hooks;
 
@@ -96,22 +96,12 @@ fn status_json_at(reviewed: &Reviewed, at: jiff::Timestamp) -> anyhow::Result<Va
 }
 
 fn find_service<'a>(report: &'a Value, service: &str) -> anyhow::Result<&'a Value> {
-    report["outside_calls"]["services"]
-        .as_array()
-        .ok_or_else(|| anyhow!("missing outside_calls.services array: {report}"))?
-        .iter()
-        .find(|entry| entry["service"].as_str() == Some(service))
+    outside_service(report, service)
         .ok_or_else(|| anyhow!("missing outside_calls service `{service}` in {report}"))
 }
 
 fn caller_charged(service: &Value, caller: &str) -> u64 {
-    service["top_callers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["caller"].as_str() == Some(caller))
-        .and_then(|entry| entry["charged"].as_u64())
-        .unwrap_or(0)
+    outside_caller_counts(service, caller).0
 }
 
 #[test]
@@ -318,31 +308,6 @@ fn one_shot_is_safe_hands_over_exact_llm_count_to_status() -> anyhow::Result<()>
     Ok(())
 }
 
-fn caller_counts(service: &Value, caller: &str) -> (u64, u64) {
-    service["top_callers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["caller"].as_str() == Some(caller))
-        .map_or((0, 0), |entry| {
-            (
-                entry["charged"].as_u64().unwrap_or(0),
-                entry["uncharged"].as_u64().unwrap_or(0),
-            )
-        })
-}
-
-fn tracked_status_at(tracked: &Tracked, at: &str) -> anyhow::Result<Value> {
-    let out = tracked
-        .env
-        .instrukt(tracked.repo.path())
-        .env("INSTRUKT_NOW", at)
-        .args(["status", "--json"])
-        .assert()
-        .success();
-    Ok(serde_json::from_slice(&out.get_output().stdout)?)
-}
-
 fn setup_ci_tracked(
     with_webhook: bool,
     with_dependency: bool,
@@ -392,9 +357,9 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
 
     // Start sweep reads 3 commits (2 requests each) plus 1 canonical branch and 1 rules page.
     project.tick_at("2030-01-10T12:00:00Z").success();
-    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
+    let before = project.status_json_at("2030-01-10T12:00:00Z");
     let (ci_charged_before, ci_uncharged_before) =
-        caller_counts(find_service(&before, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&before, "github")?, "runner.ci");
     assert_eq!(
         ci_charged_before, 8,
         "start sweep reads 3 active commits (6 calls) + branch + rules (2 calls): {before}"
@@ -438,9 +403,9 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
 
     project.tick_at("2030-01-10T12:01:00Z").success();
 
-    let after = tracked_status_at(&project, "2030-01-10T12:01:00Z")?;
+    let after = project.status_json_at("2030-01-10T12:01:00Z");
     let (ci_charged_after, ci_uncharged_after) =
-        caller_counts(find_service(&after, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&after, "github")?, "runner.ci");
     let notice_requests: Vec<_> = project
         .github
         .requests()
@@ -505,9 +470,9 @@ fn unchanged_ci_sweep_304_records_zero_charged_calls() -> anyhow::Result<()> {
 
     // Start sweep reads canonical main, candidate, branch protection, and active rules (200 OK).
     project.tick_at("2030-01-10T12:00:00Z").success();
-    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
+    let before = project.status_json_at("2030-01-10T12:00:00Z");
     let (ci_charged_before, ci_uncharged_before) =
-        caller_counts(find_service(&before, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&before, "github")?, "runner.ci");
     assert_eq!(
         ci_charged_before, 6,
         "expected 6 initial CI reads (2 commits + branch + rules): {before}"
@@ -516,9 +481,9 @@ fn unchanged_ci_sweep_304_records_zero_charged_calls() -> anyhow::Result<()> {
 
     // Nothing changes on GitHub; next sweep at +30m receives 304 Not Modified on all 6 URLs.
     project.tick_at("2030-01-10T12:30:00Z").success();
-    let after = tracked_status_at(&project, "2030-01-10T12:30:00Z")?;
+    let after = project.status_json_at("2030-01-10T12:30:00Z");
     let (ci_charged_after, ci_uncharged_after) =
-        caller_counts(find_service(&after, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&after, "github")?, "runner.ci");
     assert_eq!(
         ci_charged_after - ci_charged_before,
         0,
@@ -569,9 +534,9 @@ fn pinned_bot_status_sweep_deduplicates_and_reuses_app_lookup() -> anyhow::Resul
         .github
         .respond_once("GET", "/rules/branches/main", pinned_rules())?;
     project.tick_at("2030-01-10T12:00:00Z").success();
-    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
+    let before = project.status_json_at("2030-01-10T12:00:00Z");
     let (ci_charged_before, ci_uncharged_before) =
-        caller_counts(find_service(&before, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&before, "github")?, "runner.ci");
     assert_eq!(
         ci_charged_before, 7,
         "cold sweep with two pinned contexts from one Bot must charge exactly 7 calls: {before}"
@@ -596,9 +561,9 @@ fn pinned_bot_status_sweep_deduplicates_and_reuses_app_lookup() -> anyhow::Resul
         .github
         .respond_once("GET", "/rules/branches/main", pinned_rules())?;
     project.tick_at("2030-01-10T12:30:00Z").success();
-    let after = tracked_status_at(&project, "2030-01-10T12:30:00Z")?;
+    let after = project.status_json_at("2030-01-10T12:30:00Z");
     let (ci_charged_after, ci_uncharged_after) =
-        caller_counts(find_service(&after, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&after, "github")?, "runner.ci");
     assert_eq!(
         ci_charged_after - ci_charged_before,
         0,

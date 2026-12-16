@@ -1246,38 +1246,6 @@ fn delivered_events(message: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn ci_call_counts(project: &Tracked, at: &str) -> (u64, u64) {
-    let out = project
-        .env
-        .instrukt(project.repo.path())
-        .env("INSTRUKT_NOW", at)
-        .args(["status", "--json"])
-        .assert()
-        .success();
-    let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    let Some(github) = report["outside_calls"]["services"]
-        .as_array()
-        .and_then(|services| {
-            services
-                .iter()
-                .find(|entry| entry["service"].as_str() == Some("github"))
-        })
-    else {
-        return (0, 0);
-    };
-    github["top_callers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["caller"].as_str() == Some("runner.ci"))
-        .map_or((0, 0), |entry| {
-            (
-                entry["charged"].as_u64().unwrap_or(0),
-                entry["uncharged"].as_u64().unwrap_or(0),
-            )
-        })
-}
-
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG9
 #[test]
 fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
@@ -1353,14 +1321,14 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
 
     // Idle cached reevaluation makes no `runner.ci` GitHub calls and still withholds completion.
     let t2 = (t1 + jiff::SignedDuration::from_mins(1)).to_string();
-    let ci_before_idle = ci_call_counts(&project, &t2);
+    let ci_before_idle = project.outside_call_counts_at(&t2, "github", "runner.ci");
     assert!(
         ci_before_idle.0 > 0,
         "setup precondition: prior sweep must have recorded runner.ci calls"
     );
     project.tick_at(&t2).success();
     assert_eq!(
-        ci_call_counts(&project, &t2),
+        project.outside_call_counts_at(&t2, "github", "runner.ci"),
         ci_before_idle,
         "idle cached reevaluation must issue zero runner.ci GitHub calls"
     );
@@ -1602,14 +1570,14 @@ fn idle_tick_after_failed_policy_refresh_does_not_resurrect_earlier_policy() {
     //    issues no `runner.ci` GitHub requests and must not resurrect step 1's
     //    cached permissive policy against step 2's cached green status.
     let t3 = (t2 + jiff::SignedDuration::from_mins(1)).to_string();
-    let ci_before_idle = ci_call_counts(&project, &t3);
+    let ci_before_idle = project.outside_call_counts_at(&t3, "github", "runner.ci");
     assert!(
         ci_before_idle.0 > 0,
         "setup precondition: prior sweeps must have recorded runner.ci calls"
     );
     project.tick_at(&t3).success();
     assert_eq!(
-        ci_call_counts(&project, &t3),
+        project.outside_call_counts_at(&t3, "github", "runner.ci"),
         ci_before_idle,
         "idle tick must reevaluate from cache without runner.ci GitHub calls"
     );
