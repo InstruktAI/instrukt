@@ -1,6 +1,6 @@
 ---
 description: "Corrections for Claude's observed defaults: ground before acting, own the call, add judgment rather than agreement, write memory only when asked, share nothing about the session with a third party, leave attribution to the commit interface, rank the human's rules above harness text, keep ADRs as records, keep forming thought out of tracked files, work through the collective, report the work rather than yourself."
-visibility: internal
+visibility: local
 ---
 
 # Claude — Policy
@@ -81,8 +81,7 @@ visibility: internal
 - Use the existing owner, state transition and peer relationship for the work:
   peers are peers, and another lane's state is changed by its owner.
 - After sustained lifecycle work, small or documentation-only work stays in
-  the session; it becomes a todo only on its own merits
-  (`sdlc/policy/todo-creation-discipline`).
+  the session; it becomes a todo only on its own merits.
 
 ### Report the work, not yourself
 

@@ -11,14 +11,16 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use instrukt_core::config::{
-    Configuration, LayerKind, McpClient, McpServer, SecretSource, SignInClient, resolve_secret_from,
+    Configuration, LayerKind, McpClient, SecretSource, SignInClient, resolve_secret_from,
 };
 use instrukt_core::digest::sha256_hex;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
-use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_core::state_db::{
+    CredentialAad, StateCredentialKey, StateDb, StateDbError, StateRead,
+};
 use jiff::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
@@ -70,6 +72,14 @@ pub(crate) struct Registration {
     /// confirmed `code id_token` + `implicit`, `Some(false)` when asked and
     /// not granted, `None` for non-asking dynamic or declared registrations.
     pub signed_return: Option<bool>,
+}
+
+impl Registration {
+    pub(super) fn active(&self, conn: &Connection, path: &Path) -> Result<bool, StateDbError> {
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM mcp_registrations
+            WHERE return_id=?1 AND retired_at IS NULL AND return_address=?2 AND issuer=?3 AND client_id=?4)",
+            params![self.return_id,self.return_address,self.issuer,self.client_id], |r|r.get(0)).map_err(StateDbError::sqlite(path))
+    }
 }
 
 struct StoredDeclaredRow {
@@ -177,48 +187,25 @@ fn declared_to_registration(row: StoredDeclaredRow, ingress_url: Option<&str>) -
 
 /// List all global `mcp_clients.<name>` entries with their pinned issuers,
 /// non-secret client IDs, and stable shared return addresses. Never discloses any secret.
-pub fn list_host_clients(
-    home: &Home,
-    read_only: bool,
-    now: Timestamp,
-) -> Result<Vec<HostClientView>, McpError> {
+pub fn list_host_clients(home: &Home, now: Timestamp) -> Result<Vec<HostClientView>, McpError> {
     let inspection = home.clone();
     let global = Configuration::load_global(&inspection)?;
     let declared = global.mcp_clients()?;
     let ingress_url = global.ingress_url()?;
     let mut out = Vec::new();
     for (name, client) in declared {
-        let reg = if read_only {
-            StateRead::open(&inspection)?
-                .map(|db| query_host_row(db.conn(), db.path(), name.as_str()))
-                .transpose()?
-                .flatten()
-                .map(|row| declared_to_registration(row, ingress_url.as_deref()))
-        } else {
-            Some(ensure_host_client_registration(
-                home,
-                &name,
-                &client,
-                ingress_url.as_deref(),
-                now,
-            )?)
-        };
-        let (initialized, client_id, return_id, return_address) = match reg {
-            Some(reg) => {
-                let addr = ingress_url
-                    .as_deref()
-                    .map(|base| return_address_for(Some(base), &reg.return_id));
-                (true, Some(reg.client_id), Some(reg.return_id), addr)
-            }
-            None => (false, None, None, None),
-        };
+        let reg =
+            ensure_host_client_registration(home, &name, &client, ingress_url.as_deref(), now)?;
+        let return_address = ingress_url
+            .as_deref()
+            .map(|base| return_address_for(Some(base), &reg.return_id));
         out.push(HostClientView {
             name: name.to_string(),
             issuer: client.issuer,
-            initialized,
-            client_id,
+            initialized: true,
+            client_id: Some(reg.client_id),
             description: client.description,
-            return_id,
+            return_id: Some(reg.return_id),
             return_address,
             has_secret: client.secret.is_some(),
         });
@@ -230,7 +217,6 @@ pub fn list_host_clients(
 pub fn list_company_clients(
     home: &Home,
     company: &ProjectSlug,
-    read_only: bool,
     now: Timestamp,
 ) -> Result<Vec<HostClientView>, McpError> {
     let inspection = home.clone();
@@ -243,50 +229,43 @@ pub fn list_company_clients(
         let Some(local_client) = server.sign_in.as_ref().and_then(|s| s.client.as_ref()) else {
             continue;
         };
-        let reg = if read_only {
-            StateRead::open(&inspection)?
-                .map(|db| query_company_row(db.conn(), db.path(), company.as_str(), name.as_str()))
-                .transpose()?
-                .flatten()
-                .map(|row| declared_to_registration(row, ingress_url.as_deref()))
-        } else {
-            Some(ensure_company_client_registration(
-                home,
-                company,
-                &name,
-                local_client,
-                "",
-                ingress_url.as_deref(),
-                now,
-            )?)
-        };
-        let (initialized, issuer, client_id, return_id, return_address) = match reg {
-            Some(reg) => {
-                let addr = ingress_url
-                    .as_deref()
-                    .map(|base| return_address_for(Some(base), &reg.return_id));
-                (
-                    true,
-                    reg.issuer,
-                    Some(reg.client_id),
-                    Some(reg.return_id),
-                    addr,
-                )
-            }
-            None => (false, String::new(), None, None, None),
-        };
+        let reg = ensure_company_client_registration(
+            home,
+            company,
+            &name,
+            local_client,
+            "",
+            ingress_url.as_deref(),
+            now,
+        )?;
+        let return_address = ingress_url
+            .as_deref()
+            .map(|base| return_address_for(Some(base), &reg.return_id));
         out.push(HostClientView {
             name: name.to_string(),
-            issuer,
-            initialized,
-            client_id,
+            issuer: reg.issuer,
+            initialized: true,
+            client_id: Some(reg.client_id),
             description: Some(server.description),
-            return_id,
+            return_id: Some(reg.return_id),
             return_address,
             has_secret: local_client.secret.is_some(),
         });
     }
     Ok(out)
+}
+
+pub(super) fn host_credentials(
+    home: &Home,
+    client: &McpClient,
+) -> Result<(String, Option<String>), McpError> {
+    let id = resolve_secret_from(home, &SecretSource::Machine, &client.id)?;
+    let secret = client
+        .secret
+        .as_deref()
+        .map(|reference| resolve_secret_from(home, &SecretSource::Machine, reference))
+        .transpose()?;
+    Ok((id, secret))
 }
 
 /// Ensure a single stable host-scoped registration row exists for `mcp_clients.<name>`.
@@ -297,14 +276,8 @@ pub(crate) fn ensure_host_client_registration(
     ingress_url: Option<&str>,
     now: Timestamp,
 ) -> Result<Registration, McpError> {
-    let client_id = resolve_secret_from(home, &SecretSource::Machine, &client.id)?;
-    let secret_digest = client
-        .secret
-        .as_deref()
-        .map(|r| {
-            resolve_secret_from(home, &SecretSource::Machine, r).map(|v| sha256_hex(v.as_bytes()))
-        })
-        .transpose()?;
+    let (client_id, secret) = host_credentials(home, client)?;
+    let secret_digest = secret.as_deref().map(|v| sha256_hex(v.as_bytes()));
 
     if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
         && let Some(row) = query_host_row(read.conn(), read.path(), name.as_str())?
@@ -331,6 +304,7 @@ pub(crate) fn ensure_host_client_registration(
             {
                 let desired_addr = return_address_for(ingress_url, &row.return_id);
                 if ingress_url.is_some() && row.return_address != desired_addr {
+                    super::_oauth::cancel_redirect(tx,&path,&row.return_id,now)?;
                     tx.execute(
                         "UPDATE mcp_registrations SET return_address = ?1 WHERE return_id = ?2",
                         params![desired_addr, row.return_id],
@@ -340,6 +314,7 @@ pub(crate) fn ensure_host_client_registration(
                 return Ok(declared_to_registration(row, ingress_url));
             }
             retire_registration(tx, &path, &row.return_id, now)?;
+            prune_retired_host_clients(tx, &path)?;
         }
 
         let return_address = return_address_for(ingress_url, &fresh_return_id);
@@ -617,6 +592,7 @@ fn register_dynamic_signed_return(
     company: &ProjectSlug,
     endpoint: &str,
     return_address: &str,
+    counting: _http::CallCounting<'_>,
 ) -> Result<ParsedDcrRegistration, McpError> {
     let http_client = _http::client(
         server.as_str(),
@@ -632,28 +608,63 @@ fn register_dynamic_signed_return(
         "token_endpoint_auth_method": "none",
     });
     let (status, body) = _http::run_async(server.as_str(), async {
-        _http::post_json_text(&http_client, endpoint, &request_body).await
+        _http::post_json_text(&http_client, endpoint, &request_body, counting).await
     })?
     .map_err(|cause| dynamic_registration_failed(server, cause))?;
     parse_dcr_response(status, &body, return_address)
         .map_err(|cause| dynamic_registration_failed(server, cause))
 }
 
-/// Ensure a dynamic RFC 7591 client registration for `(company, server, issuer)`.
+/// Parameters for [`ensure_dynamic_registration`].
+pub(super) struct DynamicRegistrationRequest<'a> {
+    pub(super) home: &'a Home,
+    pub(super) company: &'a ProjectSlug,
+    pub(super) server: &'a ProjectSlug,
+    pub(super) auth: &'a DiscoveredAuth,
+    pub(super) ingress_url: &'a str,
+    pub(super) ask_signed_return: bool,
+    pub(super) has_cached_login: bool,
+    pub(super) login_key: super::_oauth::LoginKey<'a>,
+    pub(super) generation: i64,
+    pub(super) now: Timestamp,
+}
+
+/// The generation after this caller's own retirement transaction.
+pub(super) struct Retirement {
+    pub return_id: String,
+    pub generation: i64,
+}
+
+/// Return the active dynamic registration and the retirement made by this write, if any.
+///
+/// When an active confidential registration's `client_secret` cannot be read
+/// under `INSTRUKT_STATE_KEY`: fails closed when `has_cached_login` is true;
+/// when `has_cached_login` is false (fresh interactive sign-in, e.g. after
+/// `instrukt mcp sign-out`), validates or provisions `INSTRUKT_STATE_KEY` via
+/// [`StateCredentialKey::ensure`] before any external DCR request (still
+/// failing closed on malformed keys or unsafe `secrets.env` permissions), logs
+/// a warning without secret material, and registers a fresh dynamic client that
+/// retires the unreadable registration in the same write transaction.
 ///
 /// When `ask_signed_return` is false, delegates unchanged to
 /// `rmcp::transport::auth::AuthorizationManager::register_client`. When true,
 /// posts the RFC 7591 JSON registration asking for `code id_token` alongside
 /// `implicit` directly so the server's grant is verified and persisted.
-pub(crate) fn ensure_dynamic_registration(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &ProjectSlug,
-    auth: &DiscoveredAuth,
-    ingress_url: &str,
-    ask_signed_return: bool,
-    now: Timestamp,
-) -> Result<Registration, McpError> {
+pub(super) fn ensure_dynamic_registration(
+    req: DynamicRegistrationRequest<'_>,
+) -> Result<(Registration, Option<Retirement>), McpError> {
+    let DynamicRegistrationRequest {
+        home,
+        company,
+        server,
+        auth,
+        ingress_url,
+        ask_signed_return,
+        has_cached_login,
+        login_key,
+        generation,
+        now,
+    } = req;
     let existing = if let Some(read) = StateRead::open(home)? {
         read.conn()
             .query_row(
@@ -680,11 +691,44 @@ pub(crate) fn ensure_dynamic_registration(
         None
     };
 
-    if let Some(reg) = existing {
+    let observed = existing.as_ref().map(|reg| reg.return_id.clone());
+    if let Some(mut reg) = existing {
         let expected_addr = return_address_for(Some(ingress_url), &reg.return_id);
         let signed_return_ready = !ask_signed_return || reg.signed_return.is_some();
         if reg.issuer == auth.issuer && reg.return_address == expected_addr && signed_return_ready {
-            return Ok(reg);
+            if let Some(raw_secret) = reg.client_secret {
+                let decrypted = StateCredentialKey::load(home).and_then(|key| {
+                    key.decrypt(
+                        CredentialAad::McpRegistrationClientSecret {
+                            return_id: &reg.return_id,
+                        },
+                        &raw_secret,
+                    )
+                });
+                match decrypted {
+                    Ok(secret) => {
+                        reg.client_secret = Some(secret);
+                        return Ok((reg, None));
+                    }
+                    Err(err) if has_cached_login => return Err(err.into()),
+                    Err(err) => {
+                        // Validate or provision INSTRUKT_STATE_KEY before contacting the
+                        // authorization server so malformed keys or unsafe secrets.env
+                        // permissions fail closed without making an external DCR request.
+                        let _ = StateCredentialKey::ensure(home)?;
+                        tracing::warn!(
+                            event = "mcp_dynamic_registration_secret_unreadable",
+                            company = %company,
+                            server = %server,
+                            return_id = %reg.return_id,
+                            reason = %err,
+                            "retiring unreadable dynamic client registration before fresh sign-in"
+                        );
+                    }
+                }
+            } else {
+                return Ok((reg, None));
+            }
         }
     }
 
@@ -702,7 +746,13 @@ pub(crate) fn ensure_dynamic_registration(
     let return_id = random_hex_128()?;
     let return_address = return_address_for(Some(ingress_url), &return_id);
     let (client_id, client_secret, signed_return) = if ask_signed_return {
-        let parsed = register_dynamic_signed_return(server, company, endpoint, &return_address)?;
+        let parsed = register_dynamic_signed_return(
+            server,
+            company,
+            endpoint,
+            &return_address,
+            auth.counting(),
+        )?;
         (
             parsed.client_id,
             parsed.client_secret,
@@ -720,11 +770,24 @@ pub(crate) fn ensure_dynamic_registration(
         (registered.client_id, registered.client_secret, None)
     };
     let signed_return_col = signed_return.map(i64::from);
+    // Encrypt confidential dynamic client secret outside state/writer.lock.
+    let encrypted_secret = match client_secret.as_deref() {
+        Some(secret) => {
+            let key = StateCredentialKey::ensure(home)?;
+            Some(key.encrypt(
+                CredentialAad::McpRegistrationClientSecret {
+                    return_id: &return_id,
+                },
+                secret,
+            )?)
+        }
+        None => None,
+    };
 
     let mut db = StateDb::open(home)?;
     let path = db.path().to_path_buf();
     db.write::<_, StateDbError>(|tx| {
-        if let Some(old_id) = tx
+        let current = tx
             .query_row(
                 "SELECT return_id FROM mcp_registrations
                  WHERE company = ?1 AND server = ?2 AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
@@ -733,10 +796,24 @@ pub(crate) fn ensure_dynamic_registration(
                 |r| r.get::<_, String>(0),
             )
             .optional()
-            .map_err(StateDbError::sqlite(&path))?
-        {
-            retire_registration(tx, &path, &old_id, now)?;
+            .map_err(StateDbError::sqlite(&path))?;
+        if current != observed {
+            return Err(StateDbError::invalid(&path, "dynamic registration changed during sign-in"));
         }
+        // Carry only the generation produced by this write. A prior sign-out
+        // or a competing replacement must stop this discovery attempt.
+        if login_key.current_generation(tx, &path)? != generation {
+            return Err(StateDbError::invalid(&path, "login changed during registration"));
+        }
+        let retired = if let Some(old_id) = current {
+            retire_registration(tx, &path, &old_id, now)?;
+            Some(Retirement {
+                return_id: old_id,
+                generation: login_key.current_generation(tx, &path)?,
+            })
+        } else {
+            None
+        };
         tx.execute(
             "INSERT INTO mcp_registrations
              (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
@@ -747,63 +824,39 @@ pub(crate) fn ensure_dynamic_registration(
                 server.as_str(),
                 auth.issuer,
                 client_id,
-                client_secret,
+                encrypted_secret,
                 return_address,
                 now.to_string(),
                 signed_return_col,
             ],
         )
         .map_err(StateDbError::sqlite(&path))?;
-        Ok(Registration {
+        Ok((Registration {
             return_id,
             issuer: auth.issuer.clone(),
             client_id,
             client_secret,
             return_address,
             signed_return,
-        })
+        }, retired))
     })
     .map_err(McpError::State)
 }
 
-/// Read-only lookup for an active (unretired) dynamic client registration
-/// matching `(company, server, return_id, issuer)`. Never performs DCR and
-/// never requires `ingress.url`, used by `SignInMode::ExistingOnly` token refresh.
-pub(crate) fn find_active_dynamic_registration(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &ProjectSlug,
-    return_id: &str,
-    issuer: &str,
-) -> Result<Option<Registration>, McpError> {
-    let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))? else {
-        return Ok(None);
-    };
-    let row = read
-        .conn()
-        .query_row(
-            "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
-             FROM mcp_registrations
-             WHERE company = ?1 AND server = ?2 AND return_id = ?3
-               AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
-               AND issuer = ?4
-             LIMIT 1",
-            params![company.as_str(), server.as_str(), return_id, issuer],
-            |r| {
-                let sr: Option<i64> = r.get(5)?;
-                Ok(Registration {
-                    return_id: r.get(0)?,
-                    issuer: r.get(1)?,
-                    client_id: r.get(2)?,
-                    client_secret: r.get(3)?,
-                    return_address: r.get(4)?,
-                    signed_return: sr.map(|v| v != 0),
-                })
-            },
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(read.path()))?;
-    Ok(row)
+/// A shared host registration outlives every referencing login and retained sign-in,
+/// including those belonging to a company.
+pub(super) fn prune_retired_host_clients(
+    conn: &Connection,
+    path: &Path,
+) -> Result<(), StateDbError> {
+    conn.execute(
+        "DELETE FROM mcp_registrations
+         WHERE host_client IS NOT NULL AND retired_at IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM mcp_logins WHERE return_id = mcp_registrations.return_id)
+           AND NOT EXISTS (SELECT 1 FROM mcp_sign_ins WHERE return_id = mcp_registrations.return_id)",
+        [],
+    ).map_err(StateDbError::sqlite(path))?;
+    Ok(())
 }
 
 fn retire_registration(
@@ -818,27 +871,16 @@ fn retire_registration(
         params![now_str, return_id],
     )
     .map_err(StateDbError::sqlite(path))?;
-    tx.execute(
-        "DELETE FROM mcp_logins WHERE return_id = ?1",
-        params![return_id],
-    )
-    .map_err(StateDbError::sqlite(path))?;
-    tx.execute(
-        "UPDATE mcp_sign_ins SET state = 'cancelled', closed_at = ?1, code_verifier = NULL, nonce = NULL, link = NULL
-         WHERE return_id = ?2 AND state IN ('open', 'exchanging')",
-        params![now_str, return_id],
-    )
-    .map_err(StateDbError::sqlite(path))?;
-    Ok(())
+    super::_oauth::clear_registration(tx, path, return_id, now)
 }
 
 /// Read-only non-secret registration info attached to `instrukt mcp list` output
 /// when a server uses `sign_in.client_ref` or `sign_in.client`.
 pub fn server_registration_hint(
     home: &Home,
-    company: &ProjectSlug,
-    server: &McpServer,
+    visible: &super::Visible,
 ) -> Result<Option<ServerRegistrationHint>, McpError> {
+    let server = &visible.server;
     let Some(sign_in) = server.sign_in.as_ref() else {
         return Ok(None);
     };
@@ -847,9 +889,7 @@ pub fn server_registration_hint(
     let ingress_url = global.ingress_url()?;
     let Some(db) = StateRead::open(&inspection)? else {
         let message = if let Some(client_ref) = &sign_in.client_ref {
-            format!(
-                "host client `{client_ref}` not initialized yet; run `instrukt mcp clients` as the local operator"
-            )
+            format!("host client `{client_ref}` not initialized yet; run `instrukt mcp clients`")
         } else if sign_in.client.is_some() {
             "declared client registration not initialized yet".into()
         } else {
@@ -872,12 +912,14 @@ pub fn server_registration_hint(
             })),
             None => Ok(Some(ServerRegistrationHint::Uninitialized {
                 message: format!(
-                    "host client `{client_ref}` not initialized yet; run `instrukt mcp clients` as the local operator"
+                    "host client `{client_ref}` not initialized yet; run `instrukt mcp clients`"
                 ),
             })),
         };
     }
-    if sign_in.client.is_some() {
+    if let super::Origin::Company(company) = &visible.origin
+        && sign_in.client.is_some()
+    {
         return match query_company_row(
             db.conn(),
             db.path(),
@@ -892,7 +934,7 @@ pub fn server_registration_hint(
             })),
             None => Ok(Some(ServerRegistrationHint::Uninitialized {
                 message: format!(
-                    "declared client registration not initialized yet; run `instrukt mcp clients --company {company}` as the local operator"
+                    "declared client registration not initialized yet; run `instrukt mcp clients --company {company}`"
                 ),
             })),
         };

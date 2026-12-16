@@ -2,7 +2,7 @@
 eval: true
 activation_trigger: Use when asked to orchestrate a todo, drive instrukt todo work for a slug, or learn how the prose-routed lifecycle works.
 description: 'Unified prose-routed todo orchestrator playbook. Inspect factual ledger, route composable primitives by scope and blast radius, enforce three hard integrity invariants, and hand verified candidates to integrate.'
-visibility: internal
+visibility: local
 role: todo-orchestrator
 parameters:
   - name: slug
@@ -15,7 +15,7 @@ parameters:
 
 - general
 - [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
-- [general/procedure/orchestration](../../../general/procedure/orchestration.md)
+- [sdlc/procedure/orchestration](../orchestration.md)
 - [general/concept/agent-characteristics](../../../general/concept/agent-characteristics.md)
 - [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
@@ -281,8 +281,35 @@ When invoking a peer role or exchanging messages across sessions (for example
    `sdlc/policy/todo-creation-discipline` — including, for human-lineage work
    across every kind (`feature`, `change`, `bug`, `task`), the one read-only
    comparison against the authorizing human conversation via
-   `runtime.read_thread` and origin return via `runtime.message_peer`. For
-   repository work, then resolve the repository's canonical
+   `runtime.read_thread` and origin return via `runtime.message_peer`.
+
+   **Correct a feature/change mismatch.** You own the kind decision at that
+   audit and when the intaker or planner returns new evidence. Apply
+   `sdlc/policy/todo-creation-discipline` in either direction. For a settled
+   change, choose planning or the bounded fast track. A capability
+   needing product decisions goes to feature intake.
+   Once intake develops that intent, finish the feature route through PRD
+   approval. Keep adjacent suggestions outside the requested outcome.
+   On disagreement, resolve the specific premise before dispatch.
+
+   Before implementation, with no worker attempt outstanding, correct
+   a mismatch on the same todo with `instrukt todo update`.
+   Confirm the resulting kind and evidence in the ledger. Preserve existing
+   approvals only where current, including the human gate on any PRD still
+   present. On refusal or incompatible evidence, stop the affected work and
+   resolve the blocker without forcing the update or discarding evidence.
+   Once implementation starts the kind is fixed. Route any newly discovered
+   intent gap to its origin before acting on it.
+
+   A correction grants no permission to proceed. Recheck holds, dependencies,
+   approvals and effective `runner.autostart` for the resulting kind and
+   phase before continuing. For automatic dispatch, if the corrected route
+   cannot start preparation automatically, unclaim and stop for deliberate
+   pickup. At build entry honour the work gate. Neither the old dispatch
+   nor the kind change releases a hold. Resume from the ledger on the
+   corrected route.
+
+   For repository work, then resolve the repository's canonical
    default branch `<default-branch>` and `<canonical-ref>`, and handle all Git
    lookups and ancestry exit codes (`0` = ancestor, `1` = confirmed
    non-ancestor, other non-zero = fatal lookup error), using the exact rules in
@@ -361,7 +388,7 @@ When invoking a peer role or exchanging messages across sessions (for example
    `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`
    and either continues a retained worker (`runtime.message_child`) or starts a
    fresh shared-isolation child in `<slug>/work` (`runtime.dispatch`) under
-   `general/procedure/orchestration`. Only one workspace attempt may be active
+   `sdlc/procedure/orchestration`. Only one workspace attempt may be active
    at a time; completion stamps release it atomically. Live verification runs
    the same way: `verifier` is a shared child in `<slug>/work` that follows
    `build-reviewer` once its attempt is released (Step 4b), works at the

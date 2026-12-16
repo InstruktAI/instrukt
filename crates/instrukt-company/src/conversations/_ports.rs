@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use instrukt_connector::TargetSpec;
+use instrukt_connector::{TargetKind, TargetSpec};
 use instrukt_core::config::{Admitted, ConnectorNotify, Env};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
@@ -33,14 +33,16 @@ struct HostedState {
 /// tracker between the connector host and the keyed conversation consumer
 /// handler.
 pub struct Ports {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
+    meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
 }
 
 impl Ports {
-    pub fn new(builders: Vec<crate::BuildKind>) -> Self {
+    pub fn new(builders: Vec<crate::RegisteredKind>, meter: instrukt_outside::CallMeter) -> Self {
         Self {
             builders,
+            meter,
             hosted: Mutex::default(),
         }
     }
@@ -70,11 +72,15 @@ fn company_error(error: impl std::fmt::Display) -> CompanyError {
     CompanyError(error.to_string())
 }
 
+/// The outside-call caller an operator alert delivered through a company
+/// connector is counted under.
+const OPERATOR_ALERT_CALLER: &str = "runner.notify";
+
 /// Deliver an operator alert directly through a company home's declared
 /// connector outside any SQLite lock, reusing the hosted outside gate when
 /// inside `instrukt run`.
 fn send_operator_alert_with(
-    builders: &[crate::BuildKind],
+    kinds: super::_outbound::ConnectorKinds<'_>,
     hosted_gate: Option<instrukt_outside::Gate>,
     home: &Home,
     env: &Env,
@@ -94,8 +100,9 @@ fn send_operator_alert_with(
         home,
         &target.company,
         target.connector.as_str(),
-        builders,
+        kinds,
         &env_lookup,
+        OPERATOR_ALERT_CALLER,
         gate,
     )
     .map_err(company_error)?;
@@ -105,18 +112,22 @@ fn send_operator_alert_with(
             .resolve_target(&spec)
             .await
             .map_err(company_error)?;
-        if resolved.is_direct {
-            connector
-                .direct_message(&resolved.conversation, text)
+        match &resolved.kind {
+            TargetKind::Direct { recipient } => connector
+                .direct_message(recipient, text)
                 .await
                 .map(|_| ())
-                .map_err(company_error)
-        } else {
-            connector
-                .answer(&resolved.conversation, text)
-                .await
-                .map(|_| ())
-                .map_err(company_error)
+                .map_err(company_error),
+            TargetKind::Channel => {
+                let parts = super::_outbound::split(text, connector.limits().message_chars);
+                for part in &parts {
+                    connector
+                        .answer(&resolved.conversation, part)
+                        .await
+                        .map_err(company_error)?;
+                }
+                Ok(())
+            }
         }
     })
     .map_err(company_error)?
@@ -126,8 +137,9 @@ fn send_operator_alert_with(
 /// (`ConversationHandler` and `read_back`) so company-originated anomalies can
 /// deliver via connector `runner.notify` sharing the live outside gate.
 struct AlertPorts {
-    builders: Vec<crate::BuildKind>,
+    builders: Vec<crate::RegisteredKind>,
     gate: instrukt_outside::Gate,
+    meter: instrukt_outside::CallMeter,
 }
 
 impl CompanyPorts for AlertPorts {
@@ -186,7 +198,10 @@ impl CompanyPorts for AlertPorts {
         now: Timestamp,
     ) -> Result<(), CompanyError> {
         send_operator_alert_with(
-            &self.builders,
+            super::_outbound::ConnectorKinds {
+                builders: &self.builders,
+                meter: &self.meter,
+            },
             Some(self.gate.clone()),
             home,
             env,
@@ -297,9 +312,10 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let kinds = self
             .builders
             .iter()
-            .map(|build| {
+            .map(|entry| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
-                build(&lookup, gate.clone())
+                let caller = format!("connector.{}", entry.declaration.key);
+                (entry.build)(&lookup, gate.clone(), self.meter.clone(), &caller)
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;
@@ -314,6 +330,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let alert_ports: Arc<dyn CompanyPorts> = Arc::new(AlertPorts {
             builders: self.builders.clone(),
             gate,
+            meter: self.meter.clone(),
         });
         crate::connector_host::Connections::start(crate::connector_host::StartConnections {
             home: start.home,
@@ -324,6 +341,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             alert_ports: Some(alert_ports),
             env: start.env.clone(),
             supervise: start.supervise,
+            meter: self.meter.clone(),
         })
         .map(|connections| Box::new(connections) as Box<dyn CompanySupervision>)
         .map_err(company_error)
@@ -339,8 +357,9 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let alert_ports: Arc<dyn CompanyPorts> = Arc::new(AlertPorts {
             builders: self.builders.clone(),
             gate: gate.clone(),
+            meter: self.meter.clone(),
         });
-        let transcriber = Arc::new(OpenAiTranscriber::new(gate));
+        let transcriber = Arc::new(OpenAiTranscriber::new(gate, self.meter.clone()));
         Ok(Arc::new(ConversationHandler::new(HandlerArgs {
             home: cx.home,
             current: cx.current,
@@ -369,7 +388,10 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         now: Timestamp,
     ) -> Result<(), CompanyError> {
         send_operator_alert_with(
-            &self.builders,
+            super::_outbound::ConnectorKinds {
+                builders: &self.builders,
+                meter: &self.meter,
+            },
             self.hosted().map(|(_, _, gate)| gate),
             home,
             env,

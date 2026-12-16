@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Feature-lane intake. Confirm observable behavior, shape the product target with its owner, and author the PRD and behavioral feature-spec contract before downstream derivation.'
-visibility: internal
+visibility: local
 role: intaker
 parameters:
   - name: slug
@@ -18,6 +18,7 @@ parameters:
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/procedure/feature-spec-authoring](../../feature-spec-authoring.md)
 - [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
@@ -35,10 +36,13 @@ credible intended state, and the existing todo landscape. It uses internal
 implementation detail only to avoid duplicating capabilities and to prepare
 later reconciliation; current module shapes do not veto product betterment.
 
-This procedure runs only for `kind=feature`. Before authoring, confirm that the
-intent changes behavior observable by a human, agent, or operator. A
-non-behavioral intent is a kind mismatch: reclassify it to `change` and return
-to prepare routing instead of producing feature-lane artifacts.
+This procedure runs only for `kind=feature`. On first entry, before eliciting
+or authoring, check whether the capability needs product decisions. If
+the existing input and contracts already settle the bounded outcome or the work has no
+observable behavior change, return the evidence for a `change` to the
+`todo-orchestrator` under `sdlc/procedure/lifecycle/overview`. Release the
+clean attempt with `instrukt todo stamp` and stop before writing feature
+artifacts. The orchestrator decides the route.
 
 ### Output targets (per `documentation-first-development`)
 
@@ -76,7 +80,7 @@ anything in between) and produce:
 2. An authored or enriched **feature spec snippet** at the concept-named path
    above, containing business-value framing, the prose contract and any admitted
    Gherkin use cases. Human-facing and agent/operator-facing behavioral features both
-   produce this durable hub. A non-behavioral kind mismatch exits intake before
+   produce this durable hub. A kind mismatch exits intake before
    either feature-lane artifact is authored.
 3. If the input touches MULTIPLE pillars (bounded contexts) with
    independently-deliverable slices, a **proactive grouping** of this todo into
@@ -155,13 +159,11 @@ Two cases determine where the PRD's basis comes from:
   behavioral scope basis, while factual claims and named mechanisms remain
   premises to ground against current substrate and standing principles
   (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`).
-  Assess whether that basis is rich enough to write the PRD directly
-  without elicitation — if the intent, scope, and success criteria are already
-  clear, omit unnecessary elicitation and continue through the applicable
-  preparation steps. If it is sparse or ambiguous, elicit from the human in
-  the conversation before writing. With no human in the conversation, author no
-  PRD: surface the gap against `@input` and stop, rather than inventing the
-  product detail the input never carried.
+  On first entry return a mismatch as above. For a confirmed feature,
+  elicit only the missing product decisions. If the human is unavailable,
+  surface the gap against `@input` and stop before drafting. Continue the
+  feature route when elicitation or refinement has settled those decisions.
+  The answers are the basis for the PRD and its approval.
 - **No `input` artifact, human is present.** The human is the PO. Conduct
   elicitation directly in conversation.
 
@@ -179,7 +181,7 @@ is not.
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | **Human-facing behavior**          | A capability or outcome an end user, customer, or operator experiences directly.                                                                  | Continue feature intake and author or enrich the feature spec.                                                           |
 | **Agent/operator-facing behavior** | A CLI verb, service contract, event, structured decision, invariant, validation outcome, or default observed by an agent or operator.             | Continue feature intake and author or enrich the feature spec with the appropriate typed actor.                          |
-| **Non-behavioral intent**          | A refactor, migration, dependency update, build-tooling change, data backfill, or infrastructure reshape with no observer-visible contract delta. | Run `instrukt todo update {slug} --kind change`, leave intake, and re-enter prepare routing. Author no PRD or feature spec. |
+| **Non-behavioral intent**          | A refactor, migration, dependency update, build-tooling change, data backfill, or infrastructure reshape with no observer-visible contract delta. | Return the mismatch as above for the orchestrator's decision before authoring. |
 
 Silence is not a classification. Ground the observer and changed outcome from
 the input and current contract; if the residue is genuinely intent-owned, ask
@@ -465,7 +467,7 @@ approved.
 - **`prd` artifact** — written via `instrukt todo artifacts write {slug} prd <content>`, following the PRD template structure for every confirmed feature.
 - **Feature spec snippet** at `docs/project/spec/feature/<context>/<concept-name>.md` — produced for human-facing and agent/operator-facing behavioral features alike. Concept-named, never slug-named. Its new or changed material is pending under this slug.
 - **Domain spec / CLI-surface spec / architecture doc touchpoints noted in PRD** — when the behavioral feature also changes domain or cross-cutting design. The architecture phase authors the actual updates; intake names the affected docs in the PRD's "Docs to author or update" section.
-- **No feature-lane artifacts for a non-behavioral kind mismatch** — reclassify to `change`, leave intake, and let prepare routing derive the change lane.
+- **Kind mismatch** — the orchestrator receives the evidence instead of feature-lane artifacts.
 - **`prd_approved` stamp** — recorded when the human confirms, or when the
   review report concludes that the human's earlier approval carries. The human
   always owns the intent it records.

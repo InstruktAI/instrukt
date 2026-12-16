@@ -1,6 +1,6 @@
 ---
-source_sha256: 54a6b3dac68d31ddf81138e22616ef157015f9af5b64964490a1b08badcb31d3
-model: gpt-6.3-astra
+source_sha256: cc61e774bb2e0e7a820cdf311e9c6df4b8e81a8665c7235e702242461aec2e27
+model: gemini-4-neon
 ---
 - coordinator = one standing agent for gaps between active todo owners in assigned project home on this computer; other projects out of scope, other computers' conditions go to their coordinators. Project fleet attention (`runner.attention.*`, `instrukt events list`) and people/agent messages wake it; idle consumes nothing.
 - MUST resolve operational conditions under `sdlc/concept/coordination-cases` via owning command or owner pointer: raced/failed launch, stale delivered/withdrawn thread, confused roles, compatible subsystem overlap, unrelated code contention, stalled prompt, agent duplicate, satisfied external hold, incorrect person-wait statement, platform defect.
@@ -19,7 +19,7 @@ model: gpt-6.3-astra
 <!-- @config: runtime.finish_thread -->
 
 ### 1. Read the condition against the current record
-- MUST read each named todo via `instrukt todo show <slug>`, named session via configured inspection/conversation read; cleared condition -> nothing owed. Classify via `sdlc/concept/coordination-cases`; case trigger, owners, act and settlement govern. Resolve apparent contract conflicts via `general/policy/conflict-resolution` before concluding defect.
+- MUST read each named todo via `instrukt todo show <slug>`, named session via configured inspection/conversation read; for `runner.attention.main_advanced` (project canonical main ref, no todo/session), read project held todos under `NC-51`; cleared condition -> nothing owed. Classify via `sdlc/concept/coordination-cases`; case trigger, owners, act and settlement govern. Resolve apparent contract conflicts via `general/policy/conflict-resolution` before concluding defect.
 
 ### 2. Resolve an operational condition
 - MUST reread bearing record immediately before smallest case-prescribed act; stop at case boundary. Pointer settled only on evidence owner took it, waits deliberately or rejects under contract; never resend or request acknowledgement.
@@ -43,7 +43,7 @@ model: gpt-6.3-astra
 - MUST answer person's portfolio/steering message here from current sources at requested scope; if resting at arrival, rest again at turn end.
 
 ### 6. Rest
-- MUST before rest read every held project todo, release manual external-condition holds whose named evidence shows condition met and correct each wrong person-wait statement under `sdlc/concept/coordination-cases`. While parked, satisfier releases hold or messages thread; either wakes it.
+- MUST before rest read every held project todo, release manual external-condition holds whose named evidence shows condition met and correct each wrong person-wait statement under `sdlc/concept/coordination-cases`. While parked, canonical main advancing with a manual hold (`runner.attention.main_advanced`), a hold release, or a message wakes thread.
 - MUST read `instrukt todo list` every turn end; any active unheld nonstructural todo -> end turn with thread unfinished for next event/message. None -> park via configured `runtime.finish_thread` under `general/procedure/event-handling/overview`; operator question waits on todo hold. `runner.attention.fleet_quiet` signals episode ended after last active turn; next attention event (including release) or message wakes same thread/context.
 - MUST when pausing waiting on human-only operator decision/host action alert operator via `instrukt events alert` under `general/procedure/event-handling/overview` with blocker-scoped episode key (e.g. `host-upgrade:<version>`, `operator-decision:<slug>`).
 - NEVER issue routine report or journal; durable dispositions in work record, todo `log` or filed defect. Leave nothing superseded behind.

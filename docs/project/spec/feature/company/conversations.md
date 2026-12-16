@@ -160,14 +160,15 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   (`project/instrukt/spec/feature/publication/agent-entrypoints`), and
   when an authenticated workspace administrator addresses it in a direct
   message (`is_admin = true` and `is_direct = true`), may inspect, discover
-  and manage that company's `mcp` service declarations under the company-agent
-  scope of `project/instrukt/spec/feature/configuration/configuration-editing`;
+  and manage that company's `mcp` service declarations under
+  `company/procedure/assistance` and
+  `company/procedure/onboarding/service-connection`;
   it declines anything else, as its procedure instructs. A connector declaring a
   role with its own published procedure follows that procedure's duties (for
   example, `technical-coordinator` opens `general/procedure/technical-coordinator`,
   which includes filing and coordinating project todos) while keeping the
-  connector's admission, company, speaker-envelope and administrator-DM
-  boundaries intact.
+  connector's admission, company, and speaker-envelope boundaries intact
+  (`project/instrukt/policy/standing-agent-freedom`).
 - A commit the agent makes in the company's repository, in a turn whose
   speaker the connector recorded as an administrator of the company, in a
   direct message or a channel alike, is recorded as a knowledge proposal. A
@@ -251,8 +252,7 @@ Presence and automatic native succession rules still apply.
   active addressed turn in instrukt-owned durable state (with its turn/run
   correlation) without reading any runtime database:
   - **Fail-closed point-of-use verification:** Every consumer reading active
-    speaker (`project/instrukt/spec/feature/runner/mcp-access`,
-    `project/instrukt/spec/feature/configuration/configuration-editing`, and
+    speaker (`project/instrukt/spec/feature/runner/mcp-access` and
     knowledge-proposal recording under `project/instrukt/spec/domain/company`)
     verifies against the runtime adapter's live state and turn correlation at
     the moment of the call, distinguishing three outcomes:
@@ -266,23 +266,21 @@ Presence and automatic native succession rules still apply.
        adjacent turn (including an adjacent-turn mismatch under
        `session_scope: company`), speaker lookup fails closed with a
        refusal/lookup error — never falling through to no speaker or the
-       company's service-account `login`, refusing admin-DM configuration
-       access, and preserving retry and `unestablished` audit recording when
-       the runtime or state store does not answer
-       (`project/instrukt/spec/domain/company`).
+       company's service-account `login`, and preserving retry and
+       `unestablished` audit recording when the runtime or state store does not
+       answer (`project/instrukt/spec/domain/company`).
     3. **Confirmed running direct operator or technical company-owner turn:**
        when live state confirms a running turn in a bound conversation session
        started directly by an operator or technical company owner (with no
        addressed company-member turn), speaker lookup yields no addressed
        member speaker — never inheriting a prior member's identity,
-       administrator status, admin-DM authority, or member credentials.
+       administrator status, or member credentials.
   - **Lifecycle across reply and turn exit:** Queuing an explicit reply via
     `instrukt company reply` does not clear the turn's active-speaker record,
-    so subsequent tool calls, MCP requests, admin-DM patches, and knowledge
-    commits within the same turn keep resolving that speaker. The active-speaker
-    record clears when the addressed turn reaches a terminal state
-    (`input-ready`, `failed`, or `gone`) or when a successor generation replaces
-    the session.
+    so subsequent tool calls, MCP requests, and knowledge commits within the
+    same turn keep resolving that speaker. The active-speaker record clears
+    when the addressed turn reaches a terminal state (`input-ready`, `failed`,
+    or `gone`) or when a successor generation replaces the session.
 
 ### Who is answered
 
@@ -416,17 +414,21 @@ appears in a context envelope as a speaker, by the name the connector gives.
 
 Alongside `instrukt company reply` (which remains dedicated to explicit replies
 into conversations the session's binding already admits), an active company
-conversation session may discover reachable targets and send direct outreach
-messages directly through its bound connector within its own company and
-connector with no separate messaging queue or local outbox
+conversation session may discover workspace members and reachable channels and
+send direct outreach messages directly through its bound connector within its
+own company and connector with no separate messaging queue or local outbox
 (`project/instrukt/principle/one-home-per-concern`,
 `project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`):
 
-- **Reachable targets (`instrukt company targets`):** Lists on demand the
-  channels the caller's connector can reach and the company's full workspace
-  members with their canonical email addresses, strictly scoped to the calling
-  session's bound `(company, connector)`. Refused outside an active company
-  conversation binding.
+- **Workspace members (`instrukt company members`):** Lists on demand the
+  company's full workspace members from the calling session's bound
+  `(company, connector)`, with each member's display name, canonical email
+  address when supplied by the provider, and `is_admin` status. Refused outside
+  an active company conversation binding.
+- **Reachable channels (`instrukt company channels`):** Lists on demand the
+  joined channels reachable by the calling session's bound
+  `(company, connector)`, with canonical `#channel` addresses, privacy, and
+  provider identifiers. Refused outside an active company conversation binding.
 - **Direct outreach (`instrukt company message --to <email | #channel | conversation-id> --text <text>`):**
   Sends a verbatim outreach message (with `--text -` reading from stdin) within
   the calling session's bound `(company, connector)` to a workspace member
@@ -530,7 +532,8 @@ Knowledge-proposal admission uses the ordinary company project source model:
 company-owned taxonomy snippets, `docs/project/index.yaml` and the optional
 `docs/project/schema.yaml`. Publication supplies the knowledge-source
 classification; the company context retains the recorded-speaker, proposal
-and whole-head admission rules of `project/instrukt/spec/domain/company`.
+and whole-head admission rules of `project/instrukt/spec/domain/company`,
+including its separate admission of source records under `sources/`.
 The root `AGENTS.md` remains the explicit rendered-entrypoint case of that
 contract. Source-format adaptation grants no additional settings, credential,
 runtime, generated-output or role authority.
@@ -778,10 +781,12 @@ And each earlier member message in the accompanying conversation context identif
 
 ```gherkin
 Given an active company conversation session is bound to a company's connector
-When the agent lists reachable targets for that connector
-Then it sees the connector's reachable channels and the company's workspace members with their canonical email addresses
-But when a session outside an active company conversation binding requests company targets
-Then the command is refused
+When the agent lists workspace members for that connector
+Then it sees the company's full workspace members with their canonical email addresses and administrator status
+When the agent lists reachable channels for that connector
+Then it sees the connector's reachable joined channels with canonical `#channel` addresses and privacy
+But when a session outside an active company conversation binding requests workspace members or reachable channels
+Then each command is refused
 ```
 
 ### UC-CV30: Send direct outreach to a company member or reachable channel

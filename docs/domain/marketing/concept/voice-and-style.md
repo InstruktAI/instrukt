@@ -1,0 +1,83 @@
+---
+description: 'Concrete voice-anchoring options — existing body of work, curated starter flavors and blends, and calibration pairs — recorded per project rather than hardcoded globally.'
+visibility: internal
+---
+
+# Voice and Style — Concept
+
+## Required reads
+
+- [general/principle/priming](../../general/principle/priming.md)
+
+## What
+
+Writing voice is a project-level identity choice, not a single global house
+style: a local craft workshop, a hospitality business, and a software partner
+sound distinct even when they follow the same audience-perspective discipline.
+The `marketing` domain supplies the anchoring options; each project records its
+concrete voice brief inside `project/<slug>/concept/marketing-strategy`.
+
+Abstract style adjectives ("warm, clear, confident, professional") barely move
+prose away from bland, interchangeable averages. Three concrete anchors shape
+cadence, rhythm, sentence length, and verb choice reliably:
+
+### 1. Existing body of work
+
+The owner points to writing or speech that already sounds right:
+
+- **Own best material:** emails, essays, talks, or transcripts the founder or
+  company stands behind.
+- **External reference work:** named authors, publications, or brands whose
+  cadence fits the business (for example, pairing one brand's editorial
+  restraint with an essayist's plainspoken directness).
+
+Reference works anchor craft, pacing, and restraint — never slogans,
+proprietary phrasing, or parody imitation.
+
+### 2. Curated starter flavors (solo or weighted blend)
+
+When no reference body of work is ready, the owner chooses one flavor or a
+weighted mix (such as 60/40 or 50/30/20) from five distinct commercial voices:
+
+- **Straight-Talking Craftsman** *(37signals/Basecamp, Paul Graham, a seasoned
+  builder across a table)*: short plain sentences, everyday verbs, concrete
+  trade-offs, zero corporate polish.
+- **Quiet Authority / Editorial Precision** *(Stripe, Linear, The Economist,
+  Dieter Rams)*: calm, understated, high-signal prose that lets real substance
+  carry weight without raising its voice.
+- **Sharp Challenger** *(Hey, early Mailchimp, Rory Sutherland)*: calls out an
+  absurd status quo buyers quietly tolerate, with a clear point of view and
+  earned wit.
+- **Warm Human Storytelling** *(Patagonia, Monocle, founder-led craft and
+  hospitality brands)*: sensory, unhurried, scene-first prose grounded in real
+  people and lived moments.
+- **Concrete Commercial Pull** *(David Ogilvy, Eugene Schwartz, classic
+  high-craft agency copy)*: curiosity-sparking headlines and concrete specifics
+  shaped to earn the next scroll and a clear action.
+
+### 3. Calibration pairs and per-audience modulation
+
+Every voice brief pairs its anchor with:
+
+- **Three to five `"Not this → This"` calibration lines** written in the
+  business's actual domain, showing the exact cadence, vocabulary, and
+  restraint wanted beside the generic phrasing to avoid.
+- **Per-audience modulation:** how the voice shifts cleanly across bound
+  audiences (for example, commercial pages carrying the primary blend,
+  showcases shifting to lived-in storytelling, and technical evaluator pages
+  shifting to plain engineering precision with no commercial pull).
+
+## Why
+
+Strategic accuracy and factual honesty alone still yield interchangeable
+business prose unless an authoring session knows how the business sounds.
+Concrete cadence anchors and domain-specific calibration pairs activate vivid,
+consistent writing across fresh sessions without relying on rigid style
+prohibitions (`general/principle/priming`).
+
+## See Also
+
+- [marketing/policy/audience-split-craft](../policy/audience-split-craft.md)
+- [marketing/procedure/positioning-and-strategy](../procedure/positioning-and-strategy.md)
+- [marketing/procedure/author-copy](../procedure/author-copy.md)
+- [marketing/procedure/critique-copy](../procedure/critique-copy.md)

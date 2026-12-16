@@ -56,6 +56,14 @@ visibility: internal
 
 ### Relay and derived text
 
+- When a brief or derived instruction changes audience, distinguish what
+  the origin authorized from claims in the source material
+  (`system/policy/information-boundaries`). Give the recipient the evidence
+  needed for that decision within the shared scope
+  (`general/principle/origin-routing`). If required wording or provenance
+  cannot travel safely, use an authorized private handoff or return the
+  affected part to the origin. A summary cannot silently replace a required
+  verbatim constraint (`general/policy/human-contract`).
 - **Text that invokes the human's direction carries it faithfully**
   (`general/policy/human-contract`).
 - **A brief that states its reader's job derives that job from the intent and
@@ -122,9 +130,8 @@ prose read only by humans, such as a README, is outside this policy.
 
 Authors apply this policy while drafting
 (`general/procedure/doc-snippet-authoring`) and when writing a brief
-(`general/procedure/ai-to-ai-operations`). The doc-hygiene review lane applies
-it to changed snippet bodies and directive-text surfaces
-(`sdlc/policy/definition-of-done-lanes`). The judgment is the reviewer's; no
+(`general/procedure/ai-to-ai-operations`). Independent review applies it to
+changed snippet bodies and directive-text surfaces. The judgment is the reviewer's; no
 scanner grades it (`general/principle/intelligence-boundaries`). Existing text
 comes into line as it is touched.
 

@@ -130,21 +130,12 @@ pub struct PickupCandidate {
     /// A task's schedule and its last firing; `None` for other kinds and
     /// for a task without a schedule.
     pub timing: Option<TaskTiming>,
-    /// A task's optional agent/model preference, consulted before the
-    /// procedure's `dispatch` order and global `agents.order`
-    /// (`work-dispatch`, "Agent selection and intent checks").
-    pub agent: Option<AgentPreference>,
     /// The runner's own claim on this computer already holds the todo and
     /// no session is bound to it yet: a claim recorded by an earlier tick
     /// whose dispatch did not start. Claiming it again answers
     /// `AlreadyHeld`, and dispatch goes on.
     pub claimed_here: bool,
 }
-
-/// The profile a task prefers, set with `--agent <name> [--tier …]`.
-pub use instrukt_core::config::AgentPreference;
-
-pub use instrukt_core::config::Tier;
 
 /// Minimal local summary of an active, unheld, non-withdrawing todo, used by
 /// runner to derive per-todo mention standing and verify delivery targets.
@@ -153,7 +144,6 @@ pub struct ActiveTodoSummary {
     pub id: String,
     pub slug: TodoSlug,
     pub kind: TodoKind,
-    pub agent: Option<AgentPreference>,
     pub claimed_session: Option<SessionRef>,
     pub has_claim: bool,
 }
@@ -501,11 +491,26 @@ pub struct ConfirmedCoreviewWake {
     pub comment_key: String,
 }
 
+/// Which reflected GitHub issues/PRs an inbound reflection pass should inspect
+/// (`github-record`, Reading GitHub).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReflectionScope {
+    /// Safety sweep: inspect every live reflected todo in the project.
+    Sweep,
+    /// Between sweeps: inspect only live reflected todos whose issue or pull
+    /// request number is named here.
+    Notices(std::collections::BTreeSet<u64>),
+}
+
 /// What one tick's inbound reflection pass discovered on GitHub.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InboundPull {
     pub mentions: Vec<PendingGitHubMention>,
     pub coreview: Vec<PendingCoreviewWake>,
+    /// True when the inbound pull could not complete (e.g. `reflection.lock`
+    /// busy or GitHub unreachable/rate-limited) so the caller should retain
+    /// any noticed issue/PR numbers for retry on the next round.
+    pub incomplete: bool,
 }
 
 /// One tick's reflection pass (`work-dispatch`, `github-record`, `github-apps`):
@@ -516,6 +521,7 @@ pub trait ReflectionPass {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &ReflectionScope,
     ) -> Result<InboundPull, WorkInterfaceError>;
     fn confirm_mention_handovers(
         &mut self,
@@ -774,6 +780,14 @@ pub trait FleetRecord: Send + Sync {
         tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
         project: &ProjectSlug,
         todo: &TodoSlug,
+    ) -> Result<bool, WorkInterfaceError>;
+
+    /// Whether `project` has at least one active todo carrying an unreleased
+    /// manual dispatch hold on this computer.
+    fn has_manual_hold(
+        &self,
+        tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+        project: &ProjectSlug,
     ) -> Result<bool, WorkInterfaceError>;
 }
 
@@ -1533,10 +1547,10 @@ pub trait CompanyPorts: Send + Sync {
     }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;
-    /// Opens the hosted connections and supervises them. Each connector kind
-    /// is built here, once; a setting a kind refuses is the error, and stops
-    /// the runner at its start. `supervise` tells the run loop a connection
-    /// thread ended.
+    /// Prepares hosted connection supervision without opening outward
+    /// connections yet; the caller invokes [`CompanySupervision::check`] once
+    /// the conversation stream and consumer are prepared. Each connector kind
+    /// is built here, once; a setting a kind refuses stops startup.
     fn start(&self, start: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError>;
     /// Builds the keyed-concurrency consumer handler serving
     /// `INSTRUKT_CONVERSATIONS` inside `instrukt run`.
@@ -1671,7 +1685,7 @@ pub struct CompanyStart<'a> {
 /// The hosted connections, supervised by the run loop; dropping them ends
 /// them.
 pub trait CompanySupervision: Send {
-    /// Restarts every connection whose thread ended unexpectedly.
+    /// Reconciles admitted connections and restarts any ended worker.
     fn check(&mut self);
 }
 
@@ -1690,16 +1704,51 @@ impl std::fmt::Debug for RunnerWiring {
 }
 
 /// The configured identities automatic review reads: the App bots trusted
-/// as pull-request authors and the reviewer identity's bot.
+/// as pull-request authors, the reviewer identity's bot, and the selected
+/// reviewer App's numeric ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewIdentities {
     /// Every configured App's bot other than the reviewer's.
     pub trusted_bots: Vec<instrukt_core::github::Bot>,
     pub reviewer: instrukt_core::github::Bot,
+    /// Numeric GitHub App ID of the selected reviewer App (distinct from
+    /// `reviewer.id`, which is the bot user ID).
+    pub reviewer_app_id: u64,
 }
 
-/// The active integration candidate whose coverage the runner asks work to
-/// derive.
+/// What triggered verdict publication, candidate status verification, and
+/// cold-computer recognition for one project's pass
+/// (`github-apps`, Verdict publication).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublishTrigger {
+    pub sweep: bool,
+    pub notice_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+    pub notice_pulls: std::collections::BTreeSet<u64>,
+}
+
+/// Inputs to [`AutomaticReview::publish`].
+pub struct PublishPass<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub eligible: &'a [(u64, instrukt_core::ids::CommitSha)],
+    pub candidate: Option<&'a instrukt_core::ids::CommitSha>,
+    pub trigger: &'a PublishTrigger,
+}
+
+/// An eligible pull-request head and project state work needs to derive
+/// coverage (`pull-request-review`, Which heads are reviewed).
+pub struct PullHeadQuery<'a> {
+    pub project: &'a ProjectRef,
+    pub repository: &'a str,
+    pub head: &'a instrukt_core::ids::CommitSha,
+    /// Sorted eligible pull-request numbers whose head this commit is.
+    pub pulls: &'a [u64],
+    /// What triggered status verification for this pass.
+    pub trigger: &'a PublishTrigger,
+}
+
+/// The active candidate and the project state work needs to derive its
+/// coverage (`integration-gate`, Review coverage of a candidate).
 pub struct CandidateQuery<'a> {
     pub project: &'a ProjectRef,
     pub repository: &'a str,
@@ -1709,6 +1758,8 @@ pub struct CandidateQuery<'a> {
     /// Whether the selected runtime holds each session an uncovered commit
     /// names.
     pub presence: &'a dyn crate::review::SessionPresence,
+    /// What triggered status verification for this pass.
+    pub trigger: &'a PublishTrigger,
 }
 
 /// What deriving a candidate's coverage found, as the runner acts on it.
@@ -1803,20 +1854,33 @@ pub trait AutomaticReview: Send + Sync {
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CandidateFinding, String>;
+    /// Derives whether an eligible pull-request head `query` names is covered
+    /// without gate holds, and if so persists its derived approval and delivers
+    /// commit status + PR review.
+    fn derive_pull_head(
+        &self,
+        query: &PullHeadQuery<'_>,
+        now: Timestamp,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<bool, String>;
+    /// Pure local check (zero GitHub calls, zero credentials): whether this
+    /// project owes any verdict write, cold/triggered status or review read,
+    /// candidate status write/check, or cold-computer recognition given
+    /// `eligible`, `candidate`, and `trigger`.
+    fn has_owed_publications(
+        &self,
+        project: &ProjectRef,
+        eligible: &[(u64, instrukt_core::ids::CommitSha)],
+        candidate: Option<&instrukt_core::ids::CommitSha>,
+        trigger: &PublishTrigger,
+    ) -> Result<bool, String>;
     /// Publishes every verdict this computer holds for `project`, and
     /// recognises what the reviewer bot already published for each eligible
     /// head it holds none of. Returns the commits recognised in this pass so
     /// observation asks no review for them without a local recognition mirror.
-    /// `eligible` is each eligible pull request with its current head, as this
-    /// pass observed them; `candidate` is the active integration candidate,
-    /// whose derived approval is current. `now` is the pass's moment; `clock`
-    /// is read again when publication's credential is issued.
     fn publish(
         &self,
-        project: &ProjectRef,
-        repository: &str,
-        eligible: &[(u64, instrukt_core::ids::CommitSha)],
-        candidate: Option<&instrukt_core::ids::CommitSha>,
+        pass: &PublishPass<'_>,
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<std::collections::BTreeSet<instrukt_core::ids::CommitSha>, String>;
@@ -1921,6 +1985,17 @@ pub trait GitHubCredentials: Send + Sync {
         operation: instrukt_core::github::Operation,
         now: Timestamp,
     ) -> Result<Arc<instrukt_core::github::Credential>, instrukt_core::github::AppError>;
+
+    /// Reports an HTTP failure status observed while using a credential for
+    /// `(repository, operation)` so the credential's owner decides whether the
+    /// cached credential stays live (e.g. rate-limited) or is discarded.
+    fn observe_http_status(
+        &self,
+        repository: &str,
+        operation: instrukt_core::github::Operation,
+        status: u16,
+        rate_limited: bool,
+    );
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 ---
 description: Read platform control frames and company connected-conversation envelopes by their registered kind, keep this thread's human distinct from platform inputs and company members, and leave identity framing to the platform.
-visibility: internal
+visibility: local
 ---
 # Message Identity Headers — Policy
 

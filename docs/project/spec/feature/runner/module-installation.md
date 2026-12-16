@@ -83,20 +83,39 @@ older configuration converted in memory and report an older store with the
 `project/instrukt/spec/feature/configuration/owned-files`).
 
 - **Inspection.** `instrukt install --check` reports each SQLite store the
-  home owns and each machine-owned configuration document that is older than
-  this build as an unmet finding naming `instrukt install`, and exits nonzero
-  while any is pending. It reads schema versions without copying a store and
-  writes nothing.
+  home owns, each machine-owned configuration document and each workspace
+  envelope, live or retained after removal, that is older than this build as
+  an unmet finding naming `instrukt install`, and exits nonzero while any is
+  pending. It reads schema versions without copying a store and writes
+  nothing.
 - **Backup first.** When anything is pending, the boundary first writes an
   owner-only backup of the home as found: the state database and every store
-  about to migrate, each a verified SQLite copy, and the machine-owned
-  configuration documents. Each context that owns a store or a document
-  declares it, and the boundary backs up and migrates what those declarations
-  name. If the backup cannot be written or verified, nothing migrates and the
-  boundary reports why.
-- **Migration.** Each store then migrates under its own lock and
-  configuration converts the machine-owned documents
-  (`project/instrukt/spec/domain/configuration`). The notices name the backup
+  about to migrate, each a verified SQLite copy, the machine-owned
+  configuration documents, and the workspace envelopes about to convert. When
+  upgrading `state/instrukt.db` from before schema 56, or when any earlier
+  `<home>/backups/pre-migrate-*/state/instrukt.db` copy holds plaintext stored
+  credentials, the upgrade boundary replaces plaintext stored credentials
+  (`mcp_logins.{access_token,refresh_token}`, `mcp_registrations.client_secret`,
+  and `mcp_sign_ins.code_verifier`) in the new pre-migration backup copy and in
+  every such earlier copy in place with their `INSTRUKT_STATE_KEY`-encrypted
+  values (`project/instrukt/spec/feature/work/state-database`), preserving each
+  copy's schema version and all non-credential records, followed by `VACUUM`
+  and `quick_check` with mode `0600` on each modified copy so zero plaintext
+  credentials remain on disk. A backup copy restored onto a schema-56 or newer
+  binary keeps its encrypted credentials intact across upgrade; restored onto a
+  pre-schema-56 binary, all non-credential records remain intact while
+  encrypted tokens cannot be used and those people sign in again.
+  `instrukt install --check` reports any earlier
+  `backups/pre-migrate-*/state/instrukt.db` holding plaintext credentials as a
+  pending upgrade finding without modifying disk (refusing symlinks). Each
+  context that owns a store or a document declares it, and the boundary backs
+  up and migrates what those declarations name. If the backup cannot be
+  written or verified, nothing migrates and the boundary reports why.
+- **Migration.** Each store then migrates under its own lock, configuration
+  converts the machine-owned documents
+  (`project/instrukt/spec/domain/configuration`), and workspace converts its
+  older envelopes, live and retained, under its own lock
+  (`project/instrukt/spec/domain/workspace`). The notices name the backup
   and each completed migration. A migration that fails reports the backup's
   location and the migrations that completed before it.
 - **Restart.** Only once every migration has completed is a registered owned
@@ -107,14 +126,18 @@ older configuration converted in memory and report an older store with the
   before anything is backed up or migrated.
 - **Backups kept.** `<home>/backups/pre-migrate-<time>/` holds one owner-only
   directory per upgrade that migrated something. Nature: authoritative, the
-  only local copy of the migrated stores and machine-owned configuration
-  documents as they were before that upgrade. Owner: the upgrade boundary,
-  its only writer; instrukt never reads or prunes them. Loss cost: nothing for
-  the migrated home; the state from before that upgrade is lost, unless an
-  offsite home backup taken earlier still holds it, at the cost of a transfer
-  over the network (`project/instrukt/spec/feature/runner/home-backup`). Scope
-  and retirement: this home; the operator removes a directory once the upgrade
-  it precedes is verified.
+  only local copy of the migrated stores, machine-owned configuration
+  documents and converted workspace envelopes as they were before that
+  upgrade. Owner: the upgrade boundary, its only writer; instrukt never prunes
+  them, and reads or updates them only at the upgrade boundary to replace
+  plaintext stored credentials left by pre-schema-56 releases with encrypted
+  values in place while preserving each directory and its non-credential
+  records. Loss cost: nothing for the migrated home; the state from before that
+  upgrade is lost, unless an offsite home backup taken earlier still holds it,
+  at the cost of a transfer over the network
+  (`project/instrukt/spec/feature/runner/home-backup`). Scope and retirement:
+  this home; the operator removes a directory once the upgrade it precedes is
+  verified.
 
 Runner declares `state/history.db` alongside `state/instrukt.db` to this
 upgrade boundary for lock-free `instrukt install --check` inspection,
@@ -198,7 +221,7 @@ one rule whatever the root is:
 | `instrukt install [--module todos\|events\|history\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. `--module todos` converges todos work, wake-up, and blueprint's pinned `graphifyy`; `--module events` narrows convergence to the event infrastructure dependency set (NATS streams/readers, receiver, event runtime projects, wake-up). |
 | `instrukt install --check [--module todos\|events\|history\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
 | `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
-| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, and each connector's connection; masks credentials. |
+| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, `github_sweep_only_projects` naming any GitHub-backed project relying solely on `runner.sweep`, and each connector's connection; masks credentials. |
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither a valid declared source nor `ingress.url` set on a runner-enabled or receive-only ingress computer. |
 

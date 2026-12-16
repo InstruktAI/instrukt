@@ -21,7 +21,7 @@ use instrukt_core::machine::{MachineId, existing_machine_id, machine_id};
 use jiff::Timestamp;
 
 pub use _archive::{ARCHIVE_EXTENSION, StagedArchive, StagingDir, archive_filename};
-pub use _restore::{IdentityInput, ModuleStores, RestoreOptions, RestoreReport, restore};
+pub use _restore::{IdentityInput, MigrationFactory, RestoreOptions, RestoreReport, restore};
 pub use _standing::{STALENESS_THRESHOLD, Standing, check_staleness_on_wake, events_status_json};
 pub use _state::{BackupOutcome, BackupState, STATE_SCHEMA_VERSION};
 pub use _storage::{
@@ -59,12 +59,15 @@ pub(crate) fn admitted_backup_config(home: &Home) -> Result<BackupConfig, Backup
 
 /// Lists remote backup generations for this computer's `machine-id`, newest
 /// first. Read-only: never creates `state/machine-id` or `state/backup.lock`.
-pub fn list(home: &Home) -> Result<Vec<BackupGeneration>, BackupError> {
+pub fn list(
+    home: &Home,
+    meter: &instrukt_outside::CallMeter,
+) -> Result<Vec<BackupGeneration>, BackupError> {
     let cfg = admitted_backup_config(home)?;
     let Some(mid) = existing_machine_id(home)? else {
         return Ok(Vec::new());
     };
-    let storage = S3Storage::new(&cfg);
+    let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.list");
     storage.list_generations(&mid)
 }
 
@@ -76,10 +79,11 @@ pub fn run(
     home: &Home,
     env: &Env,
     company: Option<&dyn crate::interfaces::CompanyPorts>,
+    meter: &instrukt_outside::CallMeter,
     now: Timestamp,
 ) -> Result<BackupRunReport, BackupError> {
     let cfg = admitted_backup_config(home)?;
-    let storage = S3Storage::new(&cfg);
+    let storage = S3Storage::with_meter(&cfg, meter.clone(), "backup.run");
     run_with_storage(home, env, company, &cfg, &storage, now)
 }
 
@@ -357,7 +361,7 @@ pub enum BackupError {
     #[error("{0}")]
     Failed(String),
     #[error("cannot name the restored home's stores: {0}")]
-    ModuleStores(#[source] instrukt_core::config::ConfigError),
+    MigrationSources(#[source] instrukt_core::config::ConfigError),
     #[error("restored, but its upgrade failed: {0}")]
     Upgrade(#[source] Box<crate::installation::MigrationError>),
     #[error("{primary} (additionally failed to write backup bookkeeping: {bookkeeping})")]
@@ -398,11 +402,15 @@ mod tests {
         std::fs::create_dir_all(home.root()).unwrap();
         let now: Timestamp = "2030-01-06T03:00:00Z".parse().unwrap();
 
+        let meter = instrukt_outside::CallMeter::new();
         assert!(matches!(
-            run(&home, &Env::default(), None, now),
+            run(&home, &Env::default(), None, &meter, now),
             Err(BackupError::Unconfigured)
         ));
-        assert!(matches!(list(&home), Err(BackupError::Unconfigured)));
+        assert!(matches!(
+            list(&home, &meter),
+            Err(BackupError::Unconfigured)
+        ));
         assert!(!home.backup_lock_file().exists());
         assert!(!home.machine_id_file().exists());
     }

@@ -3,11 +3,18 @@
 use std::{fs, io::Read, sync::Barrier, thread};
 
 use instrukt_core::config::{
-    CONFIG_FILE_NAME, ConfigError, GLOBAL_SCHEMA_VERSION, Layer, PROJECT_SCHEMA_VERSION,
-    parse_patch, patch, revision,
+    Agents, CONFIG_FILE_NAME, ConfigError, Effort, GLOBAL_SCHEMA_VERSION, Layer,
+    PROJECT_SCHEMA_VERSION, agents_revision, machine_migration, parse_patch, patch, patch_agents,
+    revision,
 };
-use instrukt_core::{fsx, home::Home};
+use instrukt_core::{
+    capabilities::RoleClass,
+    fsx,
+    home::{Home, Opening},
+    ids::{ProfileName, RoleName},
+};
 use serde_yaml_ng::Value;
+use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -73,8 +80,214 @@ fn global_patch_persists_yaml_11_boolean_words_as_strings() -> Result<()> {
     assert_eq!(previous, initial);
     let written = fs::read_to_string(path)?;
     insta::assert_snapshot!(written, @r"
-    schema_version: 15
+    schema_version: 16
     ticks: 'off'
     ");
+    Ok(())
+}
+
+#[test]
+fn upgrading_partial_choices_keeps_company_accounts_separate_and_inheritance_live() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let old = r#"schema_version: 4
+default: {order: [claude, claude], tier: light}
+roles:
+  inherited: {github_app: author}
+  named: {tier: premium}
+  ordered: {order: [codex]}
+profiles:
+  codex: {light: [{model: custom, effort: medium}]}
+  work:
+    kind: codex
+    instance: another
+    light: [{model: light}]
+    standard: [{model: ordinary}]
+    strong: [{model: stronger}]
+    premium: [{model: best, effort: low}, {model: best, effort: low}, {model: best, effort: high}]
+"#;
+    fsx::create_dir_all(home.root())?;
+    fsx::write(home.agents_file(), old)?;
+    let pending = machine_migration(&home)?;
+    assert!(Agents::check_current(&home).is_err());
+    assert_eq!(fs::read_to_string(home.agents_file())?, old);
+    pending.apply(&home, |_| {})?;
+    let agents = Agents::load(&home)?;
+    let work = ProfileName::parse("work")?;
+    let company = [work.clone(), ProfileName::parse("claude")?, work.clone()];
+    let ordinary = agents.select(Some("named"), None)?;
+    let routed = agents.select(Some("named"), Some(&company))?;
+    assert_eq!(&routed[2..], ordinary);
+    assert!(ordinary.iter().all(|c| c.profile != work));
+    assert_eq!(routed[0].profile, work);
+    assert_eq!(routed[1].profile, work);
+    assert_eq!(routed[0].effort, Some(Effort::Low));
+    assert_eq!(routed[1].effort, Some(Effort::High));
+    let ordered = agents.select(Some("ordered"), None)?;
+    assert_eq!(ordered.len(), 1);
+    assert_eq!(ordered[0].effort, Some(Effort::Medium));
+    let revision = agents_revision(&home)?;
+    patch_agents(
+        &home,
+        &revision,
+        &parse_patch("default: {candidates: [{profile: codex, model: changed}]}")?,
+    )?;
+    let edited = Agents::load(&home)?;
+    assert_eq!(
+        edited.select(Some("inherited"), None)?,
+        edited.select(None, None)?
+    );
+    assert_eq!(edited.select(Some("named"), None)?, ordinary);
+    assert!(edited.select(Some("inherited"), Some(&[work]))?.is_empty());
+    assert!(machine_migration(&home)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_unused_invalid_chain_or_a_changed_source_never_gets_replaced() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+    fsx::write(home.agents_file(), "schema_version: 4\n")?;
+    let pending = machine_migration(&home)?;
+    let invalid = "schema_version: 4\nprofiles: {codex: {light: [{model: x, effort: bad}]}}";
+    fsx::write(home.agents_file(), invalid)?;
+    assert!(pending.apply(&home, |_| {}).is_err());
+    assert!(machine_migration(&home).is_err());
+    assert_eq!(fs::read_to_string(home.agents_file())?, invalid);
+    Ok(())
+}
+
+#[test]
+fn a_recognized_pending_copy_is_removed_only_on_upgrade() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.state_dir())?;
+    let old = "schema_version: 4\nroles: {planner: {tier: light}}";
+    fsx::write(home.agents_file(), old)?;
+    let deployment = serde_json::json!({"schema_version":1,"digest":"earlier","pending":hex::encode(Sha256::digest(old.as_bytes()))});
+    fsx::write(home.agents_deployment_file(), deployment.to_string())?;
+    let migration = machine_migration(&home)?;
+    assert!(Agents::converge_file(&home).is_err());
+    assert!(home.agents_file().exists() && home.agents_deployment_file().exists());
+    migration.apply(&home, |_| {})?;
+    assert!(!home.agents_file().exists() && !home.agents_deployment_file().exists());
+    Ok(())
+}
+
+#[test]
+fn upgrading_a_custom_coordinator_preserves_the_independent_standing_role() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+    let control = Agents::load(&home)?;
+    // Distinct fixture models expose which chain each role took without
+    // pinning a release's model catalogue.
+    let old = r#"schema_version: 4
+roles: {coordinator: {tier: light}}
+profiles:
+  claude:
+    instance: account-a
+    light: [{model: small-a, effort: low}]
+    strong: [{model: custom-a, effort: medium, fastMode: true}]
+  antigravity:
+    instance: account-b
+    light: [{model: small-b, effort: high}]
+    strong: [{model: large-b, effort: high}]
+  codex:
+    instance: account-c
+    light: [{model: small-c, effort: low}]
+"#;
+    fsx::write(home.agents_file(), old)?;
+    let pending = machine_migration(&home)?;
+    assert!(!pending.is_empty());
+    let preview = Agents::load(&home.opened(Opening::Diagnostic))?;
+    assert_eq!(fs::read(home.agents_file())?, old.as_bytes());
+    pending.apply(&home, |_| {})?;
+    let loaded = Agents::load(&home)?;
+    let custom = RoleName::parse("coordinator")?;
+    let standing = RoleName::parse("sdlc-coordinator")?;
+    let profiles = &serde_yaml_ng::from_str::<serde_json::Value>(old)?["profiles"];
+    let check_choices = |role: &RoleName, tier: &str, order: &[&str]| -> Result<()> {
+        let picks = loaded.select(Some(role.as_str()), None)?;
+        assert_eq!(preview.select(Some(role.as_str()), None)?, picks);
+        assert_eq!(picks.len(), order.len());
+        for (pick, &account) in picks.iter().zip(order) {
+            let profile = &profiles[account];
+            let choice = &profile[tier][0];
+            assert_eq!(pick.profile, ProfileName::parse(account)?);
+            assert_eq!(profile["instance"], pick.instance.as_str());
+            assert_eq!(choice["model"], pick.model);
+            assert_eq!(choice["effort"], serde_json::to_value(pick.effort)?);
+            assert_eq!(choice.get("fastMode"), pick.options.get("fastMode"));
+        }
+        Ok(())
+    };
+    check_choices(&custom, "light", &["claude", "antigravity", "codex"])?;
+    check_choices(&standing, "strong", &["antigravity", "claude"])?;
+
+    let check_permissions = |agents: &Agents| -> Result<()> {
+        let defaults = control.capabilities("default")?;
+        let ordinary = agents.capabilities(custom.as_str())?;
+        assert_eq!(RoleName::parse(&ordinary.role)?, custom);
+        assert_eq!(ordinary.class, defaults.class);
+        assert_eq!(ordinary.grants, defaults.grants);
+        assert!(agents.roles[custom.as_str()].github_app.is_none());
+        let project = agents.capabilities(standing.as_str())?;
+        assert_eq!(RoleName::parse(&project.role)?, standing);
+        assert_eq!(project.class, RoleClass::Standing);
+        assert_eq!(
+            project.grants,
+            control.capabilities(standing.as_str())?.grants
+        );
+        assert_eq!(
+            agents.roles[standing.as_str()].github_app,
+            control.roles[standing.as_str()].github_app
+        );
+        Ok(())
+    };
+    check_permissions(&preview)?;
+    check_permissions(&loaded)?;
+    let update =
+        parse_patch("roles: {coordinator: {candidates: [{profile: codex, model: edited}]}}")?;
+    patch_agents(&home, &agents_revision(&home)?, &update)?;
+    let edited = Agents::load(&home)?;
+    let changed = edited.select(Some(custom.as_str()), None)?;
+    assert_eq!(changed.len(), 1);
+    assert_eq!(
+        update["roles"][custom.as_str()]["candidates"][0]["model"].as_str(),
+        Some(changed[0].model.as_str())
+    );
+    assert_eq!(
+        edited.select(Some(standing.as_str()), None)?,
+        loaded.select(Some(standing.as_str()), None)?
+    );
+    check_permissions(&edited)?;
+    assert!(machine_migration(&home)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn explicit_coordinator_keys_in_a_v4_source_conflict_before_reduction() -> Result<()> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+    let old = "schema_version: 4\nroles: {coordinator: {}, sdlc-coordinator: {}}\n";
+    fsx::write(home.agents_file(), old)?;
+    let error = machine_migration(&home)
+        .err()
+        .ok_or("explicit v4 pair was accepted")?;
+    let ConfigError::AgentsRoleConflict { retired, current } = error else {
+        return Err(error.into());
+    };
+    let source: Value = serde_yaml_ng::from_str(old)?;
+    let keys: Vec<_> = source["roles"]
+        .as_mapping()
+        .ok_or("missing fixture roles")?
+        .keys()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(keys, [retired, current]);
+    assert_eq!(fs::read(home.agents_file())?, old.as_bytes());
     Ok(())
 }

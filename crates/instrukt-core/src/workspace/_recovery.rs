@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::{fsx, ids::WorkspaceSlug};
 
 use super::_store::{
-    Diagnostic, METADATA_FILE, Transition, Workspace, Workspaces, entries, exists, read_yaml,
-    require_directory, write_yaml,
+    Diagnostic, METADATA_FILE, Transition, Workspace, Workspaces, entries, exists, read_metadata,
+    read_yaml, require_directory, write_yaml,
 };
 use super::{Error, Metadata, Scope};
 
@@ -111,7 +111,7 @@ fn retained(
     }
     let content = store.path(&relative.join(CONTENT))?;
     require_directory(&content)?;
-    let metadata = read_yaml(&store.path(&relative.join(CONTENT).join(METADATA_FILE))?)?;
+    let metadata = read_metadata(&store.path(&relative.join(CONTENT).join(METADATA_FILE))?)?;
     Ok((record, metadata))
 }
 

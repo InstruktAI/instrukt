@@ -310,13 +310,6 @@ pub struct ReachableMember {
     pub is_admin: bool,
 }
 
-/// Reachable channels and full workspace members for one connector.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReachableTargets {
-    pub channels: Vec<ReachableChannel>,
-    pub members: Vec<ReachableMember>,
-}
-
 /// A parsed CLI target address for direct company outreach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetSpec {
@@ -357,12 +350,30 @@ impl TargetSpec {
     }
 }
 
-/// A provider-resolved outreach destination ready for [`crate::Connector::answer`].
+/// Whether a resolved target is a direct conversation with a specific member
+/// (carrying the provider user identity ready for
+/// [`crate::Connector::direct_message`]) or a channel/group conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetKind {
+    Direct { recipient: String },
+    Channel,
+}
+
+/// A provider-resolved outreach destination. `conversation` is the destination
+/// ready for [`crate::Connector::answer`], and `kind` distinguishes direct
+/// targets (with their provider `recipient` identity for
+/// [`crate::Connector::direct_message`]) from channel targets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedTarget {
     pub conversation: String,
     pub display: String,
-    pub is_direct: bool,
+    pub kind: TargetKind,
+}
+
+impl ResolvedTarget {
+    pub fn is_direct(&self) -> bool {
+        matches!(self.kind, TargetKind::Direct { .. })
+    }
 }
 
 /// Why a direct-outreach target could not be resolved.

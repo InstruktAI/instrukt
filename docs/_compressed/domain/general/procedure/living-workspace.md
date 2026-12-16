@@ -1,6 +1,6 @@
 ---
-source_sha256: f1a7488db1c962021105b5fe839d87a601ecd09162e2f62777dbce1ef33270ed
-model: gpt-6.2-sol
+source_sha256: 98cc63bd34cff4f0d2ce2b2bb40ec5c7d79437f28bd3b3a6af0aa161f2cb58a0
+model: gemini-4-neon
 ---
 - goal = current understanding findable and continuable via one entry document and linked topical files with source and contributor provenance (`general/principle/intent-first-documentation`).
 - preconditions = material belongs in workspace under [general/spec/living-workspaces](../spec/living-workspaces.md); assignment admits project or global scope used.
@@ -26,7 +26,7 @@ model: gpt-6.2-sol
 - Extracted results and related work = canonical destinations and links to related workspaces.
 4. MUST name topical files for subjects, revise in place and update map as findings change; preserve predecessor only when useful with explicit superseding link; separate human statements from agent derivations in supporting files too (`general/principle/intent-first-documentation`).
 5. MUST change envelope via `instrukt workspace update`; share workspace address with collaborators, who inspect entry and add contributor provenance before authoring; visual material follows `general/procedure/visualizing-for-humans`; HTML view optional supporting material, native documents authoritative.
-6. MUST extract agreed knowledge selectively following canonical destination's owning procedure and `general/procedure/doc-snippet-authoring` for documentation; record resulting snippet identities and commits in map; use `instrukt workspace update` for extraction breadcrumbs; archive via same CLI when active work ends; recovery and explicit removal via `instrukt workspace` (`general/spec/living-workspaces`).
+6. MUST extract agreed knowledge selectively following canonical destination's owning procedure and `general/procedure/doc-snippet-authoring` for documentation; record resulting snippet identities and commits in map; record extraction in workspace source record via `instrukt workspace record` (`general/spec/source-records`); archive via `instrukt workspace update` when active work ends; recovery and explicit removal via `instrukt workspace` (`general/spec/living-workspaces`).
 
 ## Outputs
 

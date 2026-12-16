@@ -147,9 +147,9 @@ endpoint). Whenever any company home declares a connector — even when
 
 - **Subject and isolation:** Single subject `instrukt.local.conversations`,
   disjoint from `instrukt.local.events` and `instrukt.cluster.events`. Event
-  consumers (`procedure-activation`, `review-delivery`, `operator-alert`)
-  attach only to domain event streams and structurally never receive
-  conversation messages.
+  consumers (`procedure-activation`, `review-delivery`, `operator-alert`,
+  `change-notices`) attach only to domain event streams and structurally never
+  receive conversation messages.
 - **Retention and deduplication:** Limits retention capped at 10,000 messages
   with `allow_direct: true` and a seven-day `duplicate_window` (matching
   `INSTRUKT_LOCAL` and exceeding the connector reconnect scan's answering
@@ -263,6 +263,14 @@ And the computer's local messaging server continues serving local work independe
 But when the remote endpoint presents an untrusted certificate, a hostname mismatch, or refuses TLS in favor of plaintext
 Then the connection is rejected without downgrading to plaintext or silently falling back to the local server
 And the failure is reported visibly while unrelated local messaging work continues
+```
+
+### UC-ET10: Retain and deliver an early conversation message received during runner startup
+
+```gherkin
+Given an operator starts the runner on a computer with a declared company connector against a fresh local messaging server
+When an addressed conversation message arrives immediately after the connector connects
+Then the message is retained in the local conversation stream, acknowledged by the connector, and delivered through the durable conversation reader
 ```
 
 ## Known caveats

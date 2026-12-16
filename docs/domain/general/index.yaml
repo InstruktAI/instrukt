@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
 compression: everything
-description: Working with humans, planning, making decisions, grounding work, communicating, and authoring documentation or repository changes
+description: "Carrying out a human's own request: changing a repository or its documentation, committing, reporting a defect, or dispatching or directing another session"
 skill: false
 expanded:
   - general/principle/stewardship

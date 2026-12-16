@@ -24,8 +24,10 @@
 //! [`StateRead`] are the state database's users of it.
 
 mod _backup;
+mod _crypto;
 mod _schema;
 mod _snapshot;
+mod _upgrade;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -33,7 +35,13 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use _backup::{integrity_check, online_backup, quick_check};
+pub use _crypto::{
+    CredentialAad, CredentialInventory, ENVELOPE_PREFIX, STATE_KEY_SECRET, StateCredentialKey,
+    StoredCredentialKind, classify_stored_credential, encrypt_stored_credentials_in_backup,
+    inspect_stored_credentials,
+};
 pub use _schema::{Migration, Schema};
+pub use _upgrade::StateUpgrade;
 pub use rusqlite;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
@@ -362,6 +370,9 @@ pub struct StateMigrationContext<'a> {
     /// Optional function computing compact `packet_ref` from `(content, boundary)`
     /// when backfilling pre-v51 `conversation_messages` into `conversation_turns`.
     pub packet_ref: Option<&'a PacketRefFn<'a>>,
+    /// Machine-local `INSTRUKT_STATE_KEY` supplied at the upgrade boundary for
+    /// schema v56 credential encryption when stored credentials exist.
+    pub state_key: Option<&'a StateCredentialKey>,
 }
 
 /// One SQLite store reached through this module: its file, how its writers
@@ -755,7 +766,7 @@ impl StoreDb {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(StoreError::sqlite(store.name, &path))?;
         protect(&path)?;
-        migrate_store(&mut conn, store, ctx)?;
+        migrate_store(&mut conn, store, behind, ctx)?;
         Ok(Self {
             conn,
             path,
@@ -811,6 +822,34 @@ impl StoreDb {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(&sql)?;
+        Ok(())
+    }
+
+    /// Rewrites the store without free pages (`VACUUM`) and truncates its
+    /// write-ahead log (`PRAGMA wal_checkpoint(TRUNCATE)`), failing closed if
+    /// any concurrent reader prevents complete WAL truncation within the
+    /// connection's busy timeout.
+    pub fn reclaim_truncate(&mut self) -> Result<(), StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        self.conn.execute_batch("VACUUM").map_err(&sql)?;
+        let (busy, log, checkpointed): (i64, i64, i64) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(&sql)?;
+        if busy != 0 || log != 0 || checkpointed != 0 {
+            let wal = _snapshot::sidecar(&self.path, "-wal");
+            return Err(StoreError::invalid(
+                self.store,
+                &self.path,
+                format!(
+                    "could not truncate {} (busy={busy}, log={log}, checkpointed={checkpointed}); close open database readers and run `sqlite3 {} \"PRAGMA wal_checkpoint(TRUNCATE);\"`",
+                    wal.display(),
+                    self.path.display(),
+                ),
+            ));
+        }
         Ok(())
     }
 }
@@ -949,18 +988,19 @@ fn stored_version(conn: &Connection, store: &'static str, path: &Path) -> Result
 
 /// Creates a store not created yet at its baseline and brings it to the
 /// current version in one transaction, so a reader finds it either empty or
-/// current; or applies each of `store`'s migrations past the stored version,
-/// each in its own transaction that sets `user_version` too. Each change is
-/// recorded.
+/// current; or, when `behind` admits an older store, applies each of `store`'s
+/// migrations past the stored version, each in its own transaction that sets
+/// `user_version` too. Each change is recorded.
 fn migrate_store(
     conn: &mut Connection,
     store: &Store,
+    behind: Behind,
     ctx: &StateMigrationContext<'_>,
 ) -> Result<(), StoreError> {
     let path = &store.file;
     let sql = StoreError::sqlite(store.name, path);
     let found = stored_version(conn, store.name, path)?;
-    store.admit(path, found, Behind::Admit)?;
+    store.admit(path, found, behind)?;
     let baseline = store.schema.baseline.get();
     let create = (found == 0).then_some((baseline, Migration::Sql(store.schema.create)));
     let later: Vec<(u32, &Migration)> = store
@@ -1030,7 +1070,7 @@ fn migrate_with(
         file: path.to_path_buf(),
         ..Store::state(&Home::at_user_home(PathBuf::from("/")))
     };
-    Ok(migrate_store(conn, &store, ctx)?)
+    Ok(migrate_store(conn, &store, Behind::Admit, ctx)?)
 }
 
 /// Inspect an existing SQLite store; the connection permits queries only.
@@ -1711,6 +1751,7 @@ mod tests {
         let ctx = StateMigrationContext {
             legacy_read_back_watermarks: legacy_watermarks,
             packet_ref: Some(&compute_packet_ref),
+            ..Default::default()
         };
 
         migrate_with(&mut conn, Path::new(":memory:"), &ctx).unwrap();
@@ -2200,6 +2241,365 @@ mod tests {
         );
     }
 
+    /// A database brought cleanly to version 54, ready for v54 -> v55 golden
+    /// fixture migration tests (`TQ-11`).
+    fn at_version_54() -> Connection {
+        let mut conn = at_version_53();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version == 54 {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", 54).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_55_adds_outside_calls_read_heads_publications_and_last_sweep_preserving_v54_state() {
+        let mut conn = at_version_54();
+        conn.execute_batch(
+            "INSERT INTO wakeups (last_at) VALUES ('2026-12-08T10:00:00Z');
+             INSERT INTO review_settlements (project, commit_id, standing, cause, changed_at)
+             VALUES ('demo', 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', 'stands', NULL, '2026-12-08T10:00:00Z');",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        let (last_at, last_sweep_at): (String, Option<String>) = conn
+            .query_row("SELECT last_at, last_sweep_at FROM wakeups", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(last_at, "2026-12-08T10:00:00Z");
+        assert!(last_sweep_at.is_none());
+
+        let preserved_settlements: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM review_settlements WHERE project = 'demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved_settlements, 1);
+
+        conn.execute(
+            "INSERT INTO outside_call_counts (hour_utc, service, scope, resource, caller, charged, count)
+             VALUES ('2026-12-08T10:00:00Z', 'github', 'https://api.github.com', 'core', 'runner.ci', 1, 3)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO outside_allowance_marks (service, scope, resource, reset_at, limit_total, remaining, trigger_caller, marked_at, notified_at)
+             VALUES ('github', 'https://api.github.com', 'core', '2026-12-08T11:00:00Z', 5000, 900, 'runner.ci', '2026-12-08T10:45:00Z', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO read_heads (project, subject_kind, subject_key, head, observed_at)
+             VALUES ('demo', 'candidate', '', 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', '2026-12-08T10:05:00Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO read_heads (project, subject_kind, subject_key, head, observed_at)
+                 VALUES ('demo', 'unknown', '', 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', '2026-12-08T10:05:00Z')",
+                [],
+            )
+            .is_err()
+        );
+        conn.execute(
+            "INSERT INTO review_publications (project, commit_id, destination_kind, pull_request, verdict, name, moment, status_state, status_description, review_url, written_at)
+             VALUES ('demo', 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', 'status', 0, 'approve', 'sha256:abc', '2026-12-08T10:00:00Z', 'success', 'approved', 'https://github.com/o/r/pull/1#pullrequestreview-9', '2026-12-08T10:01:00Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO review_publications (project, commit_id, destination_kind, pull_request, verdict, name, moment, status_state, status_description, review_url, written_at)
+                 VALUES ('demo', 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', 'other', 0, 'approve', 'sha256:abc', '2026-12-08T10:00:00Z', NULL, NULL, NULL, '2026-12-08T10:01:00Z')",
+                [],
+            )
+            .is_err()
+        );
+    }
+
+    /// A database brought cleanly to version 55, ready for v55 -> v56 golden
+    /// fixture migration tests (`TQ-11`).
+    fn at_version_55() -> Connection {
+        let mut conn = at_version_54();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if target_version == 55 {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", 55).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn upgrading_preserves_the_original_assignment_and_retires_preferences_in_every_capture() {
+        let mut db = at_version_55();
+        db.execute_batch("PRAGMA user_version=56;
+            INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,agent,tier,schedule,sequence)
+            VALUES('t','demo','daily','task','active','2030-01-01T00:00:00Z','human',4,'once','work','strong','cron:0 10 * * *',1);
+            INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,request) VALUES('t3','k','task','k','t3:s','/p',0,'{}');
+            INSERT INTO runtime_generations(runtime,semantic_key,generation,accepted) VALUES('t3','k',1,1);
+            INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request) VALUES('p','example','platform',1,'k','/p','{}','{}');
+            INSERT INTO procedure_generations VALUES('p',1,'k','t3:s','{}','{}','gone');
+            INSERT INTO manual_standing_reservations(responsibility,token,caller,home,declaration,request,retry_allowed) VALUES('p','token','t3:c','platform','{}','{}',1);
+            INSERT INTO connected_conversations(company,connector,conversation,semantic_key) VALUES('demo','chat','c','k');").unwrap();
+        let mut capture = serde_json::json!({"preferences":[{"agent":"work","tier":"strong"}],"selection":{"model":"old","options":{"fastMode":true}},"observed_session":"t3:s","native_launch":{"command_id":"key"}});
+        let tables = [
+            "runtime_bindings",
+            "runtime_generations",
+            "procedure_responsibilities",
+            "procedure_generations",
+            "manual_standing_reservations",
+            "connected_conversations",
+        ];
+        for table in tables {
+            db.execute(
+                &format!("UPDATE {table} SET request=?1"),
+                [capture.to_string()],
+            )
+            .unwrap();
+        }
+        migrate(&mut db, Path::new(":memory:")).unwrap();
+        let retired = capture
+            .as_object_mut()
+            .unwrap()
+            .remove("preferences")
+            .unwrap();
+        capture["retired_preferences"] = retired;
+        for table in tables {
+            let raw: String = db
+                .query_row(&format!("SELECT request FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&raw).unwrap(),
+                capture
+            );
+        }
+        let retained:bool=db.query_row("SELECT retired_agent='work' AND retired_tier='strong' AND schedule='cron:0 10 * * *' AND revision=4 FROM todos WHERE id='t'",[],|r|r.get(0)).unwrap();
+        assert!(retained);
+    }
+
+    #[test]
+    fn version_56_encrypts_credentials_skips_empty_db_preserves_valid_envelopes_and_fails_closed_on_missing_or_foreign_key()
+     {
+        let key = StateCredentialKey::try_from_hex(&hex::encode([0x55; 32])).unwrap();
+        let foreign_key = StateCredentialKey::try_from_hex(&hex::encode([0x66; 32])).unwrap();
+
+        // 1. Empty credential tables advance to v56 without requiring state_key.
+        let mut empty = at_version_55();
+        migrate(&mut empty, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&empty, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // 2. Non-empty plaintext credentials fail closed without state_key, then
+        //    succeed with state_key encrypting all four columns with valid AAD.
+        let mut plain = at_version_55();
+        plain
+            .execute_batch(
+                "INSERT INTO mcp_registrations (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
+                 VALUES ('ret-56', 'acme', 'drive', NULL, 'https://issuer.example', 0, 'cid', 'plain-dcr-secret', NULL, 'https://in.example/ret-56', '2026-12-09T00:00:00Z', NULL, 0);
+                 INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
+                 VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-56', 'plain-access', NULL, 1, 'plain-refresh', 'openid', '2026-12-09T00:00:00Z', NULL, NULL);
+                 INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
+                 VALUES ('dig-56', 'acme', 'alice@example.com', 'drive', 'ret-56', 'https://drive.example/mcp', 'openid', 0, 'slack', 'D1', 'm1', 'UALICE', 'plain-verifier', NULL, 'https://auth.example', '2026-12-09T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example');",
+            )
+            .unwrap();
+
+        let missing_err = migrate(&mut plain, Path::new(":memory:")).unwrap_err();
+        insta::assert_snapshot!(
+            missing_err,
+            @"the state database at :memory: failed: migrating stored credentials to schema version 56 requires INSTRUKT_STATE_KEY in machine-local secrets.env"
+        );
+        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 55);
+
+        let ctx = StateMigrationContext {
+            state_key: Some(&key),
+            ..Default::default()
+        };
+        migrate_with(&mut plain, Path::new(":memory:"), &ctx).unwrap();
+        assert_eq!(
+            user_version(&plain, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+        let (enc_access, enc_refresh): (String, String) = plain
+            .query_row(
+                "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let enc_secret: String = plain
+            .query_row(
+                "SELECT client_secret FROM mcp_registrations WHERE return_id='ret-56'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let enc_verifier: String = plain
+            .query_row(
+                "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest='dig-56'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpLoginAccessToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &enc_access
+            )
+            .unwrap(),
+            "plain-access"
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpLoginRefreshToken {
+                    company: "acme",
+                    person: "alice@example.com",
+                    server: "drive",
+                },
+                &enc_refresh
+            )
+            .unwrap(),
+            "plain-refresh"
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpRegistrationClientSecret {
+                    return_id: "ret-56",
+                },
+                &enc_secret
+            )
+            .unwrap(),
+            "plain-dcr-secret"
+        );
+        assert_eq!(
+            key.decrypt(
+                CredentialAad::McpSignInCodeVerifier {
+                    state_digest: "dig-56",
+                },
+                &enc_verifier
+            )
+            .unwrap(),
+            "plain-verifier"
+        );
+
+        // 3. Restored encrypted v55 DB preserves existing valid envelopes with zero
+        //    double-encryption under matching key, and fails closed under foreign key.
+        plain
+            .execute_batch(
+                "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;",
+            )
+            .unwrap();
+        plain.pragma_update(None, "user_version", 55).unwrap();
+        let foreign_ctx = StateMigrationContext {
+            state_key: Some(&foreign_key),
+            ..Default::default()
+        };
+        let foreign_err =
+            migrate_with(&mut plain, Path::new(":memory:"), &foreign_ctx).unwrap_err();
+        insta::assert_snapshot!(
+            foreign_err,
+            @"the state database at :memory: failed: stored credential mcp_logins.access_token in state/instrukt.db holds an enc:v1: envelope that failed verification under INSTRUKT_STATE_KEY (wrong key, tampered ciphertext, or mismatched context)"
+        );
+        assert_eq!(user_version(&plain, Path::new(":memory:")).unwrap(), 55);
+
+        migrate_with(&mut plain, Path::new(":memory:"), &ctx).unwrap();
+        assert_eq!(
+            user_version(&plain, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+        let after_access: String = plain
+            .query_row(
+                "SELECT access_token FROM mcp_logins WHERE company='acme'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            after_access, enc_access,
+            "v56 must preserve valid envelopes without double-encryption"
+        );
+    }
+
+    #[test]
+    fn reclaim_truncate_empties_wal_when_unblocked_and_fails_closed_when_reader_blocks_checkpoint()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let store = Store::state(&home);
+        let mut db =
+            StoreDb::open_with_options(&store, SyncMode::Full, Duration::from_millis(50)).unwrap();
+        db.write::<_, StoreError>(|tx| {
+            tx.execute(
+                "INSERT INTO wakeups (last_at) VALUES ('2026-12-09T00:00:00Z')",
+                [],
+            )
+            .map_err(StoreError::sqlite(store.name, &store.file))?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Hold an open pre-checkpoint read transaction on another connection so
+        // PRAGMA wal_checkpoint(TRUNCATE) cannot reset the WAL within 50 ms.
+        let reader = Connection::open(&store.file).unwrap();
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT count(*) FROM wakeups", [], |r| r.get(0))
+            .unwrap();
+
+        let blocked = db.reclaim_truncate().unwrap_err();
+        assert!(matches!(blocked, StoreError::Invalid { .. }));
+        drop(reader);
+
+        // Once the reader closes, reclaim_truncate succeeds and empties the WAL.
+        db.reclaim_truncate().unwrap();
+        let wal = _snapshot::sidecar(&store.file, "-wal");
+        let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0);
+    }
+
     #[test]
     fn a_database_newer_than_this_build_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -2207,5 +2607,30 @@ mod tests {
             .unwrap();
         let refused = migrate(&mut conn, Path::new(":memory:"));
         assert!(matches!(refused, Err(StateDbError::Newer { .. })));
+    }
+
+    #[test]
+    fn ordinary_writer_migrate_store_refuses_behind_database_without_migrating() {
+        let mut conn = at_version_55();
+        let path = Path::new(":memory:");
+        let store = Store {
+            file: path.to_path_buf(),
+            ..Store::state(&Home::at_user_home(PathBuf::from("/")))
+        };
+        let refused = migrate_store(
+            &mut conn,
+            &store,
+            Behind::Refuse,
+            &StateMigrationContext::default(),
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::Behind { found, known, .. })
+                    if found == 55 && known == schema_version()
+            ),
+            "ordinary writer must refuse a behind store instead of migrating it: {refused:?}"
+        );
+        assert_eq!(user_version(&conn, path).unwrap(), 55);
     }
 }

@@ -89,7 +89,7 @@ fn publish_release(
     archive_bytes: Vec<u8>,
     checksums_text: String,
     updated_at: Option<&str>,
-) {
+) -> Result<()> {
     fake.set_release(
         RELEASE_REPOSITORY,
         ReleaseSeed {
@@ -111,7 +111,8 @@ fn publish_release(
                 },
             ],
         },
-    );
+    )?;
+    Ok(())
 }
 
 fn configure_machine(
@@ -161,7 +162,7 @@ fn run_version(binary: &Path) -> Result<String> {
 #[test]
 fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let call_log = env.path("install-calls.log");
 
@@ -175,7 +176,7 @@ fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()
         archive_bytes,
         format!("{sha256}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -209,7 +210,7 @@ fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()
 #[test]
 fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let sentinel = b"#!/bin/sh\necho sentinel-initial\n";
     std::fs::write(&target_bin, sentinel)?;
@@ -225,7 +226,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
         bytes_same,
         format!("{sha_same}  {name_same}\n"),
         Some("2030-01-01T10:00:00Z"),
-    );
+    )?;
     let (name_old, bytes_old, sha_old) =
         build_release_archive("0.0.9", &stub_binary("0.0.9", &dummy_log))?;
     publish_release(
@@ -235,7 +236,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
         bytes_old,
         format!("{sha_old}  {name_old}\n"),
         Some("2029-12-01T10:00:00Z"),
-    );
+    )?;
 
     // Duplicate active release (0.1.0) and older release (0.0.9): zero reinstall.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
@@ -248,8 +249,9 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
     env.run(env.home(), ["tick"]).success();
     assert_eq!(std::fs::read(&target_bin)?, sentinel);
     assert!(
-        fake.requests().iter().any(|req| {
-            req.path.ends_with("/releases")
+        fake.requests().unwrap().iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{RELEASE_REPOSITORY}/releases")
                 && req.header("if-none-match").is_some()
                 && req.status == 304
         }),
@@ -262,7 +264,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
 #[test]
 fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let notify_log = env.path("notify.log");
     let notify_script = env.path("notify.sh");
     std::fs::write(
@@ -295,7 +297,7 @@ fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Resul
         archive_bytes,
         format!("{wrong_sha}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -342,7 +344,7 @@ fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Resul
 fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_unsubscribed()
 -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let notify_log = env.path("notify.log");
     let notify_script = env.path("notify.sh");
     std::fs::write(
@@ -374,7 +376,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
         bytes_b,
         format!("{sha_b}  {name_b}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -434,7 +436,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
 #[test]
 fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let call_log = env.path("service-handoff.log");
 
@@ -448,7 +450,7 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
         archive_bytes,
         format!("{sha256}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     let mut child = env
@@ -517,7 +519,7 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
 #[test]
 fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_running() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let service_log = env.path("service-assess.log");
     std::fs::write(
@@ -592,7 +594,7 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
 fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_healthy() -> Result<()>
 {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let notify_log = env.path("notify.log");
     let notify_script = env.path("notify.sh");
     std::fs::write(
@@ -618,7 +620,7 @@ fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_hea
         archive_bytes,
         format!("{archive_sha}  {archive_name}\n"),
         Some("2030-01-01T10:00:00Z"),
-    );
+    )?;
     let healthy_flag = env.path("healthy");
     std::fs::write(
         &target_bin,
@@ -706,7 +708,7 @@ fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_hea
 #[test]
 fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<()> {
     let mut env = TestEnv::new();
-    let fake = FakeGitHub::start();
+    let fake = crate::common::github::start();
     let install_dir = env.path("install-bin");
     std::fs::create_dir_all(&install_dir)?;
     env.set_env(
@@ -761,7 +763,7 @@ fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<
         archive_bytes,
         format!("{sha256}  {archive_name}\n"),
         Some("2030-01-01T11:00:00Z"),
-    );
+    )?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();

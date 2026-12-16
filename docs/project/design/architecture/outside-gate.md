@@ -1,5 +1,5 @@
 ---
-description: The outside gate — internal daemon utility (`instrukt-outside`) through which long-lived retrying loops share in-process cooldowns, judge outages versus defects, and report waits once per episode while keeping each service's established client.
+description: The outside gate — internal daemon utility (`instrukt-outside`) through which long-lived retrying loops share in-process cooldowns, judge outages versus defects, and report waits once per episode, and through which every process counts outside-service requests per caller and reads service allowance headers while keeping each service's established client.
 ---
 
 # Outside Gate — Design
@@ -26,6 +26,12 @@ route through the gate. One-shot CLI commands exit immediately (so an
 in-process wait table carries no cross-call value) and use their client
 directly with ordinary error handling. HTTP status semantics are one adapter of
 the gate.
+
+The crate also counts. Every request to an outside service, a one-shot
+command's included, is counted by the host's call meter where the request
+leaves its client, whether or not the request goes through the gate
+(Counting calls, `sdlc/policy/outside-call-cost`). Counting holds no wait, so
+a one-shot command uses the meter and not the waits.
 
 The term is always "the outside gate". "Gate" alone refers to an entry or
 integrity check that refuses with its door (`general/principle/trust-and-guardrails`).
@@ -127,6 +133,80 @@ HTTP-date in any of the three formats RFC 9110 requires a recipient to accept.
 An unreadable value is treated as absent. A moment too far to represent is
 taken as the farthest representable one.
 
+### Counting calls
+
+Every request a part or a one-shot command sends to an outside service is
+counted once its answer, or its failure after sending, is in. An outside
+service is one the project does not run; its own NATS cluster and the local
+runtime are not outside services. The unit is the request on the wire, not
+the gate's attempt or call. An attempt that sends several requests, such as
+an App credential issuance, counts each of them, and a request sent outside
+any attempt counts the same.
+
+The host makes one call meter per process and hands it to its parts, as it
+makes the gate; nothing is a global. Each part attaches the meter where every
+request of its established client passes (`sdlc/policy/substrate-anchoring`).
+That is the client's own per-request hook where the client offers one without
+the part giving up the client's defaults, and otherwise the part's single
+send function that every request of that client goes through:
+
+- **The clients `http` builds** (`build_client`, `shared_no_redirect_client`):
+  counted in the part's function that sends each request.
+- **`octocrab`**, built with its default configuration over the shared client
+  (`Octocrab::builder()` … `build_with_reqwest`): counted in the part's send
+  functions. That builder offers no per-request layer; `with_layer` exists
+  only on a builder that drops octocrab's default configuration. The send
+  functions call octocrab's raw request methods (`_get`, `_post`, `_patch`,
+  `_put`) and read the `http::Response`, GraphQL included, so the answer's
+  status and headers (`304`, `x-ratelimit-*`) reach the meter. No part sends
+  through octocrab's typed helpers, which do not return them.
+- **`slack-morphism`**: counted in the part's `sdk_call`, which every Web API
+  method call passes through. One method call is one request.
+- **`rmcp`'s streamable HTTP transport**: counted in the part's
+  `StreamableHttpClient` implementation, which wraps the reqwest one. OAuth
+  calls are counted in the part's HTTP execution function.
+- **An AWS SDK client**: counted in an interceptor registered on its
+  configuration (the SDK's `Intercept`, read after each attempt).
+- **A long-lived connection** (a WebSocket or a protocol stream): the requests
+  that open or renew it are counted, not the messages it carries.
+
+A request a client makes inside one send without the part seeing it, such as
+a redirect the client follows, counts once with that send.
+
+A count is kept per hour of the host's clock for:
+
+- **what the call spent**: the service and the scope whose allowance it
+  spends, as the call's key names them, and the resource the service says the
+  call counted against where its answer names one;
+- **the caller**: the stable name of the part or command that decided to make
+  the call, which the operator recognises. A long-lived part names one caller
+  per loop or pass it runs; a one-shot command is named by its command path;
+- **charged or not**: the part's service rules name the answers the service
+  does not charge, each citing the service's own documentation; every other
+  call, a transport failure after sending included, counts as charged. A
+  service whose rules name nothing free has every call counted as charged.
+  For GitHub, an authorized conditional request answered `304 Not Modified`
+  is not charged.
+
+The host keeps the counts in its process and hands them to the runner's
+record (`project/instrukt/spec/domain/runner`, Outside call count) at the end
+of each pass of a long-lived loop and when a one-shot command ends, in one
+short local transaction that spans no network call
+(`sdlc/policy/state-storage`).
+
+Where a service states on its answers how much of an allowance remains, the
+part's adapter reads it from each answer: for GitHub the `x-ratelimit-limit`,
+`x-ratelimit-remaining`, `x-ratelimit-reset` and `x-ratelimit-resource`
+headers. An answer saying that a fifth or less of the allowance's limit
+remains marks that allowance as nearing its end for the window the answer
+names, together with the caller whose call received it. A service that states
+no allowance on its answers has none to near; its limits are met by the
+gate's waits.
+
+Each operator surface of the count belongs to its owner: the runner shows it
+in `instrukt status` and notifies a nearing allowance as an anomaly
+(`project/instrukt/spec/feature/runner/anomaly-notification`).
+
 ## Invariants
 
 - **The service's word governs.** Where the service names a moment, the next
@@ -151,6 +231,12 @@ taken as the farthest representable one.
 - **The host makes the gate.** The host of the parts makes the gate and hands
   it to them, so every client of one service in a process shares its waits.
   Nothing is a global.
+- **Counting never holds a call.** A count is taken after the answer is in;
+  it delays, retries and refuses nothing, and a count that cannot be handed
+  to the runner's record is logged and dropped, never retried by the call.
+- **The service's word decides the allowance.** The remaining allowance is
+  read from the service's answers and never computed from the count: other
+  computers and other clients of the same credential spend it too.
 
 ## Primary flows
 
@@ -207,3 +293,10 @@ wait the part received; it is not a second report.
   pre-effect intent store (`sdlc/policy/state-storage`).
 - **The caller's wait is shorter than the outage:** the caller receives the
   wait within it (`sdlc/principle/architectural-defaults`).
+- **The process ends before its counts are handed over:** the counts since
+  its last hand-over are lost; the count shows less than was spent, never
+  more, and the service's stated allowance still raises attention.
+- **A part leaves a call uncounted:** the count cannot name who spent the
+  allowance; the part's call site is corrected, as the cost review of
+  `sdlc/policy/outside-call-cost` finds when the count and the service's
+  stated use disagree.

@@ -48,7 +48,6 @@ pub(crate) fn todo(kind: instrukt_runner::interfaces::TodoKind) -> EvidenceBuild
             prerequisites: Vec::new(),
             delivery: None,
             timing: None,
-            agent: None,
             owner_gate: None,
         },
         tick: 0,

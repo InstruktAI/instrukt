@@ -1,5 +1,5 @@
 ---
-source_sha256: 6eb3a3575a0247e024eb1ffec1cd21050658f69a459ec6a12493832634ab81ad
+source_sha256: fcdafd08accdc2f9e4a6f744e234b021ab726284dc83363f603626425ccb248f
 model: gemini-4-neon
 ---
 - goal = systematic codebase analysis -> durable repository-specific snippets legible to AI from first session; every snippet grounded in concrete findings, not templates.
@@ -55,6 +55,7 @@ model: gemini-4-neon
 - candidate spec `project/<slug>/spec/configuration` = project-specific semantics; implementing global policy -> MUST write reverse pointer (`See also: <global policy ID>`) and stop, never duplicate.
 - candidate spec `project/<slug>/spec/verification-substrate` = via `sdlc/procedure/verification-bootstrap`: archetypes, execution host, live surfaces, isolation primitive, seeders, blind spots (`sdlc/policy/live-verification`).
 - candidate policy `project/<slug>/policy/reliability-checklist` = paired with `verification-substrate` via `sdlc/procedure/verification-bootstrap`, diff-triggered live checks from real escapes (`sdlc/policy/live-verification`).
+- candidate spec `project/<slug>/spec/codebase-sweep-focus` = optional fill for `sdlc/procedure/codebase-sweep` when repo has recurring cross-cutting invariants, low-churn drift patterns, or custom Tier 2 partition boundaries beyond domain specs (list under `listed:` in `docs/project/index.yaml`); else omit and let `codebase-sweep` walk fixed governing-contract entry points alone; refresh on reruns if present and stale.
 - MUST if either verification fill absent/stale for runtime surfaces execute `sdlc/procedure/verification-bootstrap` to establish/refresh both and earned stack.
 ### 15. Agent Bootstrap Content (project index decision)
 - MUST apply matching case, not improvise.

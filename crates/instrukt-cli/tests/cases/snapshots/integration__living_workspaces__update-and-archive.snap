@@ -6,7 +6,7 @@ Update:
 updated
 path: [TMP]/home/.instrukt/workspaces/global/design
 .meta.yaml:
-schema_version: 1
+schema_version: 2
 title: Design
 summary: Compared the implementations
 status: active
@@ -15,8 +15,6 @@ tags:
 repos:
 - code.example/team/source
 revisions: 2
-promoted:
-- sdlc/policy/testing
 created_at: 2030-01-01T00:00:00Z
 updated_at: 2030-01-02T00:00:00Z
 files:
@@ -29,7 +27,7 @@ Archive:
 updated
 path: [TMP]/home/.instrukt/workspaces/global/design
 .meta.yaml:
-schema_version: 1
+schema_version: 2
 title: Design
 summary: Compared the implementations
 status: archived
@@ -38,8 +36,6 @@ tags:
 repos:
 - code.example/team/source
 revisions: 3
-promoted:
-- sdlc/policy/testing
 created_at: 2030-01-01T00:00:00Z
 updated_at: 2030-01-03T00:00:00Z
 files:
@@ -69,7 +65,7 @@ instrukt: clock overridden to 2030-01-03T00:00:00Z
 Inspect archived:
 path: [TMP]/home/.instrukt/workspaces/global/design
 .meta.yaml:
-schema_version: 1
+schema_version: 2
 title: Design
 summary: Compared the implementations
 status: archived
@@ -78,8 +74,6 @@ tags:
 repos:
 - code.example/team/source
 revisions: 3
-promoted:
-- sdlc/policy/testing
 created_at: 2030-01-01T00:00:00Z
 updated_at: 2030-01-03T00:00:00Z
 files:

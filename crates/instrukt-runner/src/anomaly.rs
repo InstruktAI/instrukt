@@ -1,12 +1,10 @@
-//! Anomaly and standing-agent operator alerting (`anomaly-notification`):
-//! routes unattended runner anomalies and `runner.operator_attention_needed`
-//! alerts through global `runner.notify` (shell command or company connector).
+//! Operator notification through the configured command or company connector.
 //!
 //! Security and content invariants:
 //! - Shell-command mode receives only `[reference, deep_link?]` as positional
 //!   operands; free-text summaries are never passed to a shell.
 //! - Connector mode sends a strictly bounded provider-neutral plain-text
-//!   message carrying only the reference, standing role and home with a
+//!   message carrying only the reference, available role and home with a
 //!   sanitized one-line summary (when present), and optional `http(s)` deep
 //!   link — never secrets or raw untrusted payloads. Connector-specific markup
 //!   escaping belongs to each connector adapter.
@@ -34,6 +32,13 @@ pub enum OperatorAlert {
     /// optional runtime deep link (never failure content).
     Anomaly {
         reference: String,
+        deep_link: Option<String>,
+    },
+    Explicit {
+        reference: String,
+        role: Option<RoleName>,
+        home: Option<BindingHome>,
+        summary: String,
         deep_link: Option<String>,
     },
     /// Bound standing session requesting operator attention.
@@ -110,53 +115,71 @@ fn validated_http_link(raw: &str) -> Option<String> {
 /// message for company connector delivery.
 pub(crate) fn format_connector_message(alert: &OperatorAlert) -> String {
     let mut lines = Vec::with_capacity(4);
-    let deep_link = match alert {
-        OperatorAlert::Anomaly {
-            reference,
-            deep_link,
-        } => {
-            lines.push("Instrukt anomaly alert".to_owned());
-            lines.push(format!("Ref: {reference}"));
-            deep_link.as_deref()
-        }
+
+    let (reference, link) = reference_and_link(alert);
+    let attention = match alert {
+        OperatorAlert::Anomaly { .. } => None,
         OperatorAlert::StandingWait {
-            session,
             role,
             home,
             summary,
-            deep_link,
-        } => {
-            lines.push(format!(
-                "Instrukt operator attention needed ({role} · {home})"
-            ));
-            if let Some(summary) = sanitize_summary(summary) {
-                lines.push(summary);
-            }
-            lines.push(format!("Ref: {session}"));
-            deep_link.as_deref()
-        }
+            ..
+        } => Some((Some(role), Some(home), summary)),
+        OperatorAlert::Explicit {
+            role,
+            home,
+            summary,
+            ..
+        } => Some((role.as_ref(), home.as_ref(), summary)),
     };
-    if let Some(link) = deep_link.and_then(validated_http_link) {
+    if let Some((role, home, summary)) = attention {
+        let mut title = String::from("Instrukt operator attention needed");
+        match (role, home) {
+            (Some(role), Some(home)) => title.push_str(&format!(" ({role} · {home})")),
+            (Some(role), None) => title.push_str(&format!(" ({role})")),
+            (None, Some(home)) => title.push_str(&format!(" ({home})")),
+            (None, None) => {}
+        }
+        lines.push(title);
+        if let Some(summary) = sanitize_summary(summary) {
+            lines.push(summary);
+        }
+    } else {
+        lines.push("Instrukt anomaly alert".to_owned());
+    }
+    lines.push(format!("Ref: {reference}"));
+    if let Some(link) = link {
         lines.push(format!("Link: {link}"));
     }
     lines.join("\n")
 }
 
-/// Build the positional shell operands for `Notify::Command`: only the
-/// reference and optional validated `http(s)` deep link, never free-text
-/// summaries.
-fn shell_operands(alert: &OperatorAlert) -> Vec<String> {
+fn reference_and_link(alert: &OperatorAlert) -> (String, Option<String>) {
     let (reference, deep_link) = match alert {
         OperatorAlert::Anomaly {
             reference,
             deep_link,
-        } => (reference.clone(), deep_link.as_deref()),
+        }
+        | OperatorAlert::Explicit {
+            reference,
+            deep_link,
+            ..
+        } => (reference.clone(), deep_link),
         OperatorAlert::StandingWait {
             session, deep_link, ..
-        } => (session.to_string(), deep_link.as_deref()),
+        } => (session.to_string(), deep_link),
     };
+    (
+        reference,
+        deep_link.as_deref().and_then(validated_http_link),
+    )
+}
+
+/// Free text is for connector delivery only.
+fn shell_operands(alert: &OperatorAlert) -> Vec<String> {
+    let (reference, link) = reference_and_link(alert);
     let mut operands = vec![reference];
-    if let Some(link) = deep_link.and_then(validated_http_link) {
+    if let Some(link) = link {
         operands.push(link);
     }
     operands
@@ -370,7 +393,11 @@ mod tests {
         fn accepted_start(&self, _: &RuntimeStart) -> Result<bool, RuntimeError> {
             unreachable!()
         }
-        fn create_thread(&self, _: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+        fn create_thread(
+            &self,
+            _: &RuntimeStart,
+            _: &[instrukt_runtime::TurnFile],
+        ) -> Result<SessionRef, RuntimeError> {
             unreachable!()
         }
         fn verify_start(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
@@ -416,6 +443,7 @@ mod tests {
             _: &SessionRef,
             _: &str,
             _: &str,
+            _: &[instrukt_runtime::TurnFile],
             _: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
         ) -> Result<(), DispatchError> {
             unreachable!()
@@ -585,6 +613,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_computer_request_passes_only_its_reference_to_the_shell() {
+        let reference = String::from("computer:local");
+        let alert = OperatorAlert::Explicit {
+            reference: reference.clone(),
+            role: None,
+            home: None,
+            summary: "Review backup".into(),
+            deep_link: None,
+        };
+        assert_eq!(shell_operands(&alert), vec![reference]);
+    }
     #[test]
     fn shell_operands_omit_unsafe_deep_link() {
         let alert = OperatorAlert::Anomaly {

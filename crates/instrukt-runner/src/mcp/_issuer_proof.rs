@@ -13,6 +13,22 @@ use super::_id_token::{
 };
 use super::_sign_in_store::{SignInResponseMode, SignInReturnEntry};
 
+/// Keep only a bounded OAuth error code for company callers and private messages.
+pub fn sanitize_oauth_error_code(raw: Option<&str>) -> &str {
+    match raw.map(str::trim) {
+        Some(code)
+            if !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\') =>
+        {
+            code
+        }
+        _ => "unknown",
+    }
+}
+
 /// Which issuer-proof mechanism was selected when a sign-in started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IssuerProofKind {
@@ -315,6 +331,8 @@ pub(crate) fn rewrite_response_type_for_signed_return(url: &mut url::Url) -> Res
 /// immutable issuer-proof pin.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSignIn {
+    pub resource: String,
+    pub exchanging: bool,
     pub state_digest: String,
     pub return_id: String,
     pub generation: i64,
@@ -344,13 +362,10 @@ pub(crate) struct NewSignInRow<'a> {
     pub resource: &'a str,
     pub scopes: &'a str,
     pub generation: i64,
-    pub connector: &'a str,
-    pub conversation: &'a str,
-    pub message: &'a str,
-    pub recipient: &'a str,
+    pub delivery: Option<(&'a super::Speaker, &'a str)>,
     pub code_verifier: &'a str,
+    pub encrypted_code_verifier: &'a str,
     pub nonce: Option<&'a str>,
-    pub link: &'a str,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
     pub pin: IssuerProofPin,
@@ -381,13 +396,13 @@ impl PendingSignIn {
                 row.resource,
                 row.scopes,
                 row.generation,
-                row.connector,
-                row.conversation,
-                row.message,
-                row.recipient,
-                row.code_verifier,
+                row.delivery.and_then(|(s,_)|s.connector.as_deref()).unwrap_or_default(),
+                row.delivery.and_then(|(s,_)|s.conversation.as_deref()).unwrap_or_default(),
+                row.delivery.and_then(|(s,_)|s.message.as_deref()).unwrap_or_default(),
+                row.delivery.map(|(s,_)|s.identity.as_deref().unwrap_or(row.person)).unwrap_or_default(),
+                row.encrypted_code_verifier,
                 row.nonce,
-                row.link,
+                row.delivery.map(|(_,link)|link),
                 row.created_at.to_string(),
                 row.expires_at.to_string(),
                 row.pin.kind().as_str(),
@@ -398,6 +413,8 @@ impl PendingSignIn {
         )
         .map_err(StateDbError::sqlite(path))?;
         Ok(Self {
+            resource: row.resource.to_owned(),
+            exchanging: false,
             state_digest: row.state_digest.to_owned(),
             return_id: row.return_id.to_owned(),
             generation: row.generation,
@@ -409,16 +426,18 @@ impl PendingSignIn {
     }
 
     /// Load an active (`open` or `exchanging`) pending sign-in row for
-    /// `(company, person, server)` and validate its pinned issuer proof.
+    /// `(company, person, server)`, decrypt its PKCE verifier in memory with
+    /// `key`, and validate its pinned issuer proof.
     pub(crate) fn load_existing(
         tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
         path: &std::path::Path,
         company: &str,
         person: &str,
         server: &str,
+        key: &instrukt_core::state_db::StateCredentialKey,
     ) -> Result<Option<Result<Self, String>>, instrukt_core::state_db::StateDbError> {
-        use instrukt_core::state_db::StateDbError;
         use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+        use instrukt_core::state_db::{CredentialAad, StateDbError};
 
         type Row = (
             String,
@@ -431,11 +450,13 @@ impl PendingSignIn {
             Option<String>,
             Option<String>,
             Option<String>,
+            String,
+            bool,
         );
         let row: Option<Row> = tx
             .query_row(
                 "SELECT state_digest, return_id, generation, code_verifier, nonce, created_at,
-                        issuer_proof, issuer, key_set, id_token_algorithms
+                        issuer_proof, issuer, key_set, id_token_algorithms, resource, state = 'exchanging'
                  FROM mcp_sign_ins
                  WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')
                  LIMIT 1",
@@ -451,46 +472,64 @@ impl PendingSignIn {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
-                        r.get(9)?,
+                        r.get(9)?,r.get(10)?,r.get(11)?,
                     ))
                 },
             )
             .optional()
             .map_err(StateDbError::sqlite(path))?;
 
-        Ok(row.map(
-            |(
+        let Some((
+            state_digest,
+            return_id,
+            generation,
+            raw_code_verifier,
+            nonce,
+            created_at_raw,
+            kind_raw,
+            issuer_raw,
+            key_set,
+            algorithms_raw,
+            resource,
+            exchanging,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let code_verifier = raw_code_verifier
+            .as_deref()
+            .map(|raw| {
+                key.decrypt(
+                    CredentialAad::McpSignInCodeVerifier {
+                        state_digest: &state_digest,
+                    },
+                    raw,
+                )
+            })
+            .transpose()?;
+        let parsed = (|| -> Result<Self, String> {
+            let created_at = created_at_raw
+                .parse::<Timestamp>()
+                .map_err(|_| "pending sign-in has an invalid created_at timestamp".to_owned())?;
+            let kind_str = kind_raw
+                .as_deref()
+                .ok_or_else(|| "pending sign-in is missing issuer_proof".to_owned())?;
+            let issuer =
+                issuer_raw.ok_or_else(|| "pending sign-in is missing pinned issuer".to_owned())?;
+            let pin = IssuerProofPin::from_row(kind_str, issuer, key_set, algorithms_raw)?;
+            Ok(Self {
+                resource,
+                exchanging,
                 state_digest,
                 return_id,
                 generation,
                 code_verifier,
                 nonce,
-                created_at_raw,
-                kind_raw,
-                issuer_raw,
-                key_set,
-                algorithms_raw,
-            )| {
-                let created_at = created_at_raw.parse::<Timestamp>().map_err(|_| {
-                    "pending sign-in has an invalid created_at timestamp".to_owned()
-                })?;
-                let kind_str = kind_raw
-                    .as_deref()
-                    .ok_or_else(|| "pending sign-in is missing issuer_proof".to_owned())?;
-                let issuer = issuer_raw
-                    .ok_or_else(|| "pending sign-in is missing pinned issuer".to_owned())?;
-                let pin = IssuerProofPin::from_row(kind_str, issuer, key_set, algorithms_raw)?;
-                Ok(Self {
-                    state_digest,
-                    return_id,
-                    generation,
-                    code_verifier,
-                    nonce,
-                    created_at,
-                    pin,
-                })
-            },
-        ))
+                created_at,
+                pin,
+            })
+        })();
+        Ok(Some(parsed))
     }
 
     /// Enforce the spec's exact claim-time envelope order:
@@ -511,7 +550,9 @@ impl PendingSignIn {
             return Err("sign-in return used an unexpected response mode".into());
         }
         if let Some(ref err_code) = entry.error {
-            return Ok(ClaimedReturnAction::Declined(err_code.clone()));
+            return Ok(ClaimedReturnAction::Declined(
+                sanitize_oauth_error_code(Some(err_code)).to_owned(),
+            ));
         }
         match (self.pin.kind(), entry.iss.as_deref()) {
             (IssuerProofKind::NamedReturn, None) => {
@@ -538,6 +579,7 @@ impl PendingSignIn {
         client_id: &str,
         code: &str,
         id_token: Option<&str>,
+        counting: _http::CallCounting<'_>,
     ) -> Result<Option<(VerifiedIdToken, JwkSet)>, String> {
         let Some((key_set, allowed_algorithms)) = self.pin.signed_return_params() else {
             return Ok(None);
@@ -556,7 +598,7 @@ impl PendingSignIn {
             sign_in_started_at: self.created_at.as_second(),
         };
         let verified = _http::run_async(key_set, async {
-            _id_token::fetch_and_verify_signed_return(id_token, key_set, &expect).await
+            _id_token::fetch_and_verify_signed_return(id_token, key_set, &expect, counting).await
         })
         .map_err(|err| err.to_string())??;
         Ok(Some(verified))
@@ -794,6 +836,8 @@ mod tests {
 
     fn pending_with_pin(pin: IssuerProofPin) -> PendingSignIn {
         PendingSignIn {
+            resource: "https://files.example".into(),
+            exchanging: false,
             state_digest: "digest-1".into(),
             return_id: "0123456789abcdef0123456789abcdef".into(),
             generation: 0,
@@ -884,6 +928,35 @@ mod tests {
                 .unwrap(),
             ClaimedReturnAction::Declined("access_denied".into())
         );
+    }
+
+    fn declined_code(error: &str) -> String {
+        let pending = pending_with_pin(IssuerProofPin::named_return("https://id.example"));
+        let entry = SignInReturnEntry {
+            return_id: pending.return_id.clone(),
+            response_mode: SignInResponseMode::Query,
+            error: Some(error.into()),
+            code: None,
+            iss: None,
+            id_token: None,
+        };
+        match pending
+            .check_claimed_return_envelope(&pending.return_id, &entry)
+            .unwrap()
+        {
+            ClaimedReturnAction::Declined(code) => code,
+            ClaimedReturnAction::Proceed { .. } => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_provider_failure_retains_the_authorization_error_code() {
+        insta::assert_snapshot!(declined_code("server_error"), @"server_error");
+    }
+
+    #[test]
+    fn a_decline_cannot_forward_free_form_provider_details() {
+        insta::assert_snapshot!(declined_code("server_error: private details"), @"unknown");
     }
 
     #[test]

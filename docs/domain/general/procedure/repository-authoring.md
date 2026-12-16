@@ -1,7 +1,7 @@
 ---
 description: 'Place, commit via instrukt, review, and (when `modules.todos` is `true`) hand repository work to the integrator.'
 activation_trigger: 'Before first write (edit, branch, worktree, commit) in a git repo when no brief or assignment names the workspace.'
-visibility: internal
+visibility: local
 ---
 
 # Repository Authoring — Procedure
@@ -23,7 +23,7 @@ main.
 
 - The repository is registered and its canonical branch can be fetched.
 - Authority for the change exists: an explicit execution request, or a human
-  conversation that released it (`sdlc/policy/todo-creation-discipline`).
+  conversation that released it (`general/policy/commits`).
 
 ## Steps
 
@@ -46,9 +46,11 @@ main.
 2. **Author and verify.** Make the change there and run the checks the
    repository's own instructions name, `instrukt docs validate` for snippets
    included.
-3. **Commit through instrukt.** Commit with `instrukt repo commit`, declaring
-   human involvement, and with `--todo <slug>` when the change carries pending
-   documentation for that todo.
+3. **Commit through instrukt.** Verify that staged files, the commit subject
+   and body, and both effective git identities (author and committer) satisfy
+   `system/policy/public-surface-privacy`, then commit with
+   `instrukt repo commit`, declaring human involvement, and with
+   `--todo <slug>` when the change carries pending documentation for that todo.
 4. **Route review.** Decide by the routing rule of `general/policy/commits`
    whether independent review is owed. When it is, pick the `commit-reviewer`
    role's provider/model order and options from `instrukt agents list` (honoring
@@ -59,11 +61,13 @@ main.
    <!-- @config: runtime.dispatch -->
 
    Pass a concise coordinates-only assignment naming `worktree`, `branch`,
-   `base..head` (against canonical main), `sdlc/procedure/lifecycle/work/review-commits`,
+   `base..head` (against canonical main), the id of the `commit-reviewer`
+   role's procedure (`instrukt docs index --areas procedure` lists it as
+   reviewing a committed head),
    optional `report` destination, optional widening source pointers (snippet id
    or `repo@commit:path`), and on re-review or dispute the prior report path
    and any disposition file path — carrying no narrative summary,
-   classification, or asserted constraint (`sdlc/procedure/lifecycle/review`).
+   classification, or asserted constraint.
    Ad-hoc commit reviews outside a todo carry no todo attempt reservation or
    instrukt binding: delegate directly with shared isolation and the resolved
    `commit-reviewer` provider/model/options, and receive completion natively

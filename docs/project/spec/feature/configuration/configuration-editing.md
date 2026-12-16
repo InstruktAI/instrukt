@@ -13,7 +13,14 @@ overwriting it. The whole resulting document is validated before anything is
 written, and the write is atomic. Every verb addresses the project layer by
 default, the global layer with `--global` and a company home's document with
 `--company <name>`; `get` and `patch` address the computer's agents file with
-`--agents` (Agents file, below).
+`--agents` (Agents file, below). When `init`, `get`, `patch`, or `validate`
+with `--company <name>` runs inside a linked worktree belonging to that
+company's repository (`~/.instrukt/companies/<name>/`), it addresses
+`<worktree>/company.yaml` (and `validate` checks entrypoint rendering against
+that worktree) while still resolving and validating secret references strictly
+against `~/.instrukt/companies/<name>/secrets.env` and leaving the primary home
+checkout untouched; outside any linked worktree of that company, it addresses
+`~/.instrukt/companies/<name>/company.yaml`.
 
 ## Canonical fields
 
@@ -86,7 +93,7 @@ overrides of the shipped agent selection
   defaults. Mappings — the top-level sections, each role and profile entry,
   and each mapping within them — are compared key by key. Any other value is
   dropped when it equals the shipped value whole; that includes lists, such as
-  each bundle entry's grants and a role's `can` and `order`. A mapping left
+  each bundle entry's grants and a role's `can` and `candidates`. A mapping left
   empty is dropped. When nothing but `schema_version` remains,
   the file is removed. An empty patch therefore reduces a full copy of the
   defaults to its overrides and leaves the effective selection unchanged.
@@ -176,48 +183,15 @@ computers and local agents; these CLI commands act only on their own computer.
 A revision is an opaque digest of the layer document's content. Two reads of
 an unchanged document give the same revision; any change gives another.
 
-### Company-agent caller scope
+### Caller admission
 
-When `instrukt config` is invoked from a session whose recorded assignment
-names a company home (`project/instrukt/spec/feature/company/conversations`),
-access is restricted strictly to that company's own `mcp` declarations and
-requires an authenticated administrator speaking in a direct message:
-
-- The calling session must have a verified active addressed member speaker from
-  the company context's published fail-closed active-speaker lookup
-  (`project/instrukt/spec/domain/company`,
-  `project/instrukt/spec/feature/company/conversations`) with `is_admin = true`
-  and `is_direct = true`, as recorded at admission. A non-admin, a channel turn
-  (`is_direct = false`), any speaker-lookup refusal or error, a confirmed
-  direct-operator turn with no addressed speaker, or a `--company` naming
-  another company is refused, naming its door: an administrator asks in a
-  direct message to the company agent, or the local operator runs the command
-  outside any session.
-- Allowed verbs inside that scope are `schema --company <own> mcp`,
-  `get --company <own> mcp`, `get --company <own> --revision`,
-  `validate --company <own>`, and `patch --company <own> --revision <rev>`
-  whose mapping touches only keys under `mcp`, carries no YAML tags, and sets
-  only non-secret fields (`url`, `description`, `speaker_login: sign-in`, and
-  `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}`, or `null`
-  to remove a server). Introducing or altering `${NAME}` secret references,
-  setting `login`, `credential`, `speaker_login: stored`, `sign_in.client`, or
-  `sign_in.identity`, or changing `url` on an existing entry that binds a
-  secret, member credential, declared client, or identity endpoint is refused
-  naming the local operator door — secret-bearing settings are managed only by
-  the local operator outside any session, while company admins connect services
-  via host `sign_in.client_ref` or dynamic registration. Any other verb,
-  `--global`, project-layer edit, or key outside `mcp` (such as `connectors`,
-  `members`, `profiles`, or `webhooks`) is refused.
-- Company-agent sessions never read or write any secrets file through
-  `instrukt secrets` or `instrukt config`.
-- The local operator outside any session retains full access to every layer
-  and key.
-- The recorded assignment alone confines a session, for `instrukt config` and
-  `instrukt secrets` alike. A session whose assignment names no company is
-  served as any other caller wherever it works, a company's home included,
-  and a company conversation's session is recognised from its first command
-  (`project/instrukt/spec/domain/company`, the conversation assignment
-  lookup).
+`instrukt config` and `instrukt secrets` enforce no standing, company-bound, or
+unbound session gate (`project/instrukt/policy/standing-agent-freedom`).
+Focused-role capability admission follows
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`. Standing
+company-agent configuration discipline (restricting `@office` to administrator
+direct-message `mcp` declarations) lives in `company/procedure/assistance` and
+`company/procedure/onboarding/service-connection`, not in CLI refusals.
 
 ## Use cases
 
@@ -276,14 +250,21 @@ And configuration success is distinguishable from installation success
 And a repeated setup repairs only differing owned resources
 ```
 
+### UC-CE5: Edit and validate a company's settings inside a linked worktree of its repository
+
+```gherkin
+Given an operator's agent works inside a linked worktree of a company's repository while the company home holds its protected secrets on disk
+When the agent reads, patches, initializes, or validates that company's settings from inside the linked worktree
+Then the command reads, modifies, and validates the settings file and rendered entrypoint in that worktree while leaving the primary company home's settings untouched
+And secret references still validate against the company home's protected secrets file rather than any file in the worktree
+When the same command runs outside any linked worktree of that company
+Then it addresses the primary company home's settings file as usual
+```
+
 ## Known caveats
 
 - `instrukt config get --revision` prints the addressed layer's current revision.
 - `get --json` renders JSON, including when no path is supplied.
-- Company-agent caller-scope enforcement on `instrukt config` and `instrukt
-  secrets` keys off the runtime's session identity variable; as with MCP
-  session binding (`project/instrukt/spec/feature/runner/mcp-access`), it
-  governs sessions that keep their identity and is not OS-level confinement.
 
 ## See Also
 

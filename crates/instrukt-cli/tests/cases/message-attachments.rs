@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::common::clock::OperatorClock;
 use crate::fixtures::conversing::{Company, TranscriptionStub, patch_global, wait};
-use instrukt_company::conversations::{ConnectionState, Status};
+use instrukt_company::conversations::ConnectionState;
 use instrukt_connector_slack::{TURN_AWAY, UNAVAILABLE};
 use instrukt_core::state_db::rusqlite::Connection;
 use serde_json::json;
@@ -334,14 +334,16 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     std::fs::write(&global_cfg, broken_yaml)?;
     c.run();
 
-    let status_after_withhold: Status =
-        serde_json::from_value(c.status()["conversations"].clone())?;
-    assert!(
-        status_after_withhold
-            .connectors
-            .iter()
-            .any(|entry| entry.company == "acme" && entry.state == ConnectionState::Connected),
-        "invalid llm.transcription must not block Slack connector: {status_after_withhold:?}"
+    wait(
+        "Slack connector publishes connected state after invalid llm.transcription",
+        || {
+            c.conversations().connectors.iter().any(|entry| {
+                entry.company == "acme"
+                    && entry.connector == "slack"
+                    && entry.state == ConnectionState::Connected
+                    && entry.failure.is_none()
+            })
+        },
     );
 
     let downloads_before_withheld = c.slack.file_downloads();
@@ -424,39 +426,46 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
         );
     }
 
-    let mut stmt = db.prepare(
-        "SELECT COALESCE(display_title, ''), COALESCE(failure, '') FROM connected_conversations",
-    )?;
-    let conv_rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for row in conv_rows {
-        let (title, failure) = row?;
-        for (idx, marker) in forbidden_values.iter().enumerate() {
-            let label = forbidden_labels[idx];
-            assert!(
-                !title.contains(marker),
-                "display_title leaked forbidden {label}"
-            );
-            assert!(
-                !failure.contains(marker),
-                "binding failure leaked forbidden {label}"
-            );
-        }
-    }
+    // Stop the runner before auditing on-disk state and logs so buffered writes
+    // flush and no live runner creates or unlinks transient files during scans.
+    c.stop_runner();
 
-    let mut turn_stmt = db.prepare("SELECT COALESCE(failure, '') FROM conversation_turns")?;
-    let turn_rows = turn_stmt.query_map([], |row| row.get::<_, String>(0))?;
-    for row in turn_rows {
-        let failure = row?;
-        for (idx, marker) in forbidden_values.iter().enumerate() {
-            let label = forbidden_labels[idx];
-            assert!(
-                !failure.contains(marker),
-                "turn failure leaked forbidden {label}"
-            );
+    {
+        let mut stmt = db.prepare(
+            "SELECT COALESCE(display_title, ''), COALESCE(failure, '') FROM connected_conversations",
+        )?;
+        let conv_rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in conv_rows {
+            let (title, failure) = row?;
+            for (idx, marker) in forbidden_values.iter().enumerate() {
+                let label = forbidden_labels[idx];
+                assert!(
+                    !title.contains(marker),
+                    "display_title leaked forbidden {label}"
+                );
+                assert!(
+                    !failure.contains(marker),
+                    "binding failure leaked forbidden {label}"
+                );
+            }
+        }
+
+        let mut turn_stmt = db.prepare("SELECT COALESCE(failure, '') FROM conversation_turns")?;
+        let turn_rows = turn_stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in turn_rows {
+            let failure = row?;
+            for (idx, marker) in forbidden_values.iter().enumerate() {
+                let label = forbidden_labels[idx];
+                assert!(
+                    !failure.contains(marker),
+                    "turn failure leaked forbidden {label}"
+                );
+            }
         }
     }
+    drop(db);
 
     let mut log_files = Vec::new();
     collect_files(&c.env.log_dir(), &mut log_files);
@@ -490,16 +499,21 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 
 // spec: project/instrukt/spec/feature/company/message-attachments UC-MA2
 #[test]
-fn non_audio_attachments_are_surfaced_without_downloading() {
+fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_marked()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut c = Company::new("");
+    let pdf_bytes = b"%PDF-1.7-INVOICE-PAYLOAD";
+    let md_bytes = b"# Company Notes\nRevenue grew 20%.\n";
+
     c.slack
-        .host_file("F_PDF", "application/pdf", b"%PDF-1.7-UNUSED".to_vec());
+        .host_file("F_PDF", "application/pdf", pdf_bytes.to_vec());
     c.slack
-        .host_file("F_VID", "video/mp4", b"MP4-VIDEO-UNUSED".to_vec());
+        .host_file("F_MD", "text/markdown", md_bytes.to_vec());
     c.run();
 
     let pdf_url = c.slack.file_url("F_PDF");
-    let vid_url = c.slack.file_url("F_VID");
+    let md_url = c.slack.file_url("F_MD");
+    let unpermitted_url = c.slack.file_url("F_UNPERMITTED");
 
     // Turn 0: non-audio file alone (no typed text).
     c.slack.direct_with_files(
@@ -511,49 +525,98 @@ fn non_audio_attachments_are_surfaced_without_downloading() {
             "id": "F_PDF",
             "name": "invoice.pdf",
             "mimetype": "application/pdf",
-            "size": 15,
+            "size": pdf_bytes.len(),
             "url_private_download": pdf_url,
         }]),
     );
     let session = c.session();
+    let turn0_files = c.runtime.message_attachments(&session, 0);
+    assert_eq!(turn0_files.len(), 1);
+    assert_eq!(turn0_files[0].name, "invoice.pdf");
+    assert_eq!(turn0_files[0].mime_type, "application/pdf");
+    assert_eq!(std::fs::read(&turn0_files[0].path)?, pdf_bytes);
     c.finish_turn(&session, 0, "Got the PDF.");
     wait("first non-audio reply posts", || c.slack.posts().len() == 1);
 
-    // Turn 1: typed text + PDF + ordinary video/mp4 (NOT `subtype: "slack_audio"`).
+    // Turn 1: non-audio file with typed text.
     c.slack.direct_with_files(
         "D2",
         "USTEVEN",
-        "Please compare these.",
+        "Please review these notes.",
         None,
-        json!([
-            {
-                "id": "F_PDF",
-                "name": "invoice.pdf",
-                "mimetype": "application/pdf",
-                "size": 15,
-                "url_private_download": pdf_url,
-            },
-            {
-                "id": "F_VID",
-                "name": "demo.mp4",
-                "mimetype": "video/mp4",
-                "size": 16,
-                "url_private_download": vid_url,
-            }
-        ]),
+        json!([{
+            "id": "F_MD",
+            "name": "notes.md",
+            "mimetype": "text/markdown",
+            "size": md_bytes.len(),
+            "url_private_download": md_url,
+        }]),
     );
     wait("second non-audio turn arrives", || {
         c.runtime.message_count(&session) == 2
     });
-    assert_eq!(c.slack.file_downloads(), 0);
-
-    insta::assert_snapshot!(
-        "non-audio-attachments-delivered",
-        format!("{}\n---\n{}", c.input(&session, 0), c.input(&session, 1))
-    );
-    c.finish_turn(&session, 1, "Compared both files.");
+    let turn1_files = c.runtime.message_attachments(&session, 1);
+    assert_eq!(turn1_files.len(), 1);
+    assert_eq!(turn1_files[0].name, "notes.md");
+    assert_eq!(turn1_files[0].mime_type, "text/markdown");
+    assert_eq!(std::fs::read(&turn1_files[0].path)?, md_bytes);
+    c.finish_turn(&session, 1, "Reviewed the notes.");
     wait("second non-audio reply posts", || {
         c.slack.posts().len() == 2
     });
-    assert_eq!(c.slack.file_downloads(), 0);
+
+    // Turn 2: undeliverable file arrives named and marked as not delivered.
+    c.slack.direct_with_files(
+        "D2",
+        "USTEVEN",
+        "Please review this file.",
+        None,
+        json!([{
+            "id": "F_UNPERMITTED",
+            "name": "private.pdf",
+            "mimetype": "application/pdf",
+            "size": 40,
+            "url_private_download": unpermitted_url,
+        }]),
+    );
+    wait("third non-audio turn arrives", || {
+        c.runtime.message_count(&session) == 3
+    });
+    assert!(c.runtime.message_attachments(&session, 2).is_empty());
+    c.finish_turn(
+        &session,
+        2,
+        "Noted that private.pdf could not be delivered.",
+    );
+    wait("third non-audio reply posts", || c.slack.posts().len() == 3);
+
+    insta::assert_snapshot!(
+        "non-audio-attachments-delivered",
+        format!(
+            "{}\n---\n{}\n---\n{}",
+            c.input(&session, 0),
+            c.input(&session, 1),
+            c.input(&session, 2)
+        )
+    );
+
+    // Stop the runner before scanning INSTRUKT_HOME so transient runner files
+    // cannot disappear between directory enumeration and reading.
+    c.stop_runner();
+
+    // Zero copy of file bytes anywhere inside INSTRUKT_HOME.
+    let mut home_files = Vec::new();
+    collect_files(&c.env.instrukt_home(), &mut home_files);
+    for path in home_files {
+        let bytes = std::fs::read(&path)?;
+        for marker in [pdf_bytes.as_slice(), md_bytes.as_slice()] {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker),
+                "file bytes persisted under INSTRUKT_HOME at {}",
+                path.display()
+            );
+        }
+    }
+
+    Ok(())
 }

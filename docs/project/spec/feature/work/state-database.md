@@ -284,7 +284,7 @@ bindings) only through work's command contract.
 | `group_slug` | The holder's last-known slug, for a holder not stored on this computer, or `NULL`. |
 | `schedule` | A task's schedule: an ISO-8601 instant with offset, or `cron:<five fields>`; `NULL` for none. |
 | `catch_up` | `once` or `skip`. |
-| `agent`, `tier` | A task's agent preference and tier, or `NULL`. |
+| `retired_agent`, `retired_tier` | Historical task preference preserved on upgrade. New records leave both empty and work commands never select from them. |
 | `claim_machine`, `claim_session`, `claim_at` | The execution claim: holding computer, claiming session, time; `NULL` when unclaimed. `claim.held` is `claim_machine IS NOT NULL`. |
 | `branch` | The work branch recorded at build start. |
 | `delivered_commit`, `delivered_at`, `delivered_by` | Completion evidence. |
@@ -762,6 +762,21 @@ I/O inside transactions):
   (`project`, `candidate`, `canonical`, `coverage`, `name`, `moment`,
   `recorded_at`, `withdrawn_at`, `uncovered`, `imported`; primary key
   `(project, candidate)`).
+- **`review_publications`** — external bookkeeping of what this computer last
+  wrote of a verdict or gate-hold commit status at each GitHub destination
+  (`project`, `commit_id`, `destination_kind` in `status` or `pull_review`,
+  `pull_request` — `0` for commit status, pull-request number for pull review,
+  `verdict`, `name` digest or gate-hold cause, `moment`, `status_state`,
+  `status_description`, `review_url`, `written_at`; primary key
+  `(project, commit_id, destination_kind, pull_request)`, added in schema
+  migration 55). Written only after GitHub accepts or confirms a destination
+  (never a pre-effect mirror, `sdlc/policy/state-storage`), deleted for that
+  destination when a write failure leaves the outcome unknown (and preserved on
+  known-refused or pre-wire failures), read to decide owed writes without
+  reading GitHub first (`project/instrukt/spec/feature/work/github-apps`,
+  Verdict publication — an absent row triggers a conditional read before
+  writing), and retired once its commit or pull request leaves active
+  eligibility.
 
 ### Runner tables
 
@@ -962,41 +977,64 @@ is a retired row so its earliest surviving member (`event`, `approval`,
 `github_mention`, or `recovery`) inherits the group's `selected_content`,
 `waiting` slot, `retry_blocked` flag, acceptance/entry evidence, and `group_id`
 without violating `runtime_input_waiting` or stranding surviving active inputs.
-**MCP sign-in tables** — what signing in to a company's MCP servers keeps,
-under `project/instrukt/spec/feature/runner/mcp-access`. A person is their
-email address in lower case. These tables hold credentials; they are written
-to no file other than this database, and their values appear in no log,
-status or recorded cause.
+
+**MCP sign-in tables** — The login owner in
+`project/instrukt/spec/domain/runner` supplies the same `(company, person)`
+pair for generations, logins and pending sign-ins. Both fields are empty
+strings for the machine operator. For a company speaker they hold the
+company slug and the lower-case email address. Token encryption authenticates
+that pair together with the server. Sharing a client registration never
+merges those keys.
+
+These tables hold credentials. They are written to no file other than this
+database, and their values appear in no log, status or recorded cause.
+Every stored credential column in this database —
+`mcp_logins.access_token`, `mcp_logins.refresh_token`,
+`mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier` — is
+encrypted at rest before SQLite writes it using authenticated encryption
+(`AES-256-GCM`, fresh 96-bit random nonce per write, encoded as
+`enc:v1:<base64url-no-pad(nonce || ciphertext || tag)>`) with length-prefixed
+Associated Authenticated Data binding the table name, column name, and
+canonical row primary key. The 256-bit key (`INSTRUKT_STATE_KEY`, 64 hex
+characters) lives outside this database in machine-local
+`<selected INSTRUKT_HOME>/secrets.env`
+(`project/instrukt/spec/feature/configuration/owned-files`), never in SQLite
+or any company home. Key loading/provisioning and encryption run outside
+`state/writer.lock` (or in memory using a pre-loaded key during migration and
+compare-and-swap renewal) so runtime credential encryption adds zero SQLite
+lock waits or busy timeouts. On schema 56 or newer, any non-`NULL` value in an
+encrypted column lacking the `enc:v1:` envelope, failing AEAD or AAD
+verification, or read without a valid 256-bit `INSTRUKT_STATE_KEY` fails
+closed without disclosing ciphertext or key material.
 
 **`mcp_registrations`** — one registration of a client. Key: `return_id`.
 
 | Column | Meaning |
 | --- | --- |
-| `company`, `server`, `issuer` | The company home, the server and the authorization server it was made for; `company` and `server` are `NULL` for a host-level shared OAuth client (`mcp_clients.<name>`), which shares one `return_id` across every company referencing it. |
+| `company`, `server`, `issuer` | The company and server for a local registration and the authorization server it belongs to. A host registration has `NULL` company and server and one `return_id` shared by all machine and company declarations referencing that client. |
 | `host_client` | The global `mcp_clients.<name>` key for a shared host client registration; `NULL` for a company-scoped registration. |
 | `declared` | `1` for a client declared under `sign_in.client` or global `mcp_clients.<name>`, whose secret is read from its owning secrets file; `0` for a client instrukt registered dynamically. |
 | `client_id` | The client's identifier, for a declared client as it was declared when the registration was made. |
-| `client_secret`, `secret_digest` | A registered client's secret, `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
+| `client_secret`, `secret_digest` | A dynamically registered confidential client's secret encrypted at rest (`enc:v1:...`, AAD bound to `return_id`), `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
 | `return_address` | The return address the client was registered with. |
 | `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
 **`company_issuers`** — dropped by version 46.
 
-**`mcp_generations`** — Key: `(company, person, server)`. Column:
-`generation`, raised by every removal of that person's login or open sign-ins
-for that server.
+**`mcp_generations`** — The `generation` watermark for `(company, person, server)`
+advances on removal and survives deletion of the login.
 
 **`mcp_logins`** — one signed-in login. Key: `(company, person, server)`.
 
 | Column | Meaning |
 | --- | --- |
 | `resource` | The server's `url` the login was issued for. |
-| `subject` | The OpenID Connect `sub` recorded at sign-in; `NULL` with a declared identity request. |
+| `subject` | The verified OpenID Connect `sub` when available, otherwise `NULL`. It identifies the provider account independently of the local login key. |
 | `return_id` | The registration it was issued to (`mcp_registrations.return_id`, naming its authorization server and client). |
-| `access_token`, `expires_at` | The access token and when it runs out; `expires_at` is `NULL` when the server gave no lifetime, which means unknown. |
-| `checked` | `1` once who the access token identifies as has been confirmed; `0` while a renewed access token waits for that check, during which it is not used. |
-| `refresh_token` | The refresh token; `NULL` when the server issued none. |
+| `access_token`, `expires_at` | The access token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`) and when it runs out; `expires_at` is `NULL` when the server gave no lifetime, which means unknown. |
+| `checked` | `1` when the token has passed the checks for its login owner under `project/instrukt/spec/feature/runner/mcp-access`. An accepted machine token has this value on storage. `0` keeps a renewed company token unusable pending its identity check. |
+| `refresh_token` | The refresh token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`); `NULL` when the server issued none. |
 | `scopes` | The scopes granted, as the server gave them. |
 | `signed_in_at`, `renewed_at` | When the person signed in, and when instrukt last renewed it. |
 | `renewing_until` | While a renewal runs, when its claim lapses; `NULL` otherwise. |
@@ -1010,39 +1048,43 @@ the state. At most one row per company, person and server is `open` or
 | `company`, `person`, `server` | Whose sign-in it is, and to which server. |
 | `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
 | `generation` | The generation of that company, person and server when it was made. |
-| `connector`, `conversation`, `message`, `recipient` | The addressed message whose call started it, and the person's identity on that connector, to whom its direct messages go. |
+| `connector`, `conversation`, `message`, `recipient` | The originating company message and the speaker's connector identity. All four are empty strings for the machine operator. |
 | `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
 | `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
-| `code_verifier`, `nonce` | The PKCE verifier and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
-| `link` | The link while the connector has not accepted it; `NULL` afterwards. |
+| `code_verifier`, `nonce` | The PKCE verifier encrypted at rest (`enc:v1:...`, AAD bound to `state_digest`) and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
+| `link` | The company link until the connector accepts it. Always `NULL` for the machine operator. |
 | `created_at`, `expires_at` | When it was made, and ten minutes after. |
 | `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
-| `link_sent_at`, `told_at` | When the connector accepted the link, and the closing direct message; `NULL` while outstanding. |
+| `link_sent_at`, `told_at` | When the connector accepted the link and closing message respectively. `NULL` while outstanding and for all machine sign-ins. |
 | `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
 | `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
 
-**`mcp_sign_in_waiters`** — the calls waiting on a sign-in. Key:
-`(state_digest, waiter)`. Column: `waiting_until`, the end of that call's own
-wait. A call removes only its own row when it stops waiting.
+**`mcp_sign_in_waiters`** — Only company calls wait. Each owns one
+`(state_digest, waiter)` row with its deadline in `waiting_until` and
+removes only its own row when it stops waiting.
 
-A sign-in and the call that starts it, with its waiter row, are written in one
-transaction, only when the generation the start captured is still current. Claiming a return moves the sign-in from `open` to `exchanging`
-in one transaction before anything is sent to the authorization server. A
-sign-in's `completed` state and its login are written in one transaction,
-only when its generation is still current; it reads the waiter rows to decide
-whether waiting calls take the login or the person is told to ask again. A
-renewal writes its new access token, lifetime and refresh token in one
-transaction, only when the generation is unchanged. A removal raises the
-generation, deletes the login and cancels the sign-ins that are open or being
-exchanged in one transaction.
+A start checks the captured generation and current registration and writes
+the sign-in and any initial waiter in one transaction. A change to a host
+registration's return address cancels its pending machine sign-ins in the
+same transaction. Claiming a return moves an unexpired `open` row to
+`exchanging` before code exchange. Completion installs the login and
+closes that row atomically while it is still exchanging under the same
+generation and active registration. Only company completion consults the
+waiters to decide whether to tell the speaker to ask again.
+
+A renewal replaces the tokens and lifetime together while it still holds
+the claim on the same login and generation. Removal advances the generation,
+deletes the login and cancels open and exchanging sign-ins for the selected
+key in one transaction.
 
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
-reuses for CI polling and review observation/recognition reads, or `''` for
-ETag-only GitHub-mention and co-review surface reads). GitHub-mention surface
-validators use the `mentions:` key prefix (`MENTIONS_PREFIX`,
-`mentions:<todo_id>:<surface_kind>:<target_number>`), co-review surface
-validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+reuses for CI polling and review observation/recognition reads — and that
+review recognition reuses on any non-sweep round for eligible heads that no
+GitHub change names, without issuing a GitHub request — or `''` for ETag-only
+GitHub-mention and co-review surface reads). GitHub-mention surface validators use the `mentions:` key prefix
+(`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
+co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
 `coreview:<pull_request>:<surface_kind>`), and review observation/recognition
 validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
 exclusively through runner's unified `RequestValidators` contract, while CI
@@ -1153,7 +1195,70 @@ the developer was notified. Key: `(project, todo_id)`. Columns: `project`,
 `todo_id`, `session`, `notified`, `occurrence` (the failed run the hold was
 set for).
 
-**`wakeups`** — one row: `last_at`, the last wake-up.
+**`wakeups`** — one row: `last_at`, the last wake-up, and `last_sweep_at`
+(added in schema migration 55; nullable RFC 3339 UTC timestamp of this
+computer's last completed GitHub source sweep, `NULL` before any sweep
+completes; `project/instrukt/spec/domain/runner`, Change notices and the
+sweep).
+
+**`outside_call_counts`** — runner-owned authoritative per-home outside-call
+counts (`project/instrukt/spec/domain/runner`, Outside call count;
+`project/instrukt/design/architecture/outside-gate`, Counting calls; added in
+schema migration 55). Key: `(hour_utc, service, scope, resource, caller,
+charged)`.
+
+| Column | Meaning |
+| --- | --- |
+| `hour_utc` | Hour bucket as RFC 3339 UTC truncated to the hour (`YYYY-MM-DDTHH:00:00Z`). |
+| `service` | Outside service name (e.g. `github`, `github-app`, `slack`, `s3`, `llm`, `mcp`, `self-update`). |
+| `scope` | Allowance scope key (such as API origin or account/bucket scope). |
+| `resource` | Rate-limit resource reported by the service (e.g. `core`, `graphql`), or empty string when unnamed. |
+| `caller` | Stable caller identity (runner loop/pass name or CLI command path). |
+| `charged` | `1` when charged against the service's allowance, `0` when free under the service's documented rule (e.g. GitHub `304 Not Modified`). |
+| `count` | Positive integer request count accumulated for that bucket and tuple. |
+
+Rows are added in one short transaction under `state/writer.lock` per hand-over
+(at the end of each runner pass and when a one-shot command exits, never
+spanning network I/O). Hours older than seven days are pruned in the same
+hand-over transaction.
+
+**`outside_allowance_marks`** — runner-owned authoritative nearing-end marks
+for outside-service allowances (`project/instrukt/spec/domain/runner`, Outside
+call count; `project/instrukt/spec/feature/runner/anomaly-notification`; added
+in schema migration 55). Key: `(service, scope, resource, reset_at)`.
+
+| Column | Meaning |
+| --- | --- |
+| `service`, `scope`, `resource` | Allowance coordinates matching `outside_call_counts`. |
+| `reset_at` | RFC 3339 UTC timestamp when the service's allowance window resets. |
+| `limit_total` | Service-reported allowance limit for the window. |
+| `remaining` | Lowest service-reported remaining count observed in the window. |
+| `trigger_caller` | Caller whose request received the nearing-end answer (`remaining * 5 <= limit_total`). |
+| `marked_at` | RFC 3339 UTC timestamp when the mark was recorded or updated. |
+| `notified_at` | RFC 3339 UTC timestamp when `runner.notify` was sent for this window; `NULL` until notified (at most once per allowance and window). |
+
+Marks for ended windows past the seven-day retention horizon are pruned during
+count hand-over.
+
+**`read_heads`** — runner-owned external bookkeeping of the Git head last read
+on GitHub (or, for a company knowledge proposal, opened or checked as unmet)
+per project and Git-observed subject (`project/instrukt/spec/domain/runner`,
+Change notices and the sweep; added in schema migration 55). Key:
+`(project, subject_kind, subject_key)`.
+
+| Column | Meaning |
+| --- | --- |
+| `project` | Project slug. |
+| `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, or `proposal`. |
+| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
+| `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+
+Rows are written in one short transaction under `state/writer.lock` after the
+GitHub read (or proposal opening or unmet readiness check) finishes, never
+spanning network I/O. One row exists per subject Git observation currently
+finds; rows for subjects Git observation no longer finds (candidate promoted or
+replaced, dependency branch deleted, proposal merged or closed) are removed.
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
 on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,
@@ -1230,7 +1335,7 @@ conversation, message)`.
 
 | Column | Meaning |
 | --- | --- |
-| `dispatch_command_id` | Deterministic runtime input command identity persisted immediately before runtime dispatch (reused on `attempt_status = 'dispatched'` crash/restart redelivery; rotated to a fresh identity on `attempt_status = 'retry_pending'` confirmed failed-turn retry). Matched lock-free by `instrukt mcp`, admin-DM `instrukt config`, `post-commit` proposals, `instrukt company reply`, and `instrukt company status` against `RuntimeAdapter::read_state`'s `active_turn.input_id`. |
+| `dispatch_command_id` | Deterministic runtime input command identity persisted immediately before runtime dispatch (reused on `attempt_status = 'dispatched'` crash/restart redelivery; rotated to a fresh identity on `attempt_status = 'retry_pending'` confirmed failed-turn retry). Matched lock-free by `instrukt mcp`, `post-commit` proposals, `instrukt company reply`, and `instrukt company status` against `RuntimeAdapter::read_state`'s `active_turn.input_id`. |
 | `attempt_status` | Lifecycle state of the current attempt: `'dispatched'` (written before `send_input`; redelivery after restart reuses `dispatch_command_id` and re-attaches via `read_state`), `'retry_pending'` (written only once `read_state` confirms the prior turn failed without an explicit reply while retries remain, right before returning delayed `AckKind::Nak`; next JetStream delivery mints a fresh `dispatch_command_id` and `boundary`), or `'settled'` (terminal settlement completed; any duplicate delivery acknowledges immediately). |
 | `retry_count` | Non-negative integer (`DEFAULT 0`) incremented each time a confirmed failed turn transitions to `'retry_pending'` (backfilled from `conversation_messages.failed_turns` by migration 51). Preserves `ColdMembership`'s `complete: input.is_some() && retry_count == 0` check so retried turns whose earlier attempt input was overwritten never misclassify attempt 1 as `NotMember`. |
 | `boundary` | Framing boundary token for the current dispatched attempt, used for stale-acknowledgement rejection and `ColdMembership` verification. |
@@ -1321,6 +1426,53 @@ hold zero raw conversation message text (only `connected_conversations.request`
 retains the captured opening `RuntimeStart` brief for keyed start replay and
 opening-turn `ColdMembership`).
 
+**Schema migration 56 (at-rest encryption of stored credentials):** At the
+backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`,
+which replaces plaintext stored credentials with encrypted values in both the
+new pre-migration backup copy and any earlier pre-migrate backup copies),
+upgrading a pre-v56 `state/instrukt.db`:
+
+1. Inspects the live database read-only before acquiring `state/writer.lock`,
+   classifying non-`NULL` values in `mcp_logins.{access_token,refresh_token}`,
+   `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier` as
+   either `enc:v1:` envelopes or plaintext:
+   - When the live database holds any `enc:v1:` envelope (such as a restored
+     encrypted pre-v56 backup), the upgrade boundary loads the existing
+     `INSTRUKT_STATE_KEY` read-only from
+     `<selected INSTRUKT_HOME>/secrets.env` (failing closed without generating
+     a new key if absent) and passes it into migration 56.
+   - Otherwise, when the live database or any earlier pre-migration backup copy
+     holds plaintext credentials, the upgrade boundary loads or atomically
+     generates `INSTRUKT_STATE_KEY` in `<selected INSTRUKT_HOME>/secrets.env`
+     under `secrets.lock` (reusing any valid pre-provisioned key) and passes it
+     into migration 56.
+   - Homes with zero credential rows in the live store and zero plaintext
+     earlier pre-migration backups advance to version 56 without creating or
+     modifying `secrets.env`.
+2. In one transaction under `state/writer.lock`, processes every non-`NULL`
+   value in `mcp_logins.{access_token,refresh_token}`,
+   `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`
+   (refusing if any credential row exists without a supplied key): values
+   lacking the `enc:v1:` prefix are encrypted in place with `AES-256-GCM`
+   (`enc:v1:...`) and their row/column AAD; values already carrying the
+   `enc:v1:` prefix are authenticated under `INSTRUKT_STATE_KEY` and that AAD —
+   valid envelopes are kept untouched (so restoring an encrypted pre-v56 backup
+   onto a schema-56 or newer build never double-encrypts), and any `enc:v1:`
+   value that fails verification (such as a foreign key or tampered envelope)
+   is never re-encrypted and fails closed naming the database path, credential
+   field, and `INSTRUKT_STATE_KEY`.
+3. Immediately after migration 56 commits (only when plaintext credential rows
+   were encrypted in the live store), runs `VACUUM` and
+   `PRAGMA wal_checkpoint(TRUNCATE)` under `state/writer.lock` (bounded by
+   `BUSY_TIMEOUT`) so zero pre-v56 plaintext bytes remain in SQLite freelist
+   pages, unallocated cell space, or `state/instrukt.db-wal`. If
+   `PRAGMA wal_checkpoint(TRUNCATE)` cannot empty the WAL because another
+   process holds a pre-v56 reader past `BUSY_TIMEOUT`, the upgrade fails closed
+   naming `state/instrukt.db-wal` and the recovery command rather than
+   succeeding with plaintext WAL frames on disk. Subsequent
+   `instrukt backup run` archives carry encrypted `state/instrukt.db` alongside
+   `secrets.env` inside the `age`-encrypted archive with zero plaintext tokens.
+
 ### Retention
 
 A removed todo's rows are purged with it when its recovery window expires.
@@ -1376,10 +1528,17 @@ submissions remain in `events` as operational accounting.
 
 The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model subjects, typed
 available/unavailable/degraded status, optional absolute expiry and reason.
-Migration moves the prior todo preference column and its fast/med/slow values
-to tier light/standard/strong. Absence of capacity marks means available;
+Absence of capacity marks means available;
 expired marks lapse at the command clock. These are internal storage details;
 agents use `instrukt agents availability|status`, never direct database queries.
+
+The upgrade retires the task preference on every retained todo without
+changing its schedule, approvals, bindings or history. Previous preference
+values remain historical evidence only. Retained runtime requests and
+manual reservations preserve captured selections, options, start keys,
+session observations and retry state. Their former preference lists have
+no selection effect under
+`project/instrukt/spec/feature/runner/session-continuity`.
 
 ## Use cases
 
@@ -1440,15 +1599,35 @@ And the holding process goes on reading and writing the database, seeing that co
 And the database passes its integrity check
 ```
 
+### UC-SD7: Upgrading a state database encrypts existing stored credentials in place without leaving plaintext on disk
+
+```gherkin
+Given a computer has a pre-v56 state database holding plaintext MCP login tokens, a confidential dynamic client secret, and an active sign-in verifier alongside retained work records
+And an earlier pre-migration backup directory under `backups/pre-migrate-*` also holds a pre-v56 state database copy with plaintext MCP login tokens
+When the operator inspects pending upgrades with `instrukt install --check`
+Then both the older state database and the earlier pre-migration backup holding plaintext credentials are reported without modifying disk
+When the operator runs `instrukt install`
+Then the state database advances to the current schema version with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
+And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, the new pre-migration backup copy, or the earlier pre-migration backup copy
+And both the new and earlier pre-migration backup copies retain their original schema versions, non-credential records, and validly encrypted credentials that survive restoration onto a schema-56 build without double-encryption
+And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database
+```
+
 
 ## Known caveats
 
 - UC-SD1 is retired: reading the database directly is not a feature; agents use instrukt's commands. Its id is not reused.
 
 - The local event log grows with activity; retaining it does not extend stream replay or repeat dropping.
-- A signed-in login and its refresh token lie in this database for as long
-  as the login is kept; any process of the same operating-system user can
-  read them.
+- Stored MCP credentials (`mcp_logins.access_token`,
+  `mcp_logins.refresh_token`, `mcp_registrations.client_secret`, and
+  `mcp_sign_ins.code_verifier`) are encrypted at rest in this database under
+  `INSTRUKT_STATE_KEY` in machine-local `secrets.env`; losing or replacing that
+  key without a backup makes existing encrypted rows unreadable until cleared
+  with `instrukt mcp sign-out` and re-signed in. Any process of the same
+  operating-system user that can read both `secrets.env` and `state/instrukt.db`
+  shares that OS-user trust boundary; company isolation uses separate Linux
+  guests (`project/instrukt/design/architecture/company-hosting`).
 - Conversation text is kept without a limit: addressed messages, what
   accompanied them, their framed input and the answers stay in the database,
   with the names and email addresses of the people who addressed an agent.
@@ -1512,3 +1691,5 @@ And the database passes its integrity check
 - [project/instrukt/spec/feature/runner/procedure-event-delivery](../runner/procedure-event-delivery.md)
 - [project/instrukt/spec/feature/runner/event-activation](../runner/event-activation.md) — the event log's events and consumers
 - [sdlc/policy/state-storage](../../../../domain/sdlc/policy/state-storage.md)
+
+- [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md)

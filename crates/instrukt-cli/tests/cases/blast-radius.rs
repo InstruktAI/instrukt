@@ -78,10 +78,6 @@ fn seed(env: &TestEnv, sha: &str, graph: Value) {
     assert!(published.cleanup_failures.is_empty());
 }
 
-fn stdout(assert: assert_cmd::assert::Assert) -> String {
-    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
-}
-
 fn mapped() -> Value {
     GraphBuilder::default()
         .located("a::run", "src/a.rs", "run", "L1-9")
@@ -105,8 +101,8 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
     let env = TestEnv::new();
     let repo = project(&env);
     // With no mapped revision the agent is told to explore by hand.
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
             .success(),
     );
     insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
@@ -118,8 +114,8 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
 
     // Relative arguments are relative to the repository root, wherever the
     // caller stands; an absolute path inside the root is made relative.
-    let out = stdout(
-        env.run(
+    let out = common::stdout(
+        &env.run(
             &sub,
             [
                 "blueprint".as_ref(),
@@ -141,8 +137,8 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
     ");
 
     // Files with no dependents say so and name the revision.
-    let out = stdout(
-        env.run(
+    let out = common::stdout(
+        &env.run(
             repo.path(),
             ["blueprint", "affected", "src/c.rs", "./src/e.rs"],
         )
@@ -160,8 +156,8 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
         r#"{"nodes": [{"id": "x", "source_file": "/abs.rs"}], "links": []}"#,
     )
     .unwrap();
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
             .success(),
     );
     insta::assert_snapshot!(out, @"blueprint unavailable: no graph of this project to answer from; explore by hand");
@@ -177,8 +173,8 @@ fn an_agent_learns_what_depends_on_the_files_it_changes() {
             .link("z", "a", "uses")
             .build(),
     );
-    let out = stdout(
-        env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
+    let out = common::stdout(
+        &env.run(repo.path(), ["blueprint", "affected", "src/a.rs"])
             .success(),
     );
     insta::assert_snapshot!(out, @r"

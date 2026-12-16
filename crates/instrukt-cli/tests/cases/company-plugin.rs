@@ -9,6 +9,7 @@
 )]
 
 use assert_cmd::assert::Assert;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use serde_json::Value;
 
 use crate::common::{self, Repo, TestEnv};
@@ -47,7 +48,7 @@ fn company(env: &TestEnv) -> Repo {
     let repo = env.git_repo("acme");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write(
@@ -336,7 +337,7 @@ fn an_operator_learns_whether_the_held_plugin_matches_its_documents() {
 fn company_capabilities_project_into_the_published_skill_and_fail_closed() {
     let env = TestEnv::new();
     let repo = company(&env);
-    let make_company_yaml = |purpose: &str, excluded_extra: &str| {
+    let make_company_yaml = |purpose: &str, members_block: &str, excluded_extra: &str| {
         format!(
             r#"schema_version: 8
 company: acme
@@ -356,22 +357,27 @@ mcp:
     description: Operate Acme ERPNext records
     speaker_login: sign-in
 members:
-  anna:
-    name: Anna Bakker
-    email: anna@acme.example
-    credentials:
-      erpnext: "${{ANNA_ERP_KEY}}"
-  zoe:
-    email: zoe@acme.example
-webhooks:
+{members_block}webhooks:
   erp:
     secret: "${{ERP_WEBHOOK_SECRET}}"
 {excluded_extra}"#
         )
     };
+    let initial_members = r#"  anna:
+    name: Anna Bakker
+    email: anna@acme.example
+    credentials:
+      erpnext: "${ANNA_ERP_KEY}"
+  zoe:
+    email: zoe@acme.example
+"#;
     repo.write(
         "company.yaml",
-        &make_company_yaml("Deployments and incidents", "profiles: [default]\n"),
+        &make_company_yaml(
+            "Deployments and incidents",
+            initial_members,
+            "profiles: [default]\n",
+        ),
     );
 
     skills(&env, &repo, &[]).success();
@@ -385,6 +391,7 @@ webhooks:
         "company.yaml",
         &make_company_yaml(
             "Deployments, incidents, and releases",
+            initial_members,
             "profiles: [default]\n",
         ),
     );
@@ -393,11 +400,21 @@ webhooks:
     assert_ne!(repo.read(SKILL), skill);
     let v1 = version(&repo);
 
-    // Changing an excluded field leaves SKILL.md and the plugin version unchanged.
+    // Changing an excluded setting or member binding leaves SKILL.md and the plugin version unchanged.
+    let updated_members = r#"  anna:
+    name: Anna de Vries
+    email: anna@acme.example
+    credentials:
+      erpnext: "${ANNA_ERP_KEY}"
+  bram:
+    name: Bram Jansen
+    email: bram@acme.example
+"#;
     repo.write(
         "company.yaml",
         &make_company_yaml(
             "Deployments, incidents, and releases",
+            updated_members,
             "profiles: [default, night]\n",
         ),
     );
@@ -465,7 +482,7 @@ fn company_skill_excludes_local_snippets_and_ships_knowledge_source_of_truth_pri
     };
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"),
     )
     .write("company.yaml", "schema_version: 8\ncompany: acme\n")
     .write(

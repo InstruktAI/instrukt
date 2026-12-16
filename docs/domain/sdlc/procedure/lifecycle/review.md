@@ -12,6 +12,7 @@ description: Shared review execution contract for lanes, evidence, citations, se
 - [sdlc/policy/no-semantic-validators](../../policy/no-semantic-validators.md)
 - [sdlc/principle/module-depth](../../principle/module-depth.md)
 - [sdlc/policy/substrate-anchoring](../../policy/substrate-anchoring.md)
+- [general/principle/trust-and-guardrails](../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
@@ -271,7 +272,7 @@ prescribe speculative defenses.
 
 The review result carries findings, investigation leads, and the verdict. It
 names no owner, destination, or decision for another party: what follows a
-review is the dispatching orchestrator's (`general/procedure/orchestration`).
+review is the dispatching orchestrator's (`sdlc/procedure/orchestration`).
 
 A finding is valid only when all four hold:
 
@@ -296,9 +297,13 @@ A finding is valid only when all four hold:
    scope, without prescribing implementation. When an upstream artifact itself
    prescribes a standing-principle violation or an unreachable premise, state
    the closure as the compliant state of the reviewed target; routing any
-   upstream revision belongs to the orchestrator (`general/procedure/orchestration`).
+   upstream revision belongs to the orchestrator (`sdlc/procedure/orchestration`).
    A closure that waits on a decision or an authorization names no state of the
-   target.
+   target. A closure that has the target refuse an agent operating inside the
+   platform because of its role, session, or assignment is within the frozen
+   scope only where the applicable intent or a governing contract calls for
+   that refusal; otherwise it changes the intended behavioral outcome, which is
+   the human's to change (`general/policy/human-contract`).
 
 A finding that claims a defect establishes, from current sources, that a
 reachable condition triggers it (`sdlc/concept/defect-evidence` — including a
@@ -323,12 +328,26 @@ Use this format:
 
 ```text
 Severity — Policy: <citation>
-Location: <file:line>
+Location: <file:line | commit-sha:metadata-field>
 Violation: <one sentence stating what the target does that the cited rule forbids>
 Method: <how the finding was discovered or reproduced — e.g. direct source or document comparison, concrete deliberate-misuse path, or real-use producer / unassisted ordinary-use steps — explicitly disclosing any constructed inputs, synthetic setup, state tampering, environment modification, or timing control>
 Evidence: <each factual premise of the violation, with the observation that shows it>
 Closure: <the state of the target that resolves it, within the frozen scope, stated without prescribing implementation>
 ```
+
+Apply `system/policy/public-surface-privacy` across the report, including
+leads and replies. For a privacy finding give the location and disclosed
+category without copying private values. Where publishing a location,
+method or observation would itself cause exposure, cite a non-disclosing
+reference in the affected field that an authorized reader can resolve to
+the precise evidence. Verify the evidence yourself. A reference can carry
+an observation privately, never substitute for one you lack.
+
+Keep the supported finding and its severity in the verdict calculation.
+If a complete safe report is impossible even with references, follow
+`general/procedure/exposure-response` and Recovery before writing the report.
+The review remains blocked. Never drop or downgrade a supported finding to
+make the report publishable.
 
 Every finding states its `Method:` by default without being asked, so the
 reviewer checks admissibility before filing and the receiving author and
@@ -424,7 +443,7 @@ pass that crosses the threshold, and not again; the count keeps rendering
 afterwards. The count summons no one.
 
 `todo-orchestrator` owns continuation, as it owns the loop's lifecycle
-execution (`general/procedure/orchestration`); the reviewer keeps verdict
+execution (`sdlc/procedure/orchestration`); the reviewer keeps verdict
 authority, and the producer keeps disposition and implementation authority.
 Before requesting another pass, the orchestrator establishes from the current
 delta and findings what remains unresolved and why the next act can resolve it

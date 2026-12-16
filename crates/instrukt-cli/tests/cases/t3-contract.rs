@@ -8,10 +8,15 @@
 #[path = "../support/t3_contract.rs"]
 mod release;
 use crate::{
-    common::{self, TestEnv},
+    common::{
+        self, TestEnv,
+        t3_readiness::{IssuedSession, SessionLabel, SessionScope},
+    },
     fixtures::t3::FakeT3,
 };
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
+use instrukt_runtime::RuntimeAdapter as _;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -44,32 +49,43 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "fake" => (|| -> anyhow::Result<()> {
                 let advertised = release::authenticated_environment()?;
                 let readiness = release::readiness()?;
+                let adapter =
+                    instrukt_runtime_t3::T3::long_lived(instrukt_core::config::Env::from_process());
                 release::cli(
                     &["thread", "send", "--", "contract-thread", "-"],
                     Some("contract queued input"),
                 )?;
-                let result = release::observe("contract-thread")?;
-                let websocket = release::websocket_dispatch("contract-thread")?;
+                let result = release::observe(&adapter, "contract-thread")?;
+                let websocket = release::websocket_dispatch(&adapter, "contract-thread")?;
                 let shown: Value = serde_json::from_str(&release::cli(
                     &["thread", "show", "--json", "contract-thread"],
                     None,
                 )?)?;
-                let native_launch = release::native_launch_contract(
-                    root,
-                    shown["thread"]["projectId"].as_str().unwrap(),
-                )?;
+                let project_id = shown["thread"]["projectId"].as_str().unwrap();
+                let turn_files =
+                    release::turn_files_contract(&adapter, root, project_id, "contract-thread")?;
+                let native_launch = release::native_launch_contract(root, project_id)?;
                 let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
-                let projects = release::project_boundary(root, &root.join("project"))?;
+                let projects = release::project_boundary(&adapter, root, &root.join("project"))?;
                 let worktree_activity =
-                    release::worktree_activity_contract(root, &root.join("project"))?;
-                let worktree_activity_controls =
-                    release::fake_worktree_activity_controls(root, &root.join("project"))?;
-                let behavioral_activity =
-                    release::behavioral_activity(&root.join("project"), "contract-thread")?;
+                    release::worktree_activity_contract(&adapter, root, &root.join("project"))?;
+                let worktree_activity_controls = release::fake_worktree_activity_controls(
+                    &adapter,
+                    root,
+                    &root.join("project"),
+                )?;
+                let behavioral_activity = release::behavioral_activity(
+                    &adapter,
+                    &root.join("project"),
+                    "contract-thread",
+                )?;
+                let steering = release::fake_steering(&adapter, root)?;
+                // Revoke the leased read token explicitly before finishing the worker stage.
+                adapter.shutdown();
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":release::fake_steering(root)?,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -100,12 +116,15 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         env.set_env("T3CODE_NO_BROWSER", "true");
         env.set_env("T3CODE_TELEMETRY_ENABLED", "false");
         let project = env.git_repo("project");
-        project.write("instrukt.yaml", "schema_version: 6\nproject: contract\n");
+        project.write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: contract\n"),
+        );
         project.commit("feat: disposable contract project");
         fs::create_dir_all(env.instrukt_home()).unwrap();
         fs::write(
             env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 15\nrunner: {runtime: t3}\nmodules: {history: true}\n",
+            "schema_version: 16\nrunner: {runtime: t3}\nmodules: {history: true}\n",
         )
         .unwrap();
         let mut overlay_env = TestEnv::new();
@@ -115,7 +134,10 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         overlay_env.set_env("T3CODE_NO_BROWSER", "true");
         overlay_env.set_env("T3CODE_TELEMETRY_ENABLED", "false");
         let overlay_project = overlay_env.git_repo("project");
-        overlay_project.write("instrukt.yaml", "schema_version: 6\nproject: contract\n");
+        overlay_project.write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: contract\n"),
+        );
         overlay_project.commit("feat: disposable overlay contract project");
         // The owner of `docs/system/` the overlay-link check publishes.
         crate::fixtures::documented::project(
@@ -142,7 +164,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         fs::create_dir_all(overlay_env.instrukt_home()).unwrap();
         fs::write(
             overlay_env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 15\nrunner: {runtime: t3}\n",
+            "schema_version: 16\nrunner: {runtime: t3}\n",
         )
         .unwrap();
         manifest["operation"] =
@@ -224,6 +246,9 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
             "messages",
             real["fixture"]["messages"].clone(),
         );
+        // Migrate the fake projection schema before any thread projection so
+        // `orchestration_v2_projection_messages.updated_at` is populated for every row.
+        fake.migrate_projection();
         // Worktree-activity fixture threads matching the real worker's setup.
         let fake_idle_wt = fake_env.path("wt-idle");
         let fake_active_wt = fake_env.path("wt-active");
@@ -271,7 +296,6 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         // The retention fixture thread: settled long enough ago and opened
         // since, through the fake's controls for what the release reaches
         // with management commands.
-        fake.migrate_projection();
         fake.next_thread_id(release::RETENTION_THREAD);
         let retained = fake.developer_starts_in(project.path());
         fake.settle_at(&retained, "2026-11-10T12:00:00Z");
@@ -299,6 +323,35 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["worker_failures"]["fake"] =
             json!(fake_result.as_ref().err().map(|error| format!("{error:#}")));
         fake_result.unwrap();
+        let mut live_reads = 0usize;
+        let mut project_snapshots = 0usize;
+        for entry in fs::read_dir(fake_env.path("t3-readiness/tokens")).unwrap() {
+            let token = IssuedSession::read(&entry.unwrap().path());
+            match token.label {
+                SessionLabel::LiveRead => {
+                    assert_eq!(token.scope, SessionScope::Read);
+                    assert!(token.revoked, "leased live-read session must be revoked");
+                    live_reads += 1;
+                }
+                SessionLabel::ProjectSnapshot => {
+                    assert_eq!(token.scope, SessionScope::Read);
+                    assert!(
+                        token.revoked,
+                        "one-shot project-snapshot session must be revoked"
+                    );
+                    project_snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            live_reads, 1,
+            "multi-read contract phases must reuse one leased instrukt-live-read session"
+        );
+        assert_eq!(
+            project_snapshots, 1,
+            "only the intentional one-shot project check may issue instrukt-project-snapshot"
+        );
         let emulated: Value =
             serde_json::from_slice(&fs::read(fake_env.path("fake.json")).unwrap()).unwrap();
         manifest["controlled_admission_refusals"] = emulated["admission_refusals"].clone();
@@ -344,6 +397,13 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["native_launch"] = real["native_launch"].clone();
         assert_eq!(real["websocket_dispatch"], emulated["websocket_dispatch"]);
         manifest["websocket_dispatch"] = real["websocket_dispatch"].clone();
+        manifest["operation"] =
+            json!("Turn-file upload, claim, delete, replay, and pre-send declared-limit refusal");
+        assert_eq!(real["turn_files"], emulated["turn_files"]);
+        manifest["turn_files"] = real["turn_files"].clone();
+        manifest["fake_operations"]["turn_files"] = json!(
+            "compared attachments.createUploadUrl, signed HTTP upload, thread claim on both launch and dispatch, pending-upload deletion limited to issued uploads (preserving an unrelated staged pending upload), identical commandId replay without double-claiming, and pre-send over-80-MiB PNG refusal with zero server uploads or receipts"
+        );
         manifest["fake_operations"]["WebSocket dispatch"] = json!(
             "compared queued acceptance, duplicate suppression and rejection of omitted provenance"
         );

@@ -616,7 +616,6 @@ mod tests {
             group: None,
             schedule: None,
             catch_up: Default::default(),
-            agent: None,
             branch: None,
             delivery: None,
             removal: None,

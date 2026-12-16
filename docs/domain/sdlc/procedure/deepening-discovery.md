@@ -1,6 +1,6 @@
 ---
 description: Surface and rank deepening opportunities, select one through agent judgment and independent peer falsification, then converge on that module's interface within settled ownership and scope.
-activation_trigger: Use when asked to find refactoring or deepening opportunities in a codebase, to run an architecture improvement sweep, or to design or redesign one module's interface.
+activation_trigger: Use when asked to find single-module refactoring or deepening opportunities in a codebase, or to design or redesign one module's interface.
 ---
 
 # Deepening Discovery — Procedure

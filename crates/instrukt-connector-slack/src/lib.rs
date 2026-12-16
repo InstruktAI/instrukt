@@ -13,10 +13,10 @@ use std::time::Duration;
 use instrukt_connector::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError,
     Declaration, Declared, DirectMessageError, DirectMessageReceipt, Earlier, Field, Inbox,
-    Incoming, Kind, Place, ReachableTargets, RefusalReason, ResolvedTarget, Rule, SecretResolver,
-    Sender, Status, TargetError, TargetSpec,
+    Incoming, Kind, Place, ReachableChannel, ReachableMember, RefusalReason, ResolvedTarget, Rule,
+    SecretResolver, Sender, Status, TargetError, TargetSpec,
 };
-use instrukt_outside::{Gate, Wait};
+use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
 use serde_json::Value;
 use slack_morphism::SlackApiToken;
@@ -97,7 +97,8 @@ pub static SLACK_DECLARATION: Declaration = Declaration {
     key: SLACK,
     message_chars: SLACK_MESSAGE_LIMIT,
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
-    setup: "Each company's workspace has its own Slack app, named `agent`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
+    setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
+A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
 The agent hears a channel only once it has been invited to it.",
@@ -193,6 +194,9 @@ fn loopback(uri: &http::Uri) -> bool {
 pub struct SlackEndpoint {
     /// The outside gate every client this endpoint makes judges through.
     gate: Gate,
+    /// Host-made outside-call meter counting Slack Web API, file download, and Socket Mode opens.
+    meter: CallMeter,
+    caller: String,
     api: String,
     local: bool,
 }
@@ -205,12 +209,25 @@ impl SlackEndpoint {
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
     ) -> Result<Self, SlackError> {
+        Self::from_lookup_metered(lookup, gate, CallMeter::new(), "connector.slack")
+    }
+
+    /// Like [`Self::from_lookup`], attaching the host-made outside-call `meter`
+    /// and caller identity.
+    pub fn from_lookup_metered(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        gate: Gate,
+        meter: CallMeter,
+        caller: &str,
+    ) -> Result<Self, SlackError> {
         match lookup(API_URL_SETTING)
             .as_deref()
             .filter(|url| !url.trim().is_empty())
         {
             None => Ok(Self {
                 gate,
+                meter,
+                caller: caller.to_owned(),
                 api: SLACK_API.into(),
                 local: false,
             }),
@@ -221,6 +238,8 @@ impl SlackEndpoint {
                 }
                 Ok(Self {
                     gate,
+                    meter,
+                    caller: caller.to_owned(),
                     api: url.trim_end_matches('/').to_owned(),
                     local: true,
                 })
@@ -517,13 +536,16 @@ impl SlackKind {
     }
 
     /// The Slack kind of a process whose environment `lookup` answers,
-    /// judging through the host's `gate`: its endpoint refuses a Slack API
-    /// address that is neither Slack's own nor a loopback stand-in.
+    /// judging through the host's `gate` and counting calls in `meter`: its
+    /// endpoint refuses a Slack API address that is neither Slack's own nor a
+    /// loopback stand-in.
     pub fn build(
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
+        meter: CallMeter,
+        caller: &str,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
-        SlackEndpoint::from_lookup(lookup, gate)
+        SlackEndpoint::from_lookup_metered(lookup, gate, meter, caller)
             .map(|endpoint| Box::new(Self::new(endpoint)) as Box<dyn Kind>)
             .map_err(|error| ConnectorError::new(error.to_string()))
     }
@@ -875,8 +897,12 @@ impl Connector for Slack {
             .map_err(slack_failed)
     }
 
-    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
-        _targets::list_targets(self).await
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
+        _targets::list_members(self).await
+    }
+
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        _targets::list_channels(self).await
     }
 
     async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {

@@ -1,6 +1,6 @@
 ---
-source_sha256: da3392f61d6f9b2ca6731a7fc94f18c53d4ed5980f1eb6d2aa0c0858da7f8f68
-model: gemini-4-neon
+source_sha256: bbedd5d9d49aa52ac538d95db2a1a3376aaab6abbf245816bc59f6c6ab60a771
+model: claude-fable-5-2
 ---
 - MUST keep qualified boundaries qualified, working to the intended meaning, not the narrowest parse -- collapsing them replaces the user's meaning.
 - MUST change only tests under a tests-only scope; on a test naming a missing symbol, inspect the removing commit and trace its callers before judging which side is stale; deliberately removed production code stays removed -- the scope never reached it.

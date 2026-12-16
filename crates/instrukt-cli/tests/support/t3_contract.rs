@@ -15,8 +15,8 @@ use instrukt_core::{
 };
 use instrukt_runner::process;
 use instrukt_runtime::{
-    Capability, ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter, RuntimeStart,
-    SessionState, WorktreeActivity, cold_text::Role,
+    Capability, DispatchError, ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter,
+    RuntimeError, RuntimeStart, SessionState, TurnFile, WorktreeActivity, cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
 use serde_json::{Value, json};
@@ -351,8 +351,7 @@ fn rpc_exit(token: &str, tag: &str, payload: Value) -> Result<Value> {
     bail!("RPC frame bound: {tag}")
 }
 
-pub fn observe(id: &str) -> Result<Value> {
-    let adapter = T3::default();
+pub fn observe(adapter: &T3, id: &str) -> Result<Value> {
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let state = adapter.read_state(&session)?;
     ensure!(
@@ -771,7 +770,7 @@ pub fn overlay_links(root: &Path) -> Result<Value> {
 }
 
 /// Source-grounded steering data is a fixture control, not live provider execution.
-pub fn fake_steering(root: &Path) -> Result<Value> {
+pub fn fake_steering(adapter: &T3, root: &Path) -> Result<Value> {
     let path = root.join("t3-state/contract-thread.json");
     let mut thread: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let run = thread["messages"][0]["runId"].clone();
@@ -781,7 +780,6 @@ pub fn fake_steering(root: &Path) -> Result<Value> {
         .context("fixture messages")?
         .push(json!({"role":"user","text":"contract steering input","runId":run}));
     fs::write(path, thread.to_string())?;
-    let adapter = T3::default();
     let session = SessionRef::parse("t3:contract-thread")?;
     let now = "2026-11-10T12:00:00Z".parse()?;
     ensure!(
@@ -812,13 +810,12 @@ pub fn fake_steering(root: &Path) -> Result<Value> {
 
 /// Exercise the production WebSocket adapter against a deferred opening
 /// input. The runtime can accept and queue work without entering a provider.
-pub fn websocket_dispatch(id: &str) -> Result<Value> {
-    let adapter = T3::default();
+pub fn websocket_dispatch(adapter: &T3, id: &str) -> Result<Value> {
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let command = "contract-websocket";
     let text = "contract WebSocket queued input";
     for _ in 0..2 {
-        adapter.dispatch_send(&session, command, text, &mut || Ok(()))?;
+        adapter.dispatch_send(&session, command, text, &[], &mut || Ok(()))?;
     }
     let observation = adapter.observe_input(&session, text, "2026-11-10T12:00:00Z".parse()?)?;
     ensure!(
@@ -857,6 +854,401 @@ pub fn websocket_dispatch(id: &str) -> Result<Value> {
     }
     token.revoke()?;
     Ok(json!({"queued":true,"inputs_after_replay":count,"missing_provenance_rejected":true}))
+}
+
+fn list_pending_attachments(root: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let mut names = std::collections::BTreeSet::new();
+    let real_dir = Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/attachments");
+    if real_dir.is_dir() {
+        for entry in fs::read_dir(&real_dir)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name.starts_with("pending-") {
+                names.insert(name);
+            }
+        }
+    }
+    let fake_dir = root.join("t3-readiness/pending-attachments");
+    if fake_dir.is_dir() {
+        for entry in fs::read_dir(&fake_dir)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name.starts_with("pending-") {
+                names.insert(name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn stage_foreign_pending_upload(token: &str) -> Result<String> {
+    let port = descriptor_port(Path::new(&std::env::var("T3CODE_HOME")?))?;
+    let bytes = b"FOREIGN-PENDING-UPLOAD";
+    let created = rpc(
+        token,
+        "attachments.createUploadUrl",
+        json!({
+            "type": "file",
+            "name": "foreign.txt",
+            "mimeType": "text/plain",
+            "sizeBytes": bytes.len(),
+        }),
+    )?;
+    let attachment_id = created["attachmentId"]
+        .as_str()
+        .context("foreign attachmentId")?
+        .to_owned();
+    let relative_url = created["relativeUrl"]
+        .as_str()
+        .context("foreign relativeUrl")?;
+    let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
+        request_timeout: BOUND,
+        follow_redirects: false,
+        ..Default::default()
+    })?;
+    let url = format!("http://127.0.0.1:{port}{relative_url}");
+    let bearer = format!("Bearer {token}");
+    let status = instrukt_outside::runtime::block_on(async {
+        client
+            .post(&url)
+            .header(reqwest::header::AUTHORIZATION, bearer.as_str())
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .header(reqwest::header::CONTENT_LENGTH, bytes.len())
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map(|response| response.status())
+    })??;
+    ensure!(
+        status == reqwest::StatusCode::NO_CONTENT,
+        "staging foreign pending upload returned HTTP {status}"
+    );
+    Ok(attachment_id)
+}
+
+fn read_claimed_attachment_bytes(root: &Path, thread_id: &str, att_id: &str) -> Result<Vec<u8>> {
+    let fake_path = root
+        .join("t3-state/attachments")
+        .join(thread_id)
+        .join(att_id);
+    if fake_path.is_file() {
+        return Ok(fs::read(fake_path)?);
+    }
+    let real_dir = Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/attachments");
+    if real_dir.is_dir() {
+        let prefix = format!("{att_id}.");
+        for entry in fs::read_dir(&real_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == att_id || name.starts_with(&prefix) {
+                return Ok(fs::read(entry.path())?);
+            }
+        }
+    }
+    bail!("claimed attachment {att_id} for thread {thread_id} not found on disk")
+}
+
+/// Exercise turn-file upload, claim, pending-upload deletion limited to issued
+/// uploads, idempotent replay, and pre-send declared-limit refusal through the
+/// real `T3` adapter on both launch and dispatch against pinned T3 and fake T3.
+pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -> Result<Value> {
+    use std::sync::Arc;
+
+    // Stage one unrelated pending upload before running any adapter operation
+    // so every delete check proves only uploads issued by that operation were removed.
+    let mut foreign_token = Token::scoped(&["orchestration:operate"])?;
+    let foreign_id = stage_foreign_pending_upload(&foreign_token.secret)?;
+    let foreign_pending = list_pending_attachments(root)?;
+    ensure!(
+        !foreign_pending.is_empty()
+            && foreign_pending
+                .iter()
+                .all(|name| name == &foreign_id || name.starts_with(&format!("{foreign_id}."))),
+        "foreign pending upload `{foreign_id}` not isolated in pending store: {foreign_pending:?}"
+    );
+
+    let db = instrukt_core::state_db::rusqlite::Connection::open_with_flags(
+        Path::new(&std::env::var("T3CODE_HOME")?).join("userdata/statev2.sqlite"),
+        instrukt_core::state_db::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+
+    // 1. Launch with files: upload -> claim on opening message -> delete only
+    //    launch's uploads, then replay with identical commandId without double-claiming.
+    let launch_thread = "contract-turn-files-launch";
+    let launch_text = "contract launch turn files input";
+    let launch_payload_bytes = b"%PDF-1.7-LAUNCH-BYTES";
+    let launch_files = vec![TurnFile {
+        name: "opening.pdf".into(),
+        media_type: "application/pdf".into(),
+        bytes: Arc::from(launch_payload_bytes.as_slice()),
+    }];
+    let ok_launch_req = RuntimeStart {
+        key: "instrukt:contract:turn-files-launch".into(),
+        checkout: root.join("project"),
+        worktree: None,
+        brief: launch_text.into(),
+        title: "Contract Turn Files Launch".into(),
+        selection: Some(instrukt_core::config::AgentSelection {
+            profile: instrukt_core::ids::ProfileName::parse("default")?,
+            kind: instrukt_core::config::HarnessKind::Codex,
+            instance: instrukt_core::ids::ProviderInstanceId::parse("codex")?,
+            model: "default".into(),
+            effort: None,
+            options: std::collections::BTreeMap::new(),
+        }),
+        selection_evidence: None,
+        launch_modes: Some(instrukt_runtime::ResolvedLaunchModes {
+            runtime: instrukt_runtime::LaunchRuntimeMode::ApprovalRequired,
+            interaction: instrukt_runtime::LaunchInteractionMode::Default,
+            source: "contract".into(),
+        }),
+        native_launch: Some(NativeLaunch {
+            project_id: project.to_owned(),
+            thread_id: launch_thread.into(),
+            command_id: "contract-turn-files-launch-cmd".into(),
+            existing_worktree: Some(root.join("project")),
+        }),
+        candidates: None,
+    };
+    for _ in 0..2 {
+        let created = adapter.create_thread(&ok_launch_req, &launch_files)?;
+        ensure!(
+            created == SessionRef::parse(&format!("t3:{launch_thread}"))?,
+            "create_thread with files returned unexpected session: {created}"
+        );
+    }
+    ensure!(
+        list_pending_attachments(root)? == foreign_pending,
+        "launch cleanup must delete only its own uploads and preserve unrelated pending upload `{foreign_id}`"
+    );
+    let mut launch_stmt = db.prepare(
+        "SELECT payload_json FROM orchestration_v2_projection_messages
+         WHERE thread_id=?1 AND role='user' AND json_extract(payload_json,'$.text')=?2",
+    )?;
+    let launch_rows: Vec<String> = launch_stmt
+        .query_map(
+            instrukt_core::state_db::rusqlite::params![launch_thread, launch_text],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    ensure!(
+        launch_rows.len() == 1,
+        "launch turn-files replay must leave exactly 1 message row, got {}",
+        launch_rows.len()
+    );
+    let launch_msg: Value = serde_json::from_str(&launch_rows[0])?;
+    let launch_claimed = launch_msg["attachments"]
+        .as_array()
+        .context("projected launch message missing attachments array")?;
+    ensure!(
+        launch_claimed.len() == 1,
+        "expected exactly 1 claimed launch attachment after replay, got {}",
+        launch_claimed.len()
+    );
+    let launch_att = &launch_claimed[0];
+    ensure!(
+        launch_att["name"] == "opening.pdf"
+            && launch_att["mimeType"] == "application/pdf"
+            && launch_att["sizeBytes"] == launch_payload_bytes.len(),
+        "claimed launch attachment metadata mismatch: {launch_att}"
+    );
+    let launch_att_id = launch_att["id"]
+        .as_str()
+        .context("claimed launch attachment id")?;
+    let launch_stored = read_claimed_attachment_bytes(root, launch_thread, launch_att_id)?;
+    ensure!(
+        launch_stored == launch_payload_bytes,
+        "claimed launch attachment bytes altered on disk"
+    );
+
+    // 2. Dispatch with files: upload -> claim -> delete only dispatch's uploads
+    //    on first delivery, then replay with identical commandId without double-claiming.
+    let session = SessionRef::parse(&format!("t3:{id}"))?;
+    let command = "contract-turn-files-dispatch";
+    let text = "contract turn files input";
+    let payload_bytes = b"%PDF-1.7-CONTRACT-BYTES";
+    let files = vec![TurnFile {
+        name: "brief.pdf".into(),
+        media_type: "application/pdf".into(),
+        bytes: Arc::from(payload_bytes.as_slice()),
+    }];
+    for _ in 0..2 {
+        adapter.dispatch_send(&session, command, text, &files, &mut || Ok(()))?;
+    }
+    ensure!(
+        list_pending_attachments(root)? == foreign_pending,
+        "dispatch cleanup must delete only its own uploads and preserve unrelated pending upload `{foreign_id}`"
+    );
+
+    let mut stmt = db.prepare(
+        "SELECT payload_json FROM orchestration_v2_projection_messages
+         WHERE thread_id=?1 AND role='user' AND json_extract(payload_json,'$.text')=?2",
+    )?;
+    let rows: Vec<String> = stmt
+        .query_map(
+            instrukt_core::state_db::rusqlite::params![id, text],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    ensure!(
+        rows.len() == 1,
+        "turn-files replay must leave exactly 1 message row, got {}",
+        rows.len()
+    );
+    let msg: Value = serde_json::from_str(&rows[0])?;
+    let claimed = msg["attachments"]
+        .as_array()
+        .context("projected message missing attachments array")?;
+    ensure!(
+        claimed.len() == 1,
+        "expected exactly 1 claimed attachment after replay, got {}",
+        claimed.len()
+    );
+    let att = &claimed[0];
+    ensure!(
+        att["name"] == "brief.pdf"
+            && att["mimeType"] == "application/pdf"
+            && att["sizeBytes"] == payload_bytes.len(),
+        "claimed attachment metadata mismatch: {att}"
+    );
+    let att_id = att["id"].as_str().context("claimed attachment id")?;
+    let stored = read_claimed_attachment_bytes(root, id, att_id)?;
+    ensure!(
+        stored == payload_bytes,
+        "claimed attachment bytes altered on disk"
+    );
+
+    // 3. Declared-limit refusal BEFORE sending: two 45 MiB PNGs (90 MiB > 80 MiB image cap)
+    //    must fail permanently in both `T3::dispatch_send` and `T3::create_thread` before
+    //    `before_write`, before any upload, leaving foreign pending upload intact and zero receipts.
+    let forty_five_mib: Arc<[u8]> = Arc::from(vec![0x89u8; 45 * 1024 * 1024]);
+    let over_limit = vec![
+        TurnFile {
+            name: "first.png".into(),
+            media_type: "image/png".into(),
+            bytes: Arc::clone(&forty_five_mib),
+        },
+        TurnFile {
+            name: "second.png".into(),
+            media_type: "image/png".into(),
+            bytes: Arc::clone(&forty_five_mib),
+        },
+    ];
+    let over_cmd = "contract-over-image-limit";
+    let mut before_write_called = false;
+    let dispatch_err = adapter
+        .dispatch_send(
+            &session,
+            over_cmd,
+            "should refuse",
+            &over_limit,
+            &mut || {
+                before_write_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("over-80-MiB PNG batch must be refused pre-send on dispatch_send");
+    ensure!(
+        !before_write_called,
+        "before_write callback must not run on pre-send limit refusal"
+    );
+    ensure!(
+        matches!(
+            dispatch_err,
+            DispatchError::BeforeFrame(RuntimeError::Refused(_))
+        ),
+        "expected BeforeFrame(Refused), got: {dispatch_err:?}"
+    );
+
+    let launch_cmd = "contract-over-image-limit-launch-cmd";
+    let launch_req = RuntimeStart {
+        key: "instrukt:contract:over-limit".into(),
+        checkout: root.join("project"),
+        worktree: None,
+        brief: "should refuse launch".into(),
+        title: "Over Limit Launch".into(),
+        selection: Some(instrukt_core::config::AgentSelection {
+            profile: instrukt_core::ids::ProfileName::parse("default")?,
+            kind: instrukt_core::config::HarnessKind::Codex,
+            instance: instrukt_core::ids::ProviderInstanceId::parse("codex")?,
+            model: "default".into(),
+            effort: None,
+            options: std::collections::BTreeMap::new(),
+        }),
+        selection_evidence: None,
+        launch_modes: Some(instrukt_runtime::ResolvedLaunchModes {
+            runtime: instrukt_runtime::LaunchRuntimeMode::ApprovalRequired,
+            interaction: instrukt_runtime::LaunchInteractionMode::Default,
+            source: "contract".into(),
+        }),
+        native_launch: Some(NativeLaunch {
+            project_id: project.to_owned(),
+            thread_id: "contract-over-image-limit-thread".into(),
+            command_id: launch_cmd.into(),
+            existing_worktree: None,
+        }),
+        candidates: None,
+    };
+    let launch_err = adapter
+        .create_thread(&launch_req, &over_limit)
+        .expect_err("over-80-MiB PNG batch must be refused pre-send on create_thread");
+    ensure!(
+        matches!(launch_err, RuntimeError::Refused(_)),
+        "expected RuntimeError::Refused on create_thread, got: {launch_err:?}"
+    );
+
+    ensure!(
+        list_pending_attachments(root)? == foreign_pending,
+        "pre-send refusal must leave only the unrelated foreign pending upload"
+    );
+    let receipt_count: u32 = db.query_row(
+        "SELECT count(*) FROM orchestration_command_receipts WHERE command_id IN (?1, ?2)",
+        instrukt_core::state_db::rusqlite::params![over_cmd, launch_cmd],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        receipt_count == 0,
+        "pre-send refusal must create zero command receipts on server"
+    );
+    let fake_receipts = root.join("t3-state/dispatch-receipts.sqlite");
+    if fake_receipts.is_file() {
+        let fdb = instrukt_core::state_db::rusqlite::Connection::open_with_flags(
+            &fake_receipts,
+            instrukt_core::state_db::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let fake_count: u32 = fdb.query_row(
+            "SELECT count(*) FROM command_receipts WHERE command_id IN (?1, ?2)",
+            instrukt_core::state_db::rusqlite::params![over_cmd, launch_cmd],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            fake_count == 0,
+            "pre-send refusal must create zero fake dispatch receipts"
+        );
+    }
+
+    // 4. Clean up the staged foreign pending upload and confirm the pending store is empty.
+    rpc(
+        &foreign_token.secret,
+        "attachments.delete",
+        json!({ "attachmentId": foreign_id }),
+    )?;
+    foreign_token.revoke()?;
+    ensure!(
+        list_pending_attachments(root)?.is_empty(),
+        "deleting the foreign pending upload must empty the pending store"
+    );
+
+    Ok(json!({
+        "launch_claimed_count_after_replay": launch_claimed.len(),
+        "launch_claimed_bytes_match": true,
+        "dispatch_claimed_count_after_replay": claimed.len(),
+        "dispatch_claimed_bytes_match": true,
+        "foreign_pending_preserved": true,
+        "pending_after_foreign_delete": 0,
+        "dispatch_over_limit_refused_pre_send": true,
+        "launch_over_limit_refused_pre_send": true,
+        "zero_receipts_on_refusal": true,
+    }))
 }
 
 /// The thread the production purge contract removes.
@@ -1446,11 +1838,12 @@ fn project_title(id: &str) -> Result<Option<String>> {
 /// is rooted at an ancestor registers the checkout and resolves to it. An
 /// ensured company home is titled with its repository name; another root
 /// keeps the title T3 gives it. `project` is a registered project's root.
-pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
-    let adapter = T3::default();
+pub fn project_boundary(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
     let added = root.join("added-root");
     fs::create_dir_all(&added)?;
-    let before = adapter.execution_root(&added, ExecutionRootMode::Check)?;
+    // Keep one initial check on a one-shot adapter so `instrukt-project-snapshot`
+    // issue/revoke stays verified on both real T3 and its fake.
+    let before = T3::default().execution_root(&added, ExecutionRootMode::Check)?;
     let ensured = adapter.execution_root(&added, ExecutionRootMode::Ensure)?;
     let company_name = ProjectSlug::parse("contract")?;
     let company = Home::from_env()?.company_dir(&company_name);
@@ -1480,7 +1873,6 @@ pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
             project_id: String::new(),
             existing_worktree: None,
         }),
-        preferences: Vec::new(),
         selection: None,
         selection_evidence: None,
         checkout: nested.clone(),
@@ -1488,7 +1880,7 @@ pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
         title: "Ancestor-only contract launch".into(),
         brief: "Never started.".into(),
         worktree: None,
-        profiles: Default::default(),
+        candidates: None,
     };
     // Mode resolution needs a provider selection the contract does not
     // make; the project is resolved before it, so a refusal after
@@ -1511,8 +1903,7 @@ pub fn project_boundary(root: &Path, project: &Path) -> Result<Value> {
 /// Provider-free `worktree_activity` agreement across real T3 and its fake:
 /// unregistered checkout -> Idle, idle/other/missing-hint/deleted -> Idle,
 /// active (deferred start -> preparing) -> Active with or without hint_session.
-pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> {
-    let adapter = T3::default();
+pub fn worktree_activity_contract(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
     ensure!(
         adapter.supports(Capability::WorktreeActivity),
         "T3 adapter must advertise Capability::WorktreeActivity"
@@ -1615,8 +2006,7 @@ pub fn worktree_activity_contract(root: &Path, project: &Path) -> Result<Value> 
 }
 
 /// Fake-only controls for provider-dependent live shell states and fault modes.
-pub fn fake_worktree_activity_controls(root: &Path, project: &Path) -> Result<Value> {
-    let adapter = T3::default();
+pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
     let state = root.join("t3-state");
     let wt_ctrl = root.join("wt-control");
     let wt_sub = root.join("wt-subagent");
@@ -1770,9 +2160,11 @@ pub fn fake_worktree_activity_controls(root: &Path, project: &Path) -> Result<Va
 pub fn real(root: &Path) -> Result<()> {
     grammar()?;
     let _server = Server::start(root)?;
-    let adapter = T3::default();
     let home = Home::from_env()?;
     let env = instrukt_core::config::Env::from_process();
+    // Declared after `_server` so `ReadTokenLease::drop` revokes the leased
+    // session before the server stops even on early return or panic.
+    let adapter = T3::long_lived(env.clone());
     let advertised = authenticated_environment()?;
     fs::write(
         root.join("authenticated-environment.json"),
@@ -1813,7 +2205,7 @@ pub fn real(root: &Path) -> Result<()> {
     }
     let project = find_project()?.context("registered temporary project")?;
     let native_launch = native_launch_contract(root, &project)?;
-    let projects = project_boundary(root, &root.join("project"))?;
+    let projects = project_boundary(&adapter, root, &root.join("project"))?;
     let id = "contract-thread";
     rpc(
         &token.secret,
@@ -1891,8 +2283,9 @@ pub fn real(root: &Path) -> Result<()> {
             == Some("ProjectionStoreThreadNotFoundError"),
         "missing thread must retain its typed ProjectionStoreThreadNotFoundError cause: {missing_exit}"
     );
-    let result = observe(id)?;
-    let websocket = websocket_dispatch(id)?;
+    let result = observe(&adapter, id)?;
+    let websocket = websocket_dispatch(&adapter, id)?;
+    let turn_files = turn_files_contract(&adapter, root, &project, id)?;
     let idle_wt = root.join("wt-idle");
     let active_wt = root.join("wt-active");
     fs::create_dir_all(&idle_wt)?;
@@ -1912,18 +2305,22 @@ pub fn real(root: &Path) -> Result<()> {
         "orchestration.dispatchCommand",
         json!({"type":"message.dispatch","commandId":"contract-wt-active-defer","threadId":WORKTREE_ACTIVE_THREAD,"messageId":"contract-wt-active-input","text":"contract wt active input","attachments":[],"createdBy":"user","creationSource":"web","dispatchMode":{"type":"defer_start"}}),
     )?;
-    let worktree_activity = worktree_activity_contract(root, &root.join("project"))?;
+    let worktree_activity = worktree_activity_contract(&adapter, root, &root.join("project"))?;
     retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
-    let behavioral_activity = behavioral_activity(&root.join("project"), id)?;
+    let behavioral_activity = behavioral_activity(&adapter, &root.join("project"), id)?;
+    // Keep one missing-thread projection on a one-shot adapter so
+    // `instrukt-thread-read` issue/revoke remains verified against real T3.
     ensure!(
-        adapter
+        T3::default()
             .read_state(&SessionRef::parse("t3:contract-missing")?)?
             .state()
             == SessionState::Gone,
         "unknown thread meaning"
     );
     token.revoke()?;
+    // Revoke the shared read lease explicitly before stopping the disposable server.
+    adapter.shutdown();
     // History reads T3's database at rest: the text read retains the
     // fixture thread with every human UI message T3 persisted of it, each with
     // its role and text as T3 holds them, and nothing else T3 wrote of it;
@@ -2012,16 +2409,15 @@ pub fn real(root: &Path) -> Result<()> {
     );
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"behavioral_activity":behavioral_activity})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"behavioral_activity":behavioral_activity})
             .to_string(),
     )?;
     Ok(())
 }
 
-pub fn behavioral_activity(project: &Path, expected_thread: &str) -> Result<Value> {
+pub fn behavioral_activity(adapter: &T3, project: &Path, expected_thread: &str) -> Result<Value> {
     use instrukt_runtime::purge::{ExecutionRevision, PurgeObservation};
 
-    let adapter = T3::default();
     let home = Home::from_env()?;
     let env = instrukt_core::config::Env::from_process();
     ensure!(

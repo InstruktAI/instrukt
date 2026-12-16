@@ -127,7 +127,8 @@ preserving todos → runner → runtime → core. The runner likewise declares
 conversation hosting in `instrukt run` and the conversation assignment lookup;
 `instrukt-company` implements them (along with direct explicit replies for
 `instrukt company reply`, direct outreach for `instrukt company message`,
-target discovery for `instrukt company targets`, and curated status updates for
+workspace member and reachable channel discovery for `instrukt company members`
+and `instrukt company channels`, and curated status updates for
 `instrukt company status`) and the CLI wires them, preserving
 company → runner → runtime → core. Blueprint supplies its release-owned tool
 lifecycle to runner's module installation; runner consumes that API rather than
@@ -248,7 +249,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | Path | Holds | Re-created from |
 | --- | --- | --- |
 | `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings, global `llm` model endpoints) | the user |
-| `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, model order/tier, App references) and provider-instance tier chains; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
+| `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, ordered model candidates, App references) and provider-instance profiles; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`) |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's committed settings document in its repository checkout (alongside committed `instrukt.yaml`) and its owner-only machine-local `secrets.env` (`project/instrukt/spec/feature/configuration/company-homes`) | the company's repository checkout (`company.yaml`); protected secrets commands or home backup (`secrets.env`) |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
@@ -309,15 +310,17 @@ and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
 `instrukt company reply` committing only a short post-effect settlement write
 in `state/instrukt.db` after connector acceptance (never holding
-`state/writer.lock` across external network I/O). Synchronous read-only or
-single-file company commands (`instrukt company targets`,
-`instrukt company message`, `instrukt company status`, `instrukt mcp`, admin-DM
-`instrukt config`, and `post-commit` knowledge proposals) never acquire
-`state/writer.lock`. Legacy `state/company-turn-status/*.json` currently
-remains on disk as a fenced divergence tracked in
-`project/instrukt/design/architecture/homes` (not a pattern for new features
-under `project/instrukt/adr/0003-two-store-sqlite-ceiling` and
-`project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+`state/writer.lock` across external network I/O). The binding reads for
+`instrukt company members`, `instrukt company channels`, `instrukt company message`,
+`instrukt company status`, `instrukt mcp`, and `post-commit` knowledge proposals
+take no writer lock. Discovery also runs connector calls without that lock.
+After output, the CLI hands off any outside-call counts in a short transaction
+that can wait for the shared writer lock
+(`project/instrukt/design/architecture/outside-gate`). Legacy
+`state/company-turn-status/*.json` currently remains on disk as a fenced
+divergence tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
@@ -533,6 +536,21 @@ carries no binary and upgrades none on its own; a `stable` skill and binary of
 the same release share one version. Everything set up afterwards goes through
 the CLI into the configuration layers, never into the skill
 (`project/instrukt/spec/domain/distribution`).
+
+The CLI wires one set of migration participants for installation and live
+restore. Runner inspects the home at the point of use, after the swap for a
+live restore. Each owner supplies its findings, backup targets and conversion
+through runner's `MigrationParticipant` interface
+(`sdlc/policy/domain-ownership`). A participant keeps the inspected work for
+that invocation. The read-only check ends with findings.
+
+Runner owns the order across participants and the shared backup barrier
+(`project/instrukt/spec/feature/runner/module-installation`). A participant
+can require a copy of an unchanged resource when another owner migrates.
+Work decides which company inputs its state migration needs and how to
+protect credentials in copies. A failure stops the sequence and preserves
+the record of completed steps. Cleanup that depends on successful migration
+runs last.
 
 ### Publish
 

@@ -76,8 +76,8 @@ The default is **skip unless justified**, not "produce when applicable."
   request carries, what this surface shows — it is this context's rule: it
   stands as a use case only when it is falsifiable without the owner's outcome
   in its `Then` clauses, and otherwise is at most one sentence with the owner's
-  id (`general/policy/referencing-doc-snippets`). Which context decides is
-  `sdlc/policy/domain-ownership`'s question; a different facing never makes an
+  id (`general/policy/referencing-doc-snippets`). Which context decides is a
+  question of domain ownership; a different facing never makes an
   owned predicate a new one. The owner's rule may itself be pending:
   `instrukt docs index` shows it with its slug suffix and
   `instrukt docs get <id> --target <slug>` renders it.
@@ -226,7 +226,7 @@ governs a rule's _reason_, not a worked demonstration kept for its own sake.
 
 - **`projects/python-logger/design/architecture`** — Skeleton mostly correct, but the
   "Inputs/Outputs" section restated the public logging contract that already
-  lives in `sdlc/policy/python/logging`. Net new signal
+  lives in the published Python logging policy. Net new signal
   ≈ 20%. Anti-pattern: **Duplication** (the global policy already answers it).
   Correct shape: a one-line reverse pointer to the global policy plus any
   project-specific layering, if any exists.
@@ -234,8 +234,8 @@ governs a rule's _reason_, not a worked demonstration kept for its own sake.
   collaborator-substitution usage. Every Python repository tests this way. Anti-pattern:
   **Genericity**. Correct outcome: skip the snippet. The language's testing
   policy answers it.
-- **`projects/python-logger/policy/conventions`** — Restated `sdlc/policy/python/core`,
-  `sdlc/policy/python/tooling`, and `[tool.ruff]` from
+- **`projects/python-logger/policy/conventions`** — Restated the published
+  Python core and tooling policies, and `[tool.ruff]` from
   `pyproject.toml`. Anti-pattern: **Restatement** + **Duplication**.
   Correct outcome: skip; the global Python policies and the source
   configuration both answer it.
@@ -254,12 +254,12 @@ governs a rule's _reason_, not a worked demonstration kept for its own sake.
   constraints invisible in the YAML (why a step exists, what failure mode
   it defends).
 - **`projects/python-logger/spec/configuration`** — Restated the per-app environment-variable
-  contract that lives in `sdlc/policy/python/logging`. This
+  contract that lives in the published Python logging policy. This
   is the most catastrophic case in the set: **the project IS the
   implementation of the global policy**, and the snippet duplicated the
   contract instead of pointing back. Anti-pattern: **Duplication** of a
   global policy by its own implementing project. Correct shape: a
-  reverse-pointer snippet — `See also: sdlc/policy/python/logging`
+  reverse-pointer snippet — `See also: <domain>/policy/python/logging`
   — plus any project-local extension if one exists. This is the canonical
   example of why the **Reverse pointers** value-creator exists.
 
@@ -308,8 +308,7 @@ because describing a project's own commands is their job.
 Applies to all snippet authoring contexts and company home knowledge:
 
 - Manual snippet authoring via `general/procedure/doc-snippet-authoring`.
-- Automated authoring during `sdlc/procedure/project-analysis` via
-  `sdlc/procedure/project-analysis`.
+- Automated authoring during project analysis.
 - Company home knowledge (a company repository's ordinary project snippets
   and their index): the value test, `general/policy/agent-facing-text`, and
   all anti-patterns (including Narration) apply in full, within the
@@ -326,8 +325,8 @@ would violate `general/principle/intelligence-boundaries`.
 
 - `general/procedure/doc-snippet-authoring` Required-reads this policy and
   installs Step 0 ("Earn the snippet") before taxonomy interpretation.
-- `sdlc/procedure/project-analysis` Required-reads
-  `doc-snippet-authoring`, transitively inheriting this policy.
+- A procedure that authors snippets Required-reads
+  `general/procedure/doc-snippet-authoring`, transitively inheriting this policy.
 - Reviewers apply the value test during snippet review. A snippet that
   fails the test is rejected; the reviewer either skips it or replaces it
   with a reference under "See also" of an upstream source.

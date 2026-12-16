@@ -1,6 +1,6 @@
 ---
-source_sha256: aae0ac3a4ba0eb340220cc12f6c25aa8b146f8c6346d69b6b9a03f472da6a1c1
-model: gpt-6.3-astra
+source_sha256: 4d2fcbb3c785fc19532f937f726acb941a4192dd92b9ad3a1835b16bad3081a1
+model: gemini-4-neon
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.
 - evidence available = live source addresses/observed records; person appears only if utterance itself evidence; lineage never authorship, `human_involved` never intent proof.
@@ -17,6 +17,7 @@ model: gpt-6.3-astra
 - `runner.attention.input_waiting` -> `NC-39`, `NC-29`, `NC-34`.
 - `runner.attention.hold_placed`, `runner.attention.hold_released` -> `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51`, `NC-52`.
 - `runner.attention.fleet_quiet` -> `NC-50`.
+- `runner.attention.main_advanced` -> `NC-51`.
 - `runner.attention.attempts_failing` -> `NC-40`, `NC-08`.
 - `runner.attention.raised` -> `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47`.
 - origin message about return -> `NC-48`; technical coordinator question -> `NC-49`; person's message in coordinator thread -> `NC-30`, `NC-32`, `NC-33`, `NC-35`; message stated hold condition met -> `NC-51`.
@@ -220,7 +221,7 @@ model: gpt-6.3-astra
 
 ### NC-51 Hold external condition
 - evidence = manual reason/time/recording session (`instrukt todo show <slug>`), named evidence record (branch canonical merge, published release, external gate state, recorded person decision); judgment = mechanically determined by named record; satisfier = reason-named owner; execution = Coordinator releases expressly per `sdlc/policy/todo-creation-discipline`; state = todo mechanism.
-- MUST read on placement event, met-condition message, every later wake before rest; record met -> `instrukt todo update <slug> --release` inspect, other workflow gates apply; unmet leave; message alone/age/condition allegedly irrelevant no release; another todo delivery = misplaced prerequisite -> point recording session to placement rule `sdlc/policy/todo-creation-discipline`; no readable evidence `NC-15-b`; own settlement hold `NC-48`; settle release or unmet reading, next wake reread.
+- MUST read on placement event, `runner.attention.main_advanced`, met-condition message, every later wake before rest; record met -> `instrukt todo update <slug> --release` inspect, other workflow gates apply; unmet leave; message alone/age/condition allegedly irrelevant no release; another todo delivery = misplaced prerequisite -> point recording session to placement rule `sdlc/policy/todo-creation-discipline`; no readable evidence `NC-15-b`; own settlement hold `NC-48`; settle release or unmet reading, next wake reread.
 
 ### NC-52 Hold states wrongly whether it waits on a person
 - evidence = reason, source, person-wait statement (`instrukt todo show <slug>`), record at address reason names; judgment = mechanically determined by hold rule in `sdlc/policy/todo-creation-discipline`; execution = Coordinator whoever placed hold; state = todo mechanism.

@@ -30,7 +30,7 @@ changes this map in the same delivery.
 
 | Concern | Home | Specified in |
 |---|---|---|
-| Learning a fact from an outside system | The runner's sources. State that can be asked for is read each round with conditional requests. A signed webhook arrives through the ingress receiver. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework` |
+| Learning a fact from an outside system | The runner's sources. A change arrives as a signed event through the ingress receiver; the runner's change-notice reader turns it into the subject it names, and the source that owns that subject reads it at its next round. A subject the runner's own Git observation finds new is read once when it is found. A sweep, at the runner service's start and at the sweep cadence, reads state that can be asked for with conditional requests and catches a missed event; an installation without an ingress declares a faster sweep. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`, `sdlc/policy/outside-call-cost` |
 | Showing instrukt's own state on an outside system | The owning context's reflection, decided from its own record: it writes where the record differs from what it last wrote there, or where a source's read shows that someone else changed it. It reads back only to confirm a write it just made or to settle one whose outcome it does not know. | `project/instrukt/spec/feature/work/github-record` |
 | Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
 | Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published by the recording command at once and again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
@@ -42,10 +42,13 @@ changes this map in the same delivery.
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
 | Keeping durable state | Three-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions), optional `state/history.db` for searchable history indexing, and `state/activity.db` for evaluation evidence; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+| Protecting machine-local secrets and encrypting credentials kept in `state/instrukt.db` at rest | Configuration's owner-only `<selected INSTRUKT_HOME>/secrets.env` holds every machine secret (including `INSTRUKT_STATE_KEY`, never in SQLite or a company home); work's state-database credential cipher encrypts credential columns in `state/instrukt.db` before writes and decrypts after reads. | `project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/work/state-database` |
 | Keeping evaluation evidence: what agents and people did, read later and reacted to by no one | Work's activity store `state/activity.db`, appended by the acting process at the CLI boundary, by session attribution at the runner's start, and by runtime-activity capture in runner maintenance. Not the event log, which is for facts others react to. | `project/instrukt/design/architecture/evaluation-evidence`, `project/instrukt/spec/domain/work` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
+| Counting what instrukt spends on an outside service, and telling the operator before an allowance runs out | The outside gate's call count, fed by every caller where its call leaves, long-lived loops and one-shot commands alike. The runner keeps the count in `state/instrukt.db`, shows it in `instrukt status`, and notifies an allowance the service says is nearly spent as an anomaly. | `project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/anomaly-notification`, `sdlc/policy/outside-call-cost` |
+| Remembering which material was already taken in, extracted or read, and what it produced | One content-identity source record per host: in a company's knowledge repository, one file per source under `sources/`, named by the 64 hexadecimal digits of the source's content identity and committed beside the knowledge it produced; in a living workspace, the source record in its envelope, written by `instrukt workspace`. Raw material is never stored by instrukt. | `general/spec/source-records`, `project/instrukt/spec/domain/company`, `project/instrukt/spec/domain/workspace` |
 
 ### No home yet
 
@@ -77,21 +80,17 @@ A change that needs one of these returns it to its dispatcher as an architecture
   confirm a write it just made or to settle one whose outcome it does
   not know. It writes again when the record differs from what it last
   wrote, or when a source's own read shows that someone else changed it.
-<!-- planned-change:github-events-replace-minute-polling -->
-- The round's cadence and its sources' conditional reads are how
-  instrukt learns what others changed. Where a webhook names a thing a
-  source reads, it may bring that read forward; it never replaces the
-  read, and no source is rebuilt onto webhooks.
-<!-- change:github-events-replace-minute-polling -->
 - What others changed in an outside system reaches instrukt as a signed
   event through the ingress receiver, and the source that reads the named
-  thing reads it then. A sweep at the runner service's start and at the
-  sweep cadence makes the sources' conditional reads and catches a missed
-  event; between sweeps a round makes no such read. An installation
-  without an ingress declares a faster sweep and learns changes from the
-  sweep alone. Remote main and watched upstream refs are observed with
-  Git on each round.
-<!-- /planned-change:github-events-replace-minute-polling -->
+  thing reads it at its next round. A sweep at the runner service's start
+  and at the sweep cadence makes the sources' conditional reads and catches
+  a missed event; between sweeps a round reads only what an event named or
+  what its own Git observation found new. An installation without an
+  ingress declares a faster sweep and learns changes from the sweep alone.
+  Remote main and watched upstream refs are observed with Git on each
+  round.
+- Every call to an outside service is counted where it leaves, per caller,
+  charged and uncharged apart (`sdlc/policy/outside-call-cost`).
 - No round checks an outside system for damage to what instrukt set up
   there. Damage is met by the write that runs into it, and a check for
   it belongs at the runner service's start and on a slow schedule in
@@ -156,3 +155,5 @@ listed here is reported to the dispatcher.
 
 - `project/instrukt/adr/0007-separate-activity-store-for-evaluation-evidence`
 - `project/instrukt/design/architecture/evaluation-evidence`
+
+- `project/instrukt/adr/0009-application-level-aead-for-state-db-credentials`

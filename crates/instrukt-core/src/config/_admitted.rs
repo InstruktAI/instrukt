@@ -19,7 +19,7 @@ use serde_yaml_ng::Value;
 
 use super::_connectors::DeclaredConnector;
 use super::_error::{ConfigError, Finding, FindingKind};
-use super::_layer::{Layer, inspected, read, read_layer};
+use super::_layer::{Layer, inspected, read, read_committed_root_document};
 use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
@@ -188,7 +188,7 @@ impl Admitted {
             }
             let layer = Layer::Project(record.checkout.clone());
             let document = record.checkout.join(super::CONFIG_FILE_NAME);
-            let value = read(&document)
+            let value = read_committed_root_document(&record.checkout, super::CONFIG_FILE_NAME)
                 .and_then(|doc| {
                     doc.map(|doc| {
                         super::_layer::inspected_over(
@@ -571,12 +571,13 @@ fn admit_company(
     agents: &Arc<Agents>,
     given: Given<'_>,
 ) -> Result<Option<AdmittedCompany>, Vec<Finding>> {
-    let layer = Layer::Company(name.clone());
+    let dir = home.company_dir(name);
+    let layer = Layer::company(name.clone());
     let document = layer.path(home);
-    let value = read_layer(home, &layer)
+    let value = read_committed_root_document(&dir, super::COMPANY_DOCUMENT)
         .and_then(|found| {
             found
-                .map(|(path, doc)| inspected(&layer, &path, doc.value))
+                .map(|doc| inspected(&layer, &document, doc.value))
                 .transpose()
         })
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
@@ -598,15 +599,22 @@ fn admit_company(
     let config = Configuration::company_from_value(home, name, &value)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?
         .pinned(agents);
-    let dir = home.company_dir(name);
     let project_layer = Layer::Project(dir.clone());
-    let project = read_layer(home, &project_layer)
+    let project_document = project_layer.path(home);
+    let project = read_committed_root_document(&dir, super::CONFIG_FILE_NAME)
         .and_then(|found| {
             found
-                .map(|(path, doc)| inspected(&project_layer, &path, doc.value))
+                .map(|doc| {
+                    super::_layer::inspected_over(
+                        &project_layer,
+                        &project_document,
+                        doc.value,
+                        given.global.flatten(),
+                    )
+                })
                 .transpose()
         })
-        .map_err(|error| vec![unreadable(project_layer.path(home), &error)])?;
+        .map_err(|error| vec![unreadable(project_document, &error)])?;
     let home_config = Configuration::from_layers(
         home,
         given.global.flatten().cloned(),
@@ -1326,6 +1334,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) {
+        if !dir.join(".git").exists() {
+            crate::git::run(dir, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+            crate::git::run(dir, ["config", "user.email", "test@example.com"]).unwrap();
+            crate::git::run(dir, ["config", "user.name", "Test"]).unwrap();
+        }
+        for (name, content) in files {
+            std::fs::write(dir.join(name), content).unwrap();
+            crate::git::run(dir, ["add", *name]).unwrap();
+        }
+        crate::git::run(dir, ["commit", "--quiet", "-m", message]).unwrap();
+    }
+
     #[test]
     fn a_company_home_directory_is_served_its_admitted_configuration() {
         let dir = scratch("company-home");
@@ -1334,16 +1355,19 @@ mod tests {
         let company_dir = home.company_dir(&company);
         std::fs::create_dir_all(&company_dir).unwrap();
         let document = company_dir.join(super::super::COMPANY_DOCUMENT);
-        std::fs::write(
-            &document,
-            format!(
-                "schema_version: {}\ncompany: acme\nprofiles: [antigravity]\n",
-                super::super::COMPANY_SCHEMA_VERSION
-            ),
-        )
-        .unwrap();
+        commit_files(
+            &company_dir,
+            &[(
+                super::super::COMPANY_DOCUMENT,
+                &format!(
+                    "schema_version: {}\ncompany: acme\nprofiles: [antigravity]\n",
+                    super::super::COMPANY_SCHEMA_VERSION
+                ),
+            )],
+            "init company",
+        );
         let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete);
+        assert!(candidate.complete, "{:?}", candidate.findings);
         let current = Current::new(candidate.generation);
         serve(&home, &current);
         // The company's document becomes unparseable after admission: a
@@ -1367,17 +1391,20 @@ mod tests {
         let secrets = home.company_secrets_file(&company);
         std::fs::write(&secrets, "SLACK_APP=xapp-1\nSLACK_BOT=xoxb-1\n").unwrap();
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::write(
-            company_dir.join(super::super::COMPANY_DOCUMENT),
-            format!(
-                "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
-                super::super::COMPANY_SCHEMA_VERSION
-            ),
-        )
-        .unwrap();
+        commit_files(
+            &company_dir,
+            &[(
+                super::super::COMPANY_DOCUMENT,
+                &format!(
+                    "schema_version: {}\ncompany: acme\nconnectors:\n  slack:\n    kind: slack\n    handle: '@acme'\n    app_token: '${{SLACK_APP}}'\n    bot_token: '${{SLACK_BOT}}'\n",
+                    super::super::COMPANY_SCHEMA_VERSION
+                ),
+            )],
+            "init company",
+        );
 
         let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete);
+        assert!(candidate.complete, "{:?}", candidate.findings);
         assert!(
             candidate
                 .findings

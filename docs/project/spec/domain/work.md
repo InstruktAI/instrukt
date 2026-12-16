@@ -338,8 +338,7 @@ installation credentials under
   completion evidence, per-role attempt bindings (runtime, native id, semantic key, captured and completed
   heads) and the todo's single `<slug>/work` workspace path retained
   through integration and cleanup, task
-  schedule (`at`/`cron`, `catch_up`), optional agent/model preference consulted
-  before the role mapping in `~/.instrukt/agents.yaml`, and reflected revision.
+  schedule (`at`/`cron`, `catch_up`), and reflected revision.
 - **Invariants:** every change, creation included, commits in one
   transaction of the state database; identity survives rename and
   recovery; workflow facts bind the evidence they concern. The detailed
@@ -372,8 +371,8 @@ installation credentials under
   base, report, reviewing session, the request it answers and its moment, and
   with whether it stands on this computer, was handed off by an export or was
   set aside by an import; its exemption; for an integration candidate its
-  derived approval with the coverage it rests on; and what GitHub shows of the
-  current verdict at each destination.
+  derived approval with the coverage it rests on; and what this computer last
+  wrote of a verdict at each destination on GitHub.
 - **Invariants:** evidence is recorded before anything of it is published; a
   verdict names one commit and no other commit inherits it; a verdict covers
   the whole range from a pinned base its reviewer cannot narrow; no reviewed
@@ -393,7 +392,9 @@ installation credentials under
 - **Identifier:** project and commit.
 - **Lifecycle:** recorded by the reviewing session, by the commit's author for
   an exemption, or by the runner through work's command contract for a derived
-  approval; published on ticks by a computer the project is admitted on;
+  approval; published by a computer the project is admitted on where the
+  current verdict differs from what it last wrote at a destination, or where
+  a GitHub change or the sweep shows a destination someone else changed;
   moved to another computer by an export and an import; kept while current and
   retired as history under the same contract.
 
@@ -636,6 +637,15 @@ owning design snippet or decision record is declared.
   (`project/instrukt/spec/feature/runner/worktree-submission`,
   `project/instrukt/spec/feature/runner/worktree-reclamation`).
 
+- **Runner → work (GitHub change notices)** — customer-supplier. The runner
+  opens work's reflection pass either for a sweep or with the GitHub subjects
+  its change notices name: issue and pull-request numbers of the project's
+  repository (`project/instrukt/spec/feature/runner/event-activation`). Work
+  decides which of its todos those subjects are and reads GitHub only for
+  them; a number that is none of its todos' is read for nothing. Work's
+  GitHub calls are counted through the runner's published count contract
+  (`project/instrukt/spec/domain/runner`, Outside call count).
+
 - **Runner → work (GitHub mentions)** — customer-supplier. Runner supplies
   `runner.autostart` and live-orchestrator standing for mention routing, the
   published `RequestValidators` contract (`request_validators`, `mentions:%`
@@ -670,9 +680,8 @@ owning design snippet or decision record is declared.
 - **Publication → work (evaluation)** — customer-supplier. The `docs` lens
   reads the snippets currently published through publication's index; the
   eval fingerprint is read as stamps read it.
-- **Configuration → work (evaluation)** — customer-supplier. Admission of
-  `instrukt eval query` and `instrukt eval report`, including the boundary
-  that keeps a company-assigned caller to its own company's evidence
+- **Configuration → work (evaluation)** — customer-supplier. Focused-role
+  capability admission of `instrukt eval query` and `instrukt eval report`
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 - **Company → work (evaluation)** — customer-supplier. The home's scope,
   operator or a company's, as company answers it for history's fleet search,

@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::standing::BindingHome;
+use instrukt_core::ids::{RoleName, SessionRef};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -100,7 +103,7 @@ impl Event {
             Self::DependencyFailing { project, head, .. } => {
                 EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
             }
-            Self::MainFailing { project, .. } => {
+            Self::MainFailing { project, .. } | Self::AttentionMainAdvanced { project, .. } => {
                 EventRef::new(ReferenceKind::RepositoryRef, &format!("{project}/main"))?
             }
             Self::CandidateHeld { project, .. } => EventRef::new(
@@ -424,17 +427,90 @@ impl OperatorAttentionNeeded {
                 "operator_attention_needed facts must be an object".into(),
             ));
         };
-        let subject = EventRef::new(ReferenceKind::Session, &self.session.to_string())?;
+        let (subject, id) = session_episode(context, &self.session, &self.episode)?;
         let mut producer =
             ProducerEvent::new(Self::declaration(), subject, self.home.event_home(), data);
-        producer.id = Some(occurrence_id(&[
-            Self::EVENT_TYPE,
-            &context.source,
-            &self.session.to_string(),
-            &self.episode,
-        ]));
+        producer.id = Some(id);
         producer.emit(context, String::new)
     }
+}
+
+/// A deliberate request outside a bound standing responsibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorAttentionRequested {
+    pub session: Option<SessionRef>,
+    pub role: Option<RoleName>,
+    pub home: Option<BindingHome>,
+    pub episode: String,
+    pub summary: String,
+    pub run_id: Option<String>,
+    pub deep_link: Option<String>,
+}
+
+impl OperatorAttentionRequested {
+    pub const EVENT_TYPE: &'static str = "instrukt.operator.attention_requested";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A caller requested operator attention for a session or computer.".into(),
+            subject_kind: None,
+            home_kinds: vec![super::HomeKind::Project, super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<Option<SessionRef>>("session"),
+                DataField::of::<Option<RoleName>>("role"),
+                DataField::of::<Option<BindingHome>>("home"),
+                DataField::of::<String>("episode"),
+                DataField::of::<String>("summary"),
+                DataField::of::<Option<String>>("run_id"),
+                DataField::of::<Option<String>>("deep_link"),
+            ],
+            related_kinds: vec![ReferenceKind::Session],
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "operator attention facts must be an object".into(),
+            ));
+        };
+        let (subject, id) = match &self.session {
+            Some(session) => session_episode(context, session, &self.episode)?,
+            None => (
+                EventRef::new(ReferenceKind::Computer, &context.source)?,
+                occurrence_id(&[Self::EVENT_TYPE, &context.source, &self.episode]),
+            ),
+        };
+        let home = self
+            .home
+            .as_ref()
+            .map_or(EventHome::None, BindingHome::event_home);
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        producer.id = Some(id);
+        producer.emit(context, String::new)
+    }
+}
+
+/// The same episode remains recorded if the session gains or loses a binding.
+fn session_episode(
+    context: &EmissionContext,
+    session: &SessionRef,
+    episode: &str,
+) -> Result<(EventRef, String), EnvelopeError> {
+    let session = session.to_string();
+    Ok((
+        EventRef::new(ReferenceKind::Session, &session)?,
+        occurrence_id(&[
+            OperatorAttentionNeeded::EVENT_TYPE,
+            &context.source,
+            &session,
+            episode,
+        ]),
+    ))
 }
 
 #[cfg(test)]

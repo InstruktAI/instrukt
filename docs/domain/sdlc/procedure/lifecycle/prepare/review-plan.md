@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Plan review phase. Validate implementation-plan against PRD, optional architecture, feature-spec scenarios, policies, DoD gates, and review lane expectations.'
-visibility: internal
+visibility: local
 role: plan-reviewer
 parameters:
   - name: slug
@@ -252,6 +252,11 @@ of established SDKs/libraries and any grounded ADR declining one; hand-rolling
 or wrapping hand-rolled protocol code without that grounding is **Critical**
 (`sdlc/policy/substrate-anchoring`).
 
+Where the plan adds or changes code that calls an outside service or runs
+without a request, verify that each such caller's stated idle, per-change and
+growth cost is present in its owning contract and verified against the count
+(`sdlc/policy/outside-call-cost`).
+
 Independently re-derive ownership from domain meaning and reason to change.
 Do not accept the plan's chosen module, caller, adapter, runner, scheduler,
 storage location, todo boundary, or adjacent pattern as ownership evidence.
@@ -358,8 +363,10 @@ to pre-satisfy:
 - **Tests** — Apply the project ruling and `sdlc/policy/testing` to the plan's
   test evidence. Check each scenario's binding and each internal test's eligibility
   and owner. Where a task adds no test, assess its reason against the same contract.
-- **Security**: name the validation point, the auth check, and the task that
-  adds them.
+- **Security** — Apply the shared security lane
+  (`sdlc/policy/definition-of-done-lanes`). Locate applicable validation
+  and authorization, the tasks delivering changed protections and the
+  planned evidence for the affected path.
 - **Documentation (hard gate)**: name the prepare-authored pending snippet and
   section, or the plan's `doc_impact_none` or `doc_deferred` disposition
   (`sdlc/procedure/lifecycle/prepare/plan-draft`); no work-phase documentation

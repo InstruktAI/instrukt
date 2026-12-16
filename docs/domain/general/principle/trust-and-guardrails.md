@@ -9,7 +9,7 @@ visibility: internal
 
 Agents operating inside the platform are trusted. Trust is the default posture, not a reward, and it is not withdrawn because an agent might act wrongly — it is the condition under which agents become useful at all.
 
-A guardrail earns its place only where **restoring state cannot repair the harm**. Two harms meet that bar:
+A shared-state guardrail earns its place only where **restoring state cannot repair the harm**. Two harms meet that bar:
 
 - **Interference** — two agents acting on one object. The stored value is recoverable; the other agent's reasoning, already formed from the value it read, is not.
 - **Contract violation** — a contract changed underneath the party executing it. The document is recoverable; the work performed against the wrong version is not.
@@ -38,11 +38,17 @@ A refusal is nonetheless the moment judgment becomes reachable. An agent that me
 
 - **The gate reads the object, not the caller.** Ownership and phase are facts about the world. A caller's role, job, or rank is an assertion about the caller, and it answers a different question than the one the gate is asking.
 - **Focus and integrity are separate layers.** The set of operations a brief includes is focus: declared alongside the brief, cheap to change, and its violation costs a refused call. Interference and contract violation are integrity: enforced against the object, and their violation costs work no one can restore.
-- **Integrity gates read the object, never the human.** State-integrity guardrails — interference and contract violation — have no human bypass: human presence never suspends an active lock, overwrites another agent's workspace, or changes a contract underneath a running worker, and an involvement record is audit, never authorization (`general/policy/human-involvement-recording`). By contrast, autonomous-agent conflict rules that prevent an unsupervised session from altering its own judging process do not block live human direction routed through an eligible authoring session under its process authority contract (`general/policy/human-contract`, `sdlc/policy/process-change-authority`).
+- **Integrity gates read the object, never the human.** State-integrity guardrails — interference and contract violation — have no human bypass: human presence never suspends an active lock, overwrites another agent's workspace, or changes a contract underneath a running worker, and an involvement record is audit, never authorization (`general/policy/human-involvement-recording`). By contrast, autonomous-agent conflict rules that prevent an unsupervised session from altering its own judging process do not block live human direction routed through an eligible authoring session under its process authority contract (`general/policy/human-contract`).
 - **A new gate is evidence of a missing dimension.** When an invariant cannot be expressed against the object, the object model is thinner than the domain. Widen the object; do not add a call site.
 - **A guardrail that cannot name its door is not finished.** A refusal without a sanctioned path teaches agents to treat the platform as an obstacle and to route around it.
 
 ## Tensions
+
+- **External consequences.** The two integrity guards concern shared state.
+  A rollback cannot reach everyone affected by an external act
+  (`system/principle/security-under-compromise`). Keep external identities
+  and companies separate at their boundaries. Within a brief, the agent
+  exercises judgment about the act under `general/policy/leadership`.
 
 - **Trust vs. containment.** Trust is the default, yet a dispatched agent that meets an anomaly reaches for whatever tool ends the anomaly, and its brief gives it no view of the blast radius. Containment is what the two invariants buy; the rest is the brief's work, and the brief is fallible.
 - **Gate vs. brief.** A gate is reliable and blind; a brief is intelligent and ignorable. Placing a rule in the wrong one is the recurring failure: judgment compiled into a gate produces an enumeration that rots, and integrity entrusted to a brief produces damage no reviewer catches.

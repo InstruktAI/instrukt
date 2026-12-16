@@ -3,17 +3,22 @@
 //! durable source, the Slack stand-in at the network line, and the real
 //! long-lived `instrukt run`.
 #![allow(dead_code, clippy::unwrap_used, reason = "shared test setup")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
 use instrukt_company::conversations::envelopes::{self, Span};
 use instrukt_company::conversations::{ConnectorStatus, ConversationStatus};
-use instrukt_core::ids::ProjectSlug;
+use instrukt_core::home::{Home, Opening};
+use instrukt_core::ids::{ProjectSlug, SessionRef};
 
 use crate::common::{self, TestEnv};
+use crate::fixtures::conversing_evidence;
 use crate::fixtures::documented;
 use crate::fixtures::history::T3Store;
 use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, FakeSlack};
 use crate::fixtures::t3::FakeT3;
+
+const CONVERSATION_WAIT: Duration = Duration::from_secs(45);
 
 /// The company the scenarios address.
 pub const COMPANY: &str = "acme";
@@ -99,7 +104,10 @@ impl Drop for Running {
 }
 
 pub struct Company {
-    /// First, so the runner stops before NATS and before the directory it
+    /// Withdrawn first: what the fixture shows of a stalled wait is read only
+    /// while the runner it describes is this fixture's.
+    evidence: Option<conversing_evidence::Registration>,
+    /// Next, so the runner stops before NATS and before the directory it
     /// writes into is removed with `env`: fields drop in declaration order.
     runner: Option<Running>,
     pub nats: Option<common::nats::NatsServer>,
@@ -112,30 +120,64 @@ pub struct Company {
 
 /// Waits for `condition`, longer than the connector's own bound on a Web API
 /// call (30 seconds), so a post slow under load is never taken for one that
-/// did not come.
+/// did not come. A wait that runs out fails with what the fixtures on this
+/// thread show of how far their runner got.
 pub fn wait(what: &str, condition: impl FnMut() -> bool) {
-    common::wait_until(what, Duration::from_secs(45), condition);
+    wait_until(what, CONVERSATION_WAIT, condition);
+}
+
+/// Waits up to `bound` at the default polling interval, failing with what the
+/// fixtures on this thread show of how far their runner got.
+pub fn wait_until(what: &str, bound: Duration, condition: impl FnMut() -> bool) {
+    wait_until_with_interval(what, bound, common::DEFAULT_WAIT_INTERVAL, condition);
+}
+
+/// Waits up to `bound` at `interval`, failing with what the fixtures on this
+/// thread show of how far their runner got.
+pub fn wait_until_with_interval(
+    what: &str,
+    bound: Duration,
+    interval: Duration,
+    condition: impl FnMut() -> bool,
+) {
+    let _guard = crate::common::stt_timings::time_wait(what);
+    common::wait_until_with_context(
+        what,
+        bound,
+        interval,
+        condition,
+        conversing_evidence::collect,
+    );
 }
 
 /// Waits until the runner has recorded `session` as its conversation's:
 /// its start is done and the turn under way. The assignment itself answers
 /// from the binding made before the start.
-pub fn wait_for_binding(env: &TestEnv, session: &str) {
-    let db_path = env.instrukt_home().join("state/instrukt.db");
-    let session_ref = format!("t3:{session}");
-    wait("the recorded binding", || {
-        instrukt_core::state_db::rusqlite::Connection::open(&db_path)
-            .ok()
-            .and_then(|db| {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE session=?1)",
-                    [&session_ref],
-                    |row| row.get::<_, bool>(0),
-                )
-                .ok()
-            })
-            .unwrap_or(false)
-    });
+pub fn wait_for_binding(
+    env: &TestEnv,
+    session: &str,
+) -> instrukt_company::conversations::ConversationBinding {
+    let deadline = Instant::now() + CONVERSATION_WAIT;
+    let caller = format!("t3:{session}")
+        .parse::<SessionRef>()
+        .with_context(|| format!("parse binding session {session}"))
+        .unwrap();
+    let home = Home::at_user_home(env.home().to_owned()).opened(Opening::Read);
+    let mut binding = None;
+    wait_until(
+        &format!("the recorded binding for {caller}"),
+        deadline.saturating_duration_since(Instant::now()),
+        || {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            binding = instrukt_company::conversations::conversation_binding(&home, &caller)
+                .with_context(|| format!("read binding for {caller}"))
+                .unwrap();
+            binding.is_some() && Instant::now() < deadline
+        },
+    );
+    binding.unwrap()
 }
 
 /// The paths of the files process `pid` holds open, as the operating system
@@ -203,6 +245,15 @@ pub fn company_home(env: &TestEnv, name: &str, app: &str, bot: &str, settings: &
             .success();
     }
     patch_company(env, name, settings);
+    let company_dir = env.instrukt_home().join("companies").join(name);
+    if !company_dir.join(".git").exists() {
+        env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    }
+    env.git(&company_dir, ["add", ".gitignore", "company.yaml"]);
+    env.git(
+        &company_dir,
+        ["commit", "--quiet", "--allow-empty", "-m", "init company"],
+    );
 }
 
 /// Applies `settings` to the company home `name` through the configuration
@@ -227,6 +278,20 @@ pub fn patch_company(env: &TestEnv, name: &str, settings: &str) {
         ],
     )
     .success();
+    let company_dir = env.instrukt_home().join("companies").join(name);
+    if company_dir.join(".git").exists() {
+        env.git(&company_dir, ["add", "company.yaml"]);
+        env.git(
+            &company_dir,
+            [
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "patch company fixture",
+            ],
+        );
+    }
 }
 
 /// The declaration of a Slack connector reading both tokens from the home.
@@ -363,6 +428,7 @@ impl Company {
         let store = T3Store::new(&env);
         let runtime = FakeT3::create(&env);
         Self {
+            evidence: None,
             runner: None,
             nats: None,
             env,
@@ -379,7 +445,6 @@ impl Company {
         use instrukt_core::config::{
             COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, SecretSource, set_secret_in,
         };
-        use instrukt_core::home::Home;
         use instrukt_core::index::GlobalIndex;
 
         let mut company = Self::with_fakes(env);
@@ -408,6 +473,21 @@ impl Company {
                 "{identity}members: {MEMBERS}\nconnectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}\n",
             ),
         ).unwrap();
+        instrukt_core::config::write_company_settings(
+            &company_path,
+            &ProjectSlug::parse(COMPANY).unwrap(),
+        )
+        .unwrap();
+        company
+            .env
+            .git(&company_path, ["init", "--quiet", "--initial-branch=main"]);
+        company
+            .env
+            .git(&company_path, ["add", ".gitignore", "company.yaml"]);
+        company.env.git(
+            &company_path,
+            ["commit", "--quiet", "--allow-empty", "-m", "init company"],
+        );
 
         let procedure = "assistance/procedure/company-assistance.md";
         let description = "Assist a company's people in their conversations.";
@@ -459,6 +539,11 @@ impl Company {
     }
 
     pub fn start_runner(&mut self) {
+        self.evidence = Some(conversing_evidence::register(
+            self.env.instrukt_home(),
+            self.env.log_dir(),
+            self.nats.as_ref().map(|nats| nats.url.clone()),
+        ));
         self.runner = Some(Running::spawn(
             self.env
                 .instrukt_process(self.env.home())
@@ -575,15 +660,30 @@ impl Company {
             .success();
     }
 
-    /// Lists reachable company targets via `instrukt company targets`.
-    pub fn targets_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
+    /// Lists full workspace members via `instrukt company members`.
+    pub fn members_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
         let here = self.env.path("");
         let mut cmd = self.env.instrukt(&here);
         if let Some(session) = session {
             let native = self.runtime.native_id(session);
             cmd.env("T3CODE_THREAD_ID", &native);
         }
-        cmd.args(["company", "targets"]);
+        cmd.args(["company", "members"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
+    /// Lists reachable joined channels via `instrukt company channels`.
+    pub fn channels_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "channels"]);
         if json {
             cmd.arg("--json");
         }
@@ -714,10 +814,28 @@ impl Company {
         }
     }
 
+    /// Member-visible answers in posting order, excluding availability notices.
+    pub fn answer_bodies(&self) -> Vec<String> {
+        self.slack
+            .posts()
+            .into_iter()
+            .filter_map(|post| post.markdown.or(post.text))
+            .filter(|text| {
+                !text
+                    .split_once(' ')
+                    .is_some_and(|(_, body)| body == instrukt_connector_slack::NOTICE)
+            })
+            .collect()
+    }
+
     /// The session's first input whole, with the delivery's boundary token
     /// as a placeholder: what the session opens with.
     pub fn opening(&self, session: &str) -> String {
-        let input = self.runtime.message(session, 0);
+        self.delivered_input(session, 0)
+    }
+
+    pub fn delivered_input(&self, session: &str, n: usize) -> String {
+        let input = self.runtime.message(session, n);
         let boundary = envelopes::segment(&input)
             .iter()
             .find_map(|span| match span {
@@ -732,16 +850,9 @@ impl Company {
     /// conversation context on, with the delivery's boundary token as a
     /// placeholder: what a snapshot of a delivered conversation records.
     pub fn input(&self, session: &str, n: usize) -> String {
-        let input = self.runtime.message(session, n);
-        let boundary = envelopes::segment(&input)
-            .iter()
-            .find_map(|span| match span {
-                Span::Member { boundary, .. } => Some((*boundary).to_owned()),
-                _ => None,
-            })
-            .unwrap();
+        let input = self.delivered_input(session, n);
         let start = input.find("[Instrukt Conversation Context").unwrap();
-        input[start..].replace(&boundary, "[BOUNDARY]")
+        input[start..].to_owned()
     }
 
     /// Whether the session's `n`th input arrived while a turn was running,

@@ -59,6 +59,11 @@ runs in its own isolated Linux guest on a host box under
   only from `company.yaml`. A `company.yaml` that is a symbolic link is
   refused before it is read, naming the path, as `.gitignore` is refused
   below.
+- **Committed default-branch admission.** Runner configuration admission reads
+  a company home's `company.yaml` and repository `instrukt.yaml` exclusively from
+  the committed canonical default branch of the company's repository,
+  never from uncommitted working-tree edits or symbolic links on disk;
+  `secrets.env` remains machine-local on disk.
 - instrukt never deletes a company home.
 
 
@@ -108,13 +113,11 @@ runs in its own isolated Linux guest on a host box under
   `project/instrukt/spec/feature/publication/project-publication`. The release
   base remains separate read-only source data; configuration grants no extra
   publication claim or cross-company access.
-- **From anywhere.** The operator, and an agent session acting for the
-  operator whose role grants adding a company, add one with the same result
-  from any working directory on the computer, a company's home included; the
-  working directory alone refuses no one. A session's role and a session's
-  binding to a company conversation still decide what it may do
-  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`,
-  `project/instrukt/spec/feature/configuration/configuration-editing`).
+- **From anywhere.** Adding a company works with the same result from any
+  working directory on the computer, a company's home included; neither the
+  working directory nor a company binding refuses standing or agent sessions
+  (`project/instrukt/policy/standing-agent-freedom`). Focused-role admission
+  follows `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 - **The organisation is a prerequisite where it is used.** `github.org` is
   optional: a computer that adds no companies is valid without it. Setting it
   to a value that names no GitHub organisation — a personal account, or an
@@ -161,7 +164,15 @@ from gitignored `secrets.env` and zero raw secret values
 
 `instrukt config init|get|patch|validate|schema --company <name>` address a
 company home's settings document with the verbs of
-`project/instrukt/spec/feature/configuration/configuration-editing`.
+`project/instrukt/spec/feature/configuration/configuration-editing`. When
+`init`, `get`, `patch`, or `validate` with `--company <name>` runs inside a
+linked worktree belonging to that company's repository
+(`~/.instrukt/companies/<name>/`), it addresses `<worktree>/company.yaml` (and
+`validate` renders and checks `AGENTS.md` against that worktree) while still
+validating and interpolating `${NAME}` secret references strictly against
+`~/.instrukt/companies/<name>/secrets.env` and leaving
+`~/.instrukt/companies/<name>/company.yaml` untouched; outside any linked
+worktree of that company, it addresses `~/.instrukt/companies/<name>/company.yaml`.
 `init --company <name>` creates the home folder and its settings document and
 leaves an existing home as it is. `schema --company <name>` shows every key
 this document can declare — connectors with each kind's setup, MCP servers,
@@ -182,11 +193,11 @@ newer or unsupported schema version is refused naming the upgrade door
 (`project/instrukt/spec/feature/configuration/owned-files`). A computer with no
 companies lists none and succeeds.
 
-The listing is the platform admin's: the operator, and an agent session acting
-for the operator, list the companies from any working directory on the
-computer. A session bound to a company, as its recorded assignment shows, is
-refused whatever its role class, naming that the listing is the operator's
-(`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+The listing runs from any working directory on the computer. Focused-role
+admission follows
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`; standing
+and agent sessions are not refused by company binding
+(`project/instrukt/policy/standing-agent-freedom`).
 
 ### Secrets
 
@@ -229,8 +240,8 @@ entry rather than discovered by the running runner):
   (`project/instrukt/spec/feature/company/slack-connector`).
 
 Every declared connector also carries a required non-blank `handle` naming the
-channel handle people address for that connector (for example `@agent` or
-`@coder`), and an optional non-blank `purpose` giving a short plain-language
+channel handle people address for that connector (for example `@office` or
+`@tech`), and an optional non-blank `purpose` giving a short plain-language
 description of what that agent handles. A missing or blank `handle`, or a
 blank `purpose`, is a validation finding and is refused on configuration
 writes.
@@ -280,8 +291,8 @@ profiles: [northwind-claude, northwind-codex]
 ```
 
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
-declares. Every session that runs in the company's home is started on that
-order in place of the machine-wide one, under the selection rule of
+declares. For sessions in this home the list confines selection to those accounts
+and supplies their priority. The role supplies the model choices under
 `project/instrukt/spec/feature/configuration/agent-selection`. On a shared host,
 `profiles` binds a company home to its own BYOS provider account through the
 runtime's optional multi-account provider isolation capability
@@ -377,6 +388,18 @@ When they ask which companies are on the computer
 Then they see each company by its key with its home
 And nothing on the computer or elsewhere has changed
 But a folder that holds no valid company settings is not listed as a company
+```
+
+### UC-CH9: Admit a company's committed configuration while leaving local secrets on disk
+
+```gherkin
+Given an operator has a company home whose repository commits its settings and project configuration on the default branch alongside local secrets on disk
+When an uncommitted or invalid edit sits in the company repository's working tree
+Then runner admission ignores the working-tree edit and admits only the committed default-branch configuration with the local secrets on disk
+When a new valid company setting is committed to the default branch
+Then the runner admits the committed setting on its next evaluation
+But when a symbolic link is committed in place of the company's settings document
+Then runner admission refuses that document without following the link
 ```
 
 ## Known caveats

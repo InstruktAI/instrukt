@@ -19,9 +19,22 @@ pub use _catalog::{
     LifecycleState, StateDeclaration, StateStanding,
 };
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
-pub use _producer::{DeadLettered, EventLost, OperatorAttentionNeeded, ProducerEvent, ReleaseHeld};
+pub use _producer::{
+    DeadLettered, EventLost, OperatorAttentionNeeded, OperatorAttentionRequested, ProducerEvent,
+    ReleaseHeld,
+};
 pub use _reference::{EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind};
 pub use instrukt_core::event_type::{TypePattern, TypePatternError};
+
+/// Identity and effective grants resolved at command admission.
+#[derive(Clone, Copy)]
+pub struct SignalCaller<'a> {
+    pub session: Option<&'a SessionRef>,
+    pub recorded: Option<&'a (
+        instrukt_core::capabilities::Assignment,
+        instrukt_core::capabilities::Capabilities,
+    )>,
+}
 
 // One declaration defines the producer's Rust fields, wire name and catalog.
 // A subject named `Any` declares any reference kind. Related kinds default to
@@ -123,6 +136,9 @@ acquisition_events! {
     AttentionFleetQuiet, "runner.attention.fleet_quiet", "The project's attention episode ended: its last active todo that is unheld and not a structural holder left active work or was held.", Occurrence, Todo {
         project: ProjectSlug, todo: TodoSlug, opened_by: String
     };
+    AttentionMainAdvanced, "runner.attention.main_advanced", "Canonical main advanced to a newer remote commit while the project holds at least one active manual dispatch hold.", Occurrence, RepositoryRef {
+        project: ProjectSlug, previous: CommitSha, head: CommitSha
+    };
     AttentionRaised, "runner.attention.raised", "An agent raised a condition about active todos of the project it works in.", Occurrence, Todo [Todo, Session] {
         project: ProjectSlug, todo: TodoSlug, related: Vec<TodoSlug>, obligation: String, raise: String
     };
@@ -130,6 +146,7 @@ acquisition_events! {
 
 impl Event {
     pub const CI_COMPLETED: &'static str = "runner.ci_completed";
+    pub const MAIN_FAILING: &'static str = "runner.main_failing";
     pub const CANDIDATE_HELD: &'static str = "runner.candidate_held";
     pub const REVIEW_DECISION_NEEDED: &'static str = "runner.review_decision_needed";
     pub const REVIEW_INPUT_RECEIVED: &'static str = "runner.review_input_received";
@@ -155,6 +172,7 @@ impl Event {
             | Self::AttentionHoldReleased { project, .. }
             | Self::AttentionAttemptsFailing { project, .. }
             | Self::AttentionFleetQuiet { project, .. }
+            | Self::AttentionMainAdvanced { project, .. }
             | Self::AttentionRaised { project, .. } => project,
         }
     }
@@ -329,6 +347,7 @@ impl Event {
                 ]);
             }
             Self::AttentionFleetQuiet { opened_by, .. } => key.push(opened_by.as_str()),
+            Self::AttentionMainAdvanced { head, .. } => key.push(head.as_str()),
             Self::AttentionRaised { raise, .. } => key.push(raise.as_str()),
         }
         occurrence_id(&key)
@@ -368,6 +387,14 @@ impl GateHoldCause {
         match self {
             GateHoldCause::RevisedChangesRequested => "revised_changes_requested",
             GateHoldCause::OwnerGate => "owner_gate",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "revised_changes_requested" => Some(GateHoldCause::RevisedChangesRequested),
+            "owner_gate" => Some(GateHoldCause::OwnerGate),
+            _ => None,
         }
     }
 }

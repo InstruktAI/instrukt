@@ -75,7 +75,6 @@ impl Pickup for Work {
             .map(|record| PickupCandidate {
                 claimed_here: pending_here.contains(&record.id),
                 timing: timing(&record),
-                agent: record.agent.clone(),
                 kind: record.kind,
                 todo: record.slug,
             })
@@ -100,7 +99,6 @@ impl Pickup for Work {
                 id: record.id.as_str().to_owned(),
                 slug: record.slug.clone(),
                 kind: record.kind,
-                agent: record.agent.clone(),
                 claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
                 has_claim: record.claim.is_some(),
             });
@@ -892,8 +890,9 @@ impl ReflectionPass for ReflectionSession<'_> {
     fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
+        scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<instrukt_runner::interfaces::InboundPull, WorkInterfaceError> {
-        Ok(ReflectionSession::pull_inbound(self, standing)?)
+        Ok(ReflectionSession::pull_inbound(self, standing, scope)?)
     }
 
     fn confirm_mention_handovers(
@@ -1005,6 +1004,15 @@ impl FleetRecord for Work {
     ) -> Result<bool, WorkInterfaceError> {
         let path = std::path::PathBuf::from(tx.path().unwrap_or_default());
         Ok(_store::active_todo(tx, &path, project, todo)?)
+    }
+
+    fn has_manual_hold(
+        &self,
+        tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+        project: &ProjectSlug,
+    ) -> Result<bool, WorkInterfaceError> {
+        let path = std::path::PathBuf::from(tx.path().unwrap_or_default());
+        Ok(_store::has_manual_hold(tx, &path, project)?)
     }
 }
 
@@ -1337,7 +1345,6 @@ pub(crate) fn to_evidence_with_gate(
         hold: record.hold,
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
-        agent: record.agent,
         owner_gate,
     }
 }

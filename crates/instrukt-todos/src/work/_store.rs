@@ -19,7 +19,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug}
 use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{self, StateDb, StateDbError, StateRead};
-use instrukt_runner::interfaces::{AgentPreference, CatchUp, TaskSchedule, Tier, TodoKind};
+use instrukt_runner::interfaces::{CatchUp, TaskSchedule, TodoKind};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1195,6 +1195,26 @@ pub(crate) fn active_todo(
     .map_err(WorkError::from)
 }
 
+/// Whether `project` has at least one active todo carrying an unreleased
+/// manual dispatch hold on this computer (`fleet-attention`,
+/// "Attention conditions").
+pub(crate) fn has_manual_hold(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<bool, WorkError> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM todos t
+                        JOIN holds h ON h.todo_id = t.id
+                        WHERE t.project = ?1 AND t.status = 'active'
+                          AND h.source = 'manual' AND h.released_at IS NULL)",
+        params![project.as_str()],
+        |row| row.get(0),
+    )
+    .map_err(StateDbError::sqlite(path))
+    .map_err(WorkError::from)
+}
+
 /// Calls the runner's fleet-attention contract inside `tx` for the change
 /// from each `before` row to its written `after` row, answering once
 /// whether runnable work remains after all of them.
@@ -1277,26 +1297,28 @@ pub(crate) fn admission(live: &LocalItem, base: &LocalItem) -> Admission {
 }
 
 /// The carrying step: `mine`'s record with the `live` row's reflection
-/// state, and the live artifact address, remote version and content
-/// wherever `mine` holds none.
+/// state, the live row's authoritative artifact addresses and matching
+/// remote version numbers, and `content` filled wherever `mine` holds none.
 pub(crate) fn carry(live: &LocalItem, mine: &LocalItem) -> LocalItem {
     let mut record = mine.record.clone();
-    learn(&mut record, &live.record);
+    learn(&mut record, None, &live.record);
     LocalItem {
         record,
         reflection: live.reflection.clone(),
     }
 }
 
-/// Fills in `record` what `from` learned of the same artifact versions,
-/// matched by artifact name and version sequence and digest, wherever
-/// `record` holds none.
-fn learn(record: &mut TodoRecord, from: &TodoRecord) {
+/// Applies artifact addresses and remote version numbers learned from `from`
+/// onto `record` (and fills missing `content`). When `loaded` is `Some`,
+/// updates only fields that changed relative to `loaded` or are `None`; when
+/// `loaded` is `None`, `from` is authoritative for `address` and `remote`.
+fn learn(record: &mut TodoRecord, loaded: Option<&TodoRecord>, from: &TodoRecord) {
     for artifact in &mut record.artifacts {
         let Some(source) = from.artifacts.iter().find(|a| a.name == artifact.name) else {
             continue;
         };
-        if artifact.address.is_none() {
+        let was = loaded.and_then(|l| l.artifacts.iter().find(|a| a.name == artifact.name));
+        if was.is_none_or(|w| source.address != w.address) || artifact.address.is_none() {
             artifact.address = source.address;
         }
         for version in &mut artifact.versions {
@@ -1307,7 +1329,12 @@ fn learn(record: &mut TodoRecord, from: &TodoRecord) {
             else {
                 continue;
             };
-            if version.remote.is_none() {
+            let prev = was.and_then(|w| {
+                w.versions
+                    .iter()
+                    .find(|v| v.sequence == version.sequence && v.digest == version.digest)
+            });
+            if prev.is_none_or(|p| known.remote != p.remote) || version.remote.is_none() {
                 version.remote = known.remote;
             }
             if version.content.is_none() {
@@ -1327,16 +1354,17 @@ pub(crate) fn rebase_local(live: &LocalItem, mine: &LocalItem) -> LocalItem {
 
 /// What a flush of `loaded` that produced `reflected` leaves on the `live`
 /// row: every reflection field the flush changed takes its value, every
-/// other keeps the live one, and the artifact values it learned attach to
-/// the matching versions. Pending clears only while the live record is the
-/// one reflected; a newer local record stays pending and loses its `ETag`.
+/// other keeps the live one, and the artifact values it learned or reconciled
+/// attach to the matching versions. Pending clears only while the live record
+/// is the one reflected; a newer local record stays pending and loses its
+/// `ETag`.
 pub(crate) fn merge_reflection(
     live: &LocalItem,
     loaded: &LocalItem,
     reflected: &LocalItem,
 ) -> LocalItem {
     let mut next = live.clone();
-    learn(&mut next.record, &reflected.record);
+    learn(&mut next.record, Some(&loaded.record), &reflected.record);
     let (to, from, was) = (
         &mut next.reflection,
         &reflected.reflection,
@@ -1529,10 +1557,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
     let r = &item.record;
     let id = r.id.as_str();
     let sql = StateDbError::sqlite(path);
-    let (agent, tier) = match &r.agent {
-        Some(pref) => (Some(pref.agent.as_str()), pref.tier.as_ref().map(text_of)),
-        None => (None, None),
-    };
     let removal = r
         .removal
         .as_ref()
@@ -1545,17 +1569,17 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .transpose()?;
     tx.execute(
         "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by,
-            human_involved, revision, group_id, group_slug, schedule, catch_up, agent, tier,
+            human_involved, revision, group_id, group_slug, schedule, catch_up,
             claim_machine, claim_session, claim_at, branch, delivered_commit, delivered_at,
             delivered_by, removed_at, removed_from, removal, sequence)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT (id) DO UPDATE SET project = excluded.project, slug = excluded.slug,
             kind = excluded.kind, status = excluded.status, created_at = excluded.created_at,
             created_by = excluded.created_by, human_involved = excluded.human_involved,
             revision = excluded.revision, group_id = excluded.group_id,
             group_slug = excluded.group_slug, schedule = excluded.schedule,
-            catch_up = excluded.catch_up, agent = excluded.agent, tier = excluded.tier,
+            catch_up = excluded.catch_up,
             claim_machine = excluded.claim_machine, claim_session = excluded.claim_session,
             claim_at = excluded.claim_at, branch = excluded.branch,
             delivered_commit = excluded.delivered_commit, delivered_at = excluded.delivered_at,
@@ -1576,8 +1600,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             r.group.as_ref().map(|g| g.slug.as_str()),
             r.schedule.as_ref().map(schedule_text),
             text_of(&r.catch_up),
-            agent,
-            tier,
             r.claim.as_ref().map(|c| c.machine.to_string()),
             r.claim
                 .as_ref()
@@ -1843,7 +1865,7 @@ fn load_rows(
     let mut statement = conn
         .prepare_cached(&format!(
             "SELECT id, project, slug, kind, status, created_at, created_by, human_involved,
-                revision, group_id, group_slug, schedule, catch_up, agent, tier,
+                revision, group_id, group_slug, schedule, catch_up,
                 claim_machine, claim_session, claim_at, branch, delivered_commit, delivered_at,
                 delivered_by, removed_at, removed_from, removal, sequence
              FROM todos WHERE {filter} ORDER BY id"
@@ -1865,19 +1887,17 @@ fn load_rows(
                 group_slug: row.get(10)?,
                 schedule: row.get(11)?,
                 catch_up: row.get(12)?,
-                agent: row.get(13)?,
-                tier: row.get(14)?,
-                claim_machine: row.get(15)?,
-                claim_session: row.get(16)?,
-                claim_at: row.get(17)?,
-                branch: row.get(18)?,
-                delivered_commit: row.get(19)?,
-                delivered_at: row.get(20)?,
-                delivered_by: row.get(21)?,
-                removed_at: row.get(22)?,
-                removed_from: row.get(23)?,
-                removal: row.get(24)?,
-                sequence: row.get(25)?,
+                claim_machine: row.get(13)?,
+                claim_session: row.get(14)?,
+                claim_at: row.get(15)?,
+                branch: row.get(16)?,
+                delivered_commit: row.get(17)?,
+                delivered_at: row.get(18)?,
+                delivered_by: row.get(19)?,
+                removed_at: row.get(20)?,
+                removed_from: row.get(21)?,
+                removal: row.get(22)?,
+                sequence: row.get(23)?,
             })
         })
         .map_err(&sql)?
@@ -1902,8 +1922,6 @@ struct TodoRow {
     group_slug: Option<String>,
     schedule: Option<String>,
     catch_up: String,
-    agent: Option<String>,
-    tier: Option<String>,
     claim_machine: Option<String>,
     claim_session: Option<String>,
     claim_at: Option<String>,
@@ -1968,16 +1986,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
         }
         _ => None,
     };
-    let agent = row
-        .agent
-        .map(|agent| {
-            Ok::<_, WorkError>(AgentPreference {
-                agent: instrukt_core::ids::ProfileName::parse(&agent)
-                    .map_err(|e| WorkError::refused(e.to_string()))?,
-                tier: row.tier.map(|t| value_of::<Tier>(path, &t)).transpose()?,
-            })
-        })
-        .transpose()?;
     let after = query(
         conn,
         path,
@@ -2039,7 +2047,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             .map(|s| TaskSchedule::parse(&s).map_err(|e| invalid(path, e.to_string())))
             .transpose()?,
         catch_up: value_of::<CatchUp>(path, &row.catch_up)?,
-        agent,
         branch: row.branch,
         delivery,
         removal,
@@ -2495,7 +2502,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: CatchUp::Once,
-                agent: None,
                 branch: None,
                 delivery: None,
                 removal: None,
@@ -2604,6 +2610,57 @@ mod tests {
             .map(|v| v.remote)
             .collect();
         assert_eq!(remotes, vec![Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn merge_reflection_and_carry_update_reconciled_artifact_address_and_remote_versions() {
+        let mut loaded = learned(item(2, &["started", "joined"]));
+        loaded.reflection.pending = true;
+        let live = loaded.clone();
+
+        let mut reconciled = loaded.clone();
+        reconciled.record.artifacts[0].address = Some(12);
+        reconciled.record.artifacts[0].versions[0].remote = Some(2);
+        reconciled.record.artifacts[0].versions[1].remote = Some(3);
+        reconciled.reflection.pending = false;
+
+        let merged = merge_reflection(&live, &loaded, &reconciled);
+        assert_eq!(merged.record.artifacts[0].address, Some(12));
+        assert_eq!(
+            merged.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+
+        let carried = carry(&merged, &loaded);
+        assert_eq!(carried.record.artifacts[0].address, Some(12));
+        assert_eq!(
+            carried.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+
+        let mut cleared = loaded.clone();
+        cleared.record.artifacts[0].address = None;
+        for v in &mut cleared.record.artifacts[0].versions {
+            v.remote = None;
+        }
+        let merged_cleared = merge_reflection(&live, &loaded, &cleared);
+        assert_eq!(merged_cleared.record.artifacts[0].address, None);
+        assert_eq!(
+            merged_cleared.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![None, None]
+        );
     }
 
     #[test]
@@ -2868,7 +2925,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: CatchUp::Skip,
-                agent: None,
                 branch: None,
                 delivery: None,
                 removal: None,

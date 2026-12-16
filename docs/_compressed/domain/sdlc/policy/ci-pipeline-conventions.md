@@ -1,6 +1,6 @@
 ---
-source_sha256: 75349e0129848548c2076be50b39a4ac1423723e8133f6895cd08931c3b20816
-model: gpt-6.2-astra
+source_sha256: 50146abf35bfcd8e1f8e4aee68a24e1d89101b1076847547b3cca80cc9a6d794
+model: gpt-6.3-astra
 ---
 - scope = all CI repos, all flavors; required CI checks gate merge.
 - MUST expose fast, every-change Makefile agent loop `lint`, `format`, `test`, `install`; document commands in project docs, procedures run them.
@@ -15,5 +15,11 @@ model: gpt-6.2-astra
 - MUST aim for caller compatibility; incompatible change -> new release for deliberate adoption; only shared repo's release process moves release reference.
 - MUST across organisations pin workflows/actions to reviewed full commit, review each update (automated review permitted); shared repo pins all third-party actions likewise -- pin holds transitively.
 - PREFER pinned upstream; MAY fork for behavior outside upstream scope, internal-only CI policy or independence from upstream existence; deliberately maintain fork as own shared repo. Contribution fork -> return to pinned upstream once landed.
-- MUST pass only job-required secrets/permissions, never all by default. Security lane judges cross-organisation references/secrets/permissions; paradigm-fit existing-path check judges composition/divergence (`sdlc/policy/definition-of-done-lanes`).
+- MUST pass only job-required secrets/permissions, never all by default. Paradigm-fit existing-path check judges composition/divergence (`sdlc/policy/definition-of-done-lanes`).
+- MUST start with risk and host/shared evidence; justify additional security checks by distinct coverage | independent protection; compare licensing, terms, code/result access, upkeep, false positives and measured delivery delay; estimate unknown costs explicitly and verify in use.
+- PREFER maintained community-supported free | open-source tools meeting need.
+- MUST check relevant changes promptly; independently changing subject (new advisories) -> (recurring assessment | maintained alerts), name who reads and acts on either.
+- MUST show evaluated scope, execution vs deliberate skip and selection reason; aggregate pass alone cannot establish execution; applicable required check did not run (including deliberate skip) | lacks current evidence -> unmet; preserve relaxation review (`sdlc/policy/process-change-authority`).
+- MUST count scanners and reporting services as recipients (`system/policy/information-boundaries`), protect logs, summaries and artifacts from first write (`system/policy/public-surface-privacy`); synthetic business data in public CI fixtures; scan actual claimed revision | artifact.
+- security lane = judges security check coverage, references, secrets and permissions including across organisations.
 - MUST download pinned outside tool/server/package once via pipeline-native cache step keyed on pin, only on cache miss; repeated per-run downloads or machinery beyond that one step fail review.

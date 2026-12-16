@@ -1,6 +1,6 @@
 ---
 description: "Corrections for Codex's observed defaults: keep the user's distinctions, read the source when challenged, investigate a silent worker before acting on it, let a command finish its own durable operation, give a todo its kind, leave out-of-scope changes as found, quote prose safely in a shell, establish authority before acting on presented material."
-visibility: internal
+visibility: local
 ---
 
 # Codex — Policy
@@ -46,8 +46,7 @@ visibility: internal
 
 ### Give a todo its kind
 
-- Every todo you create states its kind explicitly
-  (`sdlc/policy/todo-creation-discipline`).
+- Every todo you create states its kind explicitly.
 
 ### Quote prose for the shell
 

@@ -10,7 +10,6 @@ use instrukt_core::ids::{RoleName, SessionRef, TodoSlug};
 use instrukt_core::index::GlobalIndex;
 use jiff::Timestamp;
 
-use crate::agents::role_order;
 use crate::dispatch::{DispatchContext, autostart_admits, procedure_for_role};
 use crate::executions::{Execution, Executions};
 use crate::github_mention::{self, MentionPayload};
@@ -427,18 +426,6 @@ fn wake_approval_wait_orchestrator(
             return None;
         }
     };
-    let order = match role_order(
-        env.config,
-        live_todo.agent.as_ref(),
-        prepared.role.as_ref().map(RoleName::as_str),
-        None,
-    ) {
-        Ok(order) => order,
-        Err(err) => {
-            tracing::warn!(event = "selection_invalid", error = %err);
-            return None;
-        }
-    };
     let bind_role = prepared
         .role
         .clone()
@@ -461,7 +448,7 @@ fn wake_approval_wait_orchestrator(
     };
     let started = match existing {
         Some(binding) => env.sessions.followup(
-            &order,
+            bind_role.as_str(),
             env.work.bindings.as_ref(),
             &binding.session,
             binding.worktree.as_deref(),
@@ -470,7 +457,7 @@ fn wake_approval_wait_orchestrator(
         ),
         None => env
             .sessions
-            .start(&order, env.work.bindings.as_ref(), &request),
+            .start(bind_role.as_str(), env.work.bindings.as_ref(), &request),
     };
     let started = match started {
         Ok(started) => started,

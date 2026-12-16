@@ -70,6 +70,7 @@ pub(super) fn governed_action_for_path(
         ["workspace", "show"] => WorkspaceShow,
         ["workspace", "init"] => WorkspaceInit,
         ["workspace", "update"] => WorkspaceUpdate,
+        ["workspace", "record"] => WorkspaceRecord,
         ["workspace", "rm"] => WorkspaceRm,
         ["workspace", "restore"] => WorkspaceRestore,
         ["todo", "list"] => TodoList,
@@ -93,7 +94,8 @@ pub(super) fn governed_action_for_path(
         ["company", "reply"] => CompanyReply,
         ["company", "status"] => CompanyStatus,
         ["company", "message"] => CompanyMessage,
-        ["company", "targets"] => CompanyTargets,
+        ["company", "members"] => CompanyMembers,
+        ["company", "channels"] => CompanyChannels,
         ["sessions", "list"] => SessionsList,
         ["history", "extract"] => HistoryExtract,
         ["events", "bind"] => EventsBind,
@@ -217,9 +219,8 @@ fn extract_subject(
             }
         }
         DocsFold => raw_first(leaf, "slug"),
-        WorkspaceShow | WorkspaceInit | WorkspaceUpdate | WorkspaceRm | WorkspaceRestore => {
-            raw_first(leaf, "slug")
-        }
+        WorkspaceShow | WorkspaceInit | WorkspaceUpdate | WorkspaceRecord | WorkspaceRm
+        | WorkspaceRestore => raw_first(leaf, "slug"),
         WorkspaceList => {
             if leaf.try_get_one::<bool>("global").ok().flatten() == Some(&true) {
                 Some("global".into())
@@ -250,7 +251,7 @@ fn extract_subject(
             }
         }
         McpListTools | McpSignOut => raw_first(leaf, "name"),
-        CompanyReply | CompanyStatus | CompanyMessage | CompanyTargets => {
+        CompanyReply | CompanyStatus | CompanyMessage | CompanyMembers | CompanyChannels => {
             raw_first(leaf, "company").or_else(|| parent_arg(matches, "company"))
         }
         ConfigGet => raw_first(leaf, "key"),
@@ -301,6 +302,9 @@ pub fn resolve_entry_scope(
     workspace_scope: Option<&WorkspaceScope>,
     recorded: Option<&Recorded>,
 ) -> EntryScope {
+    if let Some(project) = &ctx.activity_project {
+        return EntryScope::Project(project.clone());
+    }
     if let Some((assignment, _)) = recorded
         && let Some(company) = &assignment.company
     {
@@ -423,12 +427,11 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::{Command, CommandFactory as _};
-    use instrukt_core::capabilities::{Action, Assignment};
-    use instrukt_core::ids::{ProjectSlug, RoleName};
+    use instrukt_core::capabilities::Action;
     use instrukt_core::state_db::{StateDbError, StoreError};
 
     use super::*;
-    use crate::authorization::{action, check_eval_company, opening, read_only};
+    use crate::authorization::{action, opening, read_only};
     use crate::output;
 
     fn collect_leaf_paths(cmd: &Command, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
@@ -586,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn eval_query_action_and_company_confinement_rules() {
+    fn eval_query_action_and_opening_rules() {
         assert_eq!(action(&["eval", "query"]), Some(Action::EvalRead));
         assert_eq!(action(&["eval", "report"]), Some(Action::EvalRead));
 
@@ -614,67 +617,12 @@ mod tests {
         );
 
         let query_own = eval_cmd
-            .clone()
             .try_get_matches_from(["instrukt", "eval", "query", "activity", "--company", "acme"])
             .unwrap();
         assert!(read_only(&query_own));
         assert_eq!(
             opening(&query_own).unwrap(),
             instrukt_core::home::Opening::Read
-        );
-
-        let company_assignment = Assignment {
-            role: RoleName::parse("company-agent").unwrap(),
-            key: "test".into(),
-            project: None,
-            company: Some(ProjectSlug::parse("acme").unwrap()),
-            platform: false,
-            procedure: None,
-            todo: None,
-            workspace: None,
-            dispatcher: None,
-            worker: false,
-        };
-
-        let (path, leaf) = command_path(&query_own);
-        assert!(check_eval_company(&path, leaf, &company_assignment).is_ok());
-
-        let query_other = eval_cmd
-            .clone()
-            .try_get_matches_from(["instrukt", "eval", "query", "activity", "--company", "beta"])
-            .unwrap();
-        let (path, leaf) = command_path(&query_other);
-        let err = check_eval_company(&path, leaf, &company_assignment).unwrap_err();
-        assert_eq!(
-            classify_error(&err),
-            (ActionOutcome::Refused, OutcomeCode::CompanyBoundaryRefused)
-        );
-
-        let query_project = eval_cmd
-            .clone()
-            .try_get_matches_from(["instrukt", "eval", "query", "summary", "--project", "demo"])
-            .unwrap();
-        let (path, leaf) = command_path(&query_project);
-        let err = check_eval_company(&path, leaf, &company_assignment).unwrap_err();
-        assert_eq!(
-            classify_error(&err),
-            (ActionOutcome::Refused, OutcomeCode::CompanyBoundaryRefused)
-        );
-
-        let report_computer = eval_cmd
-            .try_get_matches_from([
-                "instrukt",
-                "eval",
-                "report",
-                "--computer",
-                "0123456789abcdef",
-            ])
-            .unwrap();
-        let (path, leaf) = command_path(&report_computer);
-        let err = check_eval_company(&path, leaf, &company_assignment).unwrap_err();
-        assert_eq!(
-            classify_error(&err),
-            (ActionOutcome::Refused, OutcomeCode::CompanyBoundaryRefused)
         );
     }
 }

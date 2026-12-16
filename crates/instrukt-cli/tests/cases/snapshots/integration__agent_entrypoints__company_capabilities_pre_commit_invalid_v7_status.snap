@@ -6,7 +6,7 @@ hooks directory: [TMP]/company-acme/.git/hooks
 runs recorded for the repository at [TMP]/company-acme/.git
 pre-commit: current
   last run: staging failed: refused; nothing was written:
-[TMP]/company-acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@agent`)
+[TMP]/company-acme/company.yaml: connectors.slack.handle: missing; the channel handle people address for this connector (for example `@office`)
 post-commit: current
   last run: sync succeeded
 post-merge: current

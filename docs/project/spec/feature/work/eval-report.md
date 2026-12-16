@@ -42,7 +42,7 @@ For delivery outcomes, model identity, version and eval fingerprint come from
 the stamps owned by `project/instrukt/spec/feature/work/stamps`; for behavior
 measures, from the attribution governed activity records. Report generation
 does not invent missing observations or require conversation transcripts.
-Who may request a report covering a company is
+Company-environment isolation for reports follows
 `project/instrukt/spec/feature/work/eval-query`, Computers and companies.
 
 ### Evaluation windows

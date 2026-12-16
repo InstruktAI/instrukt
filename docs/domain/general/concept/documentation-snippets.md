@@ -14,7 +14,7 @@ that type, and it can declare hard dependencies on other snippets.
 
 Snippets live in repositories, in up to three positions:
 
-- **System** (`docs/system/`) — minimal bootstrap policies and per-runtime
+- **System** (`docs/system/`) — minimal bootstrap principles, policies and per-runtime
   `agents` entries published from committed main and rendered into every agent
   CLI's user-scope instruction file: always on.
 - **Domain** (`docs/domain/<x>/`) — published from committed main (including

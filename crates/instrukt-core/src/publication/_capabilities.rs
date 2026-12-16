@@ -3,15 +3,16 @@
 //! Capabilities projection), shared by company root `AGENTS.md` and CI-published
 //! `SKILL.md`.
 //!
-//! Wraps handles, service identifiers/endpoints, and email addresses in adaptive
-//! inline code spans and collapses line breaks in free-text fields so rendered
-//! output stays deterministic, single-line per bullet, and free of accidental
-//! `@`-import interpretation.
+//! Wraps handles and service identifiers/endpoints in adaptive inline code spans
+//! and collapses line breaks in free-text fields so rendered output stays
+//! deterministic, single-line per bullet, and free of accidental `@`-import
+//! interpretation.
 
 use crate::config::CompanyCapabilities;
 
 /// Renders `capabilities` as a `## Company Capabilities` Markdown section, or
-/// `None` when all three capability groups are empty.
+/// `None` when both capability groups (`Live Agents and Channels`, `Connected
+/// Services`) are empty.
 pub(super) fn render(capabilities: &CompanyCapabilities) -> Option<String> {
     if capabilities.is_empty() {
         return None;
@@ -48,16 +49,6 @@ pub(super) fn render(capabilities: &CompanyCapabilities) -> Option<String> {
                 format!("- {name} ({url}) — {description}")
             };
             lines.push(line);
-        }
-        blocks.push(lines.join("\n"));
-    }
-
-    if !capabilities.people.is_empty() {
-        let mut lines = vec!["### Company People".to_owned(), String::new()];
-        for person in &capabilities.people {
-            let name = collapse_line(&person.name);
-            let email = inline_code(&person.email);
-            lines.push(format!("- {name} — {email}"));
         }
         blocks.push(lines.join("\n"));
     }
@@ -106,7 +97,7 @@ fn collapse_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ConnectorAdmit, ProjectedConnector, ProjectedPerson, ProjectedService};
+    use crate::config::{ConnectorAdmit, ProjectedConnector, ProjectedService};
     use crate::ids::{ProjectSlug, RoleName};
 
     #[test]
@@ -115,20 +106,20 @@ mod tests {
     }
 
     #[test]
-    fn renders_ordered_subsections_omits_empty_groups_and_fences_handles_and_emails() {
+    fn renders_ordered_subsections_omits_empty_groups_and_fences_handles() {
         let caps = CompanyCapabilities {
             connectors: vec![
                 ProjectedConnector {
                     key: "agent".to_owned(),
-                    handle: "@agent".to_owned(),
+                    handle: "@office".to_owned(),
                     kind: "slack".to_owned(),
                     purpose: Some("General\nteam support".to_owned()),
                     role: RoleName::parse("company-agent").unwrap(),
                     admit: ConnectorAdmit::Members,
                 },
                 ProjectedConnector {
-                    key: "coder".to_owned(),
-                    handle: "`@coder`".to_owned(),
+                    key: "tech".to_owned(),
+                    handle: "`@tech`".to_owned(),
                     kind: "slack".to_owned(),
                     purpose: None,
                     role: RoleName::parse("company-agent").unwrap(),
@@ -136,11 +127,6 @@ mod tests {
                 },
             ],
             services: Vec::new(),
-            people: vec![ProjectedPerson {
-                key: ProjectSlug::parse("alex").unwrap(),
-                name: "Alex\r\nRivera".to_owned(),
-                email: "alex@acme.test".to_owned(),
-            }],
         };
 
         let rendered = render(&caps).expect("non-empty capabilities render");
@@ -149,12 +135,8 @@ mod tests {
 
         ### Live Agents and Channels
 
-        - `@agent` (`slack`, role `company-agent`, admit `members`) — General team support
-        - `` `@coder` `` (`slack`, role `company-agent`, admit `admins_only`)
-
-        ### Company People
-
-        - Alex Rivera — `alex@acme.test`
+        - `@office` (`slack`, role `company-agent`, admit `members`) — General team support
+        - `` `@tech` `` (`slack`, role `company-agent`, admit `admins_only`)
         ");
         assert!(
             crate::docs::visible_references(&rendered).is_empty(),
@@ -171,7 +153,6 @@ mod tests {
                 url: "https://erp.acme.test/mcp".to_owned(),
                 description: "ERPNext\nrecords".to_owned(),
             }],
-            people: Vec::new(),
         };
         let rendered = render(&caps).unwrap();
         insta::assert_snapshot!(rendered, @r"

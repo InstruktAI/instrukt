@@ -1,14 +1,14 @@
 //! Direct outbound company messaging (`instrukt company reply`,
-//! `instrukt company targets`, `instrukt company message`) and shared
-//! ordered-piece connector posting.
+//! `instrukt company members`, `instrukt company channels`,
+//! `instrukt company message`) and shared ordered-piece connector posting.
 //!
 //! Invariants:
 //! - Strictly confined to the calling session's bound `(company, connector)`
 //!   read via lock-free WAL `StateRead`, loading only that company's
 //!   configuration and secrets (never unrelated companies/projects).
-//! - Outbound connector I/O (`Connector::answer`, `Connector::list_targets`,
-//!   `Connector::resolve_target`) executes directly outside any database lock
-//!   or transaction (`sdlc/policy/state-storage`).
+//! - Outbound connector I/O (`Connector::answer`, `Connector::list_members`,
+//!   `Connector::list_channels`, `Connector::resolve_target`) executes directly
+//!   outside any database lock or transaction (`sdlc/policy/state-storage`).
 //! - `instrukt company reply` commits one short post-effect local settlement
 //!   transaction to `state/instrukt.db` strictly after every piece is accepted
 //!   by the connector, preserving `dispatch_command_id`, `observed_run_id`, and
@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_connector::{
-    AnswerReceipt, Connector, ConnectorError, ReachableTargets, SecretResolver, TargetSpec,
+    AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember, SecretResolver,
+    TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -32,7 +33,7 @@ use instrukt_runner::state::{RunnerState, StateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::BuildKind;
+use crate::RegisteredKind;
 use crate::connector_host::declared_values;
 
 use super::_speaker::{
@@ -107,8 +108,9 @@ pub struct ExplicitReply<'a> {
     pub home: &'a Home,
     pub caller: &'a SessionRef,
     pub adapter: &'a dyn RuntimeAdapter,
-    pub builders: &'a [BuildKind],
+    pub builders: &'a [RegisteredKind],
     pub env_lookup: &'a dyn Fn(&str) -> Option<String>,
+    pub meter: &'a instrukt_outside::CallMeter,
     pub requested_conversation: Option<&'a str>,
     pub text: &'a str,
     pub now: Timestamp,
@@ -130,14 +132,24 @@ impl SecretResolver for CompanySecretResolver<'_> {
     }
 }
 
+/// The connector kinds this build registers, and the meter the outside calls
+/// of a connector opened from them are counted on.
+#[derive(Clone, Copy)]
+pub(super) struct ConnectorKinds<'a> {
+    pub(super) builders: &'a [RegisteredKind],
+    pub(super) meter: &'a instrukt_outside::CallMeter,
+}
+
 /// Open a company home's declared connector outside any SQLite lock, reusing
-/// that company's `company.yaml` connector declaration and `secrets.env`.
+/// that company's `company.yaml` connector declaration and `secrets.env`; its
+/// outside calls are counted under `meter_caller`.
 pub(super) fn open_company_connector(
     home: &Home,
     company: &ProjectSlug,
     connector_name: &str,
-    builders: &[BuildKind],
+    kinds: ConnectorKinds<'_>,
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter_caller: &str,
     gate: Gate,
 ) -> Result<Box<dyn Connector>, ConversationError> {
     let cfg = Configuration::load_company(home, company)?;
@@ -150,20 +162,17 @@ pub(super) fn open_company_connector(
                 "connector `{connector_name}` is not declared for company `{company}`"
             ))
         })?;
-    let mut matching_kind = None;
-    for build in builders {
-        let kind = build(env_lookup, gate.clone())?;
-        if kind.declaration().key == declared.kind {
-            matching_kind = Some(kind);
-            break;
-        }
-    }
-    let kind = matching_kind.ok_or_else(|| {
-        ConversationError::Refused(format!(
-            "connector kind `{}` is not registered in this build",
-            declared.kind
-        ))
-    })?;
+    let entry = kinds
+        .builders
+        .iter()
+        .find(|entry| entry.declaration.key == declared.kind)
+        .ok_or_else(|| {
+            ConversationError::Refused(format!(
+                "connector kind `{}` is not registered in this build",
+                declared.kind
+            ))
+        })?;
+    let kind = (entry.build)(env_lookup, gate, kinds.meter.clone(), meter_caller)?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),
@@ -180,8 +189,10 @@ pub(super) fn open_company_connector(
 fn open_connector_for_binding(
     home: &Home,
     binding: &ConversationBinding,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
+    meter_caller: &str,
     now: Timestamp,
 ) -> Result<Box<dyn Connector>, ConversationError> {
     let gate = Gate::new(
@@ -193,8 +204,9 @@ fn open_connector_for_binding(
         home,
         &binding.company,
         &binding.connector,
-        builders,
+        ConnectorKinds { builders, meter },
         env_lookup,
+        meter_caller,
         gate,
     )
 }
@@ -202,8 +214,10 @@ fn open_connector_for_binding(
 fn open_bound_connector(
     home: &Home,
     caller: &SessionRef,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
+    meter_caller: &str,
     now: Timestamp,
 ) -> Result<(ConversationBinding, Box<dyn Connector>), ConversationError> {
     let Some(binding) = conversation_binding(home, caller).map_err(StateError::from)? else {
@@ -211,7 +225,15 @@ fn open_bound_connector(
             "this session is not bound to an active company conversation".into(),
         ));
     };
-    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, now)?;
+    let connector = open_connector_for_binding(
+        home,
+        &binding,
+        builders,
+        env_lookup,
+        meter,
+        meter_caller,
+        now,
+    )?;
     Ok((binding, connector))
 }
 
@@ -323,6 +345,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         adapter,
         builders,
         env_lookup,
+        meter,
         requested_conversation,
         text,
         now,
@@ -339,7 +362,15 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     }
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
-    let connector = open_connector_for_binding(home, &binding, builders, env_lookup, now)?;
+    let connector = open_connector_for_binding(
+        home,
+        &binding,
+        builders,
+        env_lookup,
+        meter,
+        "company.reply",
+        now,
+    )?;
     let parts = split(text, connector.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
@@ -365,44 +396,93 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     })
 }
 
-/// List reachable channels and full workspace members for the calling
-/// session's bound `(company, connector)`.
-pub fn list_targets(
+/// List full workspace members for the calling session's bound
+/// `(company, connector)`.
+pub fn list_members(
     home: &Home,
     caller: &SessionRef,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
     now: Timestamp,
-) -> Result<ReachableTargets, ConversationError> {
-    let (_binding, connector) = open_bound_connector(home, caller, builders, env_lookup, now)?;
-    let result = instrukt_outside::runtime::block_on(connector.list_targets())
+) -> Result<Vec<ReachableMember>, ConversationError> {
+    let (_binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.members",
+        now,
+    )?;
+    let result = instrukt_outside::runtime::block_on(connector.list_members())
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
 }
 
-/// Resolve `to` (`<email>`, `#<channel>`, or raw conversation id) within the
-/// calling session's bound `(company, connector)` and post a verbatim outreach
-/// message directly through the connector without writing to `state/instrukt.db`.
+/// List reachable joined channels for the calling session's bound
+/// `(company, connector)`.
+pub fn list_channels(
+    home: &Home,
+    caller: &SessionRef,
+    builders: &[RegisteredKind],
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
+    now: Timestamp,
+) -> Result<Vec<ReachableChannel>, ConversationError> {
+    let (_binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.channels",
+        now,
+    )?;
+    let result = instrukt_outside::runtime::block_on(connector.list_channels())
+        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    Ok(result?)
+}
+
+/// Target and body of a direct outreach message.
+pub struct OutreachRequest<'a> {
+    pub to: &'a str,
+    pub text: &'a str,
+}
+
+/// Resolve `request.to` (`<email>`, `#<channel>`, or raw conversation id) within
+/// the calling session's bound `(company, connector)` and post a verbatim
+/// outreach message directly through the connector without writing to
+/// `state/instrukt.db`.
 pub fn send_outreach(
     home: &Home,
     caller: &SessionRef,
-    builders: &[BuildKind],
+    builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
-    to: &str,
-    text: &str,
+    meter: &instrukt_outside::CallMeter,
+    request: OutreachRequest<'_>,
     now: Timestamp,
 ) -> Result<PostedOutreach, ConversationError> {
-    if text.trim().is_empty() {
+    if request.text.trim().is_empty() {
         return Err(ConversationError::Refused(
             "message text must not be empty".into(),
         ));
     }
-    let spec = TargetSpec::parse(to).map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let (binding, connector) = open_bound_connector(home, caller, builders, env_lookup, now)?;
+    let spec =
+        TargetSpec::parse(request.to).map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let (binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.message",
+        now,
+    )?;
     let resolved = instrukt_outside::runtime::block_on(connector.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let parts = split(text, connector.limits().message_chars);
+    let parts = split(request.text, connector.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
             "message text must not be empty".into(),
@@ -410,12 +490,13 @@ pub fn send_outreach(
     }
     let outreach_id = format!("outreach:{}", keyed::request_id()?);
     let _receipts = post_direct_pieces(connector.as_ref(), &resolved.conversation, &parts, now)?;
+    let is_direct = resolved.is_direct();
     Ok(PostedOutreach {
         company: binding.company.to_string(),
         connector: binding.connector,
         conversation: resolved.conversation,
         display: resolved.display,
-        is_direct: resolved.is_direct,
+        is_direct,
         turn: outreach_id,
         pieces: parts.len(),
     })

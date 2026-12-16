@@ -4,15 +4,17 @@ use crate::common;
 use crate::fixtures::documented;
 use crate::fixtures::t3;
 use common::TestEnv;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 // spec: project/instrukt/spec/feature/configuration/interpolation UC-VI2
 #[test]
 fn configured_values_expand_without_rewriting_the_stored_layer() {
     let mut env = TestEnv::new();
     env.set_env("DESTINATION", "local");
     let repo = env.git_repo("demo");
-    let source =
-        "schema_version: 6\nproject: demo\ngithub: {repository: '{project}/${DESTINATION}'}\n";
-    repo.write("instrukt.yaml", source);
+    let source = format!(
+        "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub: {{repository: '{{project}}/${{DESTINATION}}'}}\n"
+    );
+    repo.write("instrukt.yaml", &source);
     let out = env
         .run(repo.path(), ["config", "get", "github.repository"])
         .success();
@@ -54,7 +56,7 @@ fn runtime_action_directives_render_the_selected_global_entry_without_a_caller_o
     let fake = t3::FakeT3::create(&env);
     let global = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(global.parent().unwrap()).unwrap();
-    std::fs::write(&global,"schema_version: 15\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    dispatch: Delegate the supplied native assignment with shared isolation.\n    message_child: Continue the recorded native child.\n").unwrap();
+    std::fs::write(&global,"schema_version: 16\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    dispatch: Delegate the supplied native assignment with shared isolation.\n    message_child: Continue the recorded native child.\n").unwrap();
     let body = "<!-- @config: runtime.dispatch -->\n\n<!-- @config: runtime.message_child -->\n";
     let repo = documented::project(
         &env,
@@ -72,7 +74,7 @@ fn runtime_action_directives_render_the_selected_global_entry_without_a_caller_o
         )],
     );
     documented::sync(&env, &repo);
-    repo.write("instrukt.yaml","schema_version: 6\nproject: demo\nruntimes:\n  t3:\n    dispatch: Do not use the machine operation.\n");
+    repo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nruntimes:\n  t3:\n    dispatch: Do not use the machine operation.\n"));
     env.run(repo.path(), ["config", "validate"]).failure();
     let read = env
         .run(repo.path(), ["docs", "get", "acme/procedure/delegate"])
@@ -84,7 +86,7 @@ fn runtime_action_directives_render_the_selected_global_entry_without_a_caller_o
         ),
     );
     insta::assert_snapshot!("configured-native-actions", rendered);
-    std::fs::write(&global,"schema_version: 15\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    dispatch: Use the explicitly configured instrukt fallback for the missing native capability.\n").unwrap();
+    std::fs::write(&global,"schema_version: 16\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    dispatch: Use the explicitly configured instrukt fallback for the missing native capability.\n").unwrap();
     let fallback = env
         .run(repo.path(), ["docs", "get", "acme/procedure/delegate"])
         .success();
@@ -97,7 +99,7 @@ fn runtime_action_directives_render_the_selected_global_entry_without_a_caller_o
             )
         )
     );
-    std::fs::write(&global, "schema_version: 15\n").unwrap();
+    std::fs::write(&global, "schema_version: 16\n").unwrap();
     env.run(repo.path(), ["docs", "get", "acme/procedure/delegate"])
         .failure();
     assert_eq!(fake.threads().len(), 0);

@@ -1,20 +1,20 @@
 ---
-description: 'Read role help first, load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
-visibility: internal
+description: 'Role help and CLI help are the current command surface; load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
+visibility: local
 ---
 
 # Context Retrieval — Policy
 
 ## Rules
 
-- **Read your role's commands before work.** Before doing anything, run
-  `instrukt --help` and read the commands your role has. An action that help
-  does not offer you goes back to the dispatcher in your output, which can
-  change the assignment.
-- **Read a CLI's built-in help before operating it.** When a domain, project,
-  or task names a CLI tool, read its supported help surface (such as `--help`,
-  `-h`, subcommand help, or `man`) to discover its current commands, arguments,
-  and flags before invoking it.
+- **`instrukt --help` shows the commands your role has.** The list differs per
+  role. Read it when your work will use instrukt commands you have not yet
+  seen in this session.
+- **A CLI's built-in help is the authority on its current interface.**
+  Commands, arguments and flags change between versions, and what you remember
+  may describe an older one. Read the help surface (`--help`, `-h`, subcommand
+  help or `man`) for a command or flag you have not seen work in this session.
+- **The moment to read either help is your judgment.**
 <!-- planned:command-output-schemas -->
 - **Script the instrukt data you chain or filter.** When work chains instrukt
   commands or needs only part of what one reports, write a script against
@@ -24,22 +24,15 @@ visibility: internal
 <!-- /planned:command-output-schemas -->
 - **Read a domain's rendering once, at entry.** When a task enters a knowledge
   domain, run `instrukt docs get --domain <domain>` and read its output in
-  full, unless that domain's contracts are already loaded this session. When
+  full, unless that rendering is already in your context. When
   entering any domain other than `general`, also load `general` (`instrukt docs
   get --domain general` together with `instrukt docs get --domain <domain>`) so
-  shared operating doctrine is active alongside domain contracts. A task
-  enters `sdlc` when it writes or changes code or tests, and then also reads
-  the core and testing policies of each language whose code it touches
-  (`sdlc/policy/<language>/core` and `sdlc/policy/<language>/testing` where
-  the language has them). A task that makes an architectural or structural
-  decision also reads `sdlc/principle/design-fundamentals` with
-  `instrukt docs get <id>` before deciding. A task that adds or changes a
-  pipeline also reads `sdlc/policy/ci-pipeline-conventions` first. The rendering is the
+  shared operating doctrine is active alongside domain contracts. The rendering is the
   domain's mandatory contract in one pass: its `expanded` snippets with their
   closure, its `listed` snippets as one line each, and its triggered
-  procedures. Your global agent file names each published domain with that
-  command; a snippet that always needs a domain names it in its
-  `## Required reads` by its bare name.
+  procedures. Your global agent file names each published domain with the
+  work that enters it and with that command; a snippet that always needs a
+  domain names it in its `## Required reads` by its bare name.
 - **`instrukt docs` is the entry point for discovery, and always filtered.** Use
   `--domain`, `--areas` and the other filters; an unfiltered index floods the
   context. Retrieve before any task where missing context could alter
@@ -63,25 +56,26 @@ visibility: internal
 - **Find evolving work where its scope belongs.** When continuing research,
   a brainstorm, design or handoff, use `instrukt workspace list` in the
   relevant project or global scope to find existing work before opening a
-  workspace (`general/procedure/living-workspace`). Use only the scope your
-  assignment admits; return a refusal to the dispatcher rather than widening
-  access.
+  workspace. Use only the scope your
+  assignment admits; a refusal marks that scope's edge and is no reason to
+  widen access.
 - **Search past conversations when the recorded sources miss.** When they do
   not show what you are designing or what the human says exists, search
-  past conversations (`general/concept/conversation-search-layers`).
-  A hit is a dated lead to verify, never a decision.
+  past conversations. A hit is a dated lead to verify, never a decision.
 - **Reuse external source checkouts.** Before cloning an external repository,
-  follow `general/procedure/git-repo-ingestion` to check its fixed local cache
-  location and reuse the checkout with plain git and native search.
+  check the fixed local clone cache and reuse an existing checkout with plain
+  git and native search.
 - **External documentation on demand.** Use available documentation lookup
   tools such as Context7, or authoritative upstream documentation, to ground
   external behavior when needed.
 
 ## Rationale
 
-Reading the help first means work is not planned around a command the role
-cannot run. Reading a CLI's own help surface gives its current commands,
-arguments, and flags directly from the installed tool.
+A plan holds only when every command in it is one the role can run and is
+called as the installed tool now accepts it. The role's help and a CLI's own
+help surface state both directly; memory and prose state what was true when
+they were formed. A help read that returns what the agent already holds
+costs a turn and changes no plan.
 
 <!-- planned:command-output-schemas -->
 A script keeps what the commands print along the way out of context: the

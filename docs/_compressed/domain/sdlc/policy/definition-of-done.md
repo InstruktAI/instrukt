@@ -1,6 +1,6 @@
 ---
-source_sha256: 4364f380917c95504668a403b5992a25e047f2fee41a08813e54b7807fbabdbd
-model: gpt-6.2-astra
+source_sha256: dd83a1aff99f08d77157dcaa0cff93076cea41ebb7f4e86cf8289b97018a0f12
+model: gpt-6.3-astra
 ---
 - MUST verify ALL gates before calling ANY work complete; done = production-ready, not merely code written.
 
@@ -25,6 +25,7 @@ model: gpt-6.2-astra
 
 ## Security
 - MUST keep secrets out of commits, sensitive data out of logs, validate inputs at boundaries, no injection vulnerabilities, authorization checks present, no info leakage in errors.
+- MUST preserve intended audience and legitimate operation at changed boundaries (`sdlc/policy/security-awareness`); evidence covers delivery's relied-on security checks (`sdlc/policy/ci-pipeline-conventions`).
 
 ## Documentation
 - MUST keep comments accurate, explain complex logic, document API contracts, note breaking changes, remove commented-out code, update README/docs to current behavior, update user-facing interface docs for changed/new commands, update relevant docs/tooling for new config surface, update affected spec/principle/policy/concept/ADR snippets or record no-doc-impact justification.

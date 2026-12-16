@@ -51,6 +51,7 @@ static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
         worktree_attach: true,
         agent_selection: true,
     },
+    turn_files: None,
     shipped_yaml: "",
     legacy_history_normalizer: None,
 };
@@ -151,6 +152,8 @@ impl Kind for StubKind {
 fn build_stub_kind(
     _lookup: &dyn Fn(&str) -> Option<String>,
     _gate: instrukt_outside::Gate,
+    _meter: instrukt_outside::CallMeter,
+    _caller: &str,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(StubKind))
 }
@@ -203,7 +206,11 @@ impl RuntimeAdapter for StubAdapter {
     fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
         Ok(true)
     }
-    fn create_thread(&self, _request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+    fn create_thread(
+        &self,
+        _request: &RuntimeStart,
+        _files: &[instrukt_runner::runtime::TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
         Err(RuntimeError::Refused("stub".into()))
     }
     fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
@@ -253,6 +260,7 @@ impl RuntimeAdapter for StubAdapter {
         _session: &SessionRef,
         _command_id: &str,
         _message: &str,
+        _files: &[instrukt_runner::runtime::TurnFile],
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         before_frame().map_err(DispatchError::BeforeFrame)?;
@@ -323,6 +331,11 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         ),
     )
     .unwrap();
+    instrukt_core::git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+    instrukt_core::git::run(&company_dir, ["config", "user.email", "test@example.com"]).unwrap();
+    instrukt_core::git::run(&company_dir, ["config", "user.name", "Test"]).unwrap();
+    instrukt_core::git::run(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
+    instrukt_core::git::run(&company_dir, ["commit", "--quiet", "-m", "init company"]).unwrap();
     instrukt_core::fsx::write(
         home.index_file(),
         "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
@@ -427,9 +440,15 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         }
     });
 
-    let ports = Ports::new(vec![build_stub_kind]);
+    let ports = Ports::new(
+        vec![instrukt_company::RegisteredKind {
+            declaration: &SLACK_DECLARATION,
+            build: build_stub_kind,
+        }],
+        instrukt_outside::CallMeter::new(),
+    );
     let (supervise_tx, _supervise_rx) = mpsc::channel(4);
-    let supervision = ports
+    let mut supervision = ports
         .start(CompanyStart {
             home: &home,
             current: &current,
@@ -439,6 +458,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             supervise: supervise_tx,
         })
         .unwrap();
+    supervision.check();
     let handler = ports
         .conversation_handler(ConversationConsumerContext {
             home: home.clone(),

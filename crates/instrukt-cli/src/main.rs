@@ -166,6 +166,30 @@ fn run() -> ExitCode {
     if let Some(code) = unloadable_machine_layer(&matches) {
         return code;
     }
+    let opening = match authorization::opening(&matches) {
+        Ok(opening) => opening,
+        Err(error) => return report(&error),
+    };
+    if opening.older_documents() == instrukt_core::home::OlderDocuments::Refuse {
+        let home = match instrukt_core::home::Home::from_env() {
+            Ok(home) => home,
+            Err(error) => return report(&error.into()),
+        };
+        if let Err(error) = instrukt_core::config::Agents::check_current(&home) {
+            return report(&error.into());
+        }
+    } else if opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_)) {
+        let home = match instrukt_core::home::Home::from_env() {
+            Ok(home) => home,
+            Err(error) => return report(&error.into()),
+        };
+        match instrukt_core::config::Agents::inspection_notice(&home.opened(opening)) {
+            Ok(Some(notice)) => eprintln!("instrukt: {notice}"),
+            Ok(None) => {}
+            // Diagnostics must still run so validation can report unreadable documents.
+            Err(error) => tracing::debug!(event="inspection_notice_unavailable",%error),
+        }
+    }
     if let Command::Status(args) = &cli.command {
         return match Ctx::open(Opening::Diagnostic).and_then(|mut ctx| {
             let caller_error = match authorization::check(&ctx, &matches) {
@@ -214,10 +238,6 @@ fn run() -> ExitCode {
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
     let company_init = authorization::company_init(&matches);
-    let opening = match authorization::opening(&matches) {
-        Ok(opening) => opening,
-        Err(error) => return report(&error),
-    };
     let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
@@ -270,7 +290,9 @@ fn run() -> ExitCode {
             if let Command::Config(config_args) = &cli.command
                 && let Some(company) = config_args.validated_company()
             {
-                layers.push(instrukt_core::config::Layer::Company(company.clone()));
+                layers.push(instrukt_core::config::Layer::company_at(
+                    &ctx.home, company, &ctx.cwd,
+                )?);
             }
             for layer in layers {
                 if let Some(notice) =
@@ -382,7 +404,16 @@ fn run() -> ExitCode {
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
         Command::Company(args) => company::run(args, &mut ctx),
-        Command::Mcp(args) => mcp::run(args, &mut ctx),
+        Command::Mcp(args) => mcp::run(
+            args,
+            &mut ctx,
+            instrukt_runner::mcp::Caller {
+                session: caller_session.clone(),
+                company: caller_recorded
+                    .as_ref()
+                    .and_then(|(assignment, _)| assignment.company.clone()),
+            },
+        ),
         Command::Agents(args) => agents::run(args, &mut ctx),
         Command::Secrets(args) => secrets::run(args, &mut ctx),
         Command::Config(args) => config::run(args, &mut ctx),
@@ -400,19 +431,42 @@ fn run() -> ExitCode {
         Command::Todo(args) => todo::run(args, &mut ctx),
         Command::Eval(args) => eval::run(args, &mut ctx),
         Command::Review(args) => review::run(args, &mut ctx),
-        Command::Events(args) => events::run(args, &mut ctx),
+        Command::Events(args) => events::run(
+            args,
+            &mut ctx,
+            instrukt_runner::events::SignalCaller {
+                session: caller_session.as_ref(),
+                recorded: caller_recorded.as_ref(),
+            },
+        ),
         Command::History(args) => history::run(args, &mut ctx),
         Command::Webhooks(args) => webhooks::run(args, &mut ctx),
         Command::Run(args) => runner::run_run(args, &mut ctx),
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
         Command::Fleet(args) => fleet::run(args, &mut ctx),
-        Command::Sessions(args) => runner::run_sessions(args, &mut ctx),
+        Command::Sessions(args) => runner::run_sessions(
+            args,
+            &mut ctx,
+            caller_session.as_ref(),
+            caller_recorded.as_ref().map(|(_, caps)| caps),
+        ),
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
     };
-    match outcome.and_then(|code| ctx.out.flush().map(|()| code)) {
+    let result = outcome.and_then(|code| ctx.out.flush().map(|()| code));
+    if !ctx.meter.is_empty()
+        && !instrukt_core::fsx::fence_refused()
+        && (ctx.home.opening() == Opening::Write || ctx.home.state_db_file().exists())
+    {
+        instrukt_runner::outside_calls::record_handover(
+            &ctx.home,
+            ctx.meter.drain(),
+            ctx.clock.now(),
+        );
+    }
+    match result {
         Ok(code) => {
             if let Some(cmd) = &governed {
                 let (act_outcome, act_code) = if code == ExitCode::SUCCESS {

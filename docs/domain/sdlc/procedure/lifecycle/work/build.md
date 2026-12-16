@@ -1,7 +1,7 @@
 ---
 eval: true
 description: 'Build phase. Execute implementation plan tasks, commit per task, and manage deferrals.'
-visibility: internal
+visibility: local
 role: builder
 parameters:
   - name: slug
@@ -17,6 +17,7 @@ parameters:
 - [sdlc/principle/module-depth](../../../principle/module-depth.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 

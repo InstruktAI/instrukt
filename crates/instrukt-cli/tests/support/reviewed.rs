@@ -41,11 +41,11 @@ impl Reviewed {
     /// opted in; both Apps installed with what automatic review needs.
     pub fn new() -> Self {
         let mut env = TestEnv::new();
-        let github = FakeGitHub::start();
-        github.add_repo(REPOSITORY);
+        let github = crate::common::github::start();
+        github.add_repo(REPOSITORY).unwrap();
         let rt = FakeRuntime::new(&env, "rt", false);
         global_layer_with(&env, "", &[&rt], "ticks: off\n");
-        github.configure(&env);
+        env.configure_github(&github);
         env.set_env("GITHUB_TOKEN", "test-token");
         let repo = env.git_repo("demo");
         repo.write(
@@ -74,7 +74,7 @@ impl Reviewed {
         let origin = env.bare_remote("demo-origin");
         repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
         repo.git(["push", "--quiet", "-u", "origin", "main"]);
-        github.set_branch(REPOSITORY, "main", &repo.head());
+        github.set_branch(REPOSITORY, "main", &repo.head()).unwrap();
         let reviewed = Self {
             env,
             github,
@@ -98,7 +98,8 @@ impl Reviewed {
         reviewed.repo.git(["push", "--quiet", "origin", "main"]);
         reviewed
             .github
-            .set_branch(REPOSITORY, "main", &reviewed.repo.head());
+            .set_branch(REPOSITORY, "main", &reviewed.repo.head())
+            .unwrap();
         reviewed
     }
 
@@ -109,7 +110,7 @@ impl Reviewed {
         self.github.set_installation_permissions(
             REVIEWER_APP,
             json!({"contents":"read","pull_requests":"write","statuses":statuses,"issues":"write","checks":"read"}),
-        );
+        ).unwrap();
     }
 
     /// Commits `file` on branch `branch` from `main` (or from the branch's
@@ -130,25 +131,27 @@ impl Reviewed {
         let head = self.repo.commit(&format!("feat: {file}"));
         self.repo.git(["push", "--quiet", "origin", branch]);
         self.repo.git(["checkout", "--quiet", "main"]);
-        self.github.set_branch(REPOSITORY, branch, &head);
+        self.github.set_branch(REPOSITORY, branch, &head).unwrap();
         head
     }
 
     /// Opens a pull request from `head` into `main` by a member of the
     /// repository; returns its number.
     pub fn open(&self, head: &str, draft: bool) -> u64 {
-        self.github.seed_pull(
-            REPOSITORY,
-            PullSeed {
-                title: format!("Change {head}"),
-                head: head.to_owned(),
-                base: "main".into(),
-                draft,
-                login: Some("dev".into()),
-                association: Some("MEMBER".into()),
-                fork: None,
-            },
-        )
+        self.github
+            .seed_pull(
+                REPOSITORY,
+                PullSeed {
+                    title: format!("Change {head}"),
+                    head: head.to_owned(),
+                    base: "main".into(),
+                    draft,
+                    login: Some("dev".into()),
+                    association: Some("MEMBER".into()),
+                    fork: None,
+                },
+            )
+            .unwrap()
     }
 
     /// A wake-up, as the OS scheduler gives it, from the user's home.

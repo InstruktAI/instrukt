@@ -180,9 +180,9 @@ be absent outside that runtime and does not change runtime selection.
   `agents.yaml`, `secrets.env`, or home handle; refusing absent, unreadable,
   non-mapping, unknown/unsupported/newer `schema_version`, company-schema
   findings, missing or mismatched `company`, or invalid `profiles` syntax and
-  returning only the strictly whitelisted non-secret projected connectors,
-  services, and people in deterministic key order), consumed by publication
-  for company root entrypoint and CI company-skill rendering;
+  returning only the strictly whitelisted non-secret projected connectors and
+  services in deterministic key order, excluding `members`), consumed by
+  publication for company root entrypoint and CI company-skill rendering;
   the runtime selection and adapter caller-identity lookup used by commit
   composition.
 - **Allowed dependencies** — the company context's connector declarations and
@@ -327,6 +327,45 @@ third `nightly` channel) in `~/.instrukt/instrukt.yaml`
   activations, with its role class, configuration-maintenance grants, and
   runtime/GitHub defaults defined authoritatively in that catalog and governed
   by `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+
+### Runner sweep cadence
+
+- **Owns** — `runner.sweep`, the interval after which the runner sweeps its
+  GitHub sources again (`project/instrukt/spec/feature/runner/event-activation`):
+  global-only placement (`Rule::GlobalOnly`), a duration of at least one
+  minute in the published global schema grammar, and its `30m` default. A
+  value outside that grammar or below one minute, or any `runner.sweep` in a
+  project layer or company home, is a validation finding at `runner.sweep`:
+  `instrukt config patch` refuses a write introducing it, `instrukt config
+  validate` reports it without changing anything, and machine-layer admission
+  refuses the invalid global layer.
+- **Schema evolution** — the key changes only the global schema's shape, so
+  only the global schema version advances; forward conversion preserves every
+  existing setting and leaves an omitted `runner.sweep` absent, resolving to
+  the default. Project and company documents keep their versions.
+- **Typed read** — `instrukt config schema --global` and the generated editor
+  JSON Schema expose it with its default; the runner reads the resolved
+  cadence through Configuration's typed read, never re-parsing raw YAML or
+  restating the default (`sdlc/policy/domain-ownership`).
+- **Does not own** — when a sweep runs, what it reads, and the last-sweep
+  moment (`project/instrukt/spec/domain/runner`).
+
+### MCP declarations and admission
+
+Configuration resolves a reusable client reference against the host
+declarations, independently of the layer declaring the server
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+The typed declaration distinguishes an open server from one that requires
+authentication even before any login or registration exists. A machine
+sign-in carries a host reference and has no speaker policy.
+
+For focused MCP access, configuration compares the target with the
+recorded assignment home under
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+Platform ownership requires a positive platform binding. A project
+assignment also lacks a company, so absence of a company cannot establish
+that ownership. The runner selects the visible declaration and login
+under `project/instrukt/spec/feature/runner/mcp-access`.
 
 ### Workspace admission and entry
 
@@ -515,7 +554,7 @@ This context emits no events.
 - **company-homes** — [project/instrukt/spec/feature/configuration/company-homes](../feature/configuration/company-homes.md) — a company is added to a computer as its own home, each company's secrets stay in its own home, and its people's own tool logins are kept with their email addresses.
 - **configuration-editing** — `project/instrukt/spec/feature/configuration/configuration-editing` — settings are created, read and changed without losing a concurrent change or writing an invalid document.
 - **roles-and-capabilities** — [project/instrukt/spec/feature/configuration/roles-and-capabilities](../feature/configuration/roles-and-capabilities.md) — class, scoped action grants, bundles, assignment-based object resolution, focused enforcement and awareness help.
-- **agent-selection** — [project/instrukt/spec/feature/configuration/agent-selection](../feature/configuration/agent-selection.md) — role mappings, provider-instance profiles, tier chains, readiness and selection diagnostics.
+- **agent-selection** — [project/instrukt/spec/feature/configuration/agent-selection](../feature/configuration/agent-selection.md) — role mappings, provider-instance profiles, ordered candidates, readiness and selection diagnostics.
 - **configuration-skill** — [project/instrukt/spec/feature/configuration/configuration-skill](../feature/configuration/configuration-skill.md) — one skill coordinates local configuration and infrastructure verification across participating computers through the selected runtime, or locally without a route.
 - **owned-files** — [project/instrukt/spec/feature/configuration/owned-files](../feature/configuration/owned-files.md) — one protected machine-local secret source, owned-shape migration and isolated homes for developing instrukt itself.
 - **interpolation** — `project/instrukt/spec/feature/configuration/interpolation` — values resolve across keys, the environment and the caller's own runtime session when read.
@@ -536,13 +575,13 @@ This context emits no events.
   read from a repository's project layer, and the read-only offline committed
   `company.yaml` capability-projection read (in-memory forward schema
   conversion, company-document schema validation, deterministic non-secret
-  projected connectors, services, and people, with zero machine-local,
-  `agents.yaml`, or `secrets.env` reads) consumed by company root entrypoint
-  and CI company-skill rendering. Publication is refused by configuration, with
-  the `instrukt install` door, while the machine-owned global document is older;
-  that check is a callable contract, not a configuration key. What a project
-  publishes follows from its `docs/system/` and `docs/domain/<x>/` positions,
-  never from a configuration key.
+  projected connectors and services — excluding `members` — with zero
+  machine-local, `agents.yaml`, or `secrets.env` reads) consumed by company root
+  entrypoint and CI company-skill rendering. Publication is refused by
+  configuration, with the `instrukt install` door, while the machine-owned
+  global document is older; that check is a callable contract, not a
+  configuration key. What a project publishes follows from its `docs/system/`
+  and `docs/domain/<x>/` positions, never from a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug
@@ -594,8 +633,8 @@ This context emits no events.
 
 - **Workspace** — customer / supplier: configuration supplies the invoking
   repository's declared project slug for implicit default project scope
-  resolution, and owns `workspace-read`/`workspace-write` capability admission
-  and company-assigned session refusal
+  resolution, and owns `workspace-read`/`workspace-write` focused-role
+  capability admission
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
 
 - **Runtime** — published language: configuration consumes each compiled

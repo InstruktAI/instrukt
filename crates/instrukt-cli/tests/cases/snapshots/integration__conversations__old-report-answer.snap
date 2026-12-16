@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: c.answer_bodies().last().unwrap()
+---
+The old report is ready.

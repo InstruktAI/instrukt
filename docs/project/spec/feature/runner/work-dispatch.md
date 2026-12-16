@@ -32,7 +32,11 @@ same runner, not separate services per module.
 **Admitted configuration.** The runner works from one admitted generation of its
 configuration: the machine layer, `agents.yaml`, each company home's document with
 the secrets its connector references resolved, and each considered project's layer,
-validated together. It is built when `run` or `tick` starts — an invalid machine
+validated together. Adopted projects' `instrukt.yaml` and company homes'
+`company.yaml` and `instrukt.yaml` are admitted exclusively from the committed
+canonical default branch, never from uncommitted working-tree edits or
+symbolic links on disk; machine-local `~/.instrukt/instrukt.yaml`,
+`~/.instrukt/agents.yaml`, and all `secrets.env` files remain read from disk. It is built when `run` or `tick` starts — an invalid machine
 layer or `agents.yaml` refuses the start, with the finding — and again at every
 wake. A valid result replaces the current generation for every part of the runner at
 once; an invalid one leaves the current generation in force and its findings are
@@ -106,12 +110,15 @@ it. The dispatcher records the handoff and retains conversations needed for
 later rounds or human questions. The runtime owns session ending and cleanup;
 which finished threads are archived, and when, is the runner's thread
 retention (`project/instrukt/spec/feature/runner/thread-retention`).
-Every tick is the single path that talks to GitHub for work-record reflection:
-it reads inbound human controls (`on-hold` hold-label actions, owner-only
+Every tick is the single path that talks to GitHub for work-record reflection.
+Its inbound reads cover the reflected issues and pull requests a GitHub change
+named since the last round, and every live one at the sweep
+(`project/instrukt/spec/feature/work/github-record`, Reading GitHub). Before
+pickup it reads those inbound human controls (`on-hold` hold-label actions, owner-only
 `needs-sign-off` sign-off label removals, and addressed GitHub mentions on
 reflected issues and pull requests, consulting local `workflow` and `runner`
 standing for fixed-reply state selection and invoking
-`instrukt-screening::is_safe` outside every lock) before pickup, runs pickup,
+`instrukt-screening::is_safe` outside every lock), runs pickup,
 enqueues admitted mentions into `runtime_inputs` (waking or rolling over a
 bound orchestrator waiting at `waiting_for_human_approval` when needed) so work
 commits its surface and thread cursors once retained, flushes pending
@@ -197,11 +204,14 @@ the todo pickup policy. Task timing belongs to
 
 ### Agent selection
 
-Dispatch resolves the procedure's role through `agents.yaml`, with per-task
-overrides first, under `project/instrukt/spec/feature/configuration/agent-selection`.
-Walk each ready profile's tier chain before moving to the next profile. Report
-skipped profiles/models and reasons; skip unavailable/degraded marks until
-expiry. instrukt's own starts use the selected runtime's local readiness snapshot, kept
+Dispatch takes the effective candidates for the procedure's role from
+`project/instrukt/spec/feature/configuration/agent-selection`. The same
+order and restrictions govern fresh runner starts and native assignments,
+including retries authorized by a confirmed no-start. Each fresh selection
+begins with the first candidate. No-start evidence alone excludes no
+candidate. The same choice can win again, including after capacity returns.
+Skip unavailable or degraded choices until expiry and report the reasons.
+instrukt's own starts use the selected runtime's local readiness snapshot, kept
 current in the background (`project/instrukt/spec/feature/runtime/adapter`,
 `project/instrukt/spec/feature/runtime/t3`),
 to check installation, enablement, login, reported models and quota windows; a
@@ -215,9 +225,12 @@ reason (`project/instrukt/spec/feature/runtime/adapter`,
 `project/instrukt/spec/feature/runtime/t3`). An
 agent-driven `t3 thread start` passes `--provider` and `--model`; effort/options
 have no flag there and remain explicit start evidence.
-A rejection proven before creation permits the next chain entry; ambiguous
-starts and failed sends preserve the original request for recovery. Exhaustion before a new runtime invocation retires that freshly reserved unbound attempt, retaining its no-start evidence; an uncertain existing request is never retired by absence. Exhaustion
-releases the runner's own claim and reports an anomaly, setting no hold.
+Ambiguous starts and failed sends preserve the original request for recovery.
+When the runner exhausts its choices before a new invocation, it retires
+only its freshly reserved unbound attempt, retains no-start evidence,
+releases its own claim and reports an anomaly without setting a hold.
+Absence alone never retires an uncertain request. Existing worker
+reservations follow `project/instrukt/spec/feature/work/todos`.
 
 ### Dispatch evidence
 
@@ -355,6 +368,18 @@ When an admitted GitHub mention arrives on that todo's reflected issue or pull r
 Then the runner re-claims the todo, reuses or rolls over its bound orchestrator and hands the mention over through the input log
 But when the todo is finalized awaiting merge and receives a GitHub mention
 Then no orchestrator is woken
+```
+
+### UC-RD8: Admit only committed default-branch configuration for adopted projects
+
+```gherkin
+Given a developer has an adopted project with a committed configuration on its default branch
+When the developer makes an uncommitted or invalid edit to that file in the working tree
+Then the runner ignores the uncommitted edit and continues from the committed default-branch configuration
+When the developer commits a valid configuration change to the default branch
+Then the runner admits the committed change on its next evaluation
+But when the default branch commits a symbolic link in place of the configuration file
+Then the runner refuses admission for that file without reading through the link
 ```
 
 

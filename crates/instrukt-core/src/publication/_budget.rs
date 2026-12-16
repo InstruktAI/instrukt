@@ -543,7 +543,14 @@ mod tests {
 
         let alpha =
             "---\ndescription: Alpha.\n---\n# Alpha — Policy\n\n## Rules\n\n- Stay within cap.\n";
-        write_file(root, CONFIG_FILE_NAME, "schema_version: 6\nproject: demo\n");
+        write_file(
+            root,
+            CONFIG_FILE_NAME,
+            &format!(
+                "schema_version: {}\nproject: demo\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            ),
+        );
         write_file(
             root,
             "docs/system/index.yaml",
@@ -590,7 +597,14 @@ mod tests {
 
         let todo = TodoSlug::parse("my-todo").unwrap();
         let alpha = "---\ndescription: Alpha.\n---\n# Alpha — Policy\n\n## Rules\n\n- Base.\n";
-        write_file(root, CONFIG_FILE_NAME, "schema_version: 6\nproject: demo\n");
+        write_file(
+            root,
+            CONFIG_FILE_NAME,
+            &format!(
+                "schema_version: {}\nproject: demo\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            ),
+        );
         write_file(
             root,
             "docs/system/index.yaml",

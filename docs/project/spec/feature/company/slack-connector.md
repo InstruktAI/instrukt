@@ -48,10 +48,12 @@ declaration and the setup below, the manifest in full
 (`project/instrukt/spec/feature/configuration/configuration-editing`).
 
 Each company's workspace has its own Slack app, created from this manifest and
-installed to the workspace. Its name is `agent`: Slack shows that name as the
-sender of every answer and in front of the status line.
+installed to the workspace. Its name is `office`: Slack shows that name as the
+sender of every answer and in front of the status line. A further connector of
+this kind has an app of its own, created from the same manifest with both names
+in it replaced by that connector's handle without the `@`.
 
-`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading member voice attachments.
+`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading the files members send.
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is
@@ -364,37 +366,56 @@ and one read again after a restart, before what accompanies a message is
 captured and framed. The connector also keeps the channel and the time Slack
 gives each such message it posted.
 
-### Reachable targets and direct outreach
+### Reachable members, channels, and direct outreach
 
-The Slack connector implements the provider-neutral target listing and target
-resolution contract of `project/instrukt/spec/domain/company` exclusively under
-the existing bot scopes declared in `### The Slack app` — requiring no
-additional scope (`im:write` is not added) and no reinstall of existing Slack
-apps:
+The Slack connector implements the provider-neutral member listing, channel
+listing, and target resolution contract of `project/instrukt/spec/domain/company`
+exclusively under the existing bot scopes declared in `### The Slack app` —
+requiring no additional scope (`im:write` is not added) and no reinstall of
+existing Slack apps:
 
-- **Target listing (`list_targets`):**
-  - Lists reachable channels by paginating `users.conversations`
+- **Member listing (`list_members`):**
+  - Lists full workspace members by paginating `users.list` (`limit=200`, with
+    a hard page bound of 25 pages) under `users:read` and `users:read.email`,
+    filtering every user object through the exact full-member admission
+    predicate of `### Who is answered` (excluding deactivated accounts, bots,
+    Slackbot, guests, and external workspace users) and normalizing each
+    supplied email address to lowercase, returning each member's `id`, `name`,
+    optional canonical `email`, and `is_admin`.
+- **Channel listing (`list_channels`):**
+  - Lists reachable joined channels by paginating `users.conversations`
     (`types=public_channel,private_channel`, `exclude_archived=true`,
-    `limit=200`, with a hard page bound) under `channels:read` and
+    `limit=200`, with a hard page bound of 25 pages) under `channels:read` and
     `groups:read`, returning every non-archived channel the bot belongs to with
     `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
-  - Lists full workspace members by paginating `users.list` (`limit=200`, with
-    a hard page bound) under `users:read` and `users:read.email`, filtering
-    every user object through the exact full-member admission predicate of
-    `### Who is answered` (excluding deactivated accounts, bots, Slackbot,
-    guests, and external workspace users) and normalizing each supplied email
-    address to lowercase.
+
+Neither command makes idle calls. Under `sdlc/policy/outside-call-cost`,
+`instrukt-outside::CallMeter` counts the requests each CLI caller sends.
+
+- `company.members` makes one `auth.test` identity lookup and one `users.list`
+  call per page requested, up to 26 charged calls and no `users.conversations`.
+- `company.channels` makes one `users.conversations` call per page requested,
+  up to 25 charged calls and no `auth.test` or `users.list`.
+
+Each listing requests a first page even for an empty result. As the workspace
+grows, each additional cursor followed costs one call until the page cap.
+[Slack can return short pages with a continuation cursor](https://docs.slack.dev/apis/web-api/pagination/),
+and filtering can discard even a whole page. The number of displayed members
+or channels therefore cannot predict the cost. Each invocation repeats the
+lookup, so the total grows linearly with requests for the same pages.
+
 - **Target resolution (`resolve_target`):**
   - **Email:** Normalizes to lowercase, calls `users.lookupByEmail` under
     `users:read.email`, and verifies the returned user record through the
     full-member admission predicate (`### Who is answered`). `users_not_found`,
     deactivated users, bots, guests, and users outside the installed workspace
     refuse as `TargetError::NotFound`. A verified full member resolves to their
-    Slack user ID as the opaque `conversation` target (`is_direct = true`).
+    Slack user ID as both the opaque `conversation` target and
+    `TargetKind::Direct { recipient }`.
   - **Channel (`#channel`):** Paginates `users.conversations`
     (`types=public_channel,private_channel`, `exclude_archived=true`) and
     matches channel names case-insensitively, returning the channel ID
-    (`is_direct = false`) or refusing as `TargetError::NotFound` when the
+    (`TargetKind::Channel`) or refusing as `TargetError::NotFound` when the
     channel does not exist, is archived, or the bot has not been invited to it.
   - **Raw conversation identifier fallback:** Splits an optional
     `<channel>/<thread_ts>` pair (validating `thread_ts` when present), checks
@@ -402,7 +423,8 @@ apps:
     refuses archived or unjoined channels/groups (`is_member != true`), and for
     direct-message channels (`is_im = true`) verifies `channel.user` through
     `users.info` and the full-member admission predicate before admitting the
-    target.
+    target with `TargetKind::Direct { recipient: <channel.user> }` (and
+    `TargetKind::Channel` for joined channels/groups).
 - **Ordinary DM and channel outreach posting:** Direct outreach posts through
   the ordinary `### Posting` path (`chat.postMessage` with `markdown_text` and
   no `instrukt_private` metadata) under the existing `chat:write` scope. When
@@ -508,7 +530,7 @@ remain opaque to runner. No new required scope is introduced.
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
 - Reactions are not carried. A message's audio files are transcribed and its
-  other files are named to the agent without their content
+  other files reach the agent readable
   (`project/instrukt/spec/feature/company/message-attachments`).
 - An image the agent writes in an answer shows as a link with its text, not as
   an image.

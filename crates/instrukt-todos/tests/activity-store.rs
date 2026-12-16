@@ -59,6 +59,7 @@ static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
         worktree_attach: true,
         agent_selection: true,
     },
+    turn_files: None,
     shipped_yaml: "",
     legacy_history_normalizer: None,
 };
@@ -402,7 +403,11 @@ impl RuntimeAdapter for FakeBehavioralAdapter {
     fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
         Ok(false)
     }
-    fn create_thread(&self, _request: &RuntimeStart) -> Result<SessionRef, RuntimeError> {
+    fn create_thread(
+        &self,
+        _request: &RuntimeStart,
+        _files: &[instrukt_runtime::TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
         Err(RuntimeError::UnknownRuntime("stub".into()))
     }
     fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
@@ -449,6 +454,7 @@ impl RuntimeAdapter for FakeBehavioralAdapter {
         _session: &SessionRef,
         _command_id: &str,
         _text: &str,
+        _files: &[instrukt_runtime::TurnFile],
         _before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         Err(DispatchError::BeforeWrite(RuntimeError::UnknownRuntime(
