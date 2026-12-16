@@ -190,21 +190,31 @@ pub fn decide(
     now: Timestamp,
     tz: &TimeZone,
 ) -> Decision {
-    if timing
-        .last_fired
-        .as_ref()
-        .is_some_and(|firing| firing.outcome.is_none())
+    if timing.outstanding.is_some()
+        || timing
+            .last_fired
+            .as_ref()
+            .is_some_and(|firing| firing.outcome.is_none())
     {
         return Decision::InFlight;
     }
     let occurrence = match &timing.schedule {
-        TaskSchedule::At(at) => {
+        None => {
+            if timing.last_fired.is_some() {
+                return Decision::NotDue;
+            }
+            return Decision::Fire {
+                occurrence: now,
+                catch_up: false,
+            };
+        }
+        Some(TaskSchedule::At(at)) => {
             if timing.last_fired.is_some() || *at > now {
                 return Decision::NotDue;
             }
             *at
         }
-        TaskSchedule::Cron(expr) => {
+        Some(TaskSchedule::Cron(expr)) => {
             let Ok(spec) = CronSpec::parse(expr.as_str()) else {
                 return Decision::NotDue;
             };
@@ -244,7 +254,8 @@ impl CronExpr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interfaces::{Firing, TaskOutcome};
+    use crate::interfaces::{Firing, OutstandingTaskRun, TaskOutcome, TaskPreparerStatus};
+    use instrukt_core::ids::{RoleName, TodoId};
 
     fn utc() -> TimeZone {
         TimeZone::UTC
@@ -254,15 +265,25 @@ mod tests {
         text.parse().unwrap()
     }
 
+    fn todo_id() -> TodoId {
+        TodoId::parse("0123456789abcdef0123456789abcdef").unwrap()
+    }
+
     fn cron(expr: &str, catch_up: CatchUp, last: Option<&str>) -> TaskTiming {
         TaskTiming {
-            schedule: TaskSchedule::parse(&format!("cron:{expr}")).unwrap(),
+            todo_id: todo_id(),
+            schedule: Some(TaskSchedule::parse(&format!("cron:{expr}")).unwrap()),
             catch_up,
             last_fired: last.map(|occ| Firing {
                 occurrence: ts(occ),
                 started: ts(occ),
+                session: None,
                 outcome: Some(TaskOutcome::Success),
             }),
+            outstanding: None,
+            preparer: TaskPreparerStatus::Missing {
+                reason: "unit test".into(),
+            },
         }
     }
 
@@ -389,13 +410,19 @@ mod tests {
     #[test]
     fn a_one_off_fires_once_when_its_time_has_come() {
         let at = |catch_up, fired: bool| TaskTiming {
-            schedule: TaskSchedule::At(ts("2026-01-05T10:00:30Z")),
+            todo_id: todo_id(),
+            schedule: Some(TaskSchedule::At(ts("2026-01-05T10:00:30Z"))),
             catch_up,
             last_fired: fired.then(|| Firing {
                 occurrence: ts("2026-01-05T10:00:30Z"),
                 started: ts("2026-01-05T10:01:00Z"),
+                session: None,
                 outcome: Some(TaskOutcome::Error { reason: None }),
             }),
+            outstanding: None,
+            preparer: TaskPreparerStatus::Missing {
+                reason: "unit test".into(),
+            },
         };
         assert_eq!(
             decide(
@@ -456,6 +483,54 @@ mod tests {
         assert_eq!(
             decide(&timing, None, ts("2026-01-05T10:05:00Z"), &utc()),
             Decision::InFlight
+        );
+    }
+
+    #[test]
+    fn an_unscheduled_task_fires_once_at_first_eligible_instant_ignoring_previous_wake() {
+        let now = ts("2026-01-05T14:30:15Z");
+        let mut timing = TaskTiming {
+            todo_id: todo_id(),
+            schedule: None,
+            catch_up: CatchUp::Skip,
+            last_fired: None,
+            outstanding: None,
+            preparer: TaskPreparerStatus::Missing {
+                reason: "unit test".into(),
+            },
+        };
+        assert_eq!(
+            decide(&timing, Some(ts("2026-01-05T14:29:00Z")), now, &utc()),
+            Decision::Fire {
+                occurrence: now,
+                catch_up: false,
+            }
+        );
+        // Outstanding reservation blocks any new selection.
+        timing.outstanding = Some(OutstandingTaskRun {
+            occurrence: now,
+            semantic_key: "instrukt:task:demo/id:2026-01-05T14%3A30%3A15Z".into(),
+            session: None,
+            role: RoleName::parse("task-preparer").unwrap(),
+            plan_digest: None,
+            plan_sequence: None,
+            legacy_launch: false,
+        });
+        assert_eq!(
+            decide(&timing, None, ts("2026-01-05T15:00:00Z"), &utc()),
+            Decision::InFlight
+        );
+        // After completion, no second run is selected.
+        timing.outstanding = None;
+        timing.last_fired = Some(Firing {
+            occurrence: now,
+            started: now,
+            session: None,
+            outcome: Some(TaskOutcome::Success),
+        });
+        assert_eq!(
+            decide(&timing, None, ts("2026-01-05T15:00:00Z"), &utc()),
+            Decision::NotDue
         );
     }
 }

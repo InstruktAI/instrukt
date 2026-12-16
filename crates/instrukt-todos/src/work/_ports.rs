@@ -5,10 +5,11 @@
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
-    ActiveTodoSummary, AutomaticHolds, ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover,
-    Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions, Pickup, PickupCandidate,
-    ProjectRef, Reflection, ReflectionPass, ReflectionReport, RefreshedMention, RetentionPurge,
-    SessionBinding, SessionBindings, SessionOwner, TaskFirings, TaskOutcome, TaskTiming, TodoKind,
+    ActiveTodoSummary, AssignmentKind, AutomaticHolds, ClaimOutcome, Claimant, Claims,
+    ConfirmedMentionHandover, Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions,
+    OutstandingTaskRun, Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass,
+    ReflectionReport, RefreshedMention, RetentionPurge, SessionBinding, SessionBindings,
+    SessionOwner, TaskFirings, TaskOutcome, TaskPreparerStatus, TaskTiming, TodoKind,
     WorkInterfaceError,
 };
 use jiff::Timestamp;
@@ -70,11 +71,16 @@ impl Pickup for Work {
                 .unwrap_or(0);
             ordered.push(records.remove(next));
         }
+        let selected_runtime = s
+            .config
+            .runner_runtime()
+            .ok()
+            .and_then(|rt| instrukt_core::ids::RuntimeName::parse(rt.name()).ok());
         Ok(ordered
             .into_iter()
             .map(|record| PickupCandidate {
                 claimed_here: pending_here.contains(&record.id),
-                timing: timing(&record),
+                timing: timing(&record, selected_runtime.as_ref()),
                 kind: record.kind,
                 todo: record.slug,
             })
@@ -1290,7 +1296,7 @@ pub(crate) fn to_evidence_with_gate(
 ) -> TodoEvidence {
     TodoEvidence {
         branch: record.branch.clone(),
-        timing: timing(&record),
+        timing: timing(&record, None),
         id: record.id,
         project: record.project,
         slug: record.slug,
@@ -1344,9 +1350,173 @@ pub(crate) fn to_evidence_with_gate(
     }
 }
 
-/// A task's schedule and its last firing.
-fn timing(record: &TodoRecord) -> Option<TaskTiming> {
-    let schedule = record.schedule.clone()?;
+/// Resolves the preparing session that owns `record`'s current `task-plan`
+/// version from retained evidence without normalizing native IDs or inferring
+/// ownership from creator, approver, parent, or most recent role.
+pub(super) fn resolve_task_preparer(
+    record: &TodoRecord,
+    selected_runtime: Option<&instrukt_core::ids::RuntimeName>,
+) -> TaskPreparerStatus {
+    if let Some(open) = record.bindings.iter().find(|b| b.is_open_role_attempt()) {
+        return TaskPreparerStatus::StillOpen {
+            role: open.role.clone(),
+            attempt: open.attempt.number,
+            session: open.session.clone(),
+        };
+    }
+    let Some(version) = record
+        .artifact(crate::evidence::artifact_names::TASK_PLAN)
+        .and_then(|artifact| artifact.versions.last())
+    else {
+        return TaskPreparerStatus::Missing {
+            reason: "task has no `task-plan` artifact".into(),
+        };
+    };
+    let Actor::Session(writer) = &version.writer else {
+        return TaskPreparerStatus::Missing {
+            reason: "current `task-plan` version has no recorded session writer".into(),
+        };
+    };
+    if let Some(expected) = selected_runtime
+        && &writer.runtime != expected
+    {
+        return TaskPreparerStatus::WrongRuntime {
+            session: writer.clone(),
+            expected_runtime: expected.as_str().to_owned(),
+        };
+    }
+    // Verify against any completed/retained delegated child preparation attempt
+    // covering this `task-plan` version (exact SessionRef equality only).
+    let covering_child = record.bindings.iter().rev().find(|b| {
+        b.attempt.assignment == AssignmentKind::Child
+            && b.attempt.failed_at.is_none()
+            && b.attempt.no_start_reason.is_none()
+            && b.attempt
+                .completion_sequence
+                .is_none_or(|seq| seq >= version.sequence)
+    });
+    if let Some(child) = covering_child {
+        match &child.session {
+            Some(bound) if bound == writer => {
+                if child
+                    .attempt
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|rt| rt != &writer.runtime)
+                {
+                    return TaskPreparerStatus::Conflicting {
+                        reason: format!(
+                            "retained preparation binding {}/{} runtime conflicts with writer `{writer}`",
+                            child.role, child.attempt.number
+                        ),
+                    };
+                }
+                return TaskPreparerStatus::Resolved {
+                    session: writer.clone(),
+                    role: Some(child.role.clone()),
+                };
+            }
+            Some(bound) => {
+                return TaskPreparerStatus::Conflicting {
+                    reason: format!(
+                        "retained delegated preparation binding {}/{} names `{bound}` but current `task-plan` writer is `{writer}`",
+                        child.role, child.attempt.number
+                    ),
+                };
+            }
+            None => {
+                return TaskPreparerStatus::Conflicting {
+                    reason: format!(
+                        "retained delegated preparation binding {}/{} has no recorded session",
+                        child.role, child.attempt.number
+                    ),
+                };
+            }
+        }
+    }
+    // Verify against a matching retained non-task binding (released driver or
+    // earlier child) when present.
+    if let Some(matching) = record.bindings.iter().rev().find(|b| {
+        b.attempt.assignment != AssignmentKind::Task
+            && b.attempt.failed_at.is_none()
+            && b.attempt.no_start_reason.is_none()
+            && b.session.as_ref() == Some(writer)
+    }) {
+        if matching
+            .attempt
+            .runtime
+            .as_ref()
+            .is_some_and(|rt| rt != &writer.runtime)
+        {
+            return TaskPreparerStatus::Conflicting {
+                reason: format!(
+                    "retained binding {}/{} runtime conflicts with writer `{writer}`",
+                    matching.role, matching.attempt.number
+                ),
+            };
+        }
+        return TaskPreparerStatus::Resolved {
+            session: writer.clone(),
+            role: Some(matching.role.clone()),
+        };
+    }
+    // If an unreleased driver binding exists for a different session, treat as
+    // conflicting evidence rather than silently choosing one.
+    if let Some(driver) = record.bindings.iter().rev().find(|b| {
+        b.attempt.assignment == AssignmentKind::Driver
+            && b.attempt.released_at.is_none()
+            && b.attempt.failed_at.is_none()
+            && b.session.as_ref().is_some_and(|s| s != writer)
+    }) {
+        return TaskPreparerStatus::Conflicting {
+            reason: format!(
+                "active driver binding {}/{} names `{}` but current `task-plan` writer is `{writer}`",
+                driver.role,
+                driver.attempt.number,
+                driver
+                    .session
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            ),
+        };
+    }
+    // Direct preparation with no separate preparation attempt binding.
+    TaskPreparerStatus::Resolved {
+        session: writer.clone(),
+        role: None,
+    }
+}
+
+/// The unreleased `AssignmentKind::Task` binding on `record`, if any.
+pub(super) fn outstanding_task_run(record: &TodoRecord) -> Option<OutstandingTaskRun> {
+    let binding = record.bindings.iter().rev().find(|b| {
+        b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
+    })?;
+    let occurrence = binding.attempt.occurrence?;
+    let legacy_launch =
+        binding.attempt.authorized_plan_digest.is_none() && binding.role.as_str() == "task-runner";
+    Some(OutstandingTaskRun {
+        occurrence,
+        semantic_key: binding.attempt.semantic_key.clone(),
+        session: binding.session.clone(),
+        role: binding.role.clone(),
+        plan_digest: binding.attempt.authorized_plan_digest.clone(),
+        plan_sequence: binding.attempt.authorized_plan_sequence,
+        legacy_launch,
+    })
+}
+
+/// A task's optional schedule, last firing, outstanding run, and resolved
+/// preparer identity. Returned for every `TodoKind::Task` and `None` for other
+/// kinds.
+fn timing(
+    record: &TodoRecord,
+    selected_runtime: Option<&instrukt_core::ids::RuntimeName>,
+) -> Option<TaskTiming> {
+    if record.kind != TodoKind::Task {
+        return None;
+    }
     let last_fired = record
         .stamps
         .iter()
@@ -1355,6 +1525,10 @@ fn timing(record: &TodoRecord) -> Option<TaskTiming> {
             StampFact::TaskFiringStarted { occurrence } => Some(Firing {
                 occurrence: *occurrence,
                 started: stamp.at,
+                session: match &stamp.actor {
+                    Actor::Session(s) => Some(s.clone()),
+                    _ => None,
+                },
                 outcome: record.stamps.iter().rev().find_map(|s| match &s.fact {
                     StampFact::TaskOutcome {
                         occurrence: o,
@@ -1372,9 +1546,12 @@ fn timing(record: &TodoRecord) -> Option<TaskTiming> {
             _ => None,
         });
     Some(TaskTiming {
-        schedule,
+        todo_id: record.id.clone(),
+        schedule: record.schedule.clone(),
         catch_up: record.catch_up,
         last_fired,
+        outstanding: outstanding_task_run(record),
+        preparer: resolve_task_preparer(record, selected_runtime),
     })
 }
 
@@ -1431,5 +1608,145 @@ mod tests {
             .build();
         assert!(waits(&reviewed));
         assert!(!waits(&todo(TodoKind::Feature).build()));
+    }
+
+    #[test]
+    fn resolve_task_preparer_distinguishes_direct_delegated_conflict_wrong_runtime_and_open() {
+        use super::{resolve_task_preparer, timing};
+        use crate::work::_model::{Artifact, Attempt, Binding, TodoId, TodoRecord, Version};
+        use instrukt_core::ids::{ProjectSlug, RoleName, RuntimeName, SessionRef, TodoSlug};
+        use instrukt_runner::interfaces::{AssignmentKind, CatchUp, TaskPreparerStatus};
+
+        let ts: jiff::Timestamp = "2030-01-06T08:00:00Z".parse().unwrap();
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let prefixed_sess = SessionRef::parse("t3:thread:prep-1").unwrap();
+        let other_rt = SessionRef::parse("codex:prep-1").unwrap();
+
+        let make_task = |writer: crate::evidence::Actor, bindings: Vec<Binding>| TodoRecord {
+            schema: 1,
+            id: TodoId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+            project: ProjectSlug::parse("demo").unwrap(),
+            slug: TodoSlug::parse("daily").unwrap(),
+            prior_slugs: Vec::new(),
+            kind: TodoKind::Task,
+            status: TodoStatus::Active,
+            created: ts,
+            created_by: crate::evidence::Actor::Person { name: "dev".into() },
+            human_involved: None,
+            revision: 1,
+            group: None,
+            after: Vec::new(),
+            schedule: None,
+            catch_up: CatchUp::Once,
+            claim: None,
+            branch: None,
+            bindings,
+            hold: None,
+            hold_history: Vec::new(),
+            label_actions: Vec::new(),
+            artifacts: vec![Artifact {
+                name: crate::evidence::ArtifactName::new(artifact_names::TASK_PLAN),
+                address: None,
+                versions: vec![Version {
+                    digest: digest("plan"),
+                    writer,
+                    created: ts,
+                    content: Some("do it".into()),
+                    derived_from: Vec::new(),
+                    grounding: Default::default(),
+                    remote: None,
+                    sequence: 2,
+                }],
+            }],
+            stamps: Vec::new(),
+            delivery: None,
+            removal: None,
+            sequence: 2,
+        };
+
+        // Direct session writer with no binding resolves directly and timing() is Some even without schedule.
+        let direct = make_task(
+            crate::evidence::Actor::Session(prep_sess.clone()),
+            Vec::new(),
+        );
+        let t = timing(&direct, Some(&t3)).expect("unscheduled task must return TaskTiming");
+        assert!(t.schedule.is_none());
+        assert_eq!(
+            t.preparer,
+            TaskPreparerStatus::Resolved {
+                session: prep_sess.clone(),
+                role: None,
+            }
+        );
+
+        // Matching released child resolves with its role.
+        let child_binding = Binding {
+            role: RoleName::parse("task-preparer").unwrap(),
+            session: Some(prep_sess.clone()),
+            worktree: None,
+            attempt: Attempt {
+                runtime: Some(t3.clone()),
+                assignment: AssignmentKind::Child,
+                number: 1,
+                semantic_key: "instrukt:todo:demo/id:task-preparer:1".into(),
+                completion_sequence: Some(3),
+                released_at: Some(ts),
+                ..Default::default()
+            },
+        };
+        let delegated = make_task(
+            crate::evidence::Actor::Session(prep_sess.clone()),
+            vec![child_binding.clone()],
+        );
+        assert_eq!(
+            resolve_task_preparer(&delegated, Some(&t3)),
+            TaskPreparerStatus::Resolved {
+                session: prep_sess.clone(),
+                role: Some(RoleName::parse("task-preparer").unwrap()),
+            }
+        );
+
+        // Prefix-divergent binding vs writer within same runtime is Conflicting (never normalized).
+        let mut conflicting_binding = child_binding.clone();
+        conflicting_binding.session = Some(prefixed_sess);
+        let conflicted = make_task(
+            crate::evidence::Actor::Session(prep_sess.clone()),
+            vec![conflicting_binding],
+        );
+        assert!(matches!(
+            resolve_task_preparer(&conflicted, Some(&t3)),
+            TaskPreparerStatus::Conflicting { .. }
+        ));
+
+        // Open child attempt is StillOpen.
+        let mut open_binding = child_binding;
+        open_binding.attempt.released_at = None;
+        open_binding.attempt.completion_sequence = None;
+        let open = make_task(
+            crate::evidence::Actor::Session(prep_sess),
+            vec![open_binding],
+        );
+        assert!(matches!(
+            resolve_task_preparer(&open, Some(&t3)),
+            TaskPreparerStatus::StillOpen { .. }
+        ));
+
+        // Wrong runtime is WrongRuntime.
+        let wrong_rt = make_task(crate::evidence::Actor::Session(other_rt), Vec::new());
+        assert!(matches!(
+            resolve_task_preparer(&wrong_rt, Some(&t3)),
+            TaskPreparerStatus::WrongRuntime { .. }
+        ));
+
+        // Non-session writer is Missing (never falls back to creator).
+        let non_session = make_task(
+            crate::evidence::Actor::Person { name: "dev".into() },
+            Vec::new(),
+        );
+        assert!(matches!(
+            resolve_task_preparer(&non_session, Some(&t3)),
+            TaskPreparerStatus::Missing { .. }
+        ));
     }
 }

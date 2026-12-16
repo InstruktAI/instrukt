@@ -516,6 +516,16 @@ impl Store {
                          UNION
                          SELECT t.created_by,1 FROM todos AS t
                          WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                         UNION
+                         SELECT av.writer,1 FROM todos AS t
+                         JOIN artifact_versions AS av ON av.todo_id = t.id
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND t.kind = 'task'
+                           AND av.name = 'task-plan'
+                           AND av.sequence = (
+                               SELECT MAX(v2.sequence) FROM artifact_versions AS v2
+                               WHERE v2.todo_id = t.id AND v2.name = 'task-plan'
+                           )
                          ORDER BY 1,2",
                     )
                     .map_err(&sql)?;

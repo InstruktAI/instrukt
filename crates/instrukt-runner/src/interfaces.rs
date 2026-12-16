@@ -680,24 +680,74 @@ pub enum CatchUp {
     Skip,
 }
 
-/// What timing needs of a task: its schedule, missed-run policy and its
-/// last firing (`task-timing`, "Task and schedule").
+/// An unreleased task-run binding retained by work (`task-timing`,
+/// "Occurrence identity and interrupted dispatch").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutstandingTaskRun {
+    pub occurrence: Timestamp,
+    pub semantic_key: String,
+    pub session: Option<SessionRef>,
+    pub role: RoleName,
+    pub plan_digest: Option<String>,
+    pub plan_sequence: Option<u64>,
+    pub legacy_launch: bool,
+}
+
+/// Resolution of the preparing conversation that owns a task's current
+/// `task-plan` version (`todos`, "Task execution identity").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPreparerStatus {
+    /// Exact runtime-scoped session writer verified against any corresponding
+    /// retained preparation binding.
+    Resolved {
+        session: SessionRef,
+        role: Option<RoleName>,
+    },
+    /// No `task-plan` artifact or the current version's writer is not a session.
+    Missing { reason: String },
+    /// Retained preparation binding evidence contradicts the current version's
+    /// writer (including prefix-divergent native IDs within the same runtime).
+    Conflicting { reason: String },
+    /// The current version's writer belongs to a different runtime than the
+    /// selected `runner.runtime`.
+    WrongRuntime {
+        session: SessionRef,
+        expected_runtime: String,
+    },
+    /// A preparation child or workspace role attempt is still open.
+    StillOpen {
+        role: RoleName,
+        attempt: u64,
+        session: Option<SessionRef>,
+    },
+}
+
+/// What timing needs of a task: its optional schedule, missed-run policy,
+/// last firing, outstanding reservation, and resolved preparer identity
+/// (`task-timing`, "Task and schedule").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskTiming {
-    pub schedule: TaskSchedule,
+    pub todo_id: TodoId,
+    pub schedule: Option<TaskSchedule>,
     pub catch_up: CatchUp,
     /// The latest `--task-firing-started` stamp; `None` when the task
     /// never fired.
     pub last_fired: Option<Firing>,
+    /// An unreleased `AssignmentKind::Task` binding, if one is outstanding.
+    pub outstanding: Option<OutstandingTaskRun>,
+    /// Exact preparer resolution for the current `task-plan` version.
+    pub preparer: TaskPreparerStatus,
 }
 
 /// One firing of a task as its stamps record it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Firing {
-    /// The scheduled occurrence the firing executed.
+    /// The scheduled or fixed occurrence the firing executed.
     pub occurrence: Timestamp,
     /// When the firing started.
     pub started: Timestamp,
+    /// The session recorded as the firing's actor, if any.
+    pub session: Option<SessionRef>,
     /// The recorded `--task-outcome`; `None` while the firing is in flight
     /// or its execution never recorded one.
     pub outcome: Option<TaskOutcome>,
@@ -1015,6 +1065,14 @@ pub enum Lane {
     TaskRun,
 }
 
+/// Identity of the currently human-approved `task-plan` version
+/// (`workflow` domain, "Published contracts").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorizedTaskPlan {
+    pub digest: String,
+    pub sequence: u64,
+}
+
 /// Workflow's current dispatch assignment for a todo, derived from current
 /// facts (`workflow` domain, "Published contracts").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1023,6 +1081,9 @@ pub struct Assignment {
     /// The flavor's orchestrator role for `Lane::Work`; `None` for
     /// [`Lane::TaskRun`].
     pub orchestrator: Option<RoleName>,
+    /// The currently authorized `task-plan` version for [`Lane::TaskRun`];
+    /// `None` for other lanes.
+    pub authorized_task_plan: Option<AuthorizedTaskPlan>,
     /// A factual progress fingerprint over record & workspace state, used by
     /// the runner to detect whether a dispatched session made progress.
     pub state: String,

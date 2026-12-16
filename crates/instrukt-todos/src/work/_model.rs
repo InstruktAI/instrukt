@@ -416,6 +416,12 @@ pub struct Attempt {
     pub failure_workspace: Option<String>,
     pub failed_at: Option<Timestamp>,
     pub released_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_plan_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorized_plan_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_basis: Option<String>,
 }
 
 /// A released dispatch hold.
