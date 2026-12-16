@@ -1,10 +1,11 @@
 ---
-source_sha256: 5d70c74fe750c28c6be1d7e4b9d10f21e1b4b887801ce18de9d51c93d965117b
+source_sha256: 51ff32e2a981c9d315f14e489bb6664b0055abf5d269fce3c9fa713cb79f1941
 model: gemini-4-neon
 ---
 ## Surface binding and continuity
 - MUST read bound audience, primary awareness stage, single job and conversion next step from `project/<slug>/concept/marketing-strategy` before drafting or editing any public surface, staying inside that single job rather than duplicating sibling pages -- blending incompatible reader questions dilutes every audience.
 - MUST distinguish refining expression from changing settled positioning, page structure or approved copy recorded in project strategy or active conversation; preserve settled choices unless asked to reopen them.
+- MUST hold the voice anchor, per-audience modulation and "Not this -> This" calibration pairs recorded in `project/<slug>/concept/marketing-strategy` (`marketing/concept/voice-and-style`), borrowing craft and cadence rather than imitating slogans or sliding into generic business prose.
 ## Commercial decision-maker surfaces
 - MUST open heroes, chapters and value statements in a concrete moment the decision-maker recognises and wants for themselves, selecting the strongest credible example that makes that change imaginable rather than a dull clerical floor, and leaving secondary strengths for the surfaces that own them.
 - MUST let declared awareness stage and job govern pacing: PREFER Desire -> Proof -> Reassurance on orienting commercial surfaces (attention/imagination -> concrete scenes/proof -> safeguards/access/approvals/exit where evaluation doubt arises); on purchase-ready, safety-sensitive or direct-action surfaces (contact, onboarding) provide immediate reassurance or action instead of an orienting hook.

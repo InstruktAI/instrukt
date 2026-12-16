@@ -1,5 +1,5 @@
 ---
-description: 'Audience-split craft rules for public surfaces: surface binding, editorial selection, pacing, incumbent respect, invisible-engine framing, and operational plausibility.'
+description: 'Audience-split craft rules for public surfaces: surface binding, voice fidelity, editorial selection, pacing, incumbent respect, invisible-engine framing, and operational plausibility.'
 visibility: internal
 ---
 
@@ -23,6 +23,11 @@ visibility: internal
 - **Preserve settled choices unless asked to reopen them.** Distinguish
   refining expression from changing settled positioning, page structure, or
   approved copy recorded in project strategy or the active conversation.
+- **Hold the project's declared voice brief.** Follow the voice anchor,
+  per-audience modulation, and `"Not this → This"` calibration pairs recorded
+  in `project/<slug>/concept/marketing-strategy`
+  (`marketing/concept/voice-and-style`), borrowing craft and cadence rather
+  than imitating slogans or sliding into generic business prose.
 
 ### Commercial decision-maker surfaces
 
@@ -130,5 +135,6 @@ None.
 ## See Also
 
 - [marketing/concept/proof-and-honesty](../concept/proof-and-honesty.md)
+- [marketing/concept/voice-and-style](../concept/voice-and-style.md)
 - [marketing/procedure/author-copy](../procedure/author-copy.md)
 - [marketing/procedure/critique-copy](../procedure/critique-copy.md)

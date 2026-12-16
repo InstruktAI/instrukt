@@ -1,0 +1,9 @@
+---
+source_sha256: ff317b426d8a4d3ac9638188050b73136677d8599be03dc5b4217c0b3ac62756
+model: gemini-4-neon
+---
+- writing voice = project-level identity choice recorded inside `project/<slug>/concept/marketing-strategy`, never one global house style; `marketing` supplies anchoring options (`general/principle/priming`).
+- abstract style adjectives ("warm, clear, confident, professional") = insufficient; concrete cadence anchors shape rhythm, sentence length and verb choice reliably.
+- anchor 1 (existing body of work) = owner's own best writing/speech (emails, essays, talks, transcripts) | external named authors, publications or brands whose cadence fits; borrows craft, pacing and restraint, never slogans, proprietary phrasing or parody imitation.
+- anchor 2 (curated starter flavors, solo or weighted blend such as 60/40 or 50/30/20 when no reference work is ready) = Straight-Talking Craftsman (37signals/Basecamp, Paul Graham: short plain sentences, everyday verbs, concrete trade-offs, zero corporate polish) | Quiet Authority / Editorial Precision (Stripe, Linear, The Economist, Dieter Rams: calm, understated, high-signal prose letting substance carry weight) | Sharp Challenger (Hey, early Mailchimp, Rory Sutherland: calls out absurd status quo, clear point of view, earned wit) | Warm Human Storytelling (Patagonia, Monocle, craft/hospitality: sensory, unhurried, scene-first, grounded in real people/moments) | Concrete Commercial Pull (David Ogilvy, Eugene Schwartz: curiosity-sparking headlines and concrete specifics earning next scroll and clear action).
+- anchor 3 (calibration pairs and modulation) = 3-5 concrete "Not this -> This" lines in the project's actual domain showing wanted cadence beside generic phrasing + per-audience modulation across bound audiences (e.g. primary commercial blend, lived-in storytelling on showcases, plain engineering precision on technical evaluator pages).

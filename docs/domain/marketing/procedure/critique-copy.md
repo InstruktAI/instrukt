@@ -15,29 +15,31 @@ activation_trigger: 'Reviewing or critiquing draft or published website copy, sh
 ## Goal
 
 Inspect a draft or published public surface cold as a sharp, skeptical member
-of its bound audience, surfacing concrete defects against positioning, craft,
-operational plausibility, and evidence truth without conflating critique with
-rewriting.
+of its bound audience, surfacing concrete defects against positioning, voice
+fidelity, craft, operational plausibility, and evidence truth without
+conflating critique with rewriting.
 
 ## Preconditions
 
 - A complete draft or existing public surface is in hand to inspect.
-- The target surface is bound in `project/<slug>/concept/marketing-strategy`.
-  If that fill is absent, report the missing fill rather than inventing an ad
-  hoc audience binding.
+- The target surface is bound and a voice brief is recorded in
+  `project/<slug>/concept/marketing-strategy`. If that fill or its voice brief
+  is absent, report the gap rather than inventing an ad hoc audience binding or
+  style target.
 - Authoritative company or product sources are reachable to verify factual and
   operational claims.
 
 ## Steps
 
-1. **Load the surface binding and verification sources.** Read the surface's
-   declared audience, awareness stage, single job, ranked lead differentiator,
-   next step, and settled choices from
+1. **Load the surface binding, voice brief, and verification sources.** Read
+   the surface's declared audience, awareness stage, single job, ranked lead
+   differentiator, voice brief (anchor, per-audience modulation, and
+   calibration pairs), next step, and settled choices from
    `project/<slug>/concept/marketing-strategy`, along with authoritative
    sources for any factual or competitive claims made on the surface
    (`general/principle/grounding`).
 
-2. **Audit cold across five judge predicates.** Read the surface from the bound
+2. **Audit cold across six judge predicates.** Read the surface from the bound
    audience's chair as their sharpest skeptic. Each predicate defines what
    counts as a substantive finding:
    - **Audience fit, altitude, and respect:** establishes whether the surface
@@ -46,6 +48,11 @@ rewriting.
      human or hygiene default (such as ordinary language or routine login
      scoping) advertised as an opening hook, or builder-translating-down tone
      on a commercial surface.
+   - **Voice fidelity:** establishes whether the surface holds the project's
+     declared voice anchor, per-audience modulation, and `"Not this → This"`
+     cadence. Counts as a finding: drift into bland generic business prose,
+     mismatch with the declared audience shift (such as sales rhythm on a
+     technical evaluator page), or slogan imitation/parody of a reference work.
    - **Editorial selection, pacing, and continuity:** establishes whether the
      opening leads with the ranked highest-leverage outcome and strongest
      credible example for the surface's awareness stage, whether scanning
@@ -77,8 +84,8 @@ rewriting.
    `marketing/procedure/author-copy` to revise.
 
 4. **Route recurring strategic lessons.** When critique reveals a repeating
-   buyer objection, missing differentiator, or positioning gap rather than a
-   local phrasing issue, flag it for consolidation via
+   buyer objection, missing differentiator, voice gap, or positioning gap
+   rather than a local phrasing issue, flag it for consolidation via
    `marketing/procedure/positioning-and-strategy` — and flag reusable
    cross-business craft lessons for upstream evolution in `marketing`
    (`general/principle/evolution`).
@@ -88,25 +95,26 @@ rewriting.
 - Concrete, scoped skeptical-reader findings grounded in
   `project/<slug>/concept/marketing-strategy`, `marketing/policy/audience-split-craft`,
   `marketing/concept/proof-and-honesty`, and authoritative sources.
-- Any recurring positioning gaps or upstream craft lessons surfaced for
+- Any recurring positioning, voice, or upstream craft lessons surfaced for
   consolidation.
 
 ## Recovery
 
-- **`project/<slug>/concept/marketing-strategy` is missing:** report the
-  missing fill; evaluate only objective factual or plausibility defects until
-  the surface binding is established via
+- **`project/<slug>/concept/marketing-strategy` or its voice brief is
+  missing:** report the missing fill or voice brief; evaluate only objective
+  factual, plausibility, or already-bound defects until established via
   `marketing/procedure/positioning-and-strategy`.
 - **An operational or competitive claim cannot be verified from loaded
   sources:** check authoritative product or competitor documentation before
-  passing the claim; flag ungrounded claims as findings or surface them to the
+  passing the claim; flag ungrounded claims as findings or surface to the
   owner.
 
 ## Discipline
 
 Hold the judge stance cleanly: evaluate finished drafts cold against the bound
-reader's skepticism and verified truth, reporting concrete findings within
-scope without silently rewriting copy or reopening strategy.
+reader's skepticism, declared voice brief, and verified truth, reporting
+concrete findings within scope without silently rewriting copy or reopening
+strategy.
 
 ## See Also
 

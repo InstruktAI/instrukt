@@ -1,7 +1,7 @@
 ---
-description: 'Establish or revise a project’s marketing positioning, ranked differentiator, audience profiles, proof inventory, and surface-to-audience strategy.'
+description: 'Establish or revise a project’s marketing positioning, ranked differentiator, audience profiles, proof inventory, voice brief, and surface-to-audience strategy.'
 visibility: internal
-activation_trigger: 'Establishing or revising a project’s marketing positioning, audience profiles, proof inventory, or surface-to-audience strategy.'
+activation_trigger: 'Establishing or revising a project’s marketing positioning, audience profiles, proof inventory, voice brief, or surface-to-audience strategy.'
 ---
 
 # Positioning and Strategy — Procedure
@@ -10,27 +10,29 @@ activation_trigger: 'Establishing or revising a project’s marketing positionin
 
 - [marketing/concept/positioning-and-awareness](../concept/positioning-and-awareness.md)
 - [marketing/concept/proof-and-honesty](../concept/proof-and-honesty.md)
+- [marketing/concept/voice-and-style](../concept/voice-and-style.md)
 - [general/principle/grounding](../../general/principle/grounding.md)
 - [general/principle/evolution](../../general/principle/evolution.md)
 
 ## Goal
 
 Establish a project's concrete strategic answers — grounded positioning,
-ranked primary differentiator, bound audience profiles, evidence inventory, and
-surface-to-audience bindings — so every public surface is authored from settled
-intent rather than improvised per page.
+ranked primary differentiator, bound audience profiles, evidence inventory,
+voice brief, and surface-to-audience bindings — so every public surface is
+authored from settled intent rather than improvised per page.
 
 ## Preconditions
 
 - Grounded company or product sources are available, or the human owner is
-  present to supply business, market, and audience judgment.
+  present to supply business, market, audience, and voice judgment.
 - This procedure owns the project extension point
   `project/<slug>/concept/marketing-strategy` (listed in the project's index so
   marketing work loads it on demand without bloating engineering baselines).
-  When a project does not yet hold `project/<slug>/concept/marketing-strategy`,
-  report its absence and run Steps 1–6 before drafting commercial copy,
-  incorporating any existing surface map or positioning notes already in the
-  project rather than leaving competing copies.
+  When a project does not yet hold `project/<slug>/concept/marketing-strategy`
+  (or omits its voice brief or target surface binding), report the gap and run
+  the relevant steps below before drafting commercial copy, incorporating any
+  existing surface map or positioning notes already in the project rather than
+  leaving competing copies.
 
 ## Steps
 
@@ -78,7 +80,18 @@ intent rather than improvised per page.
    type can support and what evidence remains pending so no surface invents
    social proof or overstates present scale.
 
-6. **Bind every surface and hand off consolidation.** Map each page, showcase,
+6. **Establish the voice brief with the owner.** Present the concrete
+   voice-anchoring options from `marketing/concept/voice-and-style` so the
+   human owner can choose how the business sounds:
+   - point to an existing body of work (their own writing/speech or external
+     authors, publications, or brands whose cadence fits);
+   - choose one starter flavor or a weighted blend when no reference work is
+     ready; or
+   - combine both, then lock the voice with three to five concrete
+     `"Not this → This"` calibration pairs written in the project's domain plus
+     how the voice modulates across bound audiences.
+
+7. **Bind every surface and hand off consolidation.** Map each page, showcase,
    or public channel in one table stating:
    - surface name and route or channel;
    - bound audience;
@@ -98,26 +111,32 @@ intent rather than improvised per page.
 - A complete, grounded strategic specification ready to record in
   `project/<slug>/concept/marketing-strategy` (positioning, grounded
   alternative analysis, ranked lead differentiator and examples, audience
-  profiles, evidence inventory, and surface-to-audience binding table).
-- Any unresolved business or market calls surfaced clearly to the human owner.
+  profiles, evidence inventory, voice brief with calibration pairs, and
+  surface-to-audience binding table).
+- Any unresolved business, market, or voice calls surfaced clearly to the human
+  owner.
 
 ## Recovery
 
-- **`project/<slug>/concept/marketing-strategy` is missing:** report the
-  missing fill and run Steps 1–6 with the human owner before drafting
-  commercial copy, consolidating any older scattered surface map into it.
+- **`project/<slug>/concept/marketing-strategy` is missing (or lacks a voice
+  brief):** report the gap and run the missing steps with the human owner
+  before drafting commercial copy, consolidating any older scattered surface
+  map into it.
 - **Positioning collapses into a feature list:** return to Steps 3–4, ground
   the strongest respected alternative, and choose the one organizing advantage
   and strongest example that make the desired change imaginable.
-- **Two surfaces compete for the same job:** tighten the Step 6 binding table
+- **Voice description collapses into vague adjectives:** return to Step 6 and
+  replace abstract labels with a concrete body-of-work reference, a starter
+  flavor blend, and domain-specific `"Not this → This"` calibration pairs.
+- **Two surfaces compete for the same job:** tighten the Step 7 binding table
   until every surface owns one distinct job and awareness stage.
 
 ## Discipline
 
-Hold the domain-to-project boundary: keep strategic questions in `marketing`,
-ground real alternatives before claiming contrast, rank what earns the opening
-so secondary strengths wait their turn, and record business-specific answers in
-`project/<slug>/concept/marketing-strategy`.
+Hold the domain-to-project boundary: keep strategic questions and voice options
+in `marketing`, ground real alternatives before claiming contrast, rank what
+earns the opening, anchor a concrete voice brief with the owner, and record
+business-specific answers in `project/<slug>/concept/marketing-strategy`.
 
 ## See Also
 
