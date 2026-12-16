@@ -51,16 +51,6 @@ The source names and canonical envelopes follow the runner domain's explicit nam
 map. Their canonical envelopes carry a stable occurrence ID, project
 origin and typed subject; external source payloads remain open domain facts.
 
-<!-- planned-change:fix-ci-success-without-required-checks -->
-| Origin | Source | Runner-facing meaning |
-| --- | --- | --- |
-| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
-| Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
-| Repositories | `git ls-remote` for configured watched upstream refs on each tick | A changed upstream produces `runner.upstream_changed`. |
-| Candidate CI | Conditional requests for the active integrate candidate's CI status, read when Git observation finds a new candidate, when a GitHub change names its commit, and at the sweep | A completed result produces `runner.ci_completed` and wakes the integrator. When nothing has reported for the candidate and the canonical head carries no status and no check run, the result is `no_ci`. |
-| Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests at the same moments | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
-| Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
-<!-- change:fix-ci-success-without-required-checks -->
 | Origin | Source | Runner-facing meaning |
 | --- | --- | --- |
 | Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
@@ -69,7 +59,6 @@ origin and typed subject; external source payloads remain open domain facts.
 | Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
 | Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests at the same moments | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
 | Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
-<!-- /planned-change:fix-ci-success-without-required-checks -->
 
 The active candidate SHA is the fetched `origin/integrate` head not yet
 contained in remote canonical main, under the integration-gate contract.
@@ -180,15 +169,6 @@ cost under `sdlc/policy/outside-call-cost`, where *p* is the number of
 check-run pages of a commit and a read is charged only where GitHub answers
 other than `304 Not Modified`:
 
-<!-- planned-change:fix-ci-success-without-required-checks -->
-| Source | While nothing changes | Per change | At a sweep, and growth |
-| --- | --- | --- | --- |
-| Candidate CI | no call | one combined-status read and *p* check-run page reads of the named candidate commit | the same reads for the one active candidate |
-| Canonical CI | no call | the same reads of remote canonical main's head commit | the same reads for that one commit |
-| Dependency-update CI | no call | the same reads of the named dependency-update head | the same reads for each selected dependency-update head; linear in their number |
-| Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
-| Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
-<!-- change:fix-ci-success-without-required-checks -->
 | Source | While nothing changes | Per change | At a sweep, and growth |
 | --- | --- | --- | --- |
 | Candidate CI | no call | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
@@ -196,14 +176,11 @@ other than `304 Not Modified`:
 | Dependency-update CI | no call | status pages and *p* check-run pages for the named dependency-update head | the same reads for each selected dependency-update head; linear in their number |
 | Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
 | Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
-<!-- /planned-change:fix-ci-success-without-required-checks -->
 
-<!-- planned:fix-ci-success-without-required-checks -->
 Reading the canonical branch's rules requires repository metadata read
 access on the CI observation credential. The candidate's status listing
 identifies each reporter. A source restriction that a check run already
 satisfies needs no App lookup. Cached reevaluation makes no outside call.
-<!-- /planned:fix-ci-success-without-required-checks -->
 
 A round that reads also spends one credential issuance when its process
 holds no live credential (`project/instrukt/spec/feature/work/github-apps`,
