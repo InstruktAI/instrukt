@@ -12,7 +12,7 @@ name: ci
 on:
   push:
     branches: [main]
-  # A pull request runs the checks its changed files reach
+  # A pull request (opened, synchronized or reopened) runs the checks its changed files reach
   # (scripts/ci-changes.sh); every required check still reports.
   pull_request:
   # A release runs these checks on the tagged revision before it builds.
