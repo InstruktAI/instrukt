@@ -14,7 +14,7 @@ use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 
-use super::_intake::{InboundConversationMessage, message_id};
+use super::_intake::retain_incoming;
 use super::_store::{
     TurnKey, advance_watermark, micros, read_watermark, record_watermark_failure, turn_exists,
 };
@@ -240,18 +240,12 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
                     if quit() {
                         return Ok(Scanned::Done);
                     }
-                    let msg_id = message_id(company.as_str(), &item);
-                    let payload = serde_json::to_vec(&InboundConversationMessage {
-                        company: company.to_string(),
-                        incoming: item,
-                    })
-                    .map_err(failed)?;
-                    if let Err(error) = blocking(|| publisher.publish(&msg_id, payload)) {
+                    if let Err(error) = retain_incoming(publisher, company, item) {
                         let cause = error.to_string();
                         let _ = blocking(|| {
                             record_watermark_failure(&state, company, key, &cause, clock())
                         });
-                        return Err(failed(error));
+                        return Err(error);
                     }
                 }
                 let completed_at = clock();

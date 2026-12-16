@@ -1,11 +1,14 @@
 //! Wire payload for inbound company conversation messages, deterministic
 //! JetStream message identity, connector demand discovery, and display titles.
-use instrukt_connector::{Attachment, ConversationDisplay, Incoming};
+use instrukt_connector::{Attachment, ConnectorError, ConversationDisplay, Incoming};
 use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_runner::interfaces::ConversationPublisher;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::block_in_place;
 
 use super::_attachments::is_audio_media_type;
 use super::_envelopes::control_field;
@@ -30,6 +33,29 @@ pub fn message_id(company: &str, incoming: &Incoming) -> String {
     hasher.update(b"\0");
     hasher.update(incoming.message.as_bytes());
     format!("conv:{}", hex::encode(hasher.finalize()))
+}
+
+/// Encode and durably publish one addressed company message onto
+/// `INSTRUKT_CONVERSATIONS` with its deterministic `Nats-Msg-Id`, returning
+/// only after the publisher confirms persistence.
+pub fn retain_incoming(
+    publisher: &dyn ConversationPublisher,
+    company: &ProjectSlug,
+    incoming: Incoming,
+) -> Result<(), ConnectorError> {
+    let msg_id = message_id(company.as_str(), &incoming);
+    let payload = serde_json::to_vec(&InboundConversationMessage {
+        company: company.to_string(),
+        incoming,
+    })
+    .map_err(|error| ConnectorError::new(error.to_string()))?;
+    let published = match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            block_in_place(|| publisher.publish(&msg_id, payload))
+        }
+        _ => publisher.publish(&msg_id, payload),
+    };
+    published.map_err(|error| ConnectorError::new(error.to_string()))
 }
 
 /// Provider-neutral fallback label used only when neither display enrichment

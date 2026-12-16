@@ -29,9 +29,7 @@ use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
-use crate::conversations::{
-    self, ConnectionState, EphemeralTracker, InboundConversationMessage, message_id,
-};
+use crate::conversations::{self, ConnectionState, EphemeralTracker, retain_incoming};
 
 /// The target every log statement of the host carries: the module the host
 /// and Slack shared before the cut, so the same settings select it.
@@ -611,15 +609,7 @@ impl Inbox for HostInbox {
         let Connection {
             company, publisher, ..
         } = self.connection.as_ref();
-        let msg_id = message_id(company.as_str(), &incoming);
-        let payload = serde_json::to_vec(&InboundConversationMessage {
-            company: company.to_string(),
-            incoming,
-        })
-        .map_err(|error| ConnectorError::new(error.to_string()))?;
-        block_in_place(|| publisher.publish(&msg_id, payload))
-            .map_err(|error| ConnectorError::new(error.to_string()))?;
-        Ok(())
+        retain_incoming(publisher.as_ref(), company, incoming)
     }
 
     fn connected(&self) {
