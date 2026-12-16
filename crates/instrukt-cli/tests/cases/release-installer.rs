@@ -1038,8 +1038,7 @@ impl CiFixture {
         let summary_file = edge.env.path("step-summary.md");
         std::fs::create_dir_all(&api_dir).unwrap();
         let root = edge.repo.path().to_str().unwrap();
-        let meta = Self::synthetic_metadata(root);
-        std::fs::write(&metadata_file, meta).unwrap();
+        std::fs::write(&metadata_file, Self::synthetic_metadata(root)).unwrap();
 
         script(
             &bin.join("cargo"),
@@ -1058,8 +1057,10 @@ impl CiFixture {
             concat!(
                 "#!/bin/sh\nset -eu\n",
                 "case \"${1:-} ${2:-}\" in\n",
-                "  'run list') [ \"${GH_FAIL_RUN_LIST:-0}\" != 1 ] || exit 1; ",
-                "if [ -n \"${GH_CI_RUN:-}\" ]; then printf '%s\\n' \"$GH_CI_RUN\"; fi ;;\n",
+                "  'run list')\n",
+                "    for a in \"$@\"; do [ \"$a\" != macos.yml ] || exit 99; done\n",
+                "    [ \"${GH_FAIL_RUN_LIST:-0}\" != 1 ] || exit 1\n",
+                "    if [ -n \"${GH_CI_RUN:-}\" ]; then printf '%s\\n' \"$GH_CI_RUN\"; fi ;;\n",
                 "  'release view') printf 'SHA256SUMS\\n' ;;\n",
                 "  'release download') out=''; while [ \"$#\" -gt 0 ]; do ",
                 "if [ \"$1\" = --output ]; then out=$2; shift 2; else shift; fi; done; ",
@@ -1100,29 +1101,14 @@ impl CiFixture {
         let pkg = |name: &str, kinds: &[&str], bins: &[&str], deps: &[(&str, Option<&str>)]| {
             let targets: Vec<_> = kinds
                 .iter()
-                .map(|k| {
-                    let tname = if *k == "bin" { bins[0] } else { name };
-                    serde_json::json!({ "name": tname, "kind": [*k] })
-                })
+                .map(|k| serde_json::json!({ "name": if *k == "bin" { bins[0] } else { name }, "kind": [*k] }))
                 .collect();
             let mut dep_list: Vec<_> = deps
                 .iter()
-                .map(|(d, kind)| {
-                    serde_json::json!({
-                        "name": d,
-                        "kind": kind,
-                        "path": format!("{root}/crates/{d}"),
-                        "source": serde_json::Value::Null,
-                    })
-                })
+                .map(|(d, kind)| serde_json::json!({ "name": d, "kind": kind, "path": format!("{root}/crates/{d}"), "source": null }))
                 .collect();
             if name == "instrukt-core" {
-                dep_list.push(serde_json::json!({
-                    "name": "instrukt-ai-logging",
-                    "kind": serde_json::Value::Null,
-                    "path": serde_json::Value::Null,
-                    "source": "registry+https://github.com/rust-lang/crates.io-index",
-                }));
+                dep_list.push(serde_json::json!({ "name": "instrukt-ai-logging", "kind": null, "path": null, "source": "registry+https://github.com/rust-lang/crates.io-index" }));
             }
             serde_json::json!({
                 "id": format!("path+file://{root}/crates/{name}#0.1.0"),
@@ -1246,21 +1232,7 @@ impl CiFixture {
             ),
         ];
         let members: Vec<_> = packages.iter().map(|p| p["id"].clone()).collect();
-        serde_json::json!({
-            "workspace_root": root,
-            "workspace_members": members,
-            "packages": packages,
-        })
-        .to_string()
-    }
-
-    fn reset_logs(&self) {
-        let _ = std::fs::remove_file(&self.api_log);
-        let _ = std::fs::remove_file(&self.cargo_calls);
-        let _ = std::fs::remove_file(&self.summary_file);
-        for entry in std::fs::read_dir(&self.api_dir).unwrap() {
-            let _ = std::fs::remove_file(entry.unwrap().path());
-        }
+        serde_json::json!({ "workspace_root": root, "workspace_members": members, "packages": packages }).to_string()
     }
 
     fn set_resp(&self, name: &str, body: &str) {
@@ -1269,9 +1241,14 @@ impl CiFixture {
 
     fn api_counts(&self) -> (usize, usize) {
         let text = std::fs::read_to_string(&self.api_log).unwrap_or_default();
-        let runs = text.lines().filter(|l| l.starts_with("runs ")).count();
-        let jobs = text.lines().filter(|l| l.starts_with("jobs ")).count();
-        (runs, jobs)
+        (
+            text.lines().filter(|l| l.starts_with("runs ")).count(),
+            text.lines().filter(|l| l.starts_with("jobs ")).count(),
+        )
+    }
+
+    fn summary(&self) -> String {
+        std::fs::read_to_string(&self.summary_file).unwrap()
     }
 
     fn run_script(
@@ -1315,161 +1292,216 @@ impl CiFixture {
         }
         child.wait_with_output().unwrap()
     }
+
+    fn stdout_of(
+        &self,
+        name: &str,
+        args: &[&str],
+        extra: &[(&str, &str)],
+        stdin: Option<&str>,
+    ) -> String {
+        let out = self.run_script(name, args, extra, stdin);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn classify(&self, paths: &str, extra: &[(&str, &str)]) -> String {
+        self.stdout_of("ci-changes.sh", &["--classify"], extra, Some(paths))
+    }
+
+    fn setup_pr_branch(&self, branch: &str) -> (String, String) {
+        let base = self.edge.commit_main("README.md");
+        self.edge.repo.git(["checkout", "--quiet", "-b", branch]);
+        self.edge.repo.write("docs/project/note.md", "doc change\n");
+        let head = self.edge.repo.commit("docs change");
+        self.edge
+            .repo
+            .git(["checkout", "--quiet", "--detach", &base]);
+        self.edge
+            .repo
+            .git(["merge", "--quiet", "--no-ff", "-m", "PR merge", &head]);
+        (base, head)
+    }
 }
 
-fn parse_kv(output: &std::process::Output) -> std::collections::BTreeMap<String, String> {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
+fn parse_kv(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.lines()
         .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
         .collect()
 }
 
-fn pr_jobs_json(
+fn pr_run_json(id: u64, head: &str, conclusion: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "run_attempt": 1,
+        "event": "pull_request",
+        "head_sha": head,
+        "status": "completed",
+        "conclusion": conclusion,
+        "repository": { "full_name": "fixture/project" },
+        "head_repository": { "full_name": "fixture/project" }
+    })
+}
+
+fn pr_jobs_vec(
     run_id: u64,
     attempt: u64,
     before: &str,
     after: &str,
     proof_conclusion: &str,
-) -> String {
-    serde_json::json!({
-        "total_count": 6,
-        "jobs": [
-            {
-                "run_id": run_id,
-                "run_attempt": attempt,
-                "name": format!("changed inputs ({before}..{after})"),
-                "status": "completed",
-                "conclusion": "success",
-                "steps": [{ "name": "Record push-reuse proof", "status": "completed", "conclusion": proof_conclusion }]
-            },
-            { "run_id": run_id, "run_attempt": attempt, "name": "shellcheck", "status": "completed", "conclusion": "success" },
-            { "run_id": run_id, "run_attempt": attempt, "name": "fmt, clippy, test (ubuntu-latest)", "status": "completed", "conclusion": "success" },
-            { "run_id": run_id, "run_attempt": attempt, "name": "dependency audit", "status": "completed", "conclusion": "success" },
-            { "run_id": run_id, "run_attempt": attempt, "name": "pinned Graphify contract", "status": "completed", "conclusion": "success" },
-            { "run_id": run_id, "run_attempt": attempt, "name": "pinned T3 contract", "status": "completed", "conclusion": "success" }
-        ]
-    })
-    .to_string()
+) -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "run_id": run_id,
+            "run_attempt": attempt,
+            "name": format!("changed inputs ({before}..{after})"),
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [{ "name": "Record push-reuse proof", "status": "completed", "conclusion": proof_conclusion }]
+        }),
+        serde_json::json!({ "run_id": run_id, "run_attempt": attempt, "name": "shellcheck", "status": "completed", "conclusion": "success" }),
+        serde_json::json!({ "run_id": run_id, "run_attempt": attempt, "name": "fmt, clippy, test (ubuntu-latest)", "status": "completed", "conclusion": "success" }),
+        serde_json::json!({ "run_id": run_id, "run_attempt": attempt, "name": "dependency audit", "status": "completed", "conclusion": "success" }),
+        serde_json::json!({ "run_id": run_id, "run_attempt": attempt, "name": "pinned Graphify contract", "status": "completed", "conclusion": "success" }),
+        serde_json::json!({ "run_id": run_id, "run_attempt": attempt, "name": "pinned T3 contract", "status": "completed", "conclusion": "success" }),
+    ]
+}
+
+fn edge_pub_sums(sha: &str) -> String {
+    format!(
+        "deadbeef  instrukt-v0.1.0-edge.{}-x86_64-unknown-linux-gnu.tar.gz\n",
+        &sha[..12]
+    )
 }
 
 #[test]
-fn ci_changes_classifies_real_diffs_external_readers_moves_deletions_and_fallbacks() {
+fn ci_changes_selects_docs_validation_only_for_docs_and_root_config() {
     let f = CiFixture::new();
-    let base = f.edge.commit_main("README.md");
+    insta::assert_snapshot!(f.classify("docs/project/policy/testing.md\ninstrukt.yaml\n", &[]), @r"
+    shell=false
+    rust=false
+    docs=true
+    deps=false
+    graphify=false
+    t3=false
+    python=false
+    validate=true
+    binary=false
+    rust_mode=none
+    rust_lib_mode=none
+    rust_packages=
+    rust_lib_packages=
+    precommit_skip=cargo-fmt,cargo-clippy-and-unit-tests,shellcheck,ruff-check,mypy,ratchet
+    reused=false
+    pr_proof_eligible=false
+    reason=classified
+    status_note=skipped: no changed inputs reached (classified)
+    selection_complete=true
+    ");
+}
 
-    // Docs-only and root instrukt.yaml select validation without Rust or binary.
-    let docs_kv = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("docs/project/policy/testing.md\ninstrukt.yaml\n"),
-    ));
-    assert_eq!(docs_kv["docs"], "true");
-    assert_eq!(docs_kv["validate"], "true");
-    assert_eq!(docs_kv["rust"], "false");
-    assert_eq!(docs_kv["binary"], "false");
+#[test]
+fn ci_changes_compiles_company_base_docs_into_core_dependents_and_binary() {
+    let f = CiFixture::new();
+    insta::assert_snapshot!(f.classify("docs/domain/company-base/index.yaml\n", &[]), @r"
+    shell=false
+    rust=true
+    docs=true
+    deps=false
+    graphify=false
+    t3=false
+    python=false
+    validate=true
+    binary=true
+    rust_mode=selected
+    rust_lib_mode=selected
+    rust_packages=instrukt-blueprint instrukt-cli instrukt-company instrukt-core instrukt-runner instrukt-runtime instrukt-runtime-t3 instrukt-screening instrukt-test-support instrukt-todos
+    rust_lib_packages=instrukt-blueprint instrukt-company instrukt-core instrukt-runner instrukt-runtime instrukt-runtime-t3 instrukt-screening instrukt-test-support instrukt-todos
+    precommit_skip=shellcheck,ruff-check,mypy,ratchet
+    reused=false
+    pr_proof_eligible=false
+    reason=classified
+    status_note=skipped: no changed inputs reached (classified)
+    selection_complete=true
+    ");
+}
 
-    // External readers: company-base compiles into core+binary; workflow/assistance/install.sh are test-only.
-    let cb = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("docs/domain/company-base/index.yaml\n"),
-    ));
+#[test]
+fn ci_changes_maps_workflow_flavor_docs_to_todos_without_binary() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify("docs/domain/sdlc/workflow/flavor.yaml\n", &[]));
     assert_eq!(
         (
-            cb["docs"].as_str(),
-            cb["rust"].as_str(),
-            cb["binary"].as_str()
-        ),
-        ("true", "true", "true")
-    );
-    assert!(
-        cb["rust_packages"].contains("instrukt-core")
-            && cb["rust_packages"].contains("instrukt-cli")
-    );
-
-    let wf = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("docs/domain/sdlc/workflow/flavor.yaml\n"),
-    ));
-    assert_eq!(
-        (
-            wf["docs"].as_str(),
-            wf["binary"].as_str(),
-            wf["rust_packages"].as_str()
+            kv["docs"].as_str(),
+            kv["binary"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         ("true", "false", "instrukt-cli instrukt-todos")
     );
+}
 
-    let assist = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("docs/domain/company/procedure/assistance.md\n"),
-    ));
+#[test]
+fn ci_changes_maps_assistance_doc_to_company_without_binary() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify("docs/domain/company/procedure/assistance.md\n", &[]));
     assert_eq!(
         (
-            assist["docs"].as_str(),
-            assist["binary"].as_str(),
-            assist["rust_packages"].as_str()
+            kv["docs"].as_str(),
+            kv["binary"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         ("true", "false", "instrukt-cli instrukt-company")
     );
+}
 
-    let inst = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("scripts/install.sh\n"),
-    ));
+#[test]
+fn ci_changes_maps_install_script_to_bin_only_cli_without_binary() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify("scripts/install.sh\n", &[]));
     assert_eq!(
         (
-            inst["shell"].as_str(),
-            inst["rust"].as_str(),
-            inst["binary"].as_str(),
-            inst["rust_lib_mode"].as_str(),
-            inst["rust_packages"].as_str()
+            kv["shell"].as_str(),
+            kv["rust"].as_str(),
+            kv["binary"].as_str(),
+            kv["rust_lib_mode"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         ("true", "true", "false", "none", "instrukt-cli")
     );
+}
 
-    let hooks = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("scripts/enable-hooks.sh\n"),
-    ));
+#[test]
+fn ci_changes_runs_shell_and_ratchet_only_for_non_test_script() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify("scripts/enable-hooks.sh\n", &[]));
     assert_eq!(
         (
-            hooks["shell"].as_str(),
-            hooks["rust"].as_str(),
-            hooks["validate"].as_str(),
-            hooks["binary"].as_str()
+            kv["shell"].as_str(),
+            kv["rust"].as_str(),
+            kv["validate"].as_str(),
+            kv["binary"].as_str()
         ),
         ("true", "false", "true", "false")
     );
+}
 
-    // YAML, SQL, test-only, and dev-only support closures.
-    let slack = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
+#[test]
+fn ci_changes_selects_slack_manifest_with_binary_and_without_contract_checks() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify(
+        "crates/instrukt-connector-slack/src/app-manifest.yaml\n",
         &[],
-        Some("crates/instrukt-connector-slack/src/app-manifest.yaml\n"),
     ));
     assert_eq!(
         (
-            slack["binary"].as_str(),
-            slack["graphify"].as_str(),
-            slack["t3"].as_str(),
-            slack["rust_packages"].as_str()
+            kv["binary"].as_str(),
+            kv["graphify"].as_str(),
+            kv["t3"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         (
             "true",
@@ -1478,202 +1510,386 @@ fn ci_changes_classifies_real_diffs_external_readers_moves_deletions_and_fallbac
             "instrukt-cli instrukt-connector-slack"
         )
     );
+}
 
-    let hist_sql = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
+#[test]
+fn ci_changes_treats_runner_test_sql_as_non_binary() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify(
+        "crates/instrukt-runner/src/history/history-store-v1.sql\n",
         &[],
-        Some("crates/instrukt-runner/src/history/history-store-v1.sql\n"),
     ));
     assert_eq!(
-        (
-            hist_sql["binary"].as_str(),
-            hist_sql["rust_packages"].as_str()
-        ),
+        (kv["binary"].as_str(), kv["rust_packages"].as_str()),
         (
             "false",
             "instrukt-cli instrukt-company instrukt-runner instrukt-todos"
         )
     );
+}
 
-    let schema_sql = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("crates/instrukt-core/src/state_db/schema-v45.sql\n"),
-    ));
-    assert_eq!(schema_sql["binary"], "true");
-
-    let dev_dep = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--classify"],
-        &[],
-        Some("crates/instrukt-test-support/src/lib.rs\n"),
-    ));
+#[test]
+fn ci_changes_treats_core_schema_sql_as_binary() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify("crates/instrukt-core/src/state_db/schema-v45.sql\n", &[]));
     assert_eq!(
-        (
-            dev_dep["binary"].as_str(),
-            dev_dep["rust_packages"].as_str()
-        ),
+        (kv["binary"].as_str(), kv["rust"].as_str()),
+        ("true", "true")
+    );
+}
+
+#[test]
+fn ci_changes_expands_dev_only_test_support_dependents_without_binary() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify("crates/instrukt-test-support/src/lib.rs\n", &[]));
+    assert_eq!(
+        (kv["binary"].as_str(), kv["rust_packages"].as_str()),
         (
             "false",
             "instrukt-blueprint instrukt-cli instrukt-company instrukt-runner instrukt-test-support instrukt-todos"
         )
     );
+}
 
-    // Real git PR diff with rename + deletion counts both sides without rename collapse.
+#[test]
+fn ci_changes_unions_mixed_docs_test_only_and_binary_inputs() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify(
+        "docs/project/note.md\ncrates/instrukt-test-support/src/lib.rs\ncrates/instrukt-connector-slack/src/app-manifest.yaml\n",
+        &[],
+    ));
+    assert_eq!(
+        (
+            kv["docs"].as_str(),
+            kv["rust"].as_str(),
+            kv["binary"].as_str(),
+            kv["rust_packages"].as_str()
+        ),
+        (
+            "true",
+            "true",
+            "true",
+            "instrukt-blueprint instrukt-cli instrukt-company instrukt-connector-slack instrukt-runner instrukt-test-support instrukt-todos"
+        )
+    );
+}
+
+#[test]
+fn ci_changes_counts_both_sides_of_cross_crate_move_in_pr_diff() {
+    let f = CiFixture::new();
     f.edge
         .repo
         .write("crates/instrukt-connector-slack/src/old.rs", "fn a() {}\n");
     f.edge
         .repo
         .write("crates/instrukt-screening/src/keep.rs", "fn b() {}\n");
-    let before_mv = f.edge.repo.commit("add slack and screening files");
+    let before = f.edge.repo.commit("add slack and screening files");
     f.edge.repo.git([
         "mv",
         "crates/instrukt-connector-slack/src/old.rs",
         "crates/instrukt-screening/src/new.rs",
     ]);
-    let after_mv = f.edge.repo.commit("move across crates");
-    let mv_kv = parse_kv(&f.run_script(
+    let after = f.edge.repo.commit("move across crates");
+    let kv = parse_kv(&f.stdout_of(
         "ci-changes.sh",
         &[],
         &[
             ("GITHUB_EVENT_NAME", "pull_request"),
-            ("BASE_SHA", &before_mv),
-            ("HEAD_SHA", &after_mv),
+            ("BASE_SHA", &before),
+            ("HEAD_SHA", &after),
         ],
         None,
     ));
     assert_eq!(
-        mv_kv["rust_packages"],
-        "instrukt-cli instrukt-connector-slack instrukt-screening instrukt-todos"
-    );
-    assert_eq!(mv_kv["binary"], "true");
-
-    // Tracked deletion selects the deleted file's owning crate and dependents.
-    f.edge
-        .repo
-        .git(["rm", "--quiet", "crates/instrukt-screening/src/new.rs"]);
-    let after_rm = f.edge.repo.commit("delete screening file");
-    let rm_kv = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &[],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("BASE_SHA", &after_mv),
-            ("HEAD_SHA", &after_rm),
-        ],
-        None,
-    ));
-    assert_eq!(
-        rm_kv["rust_packages"],
-        "instrukt-cli instrukt-screening instrukt-todos"
-    );
-    assert_eq!(rm_kv["binary"], "true");
-
-    // Metadata failure, unknown crate, and unknown script fall back to everything + workspace + binary.
-    for (extra, input, why) in [
+        (kv["binary"].as_str(), kv["rust_packages"].as_str()),
         (
-            &[("SYNTH_CARGO_FAIL", "1")][..],
-            "crates/instrukt-cli/src/main.rs\n",
-            "metadata-error",
-        ),
-        (
-            &[][..],
-            "crates/unknown-crate/src/lib.rs\n",
-            "unknown-crate",
-        ),
-        (&[][..], "scripts/unowned-new.sh\n", "unknown-path"),
-    ] {
-        let fb = parse_kv(&f.run_script("ci-changes.sh", &["--classify"], extra, Some(input)));
-        assert_eq!(
-            (
-                fb["rust_mode"].as_str(),
-                fb["binary"].as_str(),
-                fb["shell"].as_str(),
-                fb["reason"].as_str()
-            ),
-            ("workspace", "true", "true", why)
-        );
-    }
-    let _ = base;
+            "true",
+            "instrukt-cli instrukt-connector-slack instrukt-screening instrukt-todos"
+        )
+    );
 }
 
 #[test]
-fn ci_push_reuses_verified_same_repo_pr_for_any_canonical_branch_and_passes_aggregate() {
+fn ci_changes_selects_owning_crate_for_tracked_deletion_in_pr_diff() {
     let f = CiFixture::new();
-    let base = f.edge.commit_main("README.md");
-
-    // PR #66-shaped branch (feat/integrate-example) plus an ordinary non-prefix branch both qualify.
     f.edge
         .repo
-        .git(["checkout", "--quiet", "-b", "feat/integrate-example"]);
-    f.edge.repo.write("docs/project/note.md", "doc change\n");
-    let head = f.edge.repo.commit("docs change");
+        .write("crates/instrukt-screening/src/old.rs", "fn a() {}\n");
+    let before = f.edge.repo.commit("add screening file");
+    f.edge
+        .repo
+        .git(["rm", "--quiet", "crates/instrukt-screening/src/old.rs"]);
+    let after = f.edge.repo.commit("delete screening file");
+    let kv = parse_kv(&f.stdout_of(
+        "ci-changes.sh",
+        &[],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("BASE_SHA", &before),
+            ("HEAD_SHA", &after),
+        ],
+        None,
+    ));
+    assert_eq!(
+        (kv["binary"].as_str(), kv["rust_packages"].as_str()),
+        ("true", "instrukt-cli instrukt-screening instrukt-todos")
+    );
+}
 
-    // Distinct merge commit with the exact same tree as head.
-    f.edge.repo.git(["checkout", "--quiet", "--detach", &base]);
+#[test]
+fn ci_changes_falls_back_to_every_check_on_metadata_failure() {
+    let f = CiFixture::new();
+    insta::assert_snapshot!(f.classify("crates/instrukt-cli/src/main.rs\n", &[("SYNTH_CARGO_FAIL", "1")]), @r"
+    shell=true
+    rust=true
+    docs=true
+    deps=true
+    graphify=true
+    t3=true
+    python=true
+    validate=true
+    binary=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    precommit_skip=
+    reused=false
+    pr_proof_eligible=false
+    reason=metadata-error
+    status_note=skipped: no changed inputs reached (metadata-error)
+    selection_complete=true
+    ");
+}
+
+#[test]
+fn ci_changes_falls_back_to_every_check_on_unknown_crate_directory() {
+    let f = CiFixture::new();
+    insta::assert_snapshot!(f.classify("crates/unknown-crate/src/lib.rs\n", &[]), @r"
+    shell=true
+    rust=true
+    docs=true
+    deps=true
+    graphify=true
+    t3=true
+    python=true
+    validate=true
+    binary=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    precommit_skip=
+    reused=false
+    pr_proof_eligible=false
+    reason=unknown-crate
+    status_note=skipped: no changed inputs reached (unknown-crate)
+    selection_complete=true
+    ");
+}
+
+#[test]
+fn ci_changes_falls_back_to_every_check_on_unknown_script_path() {
+    let f = CiFixture::new();
+    insta::assert_snapshot!(f.classify("scripts/unowned-new.sh\n", &[]), @r"
+    shell=true
+    rust=true
+    docs=true
+    deps=true
+    graphify=true
+    t3=true
+    python=true
+    validate=true
+    binary=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    precommit_skip=
+    reused=false
+    pr_proof_eligible=false
+    reason=unknown-path
+    status_note=skipped: no changed inputs reached (unknown-path)
+    selection_complete=true
+    ");
+}
+
+#[test]
+fn ci_pr_integration_branch_with_identical_merge_tree_is_proof_eligible() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/integrate-example");
+    let kv = parse_kv(&f.stdout_of(
+        "ci-changes.sh",
+        &[],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", "feat/integrate-example"),
+            ("PR_BASE_REPO", "fixture/project"),
+            ("PR_HEAD_REPO", "fixture/project"),
+            ("PR_BASE_REF", "main"),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    ));
+    assert_eq!(
+        (
+            kv["pr_proof_eligible"].as_str(),
+            kv["docs"].as_str(),
+            kv["rust"].as_str()
+        ),
+        ("true", "true", "false")
+    );
+}
+
+#[test]
+fn ci_pr_ordinary_canonical_branch_without_prefix_is_proof_eligible() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("chore/docs-cleanup");
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--pr-eligible"],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", "chore/docs-cleanup"),
+            ("PR_BASE_REPO", "fixture/project"),
+            ("PR_HEAD_REPO", "fixture/project"),
+            ("PR_BASE_REF", "main"),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    eligible=true
+    reason=canonical-equivalent
+    ");
+}
+
+#[test]
+fn ci_pr_pre_fold_work_branch_is_ineligible_for_push_reuse() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("my-todo/work");
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--pr-eligible"],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", "my-todo/work"),
+            ("PR_BASE_REPO", "fixture/project"),
+            ("PR_HEAD_REPO", "fixture/project"),
+            ("PR_BASE_REF", "main"),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    eligible=false
+    reason=non-canonical-scope
+    ");
+}
+
+#[test]
+fn ci_pr_fork_head_repository_is_ineligible_for_push_reuse() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--pr-eligible"],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", "feat/x"),
+            ("PR_BASE_REPO", "fixture/project"),
+            ("PR_HEAD_REPO", "other/fork"),
+            ("PR_BASE_REF", "main"),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    eligible=false
+    reason=repository-mismatch
+    ");
+}
+
+#[test]
+fn ci_pr_non_main_base_ref_is_ineligible_for_push_reuse() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--pr-eligible"],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", "feat/x"),
+            ("PR_BASE_REPO", "fixture/project"),
+            ("PR_HEAD_REPO", "fixture/project"),
+            ("PR_BASE_REF", "develop"),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    eligible=false
+    reason=non-main-base
+    ");
+}
+
+#[test]
+fn ci_pr_unequal_merge_tree_is_ineligible_for_push_reuse() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.edge.repo.git(["checkout", "--quiet", "main"]);
+    f.edge.repo.write("other.md", "diverged\n");
+    f.edge.repo.commit("advance main");
     f.edge.repo.git([
         "merge",
         "--quiet",
         "--no-ff",
         "-m",
-        "PR merge checkout",
+        "merge onto moved main",
         &head,
     ]);
-    for branch in ["feat/integrate-example", "chore/docs-cleanup"] {
-        let pr = parse_kv(&f.run_script(
-            "ci-changes.sh",
-            &[],
-            &[
-                ("GITHUB_EVENT_NAME", "pull_request"),
-                ("GITHUB_HEAD_REF", branch),
-                ("PR_BASE_REPO", "fixture/project"),
-                ("PR_HEAD_REPO", "fixture/project"),
-                ("PR_BASE_REF", "main"),
-                ("BASE_SHA", &base),
-                ("HEAD_SHA", &head),
-            ],
-            None,
-        ));
-        assert_eq!(
-            (
-                pr["pr_proof_eligible"].as_str(),
-                pr["docs"].as_str(),
-                pr["rust"].as_str()
-            ),
-            ("true", "true", "false")
-        );
-    }
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--pr-eligible"],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", "feat/x"),
+            ("PR_BASE_REPO", "fixture/project"),
+            ("PR_HEAD_REPO", "fixture/project"),
+            ("PR_BASE_REF", "main"),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    eligible=false
+    reason=merge-tree-mismatch
+    ");
+}
 
-    // Matching fast-forward push consumes verified PR proof in 1 runs + 1 jobs call.
-    f.reset_logs();
+#[test]
+fn ci_push_reuses_verified_pr_run_and_satisfies_aggregate_from_produced_outputs() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/integrate-example");
     f.set_resp(
         "runs.resp",
         &format!(
             "HTTP/2 200\r\nX-RateLimit-Remaining: 500\r\n\r\n{}",
-            serde_json::json!({
-                "total_count": 1,
-                "workflow_runs": [{
-                    "id": 77,
-                    "run_attempt": 1,
-                    "event": "pull_request",
-                    "head_sha": head,
-                    "status": "completed",
-                    "conclusion": "success",
-                    "repository": { "full_name": "fixture/project" },
-                    "head_repository": { "full_name": "fixture/project" }
-                }]
-            })
+            serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(77, &head, "success")] })
         ),
     );
     f.set_resp(
         "jobs-77-1.resp",
-        &pr_jobs_json(77, 1, &base, &head, "success"),
+        &serde_json::json!({ "total_count": 6, "jobs": pr_jobs_vec(77, 1, &base, &head, "success") }).to_string(),
     );
 
-    let proof = parse_kv(&f.run_script(
+    let proof = parse_kv(&f.stdout_of(
         "ci-evidence.sh",
         &["--push-proof"],
         &[
@@ -1690,9 +1906,7 @@ fn ci_push_reuses_verified_same_repo_pr_for_any_canonical_branch_and_passes_aggr
         (proof["reused"].as_str(), proof["reason"].as_str()),
         ("true", "verified-pr-run")
     );
-    let summary = std::fs::read_to_string(&f.summary_file).unwrap();
-    assert!(!summary.contains("secret-token-should-not-leak") && !summary.contains("X-RateLimit"));
-    insta::assert_snapshot!(summary, @r"
+    insta::assert_snapshot!(f.summary(), @r"
     ### CI Evidence Actions Budget (push_proof)
     - charged_requests: 2 (runs: 1, jobs: 1)
     - uncharged_requests: 0
@@ -1700,7 +1914,7 @@ fn ci_push_reuses_verified_same_repo_pr_for_any_canonical_branch_and_passes_aggr
     - outcome: verified-pr-run
     ");
 
-    let push_changes = parse_kv(&f.run_script(
+    let push_out = f.stdout_of(
         "ci-changes.sh",
         &[],
         &[
@@ -1709,22 +1923,59 @@ fn ci_push_reuses_verified_same_repo_pr_for_any_canonical_branch_and_passes_aggr
             ("PUSH_PROOF_REASON", &proof["reason"]),
         ],
         None,
-    ));
-    assert_eq!(
-        (
-            push_changes["reused"].as_str(),
-            push_changes["validate"].as_str(),
-            push_changes["rust"].as_str(),
-            push_changes["shell"].as_str()
-        ),
-        ("true", "false", "false", "false")
     );
-
-    // Aggregate check succeeds when changes reused proof and deselected validate + rust.
+    insta::assert_snapshot!(push_out, @r"
+    shell=false
+    rust=false
+    docs=false
+    deps=false
+    graphify=false
+    t3=false
+    python=false
+    validate=false
+    binary=false
+    rust_mode=none
+    rust_lib_mode=none
+    rust_packages=
+    rust_lib_packages=
+    precommit_skip=cargo-fmt,cargo-clippy-and-unit-tests,shellcheck,ruff-check,mypy,ratchet
+    reused=true
+    pr_proof_eligible=false
+    reason=verified-pr-run
+    status_note=reused: verified by pull request (verified-pr-run)
+    selection_complete=true
+    ");
+    let push_kv = parse_kv(&push_out);
+    let mode_line = f.stdout_of(
+        "ci-changes.sh",
+        &["--report-ubuntu-mode"],
+        &[
+            ("CHANGES_RESULT", "success"),
+            ("CHANGES_VALIDATE", &push_kv["validate"]),
+            ("CHANGES_RUST", &push_kv["rust"]),
+            ("CHANGES_REUSED", &push_kv["reused"]),
+            ("CHANGES_REASON", &push_kv["reason"]),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(mode_line, @"mode: reused (verified-pr-run)");
     let verify = f.run_script(
         "ci-verify-jobs.sh",
         &[
-            "success", "false", "false", "skipped", "", "skipped", "", "", "", "", "", "", "", "",
+            "success",
+            &push_kv["validate"],
+            &push_kv["rust"],
+            "skipped",
+            "",
+            "skipped",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
         ],
         &[],
         None,
@@ -1733,91 +1984,10 @@ fn ci_push_reuses_verified_same_repo_pr_for_any_canonical_branch_and_passes_aggr
 }
 
 #[test]
-fn ci_push_denies_reuse_on_equivalence_loss_and_enforces_budget_and_low_allowance() {
+fn ci_push_non_main_ref_makes_zero_api_calls_and_records_budget_summary() {
     let f = CiFixture::new();
-    let base = f.edge.commit_main("README.md");
-    f.edge
-        .repo
-        .git(["checkout", "--quiet", "-b", "my-todo/work"]);
-    f.edge.repo.write("docs/project/note.md", "doc\n");
-    let head = f.edge.repo.commit("doc");
-
-    // Pre-fold <slug>/work, fork, wrong base ref, and unequal merge tree each fail eligibility.
-    for (extra, why) in [
-        (
-            &[
-                ("GITHUB_HEAD_REF", "my-todo/work"),
-                ("PR_HEAD_REPO", "fixture/project"),
-                ("PR_BASE_REF", "main"),
-            ][..],
-            "non-canonical-scope",
-        ),
-        (
-            &[
-                ("GITHUB_HEAD_REF", "feat/x"),
-                ("PR_HEAD_REPO", "other/fork"),
-                ("PR_BASE_REF", "main"),
-            ][..],
-            "repository-mismatch",
-        ),
-        (
-            &[
-                ("GITHUB_HEAD_REF", "feat/x"),
-                ("PR_HEAD_REPO", "fixture/project"),
-                ("PR_BASE_REF", "develop"),
-            ][..],
-            "non-main-base",
-        ),
-    ] {
-        let mut envs = vec![
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("BASE_SHA", base.as_str()),
-            ("HEAD_SHA", head.as_str()),
-        ];
-        envs.extend_from_slice(extra);
-        let res = parse_kv(&f.run_script("ci-evidence.sh", &["--pr-eligible"], &envs, None));
-        assert_eq!(
-            (res["eligible"].as_str(), res["reason"].as_str()),
-            ("false", why)
-        );
-    }
-
-    // Unequal merge tree: base advances with another file before merge.
-    f.edge.repo.git(["checkout", "--quiet", "main"]);
-    f.edge.repo.write("other.md", "diverged\n");
-    let moved_main = f.edge.repo.commit("advance main");
-    f.edge.repo.git([
-        "merge",
-        "--quiet",
-        "--no-ff",
-        "-m",
-        "merge onto moved main",
-        &head,
-    ]);
-    let unequal = parse_kv(&f.run_script(
-        "ci-evidence.sh",
-        &["--pr-eligible"],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_HEAD_REF", "feat/x"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("PR_HEAD_REPO", "fixture/project"),
-            ("PR_BASE_REF", "main"),
-            ("BASE_SHA", &base),
-            ("HEAD_SHA", &head),
-        ],
-        None,
-    ));
-    assert_eq!(
-        (unequal["eligible"].as_str(), unequal["reason"].as_str()),
-        ("false", "merge-tree-mismatch")
-    );
-    let _ = moved_main;
-
-    // Non-main push costs 0 requests and still writes budget summary.
-    f.reset_logs();
-    let tag_push = parse_kv(&f.run_script(
+    let (base, head) = f.setup_pr_branch("feat/x");
+    let out = f.stdout_of(
         "ci-evidence.sh",
         &["--push-proof"],
         &[
@@ -1828,29 +1998,34 @@ fn ci_push_denies_reuse_on_equivalence_loss_and_enforces_budget_and_low_allowanc
             ("AFTER_SHA", &head),
         ],
         None,
-    ));
-    assert_eq!(f.api_counts(), (0, 0));
-    assert_eq!(tag_push["reused"], "false");
-    assert!(
-        std::fs::read_to_string(&f.summary_file)
-            .unwrap()
-            .contains("charged_requests: 0")
     );
+    assert_eq!(f.api_counts(), (0, 0));
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=non-main-push
+    ");
+    insta::assert_snapshot!(f.summary(), @r"
+    ### CI Evidence Actions Budget (push_proof)
+    - charged_requests: 0 (runs: 0, jobs: 0)
+    - uncharged_requests: 0
+    - allowance: ok
+    - outcome: non-main-push
+    ");
+}
 
-    // Newer failed run blocks searching backwards to an older green run (1 runs, 0 jobs).
-    f.reset_logs();
+#[test]
+fn ci_push_denies_reuse_when_latest_pr_run_failed_without_searching_older_green_run() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
     f.set_resp(
         "runs.resp",
         &serde_json::json!({
             "total_count": 2,
-            "workflow_runs": [
-                { "id": 90, "run_attempt": 1, "event": "pull_request", "head_sha": head, "status": "completed", "conclusion": "failure", "repository": { "full_name": "fixture/project" }, "head_repository": { "full_name": "fixture/project" } },
-                { "id": 89, "run_attempt": 1, "event": "pull_request", "head_sha": head, "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" }, "head_repository": { "full_name": "fixture/project" } }
-            ]
+            "workflow_runs": [pr_run_json(90, &head, "failure"), pr_run_json(89, &head, "success")]
         })
         .to_string(),
     );
-    let stale = parse_kv(&f.run_script(
+    let out = f.stdout_of(
         "ci-evidence.sh",
         &["--push-proof"],
         &[
@@ -1861,26 +2036,26 @@ fn ci_push_denies_reuse_on_equivalence_loss_and_enforces_budget_and_low_allowanc
             ("AFTER_SHA", &head),
         ],
         None,
-    ));
-    assert_eq!(f.api_counts(), (1, 0));
-    assert_eq!(
-        (stale["reused"].as_str(), stale["reason"].as_str()),
-        ("false", "latest-pr-run-not-green")
     );
+    assert_eq!(f.api_counts(), (1, 0));
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=latest-pr-run-not-green
+    ");
+}
 
-    // Low allowance after runs call stops before jobs call and flags allowance: low.
-    f.reset_logs();
+#[test]
+fn ci_push_denies_reuse_on_low_rate_limit_allowance_before_jobs_request() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
     f.set_resp(
         "runs.resp",
         &format!(
             "HTTP/2 200\r\nX-RateLimit-Remaining: 2\r\n\r\n{}",
-            serde_json::json!({
-                "total_count": 1,
-                "workflow_runs": [{ "id": 91, "run_attempt": 1, "event": "pull_request", "head_sha": head, "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" }, "head_repository": { "full_name": "fixture/project" } }]
-            })
+            serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(91, &head, "success")] })
         ),
     );
-    let low = parse_kv(&f.run_script(
+    let out = f.stdout_of(
         "ci-evidence.sh",
         &["--push-proof"],
         &[
@@ -1891,33 +2066,28 @@ fn ci_push_denies_reuse_on_equivalence_loss_and_enforces_budget_and_low_allowanc
             ("AFTER_SHA", &head),
         ],
         None,
-    ));
+    );
     assert_eq!(f.api_counts(), (1, 0));
-    assert_eq!(
-        (low["reused"].as_str(), low["reason"].as_str()),
-        ("false", "low-allowance")
-    );
-    assert!(
-        std::fs::read_to_string(&f.summary_file)
-            .unwrap()
-            .contains("allowance: low")
-    );
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=low-allowance
+    ");
+    insta::assert_snapshot!(f.summary(), @r"
+    ### CI Evidence Actions Budget (push_proof)
+    - charged_requests: 1 (runs: 1, jobs: 0)
+    - uncharged_requests: 0
+    - allowance: low
+    - outcome: low-allowance
+    ");
+}
 
-    // Skipped proof step denies reuse (1 runs, 1 jobs) and push falls back to full Linux.
-    f.reset_logs();
-    f.set_resp(
-        "runs.resp",
-        &serde_json::json!({
-            "total_count": 1,
-            "workflow_runs": [{ "id": 92, "run_attempt": 1, "event": "pull_request", "head_sha": head, "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" }, "head_repository": { "full_name": "fixture/project" } }]
-        })
-        .to_string(),
-    );
-    f.set_resp(
-        "jobs-92-1.resp",
-        &pr_jobs_json(92, 1, &base, &head, "skipped"),
-    );
-    let no_proof = parse_kv(&f.run_script(
+#[test]
+fn ci_push_denies_reuse_when_proof_step_was_skipped_and_runs_full_linux() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(92, &head, "success")] }).to_string());
+    f.set_resp("jobs-92-1.resp", &serde_json::json!({ "total_count": 6, "jobs": pr_jobs_vec(92, 1, &base, &head, "skipped") }).to_string());
+    let proof = parse_kv(&f.stdout_of(
         "ci-evidence.sh",
         &["--push-proof"],
         &[
@@ -1931,72 +2101,222 @@ fn ci_push_denies_reuse_on_equivalence_loss_and_enforces_budget_and_low_allowanc
     ));
     assert_eq!(f.api_counts(), (1, 1));
     assert_eq!(
-        (no_proof["reused"].as_str(), no_proof["reason"].as_str()),
+        (proof["reused"].as_str(), proof["reason"].as_str()),
         ("false", "proof-step-not-green")
     );
-    let full = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &[],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("PUSH_REUSED", "false"),
-            ("PUSH_PROOF_REASON", &no_proof["reason"]),
-        ],
-        None,
-    ));
-    assert_eq!(
-        (
-            full["rust_mode"].as_str(),
-            full["shell"].as_str(),
-            full["deps"].as_str()
-        ),
-        ("workspace", "true", "true")
+    insta::assert_snapshot!(
+        f.stdout_of("ci-changes.sh", &[], &[("GITHUB_EVENT_NAME", "push"), ("PUSH_REUSED", &proof["reused"]), ("PUSH_PROOF_REASON", &proof["reason"])], None),
+        @r"
+    shell=true
+    rust=true
+    docs=true
+    deps=true
+    graphify=true
+    t3=true
+    python=true
+    validate=true
+    binary=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    precommit_skip=
+    reused=false
+    pr_proof_eligible=false
+    reason=proof-step-not-green
+    status_note=skipped: no changed inputs reached (proof-step-not-green)
+    selection_complete=true
+    "
     );
 }
 
 #[test]
-fn ci_packages_scopes_both_platforms_handles_bin_only_and_keeps_trusted_dispatch_independent() {
+fn ci_push_denies_reuse_when_required_job_is_missing() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(93, &head, "success")] }).to_string());
+    let mut jobs = pr_jobs_vec(93, 1, &base, &head, "success");
+    jobs.pop();
+    f.set_resp(
+        "jobs-93-1.resp",
+        &serde_json::json!({ "total_count": 5, "jobs": jobs }).to_string(),
+    );
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=missing-or-duplicate-required-job
+    ");
+}
+
+#[test]
+fn ci_push_denies_reuse_when_required_job_did_not_succeed() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(94, &head, "success")] }).to_string());
+    let mut jobs = pr_jobs_vec(94, 1, &base, &head, "success");
+    jobs[1]["conclusion"] = serde_json::json!("failure");
+    f.set_resp(
+        "jobs-94-1.resp",
+        &serde_json::json!({ "total_count": 6, "jobs": jobs }).to_string(),
+    );
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=required-job-not-green
+    ");
+}
+
+#[test]
+fn ci_push_denies_reuse_when_changes_job_binding_mismatches_push_range() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(95, &head, "success")] }).to_string());
+    let wrong_base = "1".repeat(40);
+    f.set_resp("jobs-95-1.resp", &serde_json::json!({ "total_count": 6, "jobs": pr_jobs_vec(95, 1, &wrong_base, &head, "success") }).to_string());
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=changes-binding-mismatch
+    ");
+}
+
+#[test]
+fn ci_push_denies_reuse_when_jobs_page_is_incomplete() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(96, &head, "success")] }).to_string());
+    f.set_resp("jobs-96-1.resp", &serde_json::json!({ "total_count": 7, "jobs": pr_jobs_vec(96, 1, &base, &head, "success") }).to_string());
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=incomplete-jobs-page
+    ");
+}
+
+#[test]
+fn ci_push_denies_reuse_when_job_attempt_mismatches_run_attempt() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(97, &head, "success")] }).to_string());
+    let mut jobs = pr_jobs_vec(97, 1, &base, &head, "success");
+    jobs[0]["run_attempt"] = serde_json::json!(2);
+    f.set_resp(
+        "jobs-97-1.resp",
+        &serde_json::json!({ "total_count": 6, "jobs": jobs }).to_string(),
+    );
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=job-attempt-mismatch
+    ");
+}
+
+#[test]
+fn ci_push_denies_reuse_when_gh_api_fails_and_counts_failed_attempt() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    assert_eq!(f.api_counts(), (1, 0));
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=runs-api-error
+    ");
+}
+
+#[test]
+fn ci_packages_scopes_linux_and_macos_invocations_to_selected_crates() {
     let f = CiFixture::new();
     let head = f.edge.commit_main("README.md");
-
-    // Selected packages on Linux build + archive and macOS run.
     let sel_env = [
         ("CI_RUST_MODE", "selected"),
         ("CI_RUST_PACKAGES", "instrukt-cli instrukt-connector-slack"),
         ("CI_RUST_LIB_MODE", "selected"),
         ("CI_RUST_LIB_PACKAGES", "instrukt-connector-slack"),
     ];
-    f.reset_logs();
-    assert!(
-        f.run_script("ci-ubuntu-build.sh", &[], &sel_env, None)
-            .status
-            .success()
+    f.stdout_of("ci-ubuntu-build.sh", &[], &sel_env, None);
+    f.stdout_of(
+        "ci-packages.sh",
+        &["nextest-archive", "out.tar.zst"],
+        &sel_env,
+        None,
     );
-    assert!(
-        f.run_script(
-            "ci-packages.sh",
-            &["nextest-archive", "out.tar.zst"],
-            &sel_env,
-            None
-        )
-        .status
-        .success()
-    );
-    assert!(
-        f.run_script(
-            "ci-macos.sh",
-            &[],
-            &[
-                sel_env[0],
-                sel_env[1],
-                sel_env[2],
-                sel_env[3],
-                ("CI_MACOS_EDGE_VERIFIED_SHA", &head)
-            ],
-            None
-        )
-        .status
-        .success()
+    f.stdout_of(
+        "ci-macos.sh",
+        &[],
+        &[
+            sel_env[0],
+            sel_env[1],
+            sel_env[2],
+            sel_env[3],
+            ("CI_MACOS_EDGE_VERIFIED_SHA", &head),
+        ],
+        None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
     clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
@@ -2006,43 +2326,50 @@ fn ci_packages_scopes_both_platforms_handles_bin_only_and_keeps_trusted_dispatch
     nextest run -p instrukt-cli -p instrukt-connector-slack --locked --profile ci
     test -p instrukt-connector-slack --locked --doc
     ");
+}
 
-    // Bin-only selection skips doctests cleanly; invalid selection falls back to --workspace.
-    f.reset_logs();
-    let bin_env = [
-        ("CI_RUST_MODE", "selected"),
-        ("CI_RUST_PACKAGES", "instrukt-cli"),
-        ("CI_RUST_LIB_MODE", "none"),
-        ("CI_RUST_LIB_PACKAGES", ""),
-    ];
-    assert!(
-        f.run_script("ci-ubuntu-build.sh", &[], &bin_env, None)
-            .status
-            .success()
+#[test]
+fn ci_packages_skips_doctests_on_valid_bin_only_selection() {
+    let f = CiFixture::new();
+    let out = f.stdout_of(
+        "ci-ubuntu-build.sh",
+        &[],
+        &[
+            ("CI_RUST_MODE", "selected"),
+            ("CI_RUST_PACKAGES", "instrukt-cli"),
+            ("CI_RUST_LIB_MODE", "none"),
+            ("CI_RUST_LIB_PACKAGES", ""),
+        ],
+        None,
     );
-    assert!(
-        f.run_script(
-            "ci-ubuntu-build.sh",
-            &[],
-            &[
-                ("CI_RUST_MODE", "selected"),
-                ("CI_RUST_PACKAGES", "nonexistent-pkg"),
-                ("CI_RUST_LIB_MODE", "none"),
-                ("CI_RUST_LIB_PACKAGES", "")
-            ],
-            None
-        )
-        .status
-        .success()
+    insta::assert_snapshot!(out, @"no library targets in selected packages; skipping doctests");
+    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @"clippy -p instrukt-cli --all-targets --locked -- -D warnings");
+}
+
+#[test]
+fn ci_packages_falls_back_to_workspace_on_invalid_package_selection() {
+    let f = CiFixture::new();
+    f.stdout_of(
+        "ci-ubuntu-build.sh",
+        &[],
+        &[
+            ("CI_RUST_MODE", "selected"),
+            ("CI_RUST_PACKAGES", "nonexistent-pkg"),
+            ("CI_RUST_LIB_MODE", "none"),
+            ("CI_RUST_LIB_PACKAGES", ""),
+        ],
+        None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy -p instrukt-cli --all-targets --locked -- -D warnings
     clippy --workspace --all-targets --locked -- -D warnings
     test --workspace --locked --doc
     ");
+}
 
-    // Trusted staged ci-macos.sh runs in a checkout without scripts/ci-packages.sh.
-    f.reset_logs();
+#[test]
+fn ci_macos_staged_candidate_verification_ignores_selected_packages_without_ci_packages() {
+    let f = CiFixture::new();
+    let head = f.edge.commit_main("README.md");
     let staged = f.edge.env.path("staged-dir/ci-macos-trusted.sh");
     std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
     std::fs::copy(repo_script("ci-macos.sh"), &staged).unwrap();
@@ -2053,6 +2380,8 @@ fn ci_packages_scopes_both_platforms_handles_bin_only_and_keeps_trusted_dispatch
         .arg(&staged)
         .envs([
             ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+            ("CI_RUST_MODE", "selected"),
+            ("CI_RUST_PACKAGES", "instrukt-cli"),
             ("CARGO_CALLS", f.cargo_calls.to_str().unwrap()),
         ])
         .output()
@@ -2067,8 +2396,11 @@ fn ci_packages_scopes_both_platforms_handles_bin_only_and_keeps_trusted_dispatch
     nextest run --workspace --locked --profile ci --status-level all --final-status-level all
     test --workspace --locked --doc
     ");
+}
 
-    // Aggregate rejects absent partition record and failed changes job with stale false outputs.
+#[test]
+fn ci_verify_jobs_rejects_absent_partition_record() {
+    let f = CiFixture::new();
     assert!(
         !f.run_script(
             "ci-verify-jobs.sh",
@@ -2081,6 +2413,11 @@ fn ci_packages_scopes_both_platforms_handles_bin_only_and_keeps_trusted_dispatch
         .status
         .success()
     );
+}
+
+#[test]
+fn ci_verify_jobs_rejects_failed_changes_job_with_stale_false_outputs() {
+    let f = CiFixture::new();
     assert!(
         !f.run_script(
             "ci-verify-jobs.sh",
@@ -2094,43 +2431,72 @@ fn ci_packages_scopes_both_platforms_handles_bin_only_and_keeps_trusted_dispatch
 }
 
 #[test]
-fn edge_selection_separates_macos_and_build_across_history_budget_cancellation_and_supersession() {
+fn ci_resolve_edge_discards_partial_outputs_when_selector_failed() {
+    let f = CiFixture::new();
+    let out = f.stdout_of(
+        "ci-changes.sh",
+        &["--resolve-edge"],
+        &[
+            ("SELECT_OUTCOME", "failure"),
+            ("SELECT_COMPLETE", "true"),
+            ("SELECT_MACOS", "false"),
+            ("SELECT_BUILD", "false"),
+            ("SELECT_RUST_MODE", "none"),
+            ("SELECT_RUST_LIB_MODE", "none"),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(out, @r"
+    run_macos=true
+    run_build=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    ");
+}
+
+#[test]
+fn edge_selection_skips_macos_and_build_for_docs_only_advance_with_zero_api_calls() {
     let f = CiFixture::new();
     let a = f.edge.commit_main("README.md");
     f.edge.tag_edge(&a);
-    let sums_a = format!(
-        "deadbeef  instrukt-v0.1.0-edge.{}-x86_64-unknown-linux-gnu.tar.gz\n",
-        &a[..12]
-    );
-    let pub_a = [
-        ("GH_RELEASE_STATE", "published"),
-        ("GH_SHA256SUMS", sums_a.as_str()),
-    ];
-
-    // 1. Docs-only after published tag skips both macOS and build with 0 Actions calls.
-    let d1 = f.edge.commit_main("docs/project/guide.md");
-    f.reset_logs();
-    let docs_edge = parse_kv(&f.run_script(
+    let d = f.edge.commit_main("docs/project/guide.md");
+    let sums = edge_pub_sums(&a);
+    let out = f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &d1), ("TAG_SHA", &a), pub_a[0], pub_a[1]],
+        &[
+            ("HEAD_SHA", &d),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
         None,
-    ));
-    assert_eq!(f.api_counts(), (0, 0));
-    assert_eq!(
-        (
-            docs_edge["run_macos"].as_str(),
-            docs_edge["run_build"].as_str()
-        ),
-        ("false", "false")
     );
+    assert_eq!(f.api_counts(), (0, 0));
+    insta::assert_snapshot!(out, @r"
+    run_macos=false
+    run_build=false
+    rust_mode=none
+    rust_lib_mode=none
+    rust_packages=
+    rust_lib_packages=
+    reason=classified
+    selection_complete=true
+    ");
+}
 
-    // 2. Verified test-only fixture change (t) then docs (d2): history narrows macOS to skip!
+#[test]
+fn edge_selection_narrows_macos_after_verified_test_only_ancestor() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
     let t = f
         .edge
         .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let d2 = f.edge.commit_main("docs/project/guide2.md");
-    f.reset_logs();
+    let d = f.edge.commit_main("docs/project/guide2.md");
+    let sums = edge_pub_sums(&a);
     f.set_resp("runs.resp", &serde_json::json!({
         "total_count": 1,
         "workflow_runs": [{ "id": 201, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
@@ -2139,143 +2505,412 @@ fn edge_selection_separates_macos_and_build_across_history_budget_cancellation_a
         "total_count": 1,
         "jobs": [{ "run_id": 201, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "success" }]
     }).to_string());
-    let narrowed = parse_kv(&f.run_script(
+    let out = f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &d2), ("TAG_SHA", &a), pub_a[0], pub_a[1]],
+        &[
+            ("HEAD_SHA", &d),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
         None,
-    ));
-    assert_eq!(f.api_counts(), (1, 1));
-    assert_eq!(
-        (
-            narrowed["run_macos"].as_str(),
-            narrowed["run_build"].as_str()
-        ),
-        ("false", "false")
     );
+    assert_eq!(f.api_counts(), (1, 1));
+    insta::assert_snapshot!(out, @r"
+    run_macos=false
+    run_build=false
+    rust_mode=none
+    rust_lib_mode=none
+    rust_packages=
+    rust_lib_packages=
+    reason=narrowed-from-verified-macos
+    selection_complete=true
+    ");
+}
 
-    // 3. History beyond 4-candidate cap charges 1 runs + 4 jobs = 5 and keeps published range.
-    f.reset_logs();
-    let runs_6: Vec<_> = (301..=306).map(|id| serde_json::json!({
+#[test]
+fn edge_selection_skips_macos_when_exact_head_is_already_verified() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let b = f
+        .edge
+        .commit_main("crates/instrukt-connector-slack/src/app-manifest.yaml");
+    let sums = edge_pub_sums(&a);
+    f.set_resp("runs.resp", &serde_json::json!({
+        "total_count": 1,
+        "workflow_runs": [{ "id": 205, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
+    }).to_string());
+    f.set_resp("jobs-205-1.resp", &serde_json::json!({
+        "total_count": 1,
+        "jobs": [{ "run_id": 205, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{b}]"), "status": "completed", "conclusion": "success" }]
+    }).to_string());
+    let out = f.stdout_of(
+        "ci-changes.sh",
+        &["--edge"],
+        &[
+            ("HEAD_SHA", &b),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
+        None,
+    );
+    assert_eq!(f.api_counts(), (1, 1));
+    insta::assert_snapshot!(out, @r"
+    run_macos=false
+    run_build=true
+    rust_mode=none
+    rust_lib_mode=none
+    rust_packages=
+    rust_lib_packages=
+    reason=macos-verified-at-head
+    selection_complete=true
+    ");
+}
+
+#[test]
+fn edge_selection_stops_edge_history_at_four_candidate_cap() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let t = f
+        .edge
+        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
+    let sums = edge_pub_sums(&a);
+    let runs: Vec<_> = (301..=306).map(|id| serde_json::json!({
         "id": id, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" }
     })).collect();
     f.set_resp(
         "runs.resp",
-        &serde_json::json!({ "total_count": 6, "workflow_runs": runs_6 }).to_string(),
+        &serde_json::json!({ "total_count": 6, "workflow_runs": runs }).to_string(),
     );
     for id in 301..=306 {
         f.set_resp(&format!("jobs-{id}-1.resp"), &serde_json::json!({ "total_count": 1, "jobs": [{ "run_id": id, "run_attempt": 1, "name": "prepare", "status": "completed", "conclusion": "success" }] }).to_string());
     }
-    let capped = parse_kv(&f.run_script(
+    let kv = parse_kv(&f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &d2), ("TAG_SHA", &a), pub_a[0], pub_a[1]],
+        &[
+            ("HEAD_SHA", &t),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
         None,
     ));
     assert_eq!(f.api_counts(), (1, 4));
     assert_eq!(
         (
-            capped["run_macos"].as_str(),
-            capped["run_build"].as_str(),
-            capped["rust_packages"].as_str()
+            kv["run_macos"].as_str(),
+            kv["run_build"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         ("true", "false", "instrukt-cli")
     );
+}
 
-    // 4. Low allowance on edge history stops before jobs call and retains published range.
-    f.reset_logs();
+#[test]
+fn edge_selection_stops_optional_reads_on_low_rate_limit_allowance() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let t = f
+        .edge
+        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
+    let sums = edge_pub_sums(&a);
     f.set_resp("runs.resp", &format!("HTTP/2 200\r\nX-RateLimit-Remaining: 4\r\n\r\n{}", serde_json::json!({
-        "total_count": 1, "workflow_runs": [{ "id": 401, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
+        "total_count": 1,
+        "workflow_runs": [{ "id": 401, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
     })));
-    let low_edge = parse_kv(&f.run_script(
+    let kv = parse_kv(&f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &d2), ("TAG_SHA", &a), pub_a[0], pub_a[1]],
+        &[
+            ("HEAD_SHA", &t),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
         None,
     ));
     assert_eq!(f.api_counts(), (1, 0));
     assert_eq!(
-        (
-            low_edge["run_macos"].as_str(),
-            low_edge["rust_packages"].as_str()
-        ),
+        (kv["run_macos"].as_str(), kv["rust_packages"].as_str()),
         ("true", "instrukt-cli")
     );
-    assert!(
-        std::fs::read_to_string(&f.summary_file)
-            .unwrap()
-            .contains("allowance: low")
-    );
+    insta::assert_snapshot!(f.summary(), @r"
+    ### CI Evidence Actions Budget (edge_history)
+    - charged_requests: 1 (runs: 1, jobs: 0)
+    - uncharged_requests: 0
+    - allowance: low
+    - outcome: low-allowance
+    ");
+}
 
-    // 5. Capacity-cancelled macOS on code commit b: same-head rerun selects b's packages;
-    //    after docs-only supersession c, b stops at prepare and c inherits b's packages + build.
+#[test]
+fn edge_selection_ignores_failed_macos_job_in_edge_history() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let t = f
+        .edge
+        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
+    let d = f.edge.commit_main("docs/project/after-fail.md");
+    let sums = edge_pub_sums(&a);
+    f.set_resp("runs.resp", &serde_json::json!({
+        "total_count": 1,
+        "workflow_runs": [{ "id": 410, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
+    }).to_string());
+    f.set_resp("jobs-410-1.resp", &serde_json::json!({
+        "total_count": 1,
+        "jobs": [{ "run_id": 410, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "failure" }]
+    }).to_string());
+    let kv = parse_kv(&f.stdout_of(
+        "ci-changes.sh",
+        &["--edge"],
+        &[
+            ("HEAD_SHA", &d),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
+        None,
+    ));
+    assert_eq!(f.api_counts(), (1, 1));
+    assert_eq!(
+        (
+            kv["run_macos"].as_str(),
+            kv["run_build"].as_str(),
+            kv["rust_packages"].as_str()
+        ),
+        ("true", "false", "instrukt-cli")
+    );
+}
+
+#[test]
+fn edge_selection_ignores_foreign_repository_edge_run() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let t = f
+        .edge
+        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
+    let d = f.edge.commit_main("docs/project/after-foreign.md");
+    let sums = edge_pub_sums(&a);
+    f.set_resp("runs.resp", &serde_json::json!({
+        "total_count": 1,
+        "workflow_runs": [{ "id": 411, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "other/fork" } }]
+    }).to_string());
+    f.set_resp("jobs-411-1.resp", &serde_json::json!({
+        "total_count": 1,
+        "jobs": [{ "run_id": 411, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "success" }]
+    }).to_string());
+    let kv = parse_kv(&f.stdout_of(
+        "ci-changes.sh",
+        &["--edge"],
+        &[
+            ("HEAD_SHA", &d),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
+        None,
+    ));
+    assert_eq!(f.api_counts(), (1, 0));
+    assert_eq!(
+        (kv["run_macos"].as_str(), kv["rust_packages"].as_str()),
+        ("true", "instrukt-cli")
+    );
+}
+
+#[test]
+fn edge_selection_excludes_current_edge_run_from_history() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let t = f
+        .edge
+        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
+    let d = f.edge.commit_main("docs/project/after-self.md");
+    let sums = edge_pub_sums(&a);
+    f.set_resp("runs.resp", &serde_json::json!({
+        "total_count": 1,
+        "workflow_runs": [{ "id": 412, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
+    }).to_string());
+    f.set_resp("jobs-412-1.resp", &serde_json::json!({
+        "total_count": 1,
+        "jobs": [{ "run_id": 412, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "success" }]
+    }).to_string());
+    let kv = parse_kv(&f.stdout_of(
+        "ci-changes.sh",
+        &["--edge"],
+        &[
+            ("HEAD_SHA", &d),
+            ("TAG_SHA", &a),
+            ("GITHUB_RUN_ID", "412"),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
+        None,
+    ));
+    assert_eq!(f.api_counts(), (1, 0));
+    assert_eq!(
+        (kv["run_macos"].as_str(), kv["rust_packages"].as_str()),
+        ("true", "instrukt-cli")
+    );
+}
+
+#[test]
+fn edge_selection_retains_packages_on_same_head_rerun_after_capacity_cancellation() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
     let b = f
         .edge
         .commit_main("crates/instrukt-connector-slack/src/app-manifest.yaml");
-    f.reset_logs();
+    let sums = edge_pub_sums(&a);
     f.set_resp("runs.resp", &serde_json::json!({
         "total_count": 1,
         "workflow_runs": [{ "id": 501, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "cancelled", "repository": { "full_name": "fixture/project" } }]
     }).to_string());
     assert!(f.edge.should_publish(&b, &["--require-head"], &[]));
-    let rerun_b = parse_kv(&f.run_script(
+    let kv = parse_kv(&f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &b), ("TAG_SHA", &a), pub_a[0], pub_a[1]],
+        &[
+            ("HEAD_SHA", &b),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
         None,
     ));
     assert_eq!(f.api_counts(), (1, 0));
     assert_eq!(
         (
-            rerun_b["run_macos"].as_str(),
-            rerun_b["run_build"].as_str(),
-            rerun_b["rust_packages"].as_str()
+            kv["run_macos"].as_str(),
+            kv["run_build"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         ("true", "true", "instrukt-cli instrukt-connector-slack")
     );
+}
 
+#[test]
+fn edge_selection_inherits_unpublished_packages_when_docs_commit_supersedes_cancelled_head() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    f.edge.tag_edge(&a);
+    let _b = f
+        .edge
+        .commit_main("crates/instrukt-connector-slack/src/app-manifest.yaml");
     let c = f.edge.commit_main("docs/project/after-cancel.md");
-    assert!(!f.edge.should_publish(&b, &["--require-head"], &[]));
-    assert!(f.edge.should_publish(&c, &["--require-head"], &[]));
-    let inherited_c = parse_kv(&f.run_script(
+    let sums = edge_pub_sums(&a);
+    f.set_resp("runs.resp", &serde_json::json!({
+        "total_count": 1,
+        "workflow_runs": [{ "id": 502, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "cancelled", "repository": { "full_name": "fixture/project" } }]
+    }).to_string());
+    let kv = parse_kv(&f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &c), ("TAG_SHA", &a), pub_a[0], pub_a[1]],
+        &[
+            ("HEAD_SHA", &c),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
         None,
     ));
     assert_eq!(
         (
-            inherited_c["run_macos"].as_str(),
-            inherited_c["run_build"].as_str(),
-            inherited_c["rust_packages"].as_str()
+            kv["run_macos"].as_str(),
+            kv["run_build"].as_str(),
+            kv["rust_packages"].as_str()
         ),
         ("true", "true", "instrukt-cli instrukt-connector-slack")
     );
+}
 
-    // 6. Missing tag and tag ahead of live SHA256SUMS each force full workspace with 0 evidence calls.
-    f.reset_logs();
-    let no_tag = parse_kv(&f.run_script(
+#[test]
+fn edge_selection_runs_full_workspace_when_edge_tag_is_absent() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("docs/project/only.md");
+    let out = f.stdout_of(
         "ci-changes.sh",
         &["--edge"],
-        &[("HEAD_SHA", &c), ("TAG_SHA", "")],
+        &[("HEAD_SHA", &a), ("TAG_SHA", "")],
         None,
-    ));
-    let mismatched = parse_kv(&f.run_script(
-        "ci-changes.sh",
-        &["--edge"],
-        &[("HEAD_SHA", &c), ("TAG_SHA", &b), pub_a[0], pub_a[1]],
-        None,
-    ));
+    );
     assert_eq!(f.api_counts(), (0, 0));
-    assert_eq!(
-        (no_tag["rust_mode"].as_str(), no_tag["run_build"].as_str()),
-        ("workspace", "true")
+    insta::assert_snapshot!(out, @r"
+    run_macos=true
+    run_build=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    reason=no-published-baseline
+    selection_complete=true
+    ");
+}
+
+#[test]
+fn edge_selection_runs_full_workspace_on_same_tag_recovery_with_draft_release() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("docs/project/only.md");
+    f.edge.tag_edge(&a);
+    let out = f.stdout_of(
+        "ci-changes.sh",
+        &["--edge"],
+        &[
+            ("HEAD_SHA", &a),
+            ("TAG_SHA", &a),
+            ("GH_RELEASE_STATE", "draft"),
+        ],
+        None,
     );
-    assert_eq!(
-        (
-            mismatched["rust_mode"].as_str(),
-            mismatched["run_build"].as_str()
-        ),
-        ("workspace", "true")
+    assert_eq!(f.api_counts(), (0, 0));
+    insta::assert_snapshot!(out, @r"
+    run_macos=true
+    run_build=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    reason=unfinished-publication
+    selection_complete=true
+    ");
+}
+
+#[test]
+fn edge_selection_runs_full_workspace_when_tag_is_ahead_of_live_checksums() {
+    let f = CiFixture::new();
+    let a = f.edge.commit_main("README.md");
+    let b = f.edge.commit_main("docs/project/only.md");
+    f.edge.tag_edge(&b);
+    let sums = edge_pub_sums(&a);
+    let out = f.stdout_of(
+        "ci-changes.sh",
+        &["--edge"],
+        &[
+            ("HEAD_SHA", &b),
+            ("TAG_SHA", &b),
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &sums),
+        ],
+        None,
     );
+    assert_eq!(f.api_counts(), (0, 0));
+    insta::assert_snapshot!(out, @r"
+    run_macos=true
+    run_build=true
+    rust_mode=workspace
+    rust_lib_mode=workspace
+    rust_packages=
+    rust_lib_packages=
+    reason=unfinished-publication
+    selection_complete=true
+    ");
 }
