@@ -251,14 +251,19 @@ In each `Board` column, cards marked `Needs you` come first (`Yes` before
 empty). Within each group, GitHub's built-in `Updated` field puts the newest
 cards first. The `Needs you` view uses `Updated` alone, newest first.
 
-When creating either view, instrukt checks the project's REST field list
-and applies the supported sorts in that order. If the list omits a sort
-field, setup still creates the view with the remaining sorts. When
-`Updated` is unavailable, setup names each affected view and tells the
-developer how to finish in GitHub. Open the view's sort settings, add
-`Updated` newest first and save the view. On `Board`, keep `Needs you`
-ascending first and add `Updated` as the second sort. Reflection leaves
-existing views' sort settings alone.
+Whenever instrukt creates a view, including a replacement on an existing
+board, it applies the sorts available in the project's REST field list in
+that order. A missing sort field leaves the other sorts in place. Reflection
+preserves the sort settings of views it reuses.
+
+When GitHub omits `Updated`, `instrukt tick` and `instrukt run` print the
+board and the following steps on standard output for each affected view
+they create, even if setup of another view fails.
+
+- On `Board`, open the sort settings, keep or set `Needs you` ascending
+  first, add `Updated` newest first as the second sort and save the view.
+- On `Needs you`, open the sort settings, select `Updated` newest first as
+  the only sort and save the view.
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
 <!-- planned-change:hold-records-who-it-waits-on -->
@@ -735,9 +740,10 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   Then instrukt sets up the project board and its views automatically
   And the Board view uses board layout with columns by Record status and no filter
   And the Needs you view uses table layout filtered by needs-you:Yes
-  And each Board column puts cards marked Needs you ahead of unmarked cards
+  And each Board column puts cards marked Needs you ahead of unmarked cards where that sort is available
   And setup applies Updated newest first within those groups and across the Needs you view where supported
-  And where Updated needs manual setup the developer learns how to save that order in each affected view
+  And for each view created without Updated the developer sees the board and view in the command output
+  And that output explains how to save Updated newest first, second to Needs you on Board and alone on Needs you
   And each todo appears with its current record status
   And the Needs you field has only the red Yes option with its documented description
   When an unheld todo is drafting, being revised or awaiting independent review
