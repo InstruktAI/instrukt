@@ -51,6 +51,20 @@ impl Report {
 fn error(path: &Path, reason: impl std::fmt::Display) -> Value {
     json!({"path":path,"reason":reason.to_string()})
 }
+fn refused_recorded_checkout(cwd: &Path, records: &[PublishedRecord]) -> Option<Value> {
+    let canonical_cwd = git::canonical_path(cwd);
+    let record = records
+        .iter()
+        .find(|record| git::canonical_path(&record.checkout) == canonical_cwd)?;
+    match git::run_output(cwd, ["rev-parse", "--git-dir"]) {
+        Ok(output) if output.status.success() => Some(error(
+            &record.checkout,
+            "git found a repository here but refused working-tree discovery",
+        )),
+        Ok(_) => None,
+        Err(reason) => Some(error(&record.checkout, reason)),
+    }
+}
 fn layer(home: &Home, layer: &Layer, errors: &mut Vec<Value>) -> Option<LayerInspection> {
     match config::inspect_layer(home, layer) {
         Ok(view) => Some(view),
@@ -131,9 +145,23 @@ pub fn inspect(request: &Request<'_>) -> Report {
         }
     };
     runtime["errors"] = json!(runtime_errors);
+    let mut publication_errors = Vec::new();
+    let records = match PublishedRecord::load_all(&home) {
+        Ok(records) => records,
+        Err(reason) => {
+            publication_errors.push(error(&home.publication_state_dir(), reason));
+            Vec::new()
+        }
+    };
     let mut repository_errors = Vec::new();
     let root = match git::worktree_root(request.cwd) {
-        Ok(root) => root,
+        Ok(Some(root)) => Some(root),
+        Ok(None) => {
+            if let Some(refusal) = refused_recorded_checkout(request.cwd, &records) {
+                repository_errors.push(refusal);
+            }
+            None
+        }
         Err(reason) => {
             repository_errors.push(error(request.cwd, reason));
             None
@@ -243,14 +271,6 @@ pub fn inspect(request: &Request<'_>) -> Report {
                 true,
             ),
         };
-    let mut publication_errors = Vec::new();
-    let records = match PublishedRecord::load_all(&home) {
-        Ok(records) => records,
-        Err(reason) => {
-            publication_errors.push(error(&home.publication_state_dir(), reason));
-            Vec::new()
-        }
-    };
     let owners = match position_owners(&home) {
         Ok(owners) => owners,
         Err(reason) => {
