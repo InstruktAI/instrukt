@@ -1525,20 +1525,38 @@ fn red_canonical_head_still_reaches_integrator_when_candidate_policy_fails() {
 }
 
 #[test]
-fn idle_tick_after_failed_policy_refresh_stays_pending() {
+fn idle_tick_after_failed_policy_refresh_does_not_resurrect_earlier_policy() {
     let mut project = finalized(true);
     let candidate = work_head(&project);
     push_candidate(&project, &candidate);
-    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Pending);
 
+    // 1. Cache an unpinned policy that permits completion once `ci/bot-gate`
+    //    succeeds, while `ci/bot-gate` is still pending.
+    let unpinned_rules = common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/bot-gate", "integration_id": null}
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    };
     project
         .github
-        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(99))
+        .respond_once("GET", "/rules/branches/main", unpinned_rules)
         .unwrap();
     let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t1.to_string()).success();
     assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
 
+    // 2. `ci/bot-gate` turns green, so the sweep caches green commit evidence,
+    //    while `/rules/branches/main` fails with 500 and must invalidate the
+    //    earlier cached policy.
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
     project
         .github
         .respond_once(
@@ -1555,14 +1573,32 @@ fn idle_tick_after_failed_policy_refresh_stays_pending() {
     project.tick_at(&t2.to_string()).success();
     assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
 
-    // On an idle tick after the 500 policy failure, cached reevaluation must
-    // not resurrect any earlier policy or complete the candidate.
+    // 3. On the idle tick after the 500 policy failure, cached reevaluation
+    //    issues no CI/policy requests and must not resurrect step 1's cached
+    //    permissive policy against step 2's cached green status.
+    project.github.clear_requests().unwrap();
     let t3 = t2 + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t3.to_string()).success();
+    let idle_ci_requests: Vec<_> = project
+        .github
+        .requests()
+        .unwrap()
+        .into_iter()
+        .filter(|req| {
+            req.path.contains("/commits/")
+                || req.path.ends_with("/branches/main")
+                || req.path.contains("/rules/branches/")
+                || req.path.starts_with("/apps/")
+        })
+        .collect();
+    assert!(
+        idle_ci_requests.is_empty(),
+        "idle tick must reevaluate from cache without GitHub CI/policy calls: {idle_ci_requests:?}"
+    );
     assert_eq!(
         project.rt.sent_count(INTEGRATOR),
         0,
-        "idle reevaluation after failed policy refresh must remain pending"
+        "idle reevaluation after failed policy refresh must not resurrect earlier permissive policy"
     );
 }
 
