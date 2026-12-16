@@ -6,14 +6,11 @@ expanded:
   - sdlc/concept/defect-evidence
   - sdlc/policy/no-semantic-validators
   - sdlc/policy/code-quality
-  - sdlc/policy/testing
-  - sdlc/policy/code-quality-practices
   - sdlc/policy/linting-requirements
   - sdlc/policy/definition-of-done
   - sdlc/policy/security-awareness
   - sdlc/policy/backward-compatibility-hygiene
   - sdlc/policy/version-control-safety
-  - sdlc/procedure/blast-radius-discovery
 listed:
   - sdlc/principle/architecture-boundary-purity
   - sdlc/principle/design-fundamentals

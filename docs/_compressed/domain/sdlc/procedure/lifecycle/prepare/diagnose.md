@@ -1,5 +1,5 @@
 ---
-source_sha256: 96559576bb32a96a489abb18d4504ad8923cf0a470661a66561ee6af75bb7801
+source_sha256: 826ea917a17d971cc144c8b87c9f3bc9e82e5798d74e5a321a2b071402734cc9
 model: gpt-6.3-astra
 ---
 - entry = `kind == bug`, non-obvious cause routed by `todo-orchestrator`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.
