@@ -55,6 +55,7 @@ fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigE
     let mut value = value.clone();
     super::_nats::redact(&mut value);
     super::_webhooks::redact(&mut value);
+    super::_conversation_routes::redact(&mut value);
     super::_backup::redact(&mut value);
     super::_llm::redact(&mut value);
     if let Some(apps) = value
@@ -414,6 +415,22 @@ impl Configuration {
 
     pub fn ingress(&self) -> Result<super::Ingress, ConfigError> {
         super::_webhooks::ingress(self.value.get("ingress"))
+    }
+
+    /// The global inbound conversation routes declared under
+    /// `ingress.conversations`, keyed by opaque route token.
+    pub fn conversation_routes(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, super::ConversationRoute>, ConfigError> {
+        super::_conversation_routes::parse(&self.value)
+    }
+
+    /// One declared global inbound conversation route by its opaque route token.
+    pub fn conversation_route(
+        &self,
+        route: &str,
+    ) -> Result<Option<super::ConversationRoute>, ConfigError> {
+        Ok(self.conversation_routes()?.remove(route))
     }
 
     /// Whether this computer only receives external facts: it is the ingress

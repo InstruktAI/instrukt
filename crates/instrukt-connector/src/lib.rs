@@ -18,7 +18,7 @@ mod _values;
 pub use _connector::{
     Connector, ContextSelector, Inbox, Kind, SecretResolver, select_from_candidates,
 };
-pub use _declaration::{Declaration, Declared, Field, Rule};
+pub use _declaration::{Declaration, Declared, Field, Rule, Transport};
 pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
     CapturedSource, Clock, ConnectorError, ContextDecision, ContextScope, ConversationDisplay,

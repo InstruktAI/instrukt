@@ -59,6 +59,7 @@ static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
 
 static SLACK_DECLARATION: Declaration = Declaration {
     key: "slack",
+    transport: instrukt_connector::Transport::Connection,
     message_chars: 12_000,
     fields: &[],
     setup: "",

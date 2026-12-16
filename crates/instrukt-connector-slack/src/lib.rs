@@ -15,7 +15,7 @@ use instrukt_connector::{
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
     DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
     OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, ResolvedTarget, Rule,
-    SecretResolver, Sender, TargetError, TargetSpec,
+    SecretResolver, Sender, TargetError, TargetSpec, Transport,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -80,12 +80,15 @@ const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that acco
 /// The fields a `connectors.slack` entry takes.
 pub static SLACK_DECLARATION: Declaration = Declaration {
     key: SLACK,
+    transport: Transport::Connection,
     message_chars: SLACK_MESSAGE_LIMIT,
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
     setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
 A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
+The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
+After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, or `files:read`), reinstall the app to the workspace and enter the newly issued bot token through private entry (`instrukt secrets set <NAME> --company <name>`).
 The agent hears a channel only once it has been invited to it.",
     manifest: Some(MANIFEST),
     fields: &[

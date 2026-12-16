@@ -181,7 +181,8 @@ impl Connectors for Directory {
 }
 
 /// A declared entry's fields as values: text as text, whole numbers as
-/// counts; what a field means is its kind's declaration.
+/// counts, and sequences of strings as identifier sets without flattening;
+/// what a field means is its kind's declaration.
 pub(crate) fn declared_values(entry: &Value) -> Declared {
     let mut declared = Declared::default();
     for (name, value) in entry.as_mapping().into_iter().flatten() {
@@ -192,6 +193,14 @@ pub(crate) fn declared_values(entry: &Value) -> Declared {
             declared.insert_text(name, text);
         } else if let Some(count) = value.as_u64() {
             declared.insert_count(name, count);
+        } else if let Some(seq) = value.as_sequence() {
+            let items: Option<Vec<String>> = seq
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect();
+            if let Some(items) = items {
+                declared.insert_set(name, items);
+            }
         }
     }
     declared
@@ -699,12 +708,20 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_entry_reaches_its_kind_as_text_and_counts() {
-        let entry: Value =
-            serde_yaml_ng::from_str("{app_token: '${A}', context_messages: 5}").unwrap();
+    fn a_declared_entry_reaches_its_kind_as_text_counts_and_sets() {
+        let entry: Value = serde_yaml_ng::from_str(
+            "{app_token: '${A}', context_messages: 5, admin_group_ids: ['grp-1', 'grp-2']}",
+        )
+        .unwrap();
         let declared = declared_values(&entry);
         assert_eq!(declared.text("app_token"), Some("${A}"));
         assert_eq!(declared.count("context_messages"), Some(5));
+        assert_eq!(
+            declared.set("admin_group_ids"),
+            Some(&["grp-1".to_owned(), "grp-2".to_owned()][..])
+        );
+        // Sets are never flattened into text.
+        assert_eq!(declared.text("admin_group_ids"), None);
     }
 
     #[test]
@@ -769,6 +786,7 @@ mod tests {
         static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
         static SLACK_DECLARATION: Declaration = Declaration {
             key: "slack",
+            transport: instrukt_connector::Transport::Connection,
             message_chars: 12_000,
             fields: &[],
             setup: "",

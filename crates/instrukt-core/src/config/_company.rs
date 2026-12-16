@@ -261,6 +261,45 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                     "default": default,
                     "description": meaning,
                 }),
+                Rule::Identifier {
+                    required: needed,
+                    default,
+                    meaning,
+                } => {
+                    if needed {
+                        required.push(field.name);
+                    }
+                    let mut prop = serde_json::json!({
+                        "type": "string",
+                        "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
+                        "description": meaning,
+                    });
+                    if let Some(default_value) = default {
+                        prop["default"] = serde_json::json!(default_value);
+                    }
+                    prop
+                }
+                Rule::IdentifierSet {
+                    required: needed,
+                    meaning,
+                } => {
+                    if needed {
+                        required.push(field.name);
+                    }
+                    let mut prop = serde_json::json!({
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                            "type": "string",
+                            "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
+                        },
+                        "description": meaning,
+                    });
+                    if needed {
+                        prop["minItems"] = serde_json::json!(1);
+                    }
+                    prop
+                }
             };
             properties.insert(field.name.to_owned(), schema);
         }
@@ -506,14 +545,38 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
             ));
         }
         for field in kind.fields {
-            if matches!(field.rule, Rule::SecretReference { required: true, .. })
-                && !fields.contains_key(field.name)
-            {
-                out.push(finding(
-                    &join(&at, field.name),
-                    FindingKind::Missing,
-                    "missing; a ${NAME} reference into the home's secrets file",
-                ));
+            if !fields.contains_key(field.name) {
+                match field.rule {
+                    Rule::SecretReference { required: true, .. } => {
+                        out.push(finding(
+                            &join(&at, field.name),
+                            FindingKind::Missing,
+                            "missing; a ${NAME} reference into the home's secrets file",
+                        ));
+                    }
+                    Rule::Identifier {
+                        required: true,
+                        meaning,
+                        ..
+                    } => {
+                        out.push(finding(
+                            &join(&at, field.name),
+                            FindingKind::Missing,
+                            format!("missing; {meaning}"),
+                        ));
+                    }
+                    Rule::IdentifierSet {
+                        required: true,
+                        meaning,
+                    } => {
+                        out.push(finding(
+                            &join(&at, field.name),
+                            FindingKind::Missing,
+                            format!("missing; {meaning}"),
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         for (field, value) in fields {
@@ -595,6 +658,41 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         Rule::PositiveCount { meaning, .. } => {
                             if !value.as_u64().is_some_and(|count| count > 0) {
                                 out.push(finding(&field_at, FindingKind::InvalidValue, meaning));
+                            }
+                        }
+                        Rule::Identifier { meaning, .. } => {
+                            if !value
+                                .as_str()
+                                .is_some_and(super::_conversation_routes::is_valid_identifier)
+                            {
+                                out.push(finding(&field_at, FindingKind::InvalidValue, meaning));
+                            }
+                        }
+                        Rule::IdentifierSet {
+                            required: needed,
+                            meaning,
+                        } => {
+                            let valid = value.as_sequence().is_some_and(|seq| {
+                                if needed && seq.is_empty() {
+                                    return false;
+                                }
+                                let mut seen = std::collections::BTreeSet::new();
+                                seq.iter().all(|item| {
+                                    item.as_str()
+                                        .filter(|s| {
+                                            super::_conversation_routes::is_valid_identifier(s)
+                                        })
+                                        .is_some_and(|s| seen.insert(s))
+                                })
+                            });
+                            if !valid {
+                                out.push(finding(
+                                    &field_at,
+                                    FindingKind::InvalidValue,
+                                    format!(
+                                        "{meaning}; expected a list of distinct non-blank single-line identifiers"
+                                    ),
+                                ));
                             }
                         }
                     },

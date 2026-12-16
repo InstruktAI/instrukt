@@ -49,6 +49,7 @@ static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
 
 static UNUSED_DECLARATION: Declaration = Declaration {
     key: "unused",
+    transport: instrukt_connector::Transport::Connection,
     message_chars: 1_000,
     fields: &[],
     setup: "",
@@ -56,6 +57,7 @@ static UNUSED_DECLARATION: Declaration = Declaration {
 };
 static TEAMS_DECLARATION: Declaration = Declaration {
     key: "teams",
+    transport: instrukt_connector::Transport::Connection,
     message_chars: 10,
     fields: &[],
     setup: "",
