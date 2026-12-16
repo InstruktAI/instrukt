@@ -4,6 +4,7 @@
 use instrukt_connector::{OriginMalformed, PostOrigin};
 use instrukt_core::ids::SessionRef;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use super::ConversationError;
 
@@ -34,17 +35,6 @@ fn is_lower_hex(text: &str, expected_len: usize) -> bool {
         && text
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
 }
 
 fn post_origin_digest(
@@ -109,9 +99,8 @@ pub(super) fn matches_post_origin(
     let Ok(expected) = post_origin_digest(&origin.nonce, company, connector, session) else {
         return Ok(false);
     };
-    Ok(constant_time_eq(
-        origin.digest.as_bytes(),
-        expected.as_bytes(),
+    Ok(bool::from(
+        origin.digest.as_bytes().ct_eq(expected.as_bytes()),
     ))
 }
 
