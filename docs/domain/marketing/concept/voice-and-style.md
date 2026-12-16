@@ -1,5 +1,5 @@
 ---
-description: 'Concrete voice-anchoring options — the owner’s own words, named reference writers read at their source, and sample passages of the wanted voice — recorded per project rather than hardcoded globally.'
+description: 'Concrete voice-anchoring options — the business’s own finished writing, named reference writers read at their source, and sample passages of the wanted voice — recorded per project rather than hardcoded globally.'
 visibility: internal
 ---
 
@@ -78,7 +78,10 @@ Every voice brief pairs its anchor with:
 - **Three to five sample passages of the wanted voice** in the business's
   actual domain, taken from the text the business may keep. Each shows the
   cadence, vocabulary, and restraint a fresh session reproduces. The brief
-  holds wanted prose only (`general/principle/priming`).
+  holds wanted prose only (`general/principle/priming`). A business that
+  holds no finished writing yet records its reference writers as the whole
+  anchor; the first copy its owner approves then supplies the sample
+  passages.
 - **Per-audience modulation:** how the voice shifts cleanly across bound
   audiences (for example, commercial pages carrying the primary blend,
   showcases shifting to lived-in storytelling, and technical evaluator pages
@@ -89,8 +92,8 @@ Every voice brief pairs its anchor with:
 Strategic accuracy and factual honesty alone still yield interchangeable
 business prose unless an authoring session knows how the business sounds.
 A writer reproduces the prose in front of it, so the voice brief puts the
-wanted prose there: the owner's own words, the named writers read at their
-source, and sample passages in the business's own domain
+wanted prose there: the business's own finished writing, the named writers
+read at their source, and sample passages in the business's own domain
 (`general/principle/priming`).
 
 ## See Also

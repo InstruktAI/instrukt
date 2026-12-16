@@ -1,5 +1,5 @@
 ---
-source_sha256: 9dadd55f72cdcca58446514694ea07181621622199d460b0a07f17f6386c494a
+source_sha256: eabbce905a047aa67cf483d028ffcd865132dcf1e74b74f2300f006b537aa65e
 model: claude-fable-5-2
 ---
 - goal = establish project's top-down commercial essence, grounded positioning, ranked primary differentiator, bound audience profiles, evidence inventory, voice brief and per-section surface bindings so authoring and critique share one positive bar.
@@ -7,7 +7,7 @@ model: claude-fable-5-2
 ## Steps
 1. MUST follow `general/procedure/living-workspace` to find and join any existing workspace for this subject (or open one in the scope the subject and admitted access call for); read existing product docs, company knowledge, site content and any current `project/<slug>/concept/marketing-strategy` (`general/principle/grounding`), separating verified facts and settled choices from open owner calls.
 2. MUST map every buying role (`marketing/concept/positioning-and-awareness`) influencing or verifying decisions: what each bound audience uses/respects, takes for granted, gets bored/annoyed/skeptical about, and what ambition/relief/proof makes them act.
-3. MUST identify strongest real alternatives buyer uses today and verify current capabilities against authoritative evidence (`general/principle/grounding`), accounting for buyer configuration/use; per dimension record what alternative provides, what buyer experiences and what this offer adds (`marketing/policy/audience-split-craft`); record each dimension where alternative matches this offer so downstream copy contrasts only where difference is real; MAY consult `marketing/concept/strategy-lenses` when an open strategic question calls for a framing cue.
+3. MUST identify strongest real alternatives buyer uses today and verify current capabilities against authoritative evidence (`general/principle/grounding`), accounting for buyer configuration/use; per dimension record what alternative provides, what buyer experiences and what this offer adds (`marketing/policy/audience-split-craft`); record every dimension holding no defensible contrast in this offer's favour (alternative matches it, leads on it, or difference lacks evidence) so downstream copy contrasts only where this offer's advantage is real; MAY consult `marketing/concept/strategy-lenses` when an open strategic question calls for a framing cue.
 4. MUST per primary audience distill top-down commercial essence (`marketing/concept/positioning-and-awareness`) and place it at top of strategy; then rank editorial selection: change audience most wants, strongest credible example making it imaginable, primary organizing advantage + supporting evidence, and secondary surfaces owning remaining valuable advantages.
 5. MUST inventory held evidence vs pending gaps across `marketing/concept/proof-and-honesty`, naming claims each type supports so no surface invents social proof or overstates present scale.
 6. MUST present voice-anchoring options of `marketing/concept/voice-and-style` so owner chooses how business sounds, then record voice brief as that concept defines it.

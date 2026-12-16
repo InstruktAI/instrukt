@@ -65,10 +65,11 @@ than improvised per page.
    provides, what the buyer experiences, and what this offer adds
    (`marketing/policy/audience-split-craft`).
 
-   Record each dimension where the alternative matches this offer, so
-   downstream copy contrasts only where the difference is real. Consult
-   `marketing/concept/strategy-lenses` when an open strategic question calls
-   for a specific framing cue.
+   Record every dimension that holds no defensible contrast in this offer's
+   favour — the alternative matches it, leads on it, or the difference lacks
+   evidence — so downstream copy contrasts only where this offer's advantage
+   is real. Consult `marketing/concept/strategy-lenses` when an open
+   strategic question calls for a specific framing cue.
 
 4. **Distill the top-down commercial essence and rank what earns the opening.**
    For each primary audience, distill the top-down commercial essence
