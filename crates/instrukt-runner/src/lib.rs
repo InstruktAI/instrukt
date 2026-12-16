@@ -72,6 +72,8 @@ pub mod webhooks;
 
 mod _attention;
 mod _mention_dispatch;
+mod _task_dispatch;
+mod _task_inputs;
 pub mod inputs;
 
 pub use _attention::deliver_approval_attention;

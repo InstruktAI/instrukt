@@ -695,6 +695,11 @@ pub fn succeed(
 ) -> Result<Launch, SessionsError> {
     let invocation = assignment.invocation;
     let key = &assignment.request.key;
+    if key.starts_with("instrukt:task:") {
+        return Err(SessionsError::Refused(
+            "task executions stay with their preparing session and cannot be succeeded".into(),
+        ));
+    }
     let now = assignment.now;
     let guard = KeyGuard::claim(invocation, adapter, key, assignment.project, now)?;
     if record(&guard.state, &guard.runtime, key)?.bound.is_none() {

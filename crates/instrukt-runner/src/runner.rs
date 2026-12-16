@@ -1448,13 +1448,33 @@ fn deliver(
                 workflow: workflow.as_ref(),
             },
         );
+    let task_gate = cx
+        .wiring
+        .work
+        .as_ref()
+        .zip(cx.wiring.workflow.as_ref())
+        .map(
+            |(work_ports, workflow)| crate::_task_dispatch::RunnerTaskGate {
+                home: cx.home,
+                env: cx.env,
+                state,
+                company: cx.wiring.company.as_deref(),
+                work: work_ports,
+                workflow: workflow.as_ref(),
+            },
+        );
     if let Err(error) = crate::inputs::pump_all(
         invocation,
         adapter.as_ref(),
         work,
-        mention_gate
-            .as_ref()
-            .map(|gate| gate as &dyn crate::inputs::MentionDeliveryGate),
+        crate::inputs::PumpGates {
+            mention: mention_gate
+                .as_ref()
+                .map(|gate| gate as &dyn crate::inputs::MentionDeliveryGate),
+            task: task_gate
+                .as_ref()
+                .map(|gate| gate as &dyn crate::inputs::TaskDeliveryGate),
+        },
         now,
     ) {
         tracing::warn!(event="pending_input_failed",error=%error);

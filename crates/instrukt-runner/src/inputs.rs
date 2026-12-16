@@ -1,4 +1,11 @@
 //! One fixed waiting message shared by instrukt event, approval, and recovery producers.
+pub(crate) use crate::_task_inputs::{TaskDeliveryGate, TaskGateOutcome, TaskInputMetadata};
+use crate::_task_inputs::{
+    TaskDispatch, WaitingTaskRow, dispatch_task_input, fail_task_input, handle_gone_pending_tasks,
+    handle_waiting_task, parse_task_meta, reconcile_busy_pending_tasks,
+    revert_unsent_task_to_pending,
+};
+use crate::events::StalledCause;
 use crate::keyed::{KeyGuard, RuntimeInvocation};
 use crate::runtime::RuntimeAdapter;
 use crate::sessions::{SessionState, SessionsError};
@@ -52,6 +59,9 @@ pub enum InputKind {
     /// An admitted collaborator GitHub mention delivered in single-entry
     /// boundary-token envelopes over idempotent `RuntimeAdapter::dispatch_send`.
     GitHubMention,
+    /// An authorized task occurrence continuation delivered in a standalone
+    /// entry-only turn to the task's preparing session over `dispatch_send`.
+    Task,
 }
 impl InputKind {
     pub(crate) const fn name(self) -> &'static str {
@@ -60,9 +70,11 @@ impl InputKind {
             Self::Approval => "approval",
             Self::Recovery => "recovery",
             Self::GitHubMention => "github_mention",
+            Self::Task => "task",
         }
     }
 }
+
 /// SQL predicate matching session-addressed `event` inputs not owned by any
 /// standing delivery row (such as `review-delivery` author decision asks).
 const UNOWNED_EVENT_SQL: &str = "kind='event' AND NOT EXISTS (SELECT 1 FROM standing_deliveries d WHERE d.input_id=runtime_inputs.input_id AND d.target=(runtime_inputs.runtime || ':' || runtime_inputs.session))";
@@ -121,7 +133,7 @@ pub(crate) const CLOSING: &str = "This is a delivery, not a conversation turn. H
 pub(crate) const SET_ASIDE_RETENTION: jiff::SignedDuration =
     jiff::SignedDuration::from_secs(7 * 24 * 60 * 60);
 pub(crate) const SET_ASIDE_STATUS_LIMIT: usize = 10;
-const INPUT_WAIT_BOUND: jiff::SignedDuration = jiff::SignedDuration::from_secs(120);
+pub(crate) const INPUT_WAIT_BOUND: jiff::SignedDuration = jiff::SignedDuration::from_secs(120);
 pub(crate) const OVERSIZED: &str = "entry exceeds the delivery size limit";
 pub(crate) fn digest(content: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -219,6 +231,24 @@ pub fn retain(
     Ok(())
 }
 
+/// Retains a single entry-only `kind = 'task'` input identified by `keyed::task_key`.
+/// If a prior proven-unsent obsolete row for the same `(runtime, session, input_id)`
+/// was already retired (`state = 'failed'`), replaces only that failed row so a
+/// newly approved plan for the same occurrence is never blocked while leaving any
+/// pending, selected, accepted, entered, or unconfirmed row untouched.
+pub(crate) fn retain_task(
+    tx: &Transaction<'_>,
+    target: &SessionRef,
+    entry: &Entry<'_>,
+) -> Result<(), StateError> {
+    tx.execute(
+        "DELETE FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND input_id=?3 AND kind='task' AND state='failed'",
+        params![target.runtime.as_str(), target.id.as_str(), entry.id],
+    )
+    .map_err(state::sql(&state::db_path(tx)))?;
+    retain(tx, target, entry)
+}
+
 pub fn enqueue(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
@@ -235,7 +265,14 @@ pub fn enqueue(
     ) {
         return Ok(current);
     }
-    let delivery = pump(invocation, adapter, work, None, target, entry.arrived_at);
+    let delivery = pump(
+        invocation,
+        adapter,
+        work,
+        PumpGates::default(),
+        target,
+        entry.arrived_at,
+    );
     let current = outcome(&state, target, entry.id)?;
     if matches!(
         current,
@@ -267,18 +304,24 @@ pub(crate) fn outcome(
         .map_or(InputOutcome::Pending, InputOutcome::from_state))
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PumpGates<'a> {
+    pub mention: Option<&'a dyn MentionDeliveryGate>,
+    pub task: Option<&'a dyn TaskDeliveryGate>,
+}
+
 /// The target key serializes event and todo workers.
 pub(crate) fn pump(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
     work: Option<&dyn crate::interfaces::SessionBindings>,
-    gate: Option<&dyn MentionDeliveryGate>,
+    gates: PumpGates<'_>,
     target: &SessionRef,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
     let _guard = KeyGuard::claim(invocation, adapter, &format!("input:{target}"), None, now)?;
     let state = RunnerState::new(invocation.home());
-    let result = pump_inner(&state, adapter, work, gate, target, now, true);
+    let result = pump_inner(&state, adapter, work, gates, target, now, true);
     if let Err(error) = &result {
         state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET failure=?3 WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",params![target.runtime.as_str(),target.id.as_str(),error.to_string()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
     }
@@ -296,7 +339,7 @@ pub(crate) fn observe(
         &RunnerState::new(invocation.home()),
         adapter,
         None,
-        None,
+        PumpGates::default(),
         target,
         now,
         false,
@@ -306,11 +349,13 @@ fn pump_inner(
     state: &RunnerState,
     adapter: &dyn RuntimeAdapter,
     work: Option<&dyn crate::interfaces::SessionBindings>,
-    gate: Option<&dyn MentionDeliveryGate>,
+    gates: PumpGates<'_>,
     target: &SessionRef,
     now: Timestamp,
     dispatch: bool,
 ) -> Result<(), SessionsError> {
+    let gate = gates.mention;
+    let task_gate = gates.task;
     // A claim may have moved after approval selection but before handover.
     state.write::<_,StateError>(|tx| {
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure='claim released or replaced before delivery' WHERE runtime=?1 AND session=?2 AND kind='approval' AND state='pending' AND group_id IS NULL AND NOT EXISTS (SELECT 1 FROM approval_attention a JOIN todos t ON t.id=a.todo_id WHERE a.input_id=runtime_inputs.input_id AND t.claim_session=(runtime_inputs.runtime || ':' || runtime_inputs.session))",params![target.runtime.as_str(),target.id.as_str()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
@@ -319,7 +364,7 @@ fn pump_inner(
     let waiting = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT input_id,selected_content,state,retry_blocked,coalesce(accepted_at,arrived_at),kind,dispatch_command_id,replayed_run,content FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND waiting=1",
+                "SELECT input_id,selected_content,state,retry_blocked,coalesce(accepted_at,arrived_at),kind,dispatch_command_id,replayed_run,content,assignment FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND waiting=1",
                 params![target.runtime.as_str(), target.id.as_str()],
                 |r| {
                     Ok((
@@ -332,6 +377,7 @@ fn pump_inner(
                         r.get::<_, Option<String>>(6)?,
                         r.get::<_, Option<String>>(7)?,
                         r.get::<_, String>(8)?,
+                        r.get::<_, Option<String>>(9)?,
                     ))
                 },
             )
@@ -349,8 +395,30 @@ fn pump_inner(
         dispatch_command_id,
         replayed_run,
         raw_content,
+        assignment,
     )) = waiting
     {
+        if kind == InputKind::Task.name() {
+            let Some(task_gate) = task_gate else {
+                return Ok(());
+            };
+            return handle_waiting_task(
+                state,
+                adapter,
+                task_gate,
+                &WaitingTaskRow {
+                    target,
+                    id: &id,
+                    content: &content,
+                    status: &status,
+                    accepted_at: &accepted_at,
+                    dispatch_command_id: dispatch_command_id.as_deref(),
+                    assignment: assignment.as_deref(),
+                    now,
+                    dispatch,
+                },
+            );
+        }
         let observation = adapter.observe_input(target, &content, now);
         let stale_replayed_consumption = matches!(&observation, Ok(obs) if obs.state == crate::runtime::InputState::Consumed && replayed_run.is_some() && obs.reference.is_some() && obs.reference == replayed_run);
         if let Ok(observation) = &observation
@@ -479,6 +547,9 @@ fn pump_inner(
             target,
             "target session archived or deleted; session-addressed event not delivered",
         )?;
+        if let Some(task_gate) = task_gate {
+            handle_gone_pending_tasks(state, task_gate, target, now)?;
+        }
         let pending=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted'))",params![target.runtime.as_str(),target.id.as_str()],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
         return if pending {
             Err(SessionsError::Gone(target.clone()))
@@ -490,8 +561,9 @@ fn pump_inner(
     // unknown-readiness refusal would hide it, whenever this pass could send
     // it something: a pending input, or the replay of an interrupted one.
     let allow_mentions = gate.is_some();
+    let allow_tasks = task_gate.is_some();
     let deliverable = (thread.interrupted && thread.run_id.is_some())
-        || state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND (?3 OR kind!='github_mention'))",params![target.runtime.as_str(),target.id.as_str(),allow_mentions],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
+        || state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND (?3 OR kind!='github_mention') AND (?4 OR kind!='task'))",params![target.runtime.as_str(),target.id.as_str(),allow_mentions,allow_tasks],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
     if deliverable {
         crate::keyed::verify_delivery_project(state, adapter, work, &thread, now)?;
     }
@@ -499,13 +571,18 @@ fn pump_inner(
         thread.state(),
         SessionState::InputReady | SessionState::EndedFailed
     );
+    if !idle && let Some(task_gate) = task_gate {
+        // Retire proven-unsent obsolete task reservations even while the
+        // target thread is busy, and verify live checkout placement early.
+        reconcile_busy_pending_tasks(state, adapter, task_gate, target, &thread, now)?;
+    }
     if thread.interrupted
         && let Some(run) = &thread.run_id
     {
         let replay_candidate = state
             .read(|conn, path| {
                 conn.query_row(
-                    "SELECT input_id,content,selected_content,kind,dispatch_command_id FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='entered' AND selected_content IS NOT NULL AND entered_run=?3 AND (replayed_run IS NULL OR replayed_run!=?3) ORDER BY rowid LIMIT 1",
+                    "SELECT input_id,content,selected_content,kind,dispatch_command_id FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='entered' AND kind!='task' AND selected_content IS NOT NULL AND entered_run=?3 AND (replayed_run IS NULL OR replayed_run!=?3) ORDER BY rowid LIMIT 1",
                     params![target.runtime.as_str(), target.id.as_str(), run],
                     |r| {
                         Ok((
@@ -687,6 +764,95 @@ fn pump_inner(
         .unwrap_or_default();
 
     for entry in &pending_entries {
+        if entry.kind == InputKind::Task.name() {
+            let Some(task_gate) = task_gate else {
+                return Ok(());
+            };
+            let meta = parse_task_meta(entry.assignment.as_deref())?;
+            match task_gate.check_standing(&meta) {
+                TaskGateOutcome::Ready => {
+                    if let Err(err) = task_gate.verify_project(adapter, &meta, &thread) {
+                        task_gate.on_obstructed(
+                            &meta,
+                            target,
+                            StalledCause::Stopped,
+                            &err.to_string(),
+                            now,
+                        );
+                        return Err(err);
+                    }
+                    let cmd_id = crate::keyed::request_id()?;
+                    let selected_ok = state.write::<_, StateError>(|tx| {
+                        let path = state::db_path(tx);
+                        let n = tx
+                            .execute(
+                                "UPDATE runtime_inputs SET state='selected',group_id=?3,selected_content=?4,dispatch_command_id=?5,waiting=1 WHERE runtime=?1 AND session=?2 AND input_id=?3 AND state='pending'",
+                                params![
+                                    target.runtime.as_str(),
+                                    target.id.as_str(),
+                                    entry.id,
+                                    entry.content,
+                                    cmd_id,
+                                ],
+                            )
+                            .map_err(state::sql(&path))?;
+                        Ok(n > 0)
+                    })?;
+                    if selected_ok {
+                        // Recheck entry-only readiness immediately before crossing the boundary.
+                        let fresh = adapter.read_state(target)?;
+                        if fresh.state() == SessionState::Gone {
+                            task_gate.on_obstructed(
+                                &meta,
+                                target,
+                                StalledCause::Gone,
+                                "preparing session is archived or deleted",
+                                now,
+                            );
+                            return Err(SessionsError::Gone(target.clone()));
+                        }
+                        if !matches!(
+                            fresh.state(),
+                            SessionState::InputReady | SessionState::EndedFailed
+                        ) {
+                            revert_unsent_task_to_pending(state, target, &entry.id, None)?;
+                            return Ok(());
+                        }
+                        dispatch_task_input(
+                            state,
+                            adapter,
+                            task_gate,
+                            &TaskDispatch {
+                                target,
+                                input_id: &entry.id,
+                                dispatch_command_id: &cmd_id,
+                                content: &entry.content,
+                                meta: &meta,
+                                now,
+                            },
+                        )?;
+                    }
+                    return Ok(());
+                }
+                TaskGateOutcome::Obsolete { reason } => {
+                    if task_gate.cancel_unsent(&meta, &reason)? {
+                        fail_task_input(state, target, &entry.id, &reason)?;
+                    }
+                    continue;
+                }
+                TaskGateOutcome::Defer { reason } => {
+                    state.write::<_, StateError>(|tx| {
+                        tx.execute(
+                            "UPDATE runtime_inputs SET failure=?4 WHERE runtime=?1 AND session=?2 AND input_id=?3 AND state='pending'",
+                            params![target.runtime.as_str(), target.id.as_str(), entry.id, reason],
+                        )
+                        .map_err(state::sql(&state::db_path(tx)))?;
+                        Ok(())
+                    })?;
+                    return Ok(());
+                }
+            }
+        }
         if entry.kind != InputKind::GitHubMention.name() {
             break;
         }
@@ -793,7 +959,7 @@ fn pump_inner(
 
     let selected=state.write::<_,StateError>(|tx| {
         let path=state::db_path(tx);
-        let sql = format!("SELECT input_id,content,kind,source_at,arrived_at,assignment,({UNOWNED_EVENT_SQL}) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) AND kind!='github_mention' ORDER BY rowid");
+        let sql = format!("SELECT input_id,content,kind,source_at,arrived_at,assignment,({UNOWNED_EVENT_SQL}) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) AND kind NOT IN ('github_mention','task') ORDER BY rowid");
         let mut query=tx.prepare(&sql).map_err(state::sql(&path))?;
         let items=query.query_map(params![target.runtime.as_str(),target.id.as_str(),idle,adapter.delivery_realization()!=crate::runtime::DeliveryRealization::EntryOnly],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?))).map_err(state::sql(&path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(&path))?;
         let items=oldest_first(items,|item|item.4.as_str()).map_err(|e|state::invalid(&path,e))?;
@@ -1006,6 +1172,7 @@ fn dispatch_github_mention(
         }
     }
 }
+
 /// An uncertain fixed batch cannot be re-sent with an approval for a former claimant.
 fn revalidate_claims(state: &RunnerState, target: &SessionRef) -> Result<bool, StateError> {
     state.write(|tx|{
@@ -1015,7 +1182,7 @@ fn revalidate_claims(state: &RunnerState, target: &SessionRef) -> Result<bool, S
     })
 }
 
-fn accept(
+pub(crate) fn accept(
     state: &RunnerState,
     target: &SessionRef,
     id: &str,
@@ -1027,16 +1194,17 @@ pub(crate) fn pump_all(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
     work: Option<&dyn crate::interfaces::SessionBindings>,
-    gate: Option<&dyn MentionDeliveryGate>,
+    gates: PumpGates<'_>,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
     let state = RunnerState::new(invocation.home());
-    let allow_mentions = gate.is_some();
-    let sessions=state.read(|conn,path| {let mut q=conn.prepare("SELECT DISTINCT runtime || ':' || session FROM runtime_inputs WHERE (state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)) AND (?1 OR kind != 'github_mention')").map_err(state::sql(path))?;q.query_map([allow_mentions],|r|r.get::<_,String>(0)).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))})?.unwrap_or_default();
+    let allow_mentions = gates.mention.is_some();
+    let allow_tasks = gates.task.is_some();
+    let sessions=state.read(|conn,path| {let mut q=conn.prepare("SELECT DISTINCT runtime || ':' || session FROM runtime_inputs WHERE (state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)) AND (?1 OR kind != 'github_mention') AND (?2 OR kind != 'task')").map_err(state::sql(path))?;q.query_map(params![allow_mentions, allow_tasks],|r|r.get::<_,String>(0)).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))})?.unwrap_or_default();
     for session in sessions {
         let session =
             SessionRef::parse(&session).map_err(|e| SessionsError::Refused(e.to_string()))?;
-        if let Err(error) = pump(invocation, adapter, work, gate, &session, now) {
+        if let Err(error) = pump(invocation, adapter, work, gates, &session, now) {
             tracing::warn!(event="runtime_input_delivery_failed",session=%session,error=%error);
         }
     }
@@ -1393,7 +1561,16 @@ mod tests {
             .unwrap();
 
         let adapter = StubAdapter::new(SessionState::InputReady, Ok(InputState::Consumed));
-        pump_inner(&state, &adapter, None, None, &target, t4, true).unwrap();
+        pump_inner(
+            &state,
+            &adapter,
+            None,
+            PumpGates::default(),
+            &target,
+            t4,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             outcome(&state, &target, "u1").unwrap(),
             InputOutcome::Accepted
@@ -1411,7 +1588,16 @@ mod tests {
             InputOutcome::Pending
         );
 
-        pump_inner(&state, &adapter, None, None, &target, t4, true).unwrap();
+        pump_inner(
+            &state,
+            &adapter,
+            None,
+            PumpGates::default(),
+            &target,
+            t4,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             outcome(&state, &target, "u1").unwrap(),
             InputOutcome::Entered
@@ -1476,7 +1662,16 @@ mod tests {
             .unwrap();
 
         let adapter = StubAdapter::new(SessionState::Gone, Err(()));
-        pump_inner(&state, &adapter, None, None, &target, t_late, true).unwrap();
+        pump_inner(
+            &state,
+            &adapter,
+            None,
+            PumpGates::default(),
+            &target,
+            t_late,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             row_state(&state, &target, "u-accepted"),
             Some((InputOutcome::Unconfirmed, false))
@@ -1539,7 +1734,15 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            pump_inner(&state, &adapter, None, None, &target2, t_late, true),
+            pump_inner(
+                &state,
+                &adapter,
+                None,
+                PumpGates::default(),
+                &target2,
+                t_late,
+                true,
+            ),
             Err(SessionsError::Gone(_))
         ));
         assert_eq!(
@@ -1685,7 +1888,7 @@ mod tests {
         let invocation =
             RuntimeInvocation::acquire(&home, std::time::Duration::from_secs(5)).unwrap();
         let adapter = StubAdapter::new(SessionState::InputReady, Ok(InputState::Consumed));
-        pump_all(&invocation, &adapter, None, None, now).unwrap();
+        pump_all(&invocation, &adapter, None, PumpGates::default(), now).unwrap();
 
         assert_eq!(
             row_state(&state, &mention_session, "gm-1"),

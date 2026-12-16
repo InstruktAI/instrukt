@@ -34,10 +34,13 @@ use crate::interfaces::{
 use crate::launch;
 use crate::sessions::{Observation, SessionState, Sessions, SessionsError, StartRequest};
 use crate::state::{self, RunnerState, StateError};
-use crate::timing::{self, Decision};
 
-/// The role of the procedure that runs a due task.
+/// Legacy role of the removed separate task executor, kept only for legacy
+/// failure-session fallback during upgrade.
 pub const TASK_RUNNER_ROLE: &str = "task-runner";
+
+/// The role of the procedure that prepares and continues a task.
+pub const TASK_PREPARER_ROLE: &str = "task-preparer";
 
 /// What dispatch needs from the invocation.
 pub struct DispatchContext<'a> {
@@ -268,13 +271,13 @@ fn pickup(
         .collect()
 }
 
-struct PickupEnv<'a> {
-    config: &'a Configuration,
-    autostart: &'a AutostartConfig,
-    work: &'a WorkPorts,
-    workflow: &'a dyn WorkflowAssignments,
-    index: &'a GlobalIndex,
-    project: &'a ProjectRef,
+pub(crate) struct PickupEnv<'a> {
+    pub(crate) config: &'a Configuration,
+    pub(crate) autostart: &'a AutostartConfig,
+    pub(crate) work: &'a WorkPorts,
+    pub(crate) workflow: &'a dyn WorkflowAssignments,
+    pub(crate) index: &'a GlobalIndex,
+    pub(crate) project: &'a ProjectRef,
 }
 
 fn dispatch_one(
@@ -314,20 +317,11 @@ fn dispatch_one(
         );
         return None;
     }
-    let (role, occurrence) = match assignment.lane {
-        Lane::TaskRun => {
-            let occurrence = match select_task_occurrence(cx, project, candidate) {
-                Ok(Some(occurrence)) => occurrence,
-                Ok(None) => return None,
-                Err(error) => {
-                    tracing::warn!(event = "task_start_unreadable", error = %error);
-                    return None;
-                }
-            };
-            (RoleName::parse(TASK_RUNNER_ROLE).ok()?, Some(occurrence))
-        }
-        Lane::Prepare | Lane::Work => (assignment.orchestrator?, None),
-    };
+    if assignment.lane == Lane::TaskRun {
+        return crate::_task_dispatch::dispatch_task(cx, env, candidate, &assignment);
+    }
+    let role = assignment.orchestrator?;
+    let occurrence: Option<Timestamp> = None;
     let Some(procedure) = procedure_for_role(index, config, &role) else {
         tracing::warn!(event = "no_procedure_for_role", project = %project.slug, todo = %todo, role = %role, "no procedure of the selected flavor's domain declares this role");
         return None;
@@ -510,42 +504,6 @@ fn dispatch_one(
     }
     tracing::info!(event = "todo_dispatched", project = %project.slug, todo = %todo, session = %started.session);
     Some(Dispatched::Started { todo: todo.clone() })
-}
-
-/// Selects the next due or pending task occurrence without performing role
-/// discovery, claim acquisition, or native launch.
-fn select_task_occurrence(
-    cx: &DispatchContext<'_>,
-    project: &ProjectRef,
-    candidate: &PickupCandidate,
-) -> Result<Option<Timestamp>, StateError> {
-    let Some(timing) = candidate.timing.as_ref() else {
-        return Ok(None);
-    };
-    if let Some(occurrence) = crate::keyed::pending_task(
-        cx.home,
-        project.slug.as_str(),
-        candidate.todo.as_str(),
-        timing.last_fired.as_ref().map(|f| f.occurrence),
-    )? {
-        return Ok(Some(occurrence));
-    }
-    match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
-        Decision::Fire {
-            occurrence,
-            catch_up,
-        } => {
-            tracing::info!(
-                event = "task_due",
-                project = %project.slug,
-                todo = %candidate.todo,
-                occurrence = %occurrence,
-                catch_up,
-            );
-            Ok(Some(occurrence))
-        }
-        Decision::NotDue | Decision::InFlight => Ok(None),
-    }
 }
 
 /// Appends a start that found no model in the order, in a transaction of

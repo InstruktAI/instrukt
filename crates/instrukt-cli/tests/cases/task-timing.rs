@@ -495,11 +495,7 @@ fn a_finished_run_repeating_its_outcome_is_refused_and_leaves_the_next_runs_clai
         "stale-outcome",
         String::from_utf8_lossy(&repeated.get_output().stderr)
     );
-    // The second run still holds its claim: the next occurrence waits.
-    project
-        .rt
-        .fake()
-        .settle_at(&preparer, "2030-01-06T09:20:00Z");
+    // The second run still holds its claim and is still running: the next occurrence waits.
     project.tick_at("2030-01-06T09:30:20Z");
     assert_eq!(project.rt.sent_count(&preparer), 2);
 }
@@ -592,7 +588,9 @@ fn a_lost_task_start_reply_recovers_its_original_occurrence_before_later_firings
         "later occurrence must wait for the first run's outcome:\n{shown}"
     );
 
-    // Once the original run finishes, the next due occurrence wakes the same preparer.
+    // Once the original run finishes, a confirmed native rejection on the next
+    // occurrence (09:30:00Z) leaves it unfired until a restart rotates only its
+    // command ID and delivers that same 09:30:00Z occurrence (never jumping to 09:45:00Z).
     project.todo_in_session(
         &preparer,
         [
@@ -608,14 +606,31 @@ fn a_lost_task_start_reply_recovers_its_original_occurrence_before_later_firings
         .rt
         .fake()
         .settle_at(&preparer, "2030-01-06T09:20:00Z");
+    let native = project.rt.fake().native_id(&preparer);
+    std::fs::write(
+        project
+            .rt
+            .state_dir()
+            .join(format!("{native}.reject-next-command")),
+        "1",
+    )
+    .unwrap();
     project.tick_at("2030-01-06T09:30:20Z");
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(
+        project.rt.sent_count(&preparer),
+        1,
+        "confirmed rejection must leave 09:30:00Z unfired"
+    );
+    project.tick_at("2030-01-06T09:45:20Z");
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(project.rt.sent_count(&preparer), 2);
     assert!(
         project
             .rt
             .sent(&preparer, 2)
-            .contains("occurrence: 2030-01-06T09:30:00Z")
+            .contains("occurrence: 2030-01-06T09:30:00Z"),
+        "restart after confirmed rejection must deliver the original 09:30:00Z occurrence"
     );
 }
 
@@ -645,13 +660,15 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
             .contains("task firing started — occurrence 2030-01-06T09:00:20Z")
     );
 
+    let todo_id = shown["record"]["id"].as_str().unwrap().to_owned();
+    let delivered_ref = format!("unscheduled-report@{todo_id}");
     // Recording success delivers the one-off task with no repository commit.
     project.todo_in_session(
         &preparer,
         ["stamp", "unscheduled-report", "--task-outcome", "success"],
     );
     let delivered: serde_json::Value =
-        serde_json::from_str(&project.todo(["show", "unscheduled-report", "--json"])).unwrap();
+        serde_json::from_str(&project.todo(["show", &delivered_ref, "--json"])).unwrap();
     assert_eq!(delivered["record"]["status"], "delivered");
     assert!(delivered["ledger"]["delivery_commit"].is_null());
     assert_eq!(delivered["ledger"]["claimed"], false);
@@ -722,7 +739,7 @@ fn delegated_preparer_wakes_and_prefix_divergent_identity_conflicts() {
     .unwrap();
     db.execute(
         "UPDATE artifact_versions SET writer=?2 WHERE todo_id=?1 AND name='task-plan'",
-        [&todo_id, &format!("session:t3:{bare_child}")],
+        [&todo_id, &format!(r#"{{"session":"t3:{bare_child}"}}"#)],
     )
     .unwrap();
     drop(db);
@@ -764,21 +781,20 @@ fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() 
     let mut project = Tracked::new(true);
     let prereq_a = project.authorized_task_in("prereq-a", None, &[]);
     let task_a = project.authorized_task_in("after-approval-first", None, &["--after", "prereq-a"]);
+    let task_b = project.prepare_task("after-delivery-first", None, &["--after", "prereq-a"]);
 
     // Order A: task approved before prerequisite delivers -> waits on prereq-a.
     project.tick_at("2030-01-06T09:00:20Z");
     assert_eq!(project.rt.sent_count(&prereq_a), 1);
     assert_eq!(project.rt.sent_count(&task_a), 0);
+    assert_eq!(project.rt.sent_count(&task_b), 0);
     project.todo_in_session(
         &prereq_a,
         ["stamp", "prereq-a", "--task-outcome", "success"],
     );
     project.tick_at("2030-01-06T09:01:20Z");
     assert_eq!(project.rt.sent_count(&task_a), 1);
-
     // Order B: prerequisite delivered before task approved -> waits on approval.
-    let task_b = project.prepare_task("after-delivery-first", None, &["--after", "prereq-a"]);
-    project.tick_at("2030-01-06T09:02:20Z");
     assert_eq!(project.rt.sent_count(&task_b), 0);
     project.todo([
         "stamp",
@@ -792,38 +808,43 @@ fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() 
 
     // Explicit hold blocks pickup; releasing hold lets it wake once.
     let held_preparer = project.authorized_task_in("held-task", None, &[]);
-    project.todo(["hold", "held-task", "--reason", "waiting on review"]);
+    project.todo([
+        "update",
+        "held-task",
+        "--hold",
+        "--reason",
+        "waiting on review",
+    ]);
     project.tick_at("2030-01-06T09:04:20Z");
     assert_eq!(project.rt.sent_count(&held_preparer), 0);
-    project.todo(["hold", "held-task", "--release"]);
+    project.todo(["update", "held-task", "--release"]);
     project.tick_at("2030-01-06T09:05:20Z");
     assert_eq!(project.rt.sent_count(&held_preparer), 1);
 
     // Disabled task work autostart defers pickup; master disabled also defers.
     let gated_preparer = project.authorized_task_in("gated-task", None, &[]);
-    let cfg_path = project.repo.path().join("instrukt.yaml");
-    let orig_cfg = std::fs::read_to_string(&cfg_path).unwrap();
-    std::fs::write(
-        &cfg_path,
-        orig_cfg.replace(
-            "runner: {autostart: {enabled: true}}",
-            "runner: {autostart: {enabled: true, work: {task: false}}}",
-        ),
-    )
-    .unwrap();
+    let orig_cfg = project.repo.read("instrukt.yaml");
+    let disabled_task = orig_cfg.replace(
+        "runner: {autostart: {enabled: true}}",
+        "runner: {autostart: {enabled: true, work: {task: false}}}",
+    );
+    assert_ne!(disabled_task, orig_cfg);
+    project.repo.write("instrukt.yaml", &disabled_task);
+    project.repo.commit("chore: disable task work autostart");
     project.tick_at("2030-01-06T09:06:20Z");
     assert_eq!(project.rt.sent_count(&gated_preparer), 0);
-    std::fs::write(
-        &cfg_path,
-        orig_cfg.replace(
+    project.repo.write(
+        "instrukt.yaml",
+        &orig_cfg.replace(
             "runner: {autostart: {enabled: true}}",
             "runner: {autostart: {enabled: false}}",
         ),
-    )
-    .unwrap();
+    );
+    project.repo.commit("chore: disable master autostart");
     project.tick_at("2030-01-06T09:07:20Z");
     assert_eq!(project.rt.sent_count(&gated_preparer), 0);
-    std::fs::write(&cfg_path, &orig_cfg).unwrap();
+    project.repo.write("instrukt.yaml", &orig_cfg);
+    project.repo.commit("chore: re-enable autostart");
     project.tick_at("2030-01-06T09:08:20Z");
     assert_eq!(project.rt.sent_count(&gated_preparer), 1);
 }
@@ -876,6 +897,7 @@ fn stale_plan_foreign_claim_human_wait_and_thread_retention_protect_task_continu
     project.rt.set_status(&waiting_preparer, "needs-input");
     project.tick_at("2030-01-06T09:02:20Z");
     assert_eq!(project.rt.sent_count(&waiting_preparer), 0);
+    project.rt.set_status(&waiting_preparer, "ended ok");
     project
         .rt
         .fake()

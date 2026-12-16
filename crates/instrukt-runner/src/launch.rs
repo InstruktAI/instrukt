@@ -52,6 +52,18 @@ pub fn procedure(home: &Home, id: &SnippetId) -> Result<IndexEntry, LaunchError>
     Ok(entry)
 }
 
+/// Binds `args` against `entry`'s declared parameters and frames the
+/// assignment message without launch-only role capability injection.
+pub fn compose_assignment(
+    entry: &IndexEntry,
+    args: Option<&str>,
+    brief: Option<&str>,
+) -> Result<String, LaunchError> {
+    let raw = args.unwrap_or("");
+    let bound = bind_arguments(&entry.id, &entry.parameters, raw)?;
+    Ok(compose(&entry.id, &bound, raw, brief))
+}
+
 /// Prepares the launch of `entry` with the raw argument text `args` and
 /// the additional briefing `brief`.
 pub fn prepare(
@@ -60,9 +72,7 @@ pub fn prepare(
     args: Option<&str>,
     brief: Option<&str>,
 ) -> Result<Launch, LaunchError> {
-    let raw = args.unwrap_or("");
-    let bound = bind_arguments(&entry.id, &entry.parameters, raw)?;
-    let mut message = compose(&entry.id, &bound, raw, brief);
+    let mut message = compose_assignment(entry, args, brief)?;
     if let Some(role) = entry.role.as_deref()
         && entry.subscriptions.is_empty()
     {

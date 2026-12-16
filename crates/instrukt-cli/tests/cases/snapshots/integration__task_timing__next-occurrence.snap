@@ -1,17 +1,15 @@
 ---
 source: crates/instrukt-cli/tests/cases/task-timing.rs
-assertion_line: 323
-expression: "project.rt.opening(\"s2\")"
+expression: "redact_wake(&project, \"quarter-hourly-sync\", &project.rt.sent(&preparer, 2),)"
 ---
 [Instrukt Assignment]
-Run `instrukt docs get acme/procedure/run-task --closure` and execute that procedure.
+Run `instrukt docs get acme/procedure/prepare-task --closure` and execute that procedure.
 
 slug: quarter-hourly-sync
 $ARGUMENTS: quarter-hourly-sync
 
+todo_id: <todo-id>
+task_plan_digest: sha256:ea2018b44012c8e7c174993bf8a8fc21a469c5cbc8f628ff432fad2beaa6d62e
+task_plan_sequence: 2
 occurrence: 2030-01-06T09:15:00Z
-[/Instrukt Assignment]
-[Instrukt Assignment]
-Resolved role capabilities: role: task-runner; class: agent; grants: docs-read:any, docs-write:own, workspace-read:any, workspace-write:own, todo-read:any, todo-write:own, bug-report:own, artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own, session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any, code-commit:own, code-check:any, eval-read:any, events-read:any, installation-read:any, attention-raise:own, safety-check:any
-Assignment scope: the fixed todo, home and workspace evidence supplied with this assignment. Object claims, phase and writer constraints apply.
 [/Instrukt Assignment]

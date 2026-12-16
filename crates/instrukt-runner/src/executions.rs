@@ -433,6 +433,68 @@ impl<'a> Executions<'a> {
     ) -> Result<(), ObserveError> {
         let bindings = work.bindings.as_ref();
         let mut executions = self.load()?;
+        // Reconstruct any missing watch for an active task run whose binding and
+        // claim are already held (e.g., crash between acceptance and execution write).
+        let active_tasks = self
+            .state
+            .read(|conn, path| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT t.slug, sb.role, sb.session
+                         FROM session_bindings sb
+                         JOIN todos t ON t.id = sb.todo_id
+                         WHERE t.project = ?1
+                           AND t.status = 'active'
+                           AND sb.released_at IS NULL
+                           AND sb.session IS NOT NULL
+                           AND t.claim_session = sb.session
+                           AND (json_extract(sb.evidence, '$.attempt.assignment') = 'task'
+                                OR sb.semantic_key LIKE 'instrukt:task:%')
+                         ORDER BY sb.rowid DESC",
+                    )
+                    .map_err(state::sql(path))?;
+                stmt.query_map([project.slug.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(state::sql(path))
+            })?
+            .unwrap_or_default();
+        for (slug_str, role_str, session_str) in active_tasks {
+            let Ok(todo) = TodoSlug::parse(&slug_str) else {
+                continue;
+            };
+            if executions
+                .iter()
+                .any(|e| e.project == project.slug && e.todo == todo)
+                || offered.iter().any(|c| c.todo == todo)
+            {
+                continue;
+            }
+            let (Ok(role), Ok(session)) =
+                (RoleName::parse(&role_str), SessionRef::parse(&session_str))
+            else {
+                continue;
+            };
+            if let Ok(Some(assignment)) = workflow.assignment(project, &todo)
+                && assignment.holder.as_ref() == Some(&session)
+            {
+                executions.push(Execution {
+                    project: project.slug.clone(),
+                    todo,
+                    role,
+                    session,
+                    state: assignment.state,
+                    recovery_sent: false,
+                    anomaly_raised: false,
+                });
+            }
+        }
         let env = cx.env;
         let sessions = Sessions::new(self.state.home(), config, env, cx.runtimes);
         let mut kept = Vec::with_capacity(executions.len());
@@ -474,34 +536,89 @@ impl<'a> Executions<'a> {
                     .alive(&execution.session)
                     .unwrap_or_else(|err| Observation::Unobservable(err.to_string()))
             };
-            let key=self.state.read(|conn,path| {
-                use instrukt_core::state_db::rusqlite::OptionalExtension;
-                conn.query_row("SELECT semantic_key FROM session_bindings WHERE session=?1 AND released_at IS NULL",[execution.session.to_string()],|row|row.get::<_,String>(0)).optional().map_err(state::sql(path))
-            })?.flatten();
+            let (key, binding_assignment) = self
+                .state
+                .read(|conn, path| {
+                    use instrukt_core::state_db::rusqlite::OptionalExtension;
+                    conn.query_row(
+                        "SELECT sb.semantic_key, json_extract(sb.evidence, '$.attempt.assignment')
+                         FROM session_bindings sb
+                         JOIN todos t ON t.id = sb.todo_id
+                         WHERE t.project = ?1 AND t.slug = ?2 AND sb.session = ?3 AND sb.released_at IS NULL
+                         ORDER BY sb.rowid DESC LIMIT 1",
+                        params![
+                            execution.project.as_str(),
+                            execution.todo.as_str(),
+                            execution.session.to_string(),
+                        ],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                    )
+                    .optional()
+                    .map_err(state::sql(path))
+                })?
+                .flatten()
+                .map_or((None, None), |(k, a)| (Some(k), a));
+            let is_task_execution = binding_assignment.as_deref() == Some("task")
+                || key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("instrukt:task:"));
+            if is_task_execution && observed == Observation::State(SessionState::Gone) {
+                let reported = execution.anomaly_raised;
+                execution.recovery_sent = true;
+                execution.anomaly_raised = true;
+                if !reported {
+                    tracing::warn!(
+                        event = "execution_incomplete",
+                        todo = %execution.todo,
+                        session = %execution.session,
+                        "task preparing session is gone; stalling in place without replacement"
+                    );
+                    anomaly::notify(
+                        self.state.home(),
+                        config,
+                        env,
+                        cx.company,
+                        &execution.session.to_string(),
+                        None,
+                        cx.now,
+                    );
+                    transitions.push(Transition::Stalled {
+                        execution: execution.clone(),
+                        cause: StalledCause::Gone,
+                    });
+                }
+                transitions.push(Transition::Wait {
+                    execution: execution.clone(),
+                    waiting: false,
+                });
+                kept.push(execution);
+                continue;
+            }
             // Besides a confirmed gone thread, an idle one in another runtime
-            // project than its checkout's own is succeeded.
-            let succeed = observed == Observation::State(SessionState::Gone)
-                || (matches!(
-                    observed,
-                    Observation::State(SessionState::InputReady | SessionState::EndedFailed)
-                ) && key.as_ref().is_some_and(|key| {
-                    sessions.adapter().is_ok_and(|adapter| {
-                        crate::keyed::request(self.state.home(), adapter.as_ref(), key)
-                            .and_then(|request| {
-                                let thread = adapter.read_state(&execution.session)?;
-                                crate::keyed::idle_misplaced(
-                                    adapter.as_ref(),
-                                    &request.checkout,
-                                    &thread,
-                                    Some(key),
-                                )
-                            })
-                            .unwrap_or_else(|error| {
-                                tracing::warn!(event="execution_placement_unverified",%key,%error);
-                                false
-                            })
-                    })
-                }));
+            // project than its checkout's own is succeeded (never for tasks).
+            let succeed = !is_task_execution
+                && (observed == Observation::State(SessionState::Gone)
+                    || (matches!(
+                        observed,
+                        Observation::State(SessionState::InputReady | SessionState::EndedFailed)
+                    ) && key.as_ref().is_some_and(|key| {
+                        sessions.adapter().is_ok_and(|adapter| {
+                            crate::keyed::request(self.state.home(), adapter.as_ref(), key)
+                                .and_then(|request| {
+                                    let thread = adapter.read_state(&execution.session)?;
+                                    crate::keyed::idle_misplaced(
+                                        adapter.as_ref(),
+                                        &request.checkout,
+                                        &thread,
+                                        Some(key),
+                                    )
+                                })
+                                .unwrap_or_else(|error| {
+                                    tracing::warn!(event="execution_placement_unverified",%key,%error);
+                                    false
+                                })
+                        })
+                    })));
             if succeed && let Some(key) = key {
                 match sessions.adapter().and_then(|adapter| {
                     let mut request =
@@ -573,9 +690,27 @@ impl<'a> Executions<'a> {
                 unconfirmed,
                 observed,
             };
+            let task_wake_pending = is_task_execution
+                && self
+                    .state
+                    .read(|conn, path| {
+                        conn.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND kind='task' AND state IN ('pending','selected','accepted'))",
+                            params![
+                                execution.session.runtime.as_str(),
+                                execution.session.id.as_str(),
+                            ],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .map_err(state::sql(path))
+                    })?
+                    .unwrap_or(false);
             let reported = execution.anomaly_raised;
             let mut gone_on_send = false;
-            let next = step(&execution, &look);
+            let next = match step(&execution, &look) {
+                Step::Recover if task_wake_pending => Step::Wait,
+                other => other,
+            };
             match next {
                 Step::Wait | Step::Reported => {}
                 Step::Progressed => {
