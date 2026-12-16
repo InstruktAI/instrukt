@@ -112,6 +112,7 @@ impl Connector for RecordingTeamsConnector {
         _conversation: &str,
         _message: &str,
         text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
         _selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
         Ok(CapturedSource {
@@ -127,12 +128,18 @@ impl Connector for RecordingTeamsConnector {
         conversation: &str,
         part: &str,
         _origin: Option<&instrukt_connector::PostOrigin>,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
         lock(&RECORDED_ANSWERS).push((conversation.to_owned(), part.to_owned()));
         Ok(AnswerReceipt::default())
     }
 
-    async fn turn_away(&self, _conversation: &str, _text: &str) -> Result<(), ConnectorError> {
+    async fn turn_away(
+        &self,
+        _conversation: &str,
+        _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -141,6 +148,7 @@ impl Connector for RecordingTeamsConnector {
         _conversation: &str,
         _member: &str,
         _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -149,6 +157,7 @@ impl Connector for RecordingTeamsConnector {
         &self,
         recipient: &str,
         text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         lock(&RECORDED_DMS).push((recipient.to_owned(), text.to_owned()));
         Ok(DirectMessageReceipt::default())
@@ -158,7 +167,12 @@ impl Connector for RecordingTeamsConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _text: Option<&str>) -> Result<(), ConnectorError> {
+    async fn status(
+        &self,
+        _place: &Place,
+        _text: Option<&str>,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         Ok(())
     }
 

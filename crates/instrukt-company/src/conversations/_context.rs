@@ -7,10 +7,11 @@ use std::collections::HashSet;
 
 use instrukt_connector::{
     Accompanying, Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector,
-    ConversationDisplay, EarlierFact, OriginEvidence, OriginMalformed,
+    ConversationDisplay, EarlierFact, OriginEvidence, OriginMalformed, RequestContext,
 };
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 
+use super::_binding::provider_conversation;
 use super::_delivery_identity::{matches_post_origin, validate_post_origin};
 use super::LOG_TARGET;
 
@@ -161,10 +162,17 @@ pub(super) async fn capture(
     connector: &dyn Connector,
     scope: CaptureScope<'_>,
     text: &str,
+    context: RequestContext<'_>,
 ) -> Result<Captured, ConnectorError> {
     let mut selector = CoreContextSelector::new(scope);
     let mut source = connector
-        .capture(scope.conversation, scope.message, text, &mut selector)
+        .capture(
+            provider_conversation(scope.conversation),
+            scope.message,
+            text,
+            context,
+            &mut selector,
+        )
         .await?;
     source.selected_newest_first.reverse();
     Ok(Captured {
@@ -188,7 +196,7 @@ mod tests {
     use instrukt_connector::{
         Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
         ContextScope, ContextSelector, Earlier, EarlierCandidate, Inbox, Limits, OriginEvidence,
-        OriginMalformed, Place, PostOrigin, select_from_candidates,
+        OriginMalformed, Place, PostOrigin, RequestContext, select_from_candidates,
     };
     use instrukt_core::ids::{ProjectSlug, SessionRef};
     use jiff::Timestamp;
@@ -238,6 +246,7 @@ mod tests {
             _: &str,
             _: &str,
             text: &str,
+            _: RequestContext<'_>,
             selector: &mut dyn ContextSelector,
         ) -> Result<CapturedSource, ConnectorError> {
             let candidates = self.candidates_newest_first.iter().cloned().inspect(|_| {
@@ -256,10 +265,16 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&PostOrigin>,
+            _: RequestContext<'_>,
         ) -> Result<AnswerReceipt, AnswerError> {
             Ok(AnswerReceipt::default())
         }
-        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: &str,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn unavailable_notice(
@@ -267,13 +282,19 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
+            _: RequestContext<'_>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
     }
@@ -382,6 +403,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -448,6 +470,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -512,6 +535,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -564,6 +588,7 @@ mod tests {
                 receiving_session: None,
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -657,6 +682,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -694,6 +720,7 @@ mod tests {
                 receiving_session: None,
             },
             "reply",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -775,6 +802,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "new thread",
+            RequestContext::default(),
         )
         .await
         .unwrap();

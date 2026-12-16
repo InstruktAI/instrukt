@@ -11,8 +11,8 @@ use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
     ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
     EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, Limits, PermissionCheck, Place,
-    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, ResolvedTarget,
-    TargetError, TargetSpec,
+    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RequestContext,
+    ResolvedTarget, TargetError, TargetSpec,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -71,6 +71,7 @@ pub trait Connector: Send + Sync {
         _message: &str,
         _attachment: &Attachment,
         _max_bytes: usize,
+        _context: RequestContext<'_>,
     ) -> Result<FetchedAttachment, AttachmentFetchError> {
         Err(AttachmentFetchError::NotPermitted)
     }
@@ -103,6 +104,7 @@ pub trait Connector: Send + Sync {
         conversation: &str,
         message: &str,
         text: &str,
+        context: RequestContext<'_>,
         selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError>;
     /// Post one answer piece, optionally attaching opaque per-piece session
@@ -112,9 +114,15 @@ pub trait Connector: Send + Sync {
         conversation: &str,
         part: &str,
         origin: Option<&PostOrigin>,
+        context: RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError>;
     /// Post the core-supplied fixed refusal `text` to someone who is not answered.
-    async fn turn_away(&self, conversation: &str, text: &str) -> Result<(), ConnectorError>;
+    async fn turn_away(
+        &self,
+        conversation: &str,
+        text: &str,
+        context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError>;
     /// Make one bounded post of the core-supplied unavailable notice `text`,
     /// beginning with `member`'s provider mention. The caller records the attempt first.
     async fn unavailable_notice(
@@ -122,6 +130,7 @@ pub trait Connector: Send + Sync {
         conversation: &str,
         member: &str,
         text: &str,
+        context: RequestContext<'_>,
     ) -> Result<(), ConnectorError>;
     /// Send a private direct message to `recipient` (a provider user identity) with `text`,
     /// such as an MCP sign-in link or outcome notice. The connector tags it private so it
@@ -130,6 +139,7 @@ pub trait Connector: Send + Sync {
         &self,
         _recipient: &str,
         _text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         Err(DirectMessageError::Final(
             "this connector does not support direct messages".into(),
@@ -139,7 +149,12 @@ pub trait Connector: Send + Sync {
     fn place(&self, conversation: &str, message: &str) -> Place;
     /// Show `text` at `place`, or clear what is shown there with `None`;
     /// best effort.
-    async fn status(&self, place: &Place, text: Option<&str>) -> Result<(), ConnectorError>;
+    async fn status(
+        &self,
+        place: &Place,
+        text: Option<&str>,
+        context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError>;
     /// List full workspace members for this connector.
     async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
         Err(ConnectorError::new(

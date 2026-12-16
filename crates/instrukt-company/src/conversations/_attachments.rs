@@ -3,11 +3,12 @@
 //! composition (`project/instrukt/spec/feature/company/message-attachments`).
 use std::sync::Arc;
 
-use instrukt_connector::{Attachment, AttachmentFetchError, Connector};
+use instrukt_connector::{Attachment, AttachmentFetchError, Connector, RequestContext};
 use instrukt_core::config::{LlmAdmission, TurnFileLimitViolation, TurnFileLimits};
 use instrukt_outside::Wait;
 use instrukt_runner::runtime::TurnFile;
 
+use super::_binding::provider_conversation;
 use super::_envelopes::control_field;
 use super::_store::TurnKey;
 use super::_transcribe::{AudioInput, TranscribeError, Transcriber};
@@ -253,6 +254,7 @@ pub(super) async fn prepare_attachments(
     runtime_limits: Option<&TurnFileLimits>,
     k: &TurnKey<'_>,
     attachments: &[Attachment],
+    context: RequestContext<'_>,
 ) -> Result<Vec<PreparedAttachment>, AttachmentPrepUnavailable> {
     let mut prepared = Vec::with_capacity(attachments.len());
     let mut tracker = runtime_limits.map(TurnFileLimits::tracker);
@@ -296,7 +298,13 @@ pub(super) async fn prepare_attachments(
             let effective_max_file_bytes = MAX_TURN_FILE_BYTES.min(limits.max_bytes);
             let fetch_cap = effective_max_file_bytes.min(remaining_message_bytes);
             let fetched = match connector
-                .fetch_attachment(k.conversation, k.message, attachment, fetch_cap)
+                .fetch_attachment(
+                    provider_conversation(k.conversation),
+                    k.message,
+                    attachment,
+                    fetch_cap,
+                    context,
+                )
                 .await
             {
                 Ok(fetched) => fetched,
@@ -386,10 +394,11 @@ pub(super) async fn prepare_attachments(
         }
         let fetched = match connector
             .fetch_attachment(
-                k.conversation,
+                provider_conversation(k.conversation),
                 k.message,
                 attachment,
                 MAX_TRANSCRIPTION_AUDIO_BYTES,
+                context,
             )
             .await
         {
@@ -528,7 +537,7 @@ mod tests {
     use async_trait::async_trait;
     use instrukt_connector::{
         Admission, Attachment, AttachmentFetchError, CapturedSource, Connector, ConnectorError,
-        ContextSelector, FetchedAttachment, Inbox, Limits, Place,
+        ContextSelector, FetchedAttachment, Inbox, Limits, Place, RequestContext,
     };
     use instrukt_core::config::{
         LlmAdmission, LlmEndpointConfig, MediaTypeByteLimit, TurnFileLimits,
@@ -608,6 +617,7 @@ mod tests {
             _: &str,
             _: &str,
             text: &str,
+            _: RequestContext<'_>,
             _: &mut dyn ContextSelector,
         ) -> Result<CapturedSource, ConnectorError> {
             Ok(CapturedSource {
@@ -622,10 +632,16 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&instrukt_connector::PostOrigin>,
+            _: RequestContext<'_>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(Default::default())
         }
-        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: &str,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn unavailable_notice(
@@ -633,13 +649,19 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
+            _: RequestContext<'_>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn fetch_attachment(
@@ -648,6 +670,7 @@ mod tests {
             _: &str,
             _: &Attachment,
             max_bytes: usize,
+            _: RequestContext<'_>,
         ) -> Result<FetchedAttachment, AttachmentFetchError> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             self.seen_caps.lock().unwrap().push(max_bytes);
@@ -759,6 +782,7 @@ mod tests {
             None,
             &k,
             &[audio_att.clone(), video_att],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -785,6 +809,7 @@ mod tests {
             Some(&TEST_LIMITS),
             &k,
             &[empty_att],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -805,6 +830,7 @@ mod tests {
             Some(&TEST_LIMITS),
             &k,
             &[audio_att],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -824,6 +850,7 @@ mod tests {
             Some(&TEST_LIMITS),
             &k,
             &[oversized_att],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -863,6 +890,7 @@ mod tests {
                 size: Some((MAX_TURN_FILE_BYTES + 1) as u64),
                 locator: None,
             }],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -909,6 +937,7 @@ mod tests {
                 size: None,
                 locator: None,
             }],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -975,6 +1004,7 @@ mod tests {
                     locator: None,
                 },
             ],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -1050,6 +1080,7 @@ mod tests {
                     locator: None,
                 },
             ],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -1136,6 +1167,7 @@ mod tests {
                     locator: None,
                 },
             ],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -1180,6 +1212,7 @@ mod tests {
                 size: Some(4),
                 locator: None,
             }],
+            RequestContext::default(),
         )
         .await
         .unwrap_err();
@@ -1215,6 +1248,7 @@ mod tests {
                 size: Some(8),
                 locator: None,
             }],
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -1255,6 +1289,7 @@ mod tests {
                 size: Some(8),
                 locator: None,
             }],
+            RequestContext::default(),
         )
         .await
         .unwrap();

@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::DirectMessageError;
+use instrukt_connector::{DirectMessageError, RequestContext};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::params;
@@ -260,7 +260,7 @@ async fn deliver_pending_sign_in_dms(
                 item.server, item.link
             );
             connector
-                .direct_message(&item.recipient, &message)
+                .direct_message(&item.recipient, &message, RequestContext::default())
                 .await
                 .map(|_| ())
         };
@@ -349,7 +349,7 @@ async fn deliver_pending_sign_in_dms(
                 _ => continue,
             };
             connector
-                .direct_message(&item.recipient, &text)
+                .direct_message(&item.recipient, &text, RequestContext::default())
                 .await
                 .map(|_| ())
         };

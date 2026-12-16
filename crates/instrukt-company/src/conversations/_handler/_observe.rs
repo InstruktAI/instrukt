@@ -46,6 +46,15 @@ impl ConversationHandler {
             *cached = Some(Arc::clone(&empty));
             return Ok(empty);
         }
+        let validated = match self.validate_incoming(admitted_gen, k.company, incoming) {
+            Ok(validated) => validated,
+            Err(error) => {
+                self.clear_ephemeral(k);
+                return Err(KeyedOutcome::DeadLetter {
+                    failure: error.to_string(),
+                });
+            }
+        };
         let runtime_limits = admitted_gen
             .global()
             .runner_runtime()
@@ -60,6 +69,7 @@ impl ConversationHandler {
                     runtime_limits.as_ref(),
                     k,
                     &incoming.attachments,
+                    validated.request_context(),
                 )
                 .await
             }
@@ -422,19 +432,30 @@ impl ConversationHandler {
             .as_ref()
             .map_or_else(|| binding.semantic_key.clone(), ToString::to_string);
         let admitted = self.current.get();
-        let post_err = match self.connectors.open(&admitted, k.company, k.connector) {
-            Ok(connector) => {
-                let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
-                let mut err = None;
-                for part in &parts {
-                    if let Err(e) = connector.answer(k.conversation, part, None).await {
-                        err = Some(ConversationError::Refused(e.cause));
-                        break;
+        let post_err = match self.validate_incoming(&admitted, k.company, incoming) {
+            Ok(validated) => match self.connectors.open(&admitted, k.company, k.connector) {
+                Ok(connector) => {
+                    let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
+                    let mut err = None;
+                    for part in &parts {
+                        if let Err(e) = connector
+                            .answer(
+                                &validated.provider_conversation,
+                                part,
+                                None,
+                                validated.request_context(),
+                            )
+                            .await
+                        {
+                            err = Some(ConversationError::Refused(e.cause));
+                            break;
+                        }
                     }
+                    err
                 }
-                err
-            }
-            Err(error) => Some(ConversationError::from(error)),
+                Err(error) => Some(ConversationError::from(error)),
+            },
+            Err(error) => Some(error),
         };
         let now = self.now();
         let (recorded, claimed) =

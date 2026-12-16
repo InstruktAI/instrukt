@@ -10,6 +10,7 @@
 
 mod _attachments;
 mod _availability;
+mod _binding;
 mod _cold_history;
 mod _context;
 mod _delivery;
@@ -40,6 +41,7 @@ pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
+pub(crate) use _binding::{current_push_registration, provider_conversation};
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
 pub use _intake::{

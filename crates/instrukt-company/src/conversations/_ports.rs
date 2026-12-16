@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use instrukt_connector::{TargetKind, TargetSpec};
+use instrukt_connector::{RequestContext, TargetKind, TargetSpec};
 use instrukt_core::config::{Admitted, ConnectorNotify, Env};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
@@ -114,7 +114,7 @@ fn send_operator_alert_with(
             .map_err(company_error)?;
         match &resolved.kind {
             TargetKind::Direct { recipient } => connector
-                .direct_message(recipient, text)
+                .direct_message(recipient, text, RequestContext::default())
                 .await
                 .map(|_| ())
                 .map_err(company_error),
@@ -122,7 +122,12 @@ fn send_operator_alert_with(
                 let parts = super::_outbound::split(text, connector.limits().message_chars);
                 for part in &parts {
                     connector
-                        .answer(&resolved.conversation, part, None)
+                        .answer(
+                            &resolved.conversation,
+                            part,
+                            None,
+                            RequestContext::default(),
+                        )
                         .await
                         .map_err(company_error)?;
                 }

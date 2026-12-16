@@ -330,13 +330,14 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
         ).map_err(state::sql(path))?;
         let bindings = query.query_map([], |row| Ok((row.get::<_,Option<String>>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,bool>(4)?,row.get::<_,i32>(5)? != 0))).map_err(state::sql(path))?
             .collect::<Result<Vec<_>,_>>().map_err(state::sql(path))?;
-        let mut query = conn.prepare(
+        let company_owned = super::_binding::company_owned_turns_sql("t", "c.conversation");
+        let mut query = conn.prepare(&format!(
             "SELECT c.semantic_key,t.conversation,t.message,t.boundary,t.dispatch_command_id,t.observed_run_id,t.retry_count,t.packet_ref
              FROM connected_conversations c JOIN conversation_turns t ON t.company=c.company AND t.connector=c.connector
              WHERE c.company=?1 AND (t.dispatch_command_id IS NOT NULL OR t.observed_run_id IS NOT NULL OR t.retry_count > 0) AND
-             ((c.session_scope='conversation' AND c.conversation=t.conversation) OR (c.session_scope='company' AND NOT EXISTS(SELECT 1 FROM connected_conversations own WHERE own.company=t.company AND own.connector=t.connector AND own.conversation=t.conversation AND own.session_scope='conversation')))
+             ((c.session_scope='conversation' AND c.conversation=t.conversation) OR (c.session_scope='company' AND {company_owned}))
              ORDER BY c.semantic_key,t.conversation,t.message"
-        ).map_err(state::sql(path))?;
+        )).map_err(state::sql(path))?;
         let requests = query.query_map([company.as_str()], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,Option<String>>(5)?,row.get::<_,u32>(6)?,row.get::<_,Option<String>>(7)?))).map_err(state::sql(path))?
             .collect::<Result<Vec<_>,_>>().map_err(state::sql(path))?;
         Ok((bindings,requests))

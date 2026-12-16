@@ -143,6 +143,22 @@ pub fn set_turn_status(
             "this session is not bound to an active company conversation".into(),
         ));
     };
+    if super::_binding::registration_tag_of_binding(&binding.conversation).is_some()
+        || home
+            .company_dir(&binding.company)
+            .join(instrukt_core::config::COMPANY_DOCUMENT)
+            .exists()
+    {
+        let current_reg = super::_binding::current_push_registration_from_home(
+            home,
+            &binding.company,
+            &binding.connector,
+        )?;
+        super::_binding::verify_binding_registration(
+            &binding.conversation,
+            current_reg.as_deref(),
+        )?;
+    }
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let active = resolve_active_turn_within(home, caller, adapter, STATUS_OBSERVATION_TIMEOUT)
         .map_err(|err| ConversationError::Refused(err.to_string()))?

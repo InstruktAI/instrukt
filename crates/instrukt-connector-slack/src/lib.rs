@@ -14,8 +14,8 @@ use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
     DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
-    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, ResolvedTarget, Rule,
-    SecretResolver, Sender, TargetError, TargetSpec, Transport,
+    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
+    ResolvedTarget, Rule, SecretResolver, Sender, TargetError, TargetSpec, Transport,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -812,6 +812,7 @@ impl Connector for Slack {
         _message: &str,
         attachment: &instrukt_connector::Attachment,
         max_bytes: usize,
+        _context: RequestContext<'_>,
     ) -> Result<instrukt_connector::FetchedAttachment, instrukt_connector::AttachmentFetchError>
     {
         _files::fetch_attachment(&self.api, attachment, max_bytes).await
@@ -871,6 +872,7 @@ impl Connector for Slack {
         conversation: &str,
         message: &str,
         text: &str,
+        _context: RequestContext<'_>,
         selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
         let limit = usize::try_from(self.context_messages).unwrap_or(usize::MAX);
@@ -923,6 +925,7 @@ impl Connector for Slack {
         conversation: &str,
         part: &str,
         origin: Option<&PostOrigin>,
+        _context: RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
         self.api
             .answer(conversation, part, origin)
@@ -932,7 +935,12 @@ impl Connector for Slack {
             })
     }
 
-    async fn turn_away(&self, conversation: &str, text: &str) -> Result<(), ConnectorError> {
+    async fn turn_away(
+        &self,
+        conversation: &str,
+        text: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         self.api
             .post(conversation, text)
             .await
@@ -944,6 +952,7 @@ impl Connector for Slack {
         conversation: &str,
         member: &str,
         text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         self.api
             .post(conversation, &format!("<@{member}> {text}"))
@@ -955,6 +964,7 @@ impl Connector for Slack {
         &self,
         recipient: &str,
         text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         self.api
             .post_private_dm(recipient, text)
@@ -973,7 +983,12 @@ impl Connector for Slack {
 
     /// Show `text` on Slack's thread status line, or clear it with an empty
     /// status when `None`.
-    async fn status(&self, place: &Place, text: Option<&str>) -> Result<(), ConnectorError> {
+    async fn status(
+        &self,
+        place: &Place,
+        text: Option<&str>,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         self.api
             .status(&place.0, &place.1, text.unwrap_or(""))
             .await

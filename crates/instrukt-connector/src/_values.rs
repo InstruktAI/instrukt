@@ -202,6 +202,92 @@ pub enum PermissionCheck {
     Degraded { finding: String, wait: Option<Wait> },
 }
 
+/// Maximum serialized byte size for a persisted credential-free reply reference.
+pub const MAX_REPLY_REFERENCE_BYTES: usize = 4096;
+
+/// Current wire version of [`ReplyReferenceEnvelope`].
+pub const REPLY_REFERENCE_VERSION: u8 = 1;
+
+/// Neutral, credential-free metadata envelope stored inside
+/// `Incoming.reply_reference` and `conversation_turns.reply_reference` for push
+/// connectors. Carries only immutable verified activity ordering time,
+/// registration/conversation bindings, and an opaque provider destination
+/// payload (never bearer tokens, secrets, raw cards, or download URLs).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyReferenceEnvelope {
+    pub version: u8,
+    pub registration: String,
+    pub conversation: String,
+    pub activity_at: Timestamp,
+    pub destination: String,
+}
+
+impl ReplyReferenceEnvelope {
+    /// Validate envelope version, non-empty fields, and exact match against
+    /// `expected_registration` and `expected_conversation`.
+    pub fn validate(
+        &self,
+        expected_registration: &str,
+        expected_conversation: &str,
+    ) -> Result<(), &'static str> {
+        if self.version != REPLY_REFERENCE_VERSION {
+            return Err("unsupported reply reference version");
+        }
+        if self.registration.trim().is_empty() || self.conversation.trim().is_empty() {
+            return Err("reply reference is missing registration or conversation");
+        }
+        if self.destination.trim().is_empty() {
+            return Err("reply reference is missing destination");
+        }
+        if self.registration != expected_registration {
+            return Err("reply reference registration does not match current registration");
+        }
+        if self.conversation != expected_conversation {
+            return Err("reply reference conversation does not match target conversation");
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for ReplyReferenceEnvelope {
+    /// Redacts `destination` so provider service URLs never enter diagnostics.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplyReferenceEnvelope")
+            .field("version", &self.version)
+            .field("registration", &self.registration)
+            .field("conversation", &self.conversation)
+            .field("activity_at", &self.activity_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Verified, credential-free request/destination metadata passed by the host
+/// to connector operations. Absent for connection kinds such as Slack; required
+/// for push kinds such as Teams.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestContext<'a> {
+    pub registration: Option<&'a str>,
+    pub reply_reference: Option<&'a str>,
+}
+
+impl<'a> RequestContext<'a> {
+    pub const fn new(registration: Option<&'a str>, reply_reference: Option<&'a str>) -> Self {
+        Self {
+            registration,
+            reply_reference,
+        }
+    }
+}
+
+impl std::fmt::Debug for RequestContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestContext")
+            .field("registration", &self.registration)
+            .field("has_reply_reference", &self.reply_reference.is_some())
+            .finish()
+    }
+}
+
 /// What a connector supplies for one message addressed to the agent, as it
 /// arrives. The company whose connector received it is the host's to add.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +312,24 @@ pub struct Incoming {
     /// Provider-neutral references to files attached to this addressed message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Opaque provider-neutral registration identity for push connectors;
+    /// absent and omitted for connection kinds such as Slack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
+    /// Bounded, credential-free verified destination envelope serialized for
+    /// push connectors; absent and omitted for connection kinds such as Slack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_reference: Option<String>,
+}
+
+impl Incoming {
+    /// Verified request context carried by this incoming message.
+    pub fn request_context(&self) -> RequestContext<'_> {
+        RequestContext {
+            registration: self.registration.as_deref(),
+            reply_reference: self.reply_reference.as_deref(),
+        }
+    }
 }
 
 /// A provider page and the in-memory continuation for the next request within

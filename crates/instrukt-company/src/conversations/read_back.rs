@@ -317,6 +317,7 @@ mod tests {
             _: &str,
             _: &str,
             text: &str,
+            _: instrukt_connector::RequestContext<'_>,
             _: &mut dyn ContextSelector,
         ) -> Result<CapturedSource, ConnectorError> {
             Ok(CapturedSource {
@@ -331,10 +332,16 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&PostOrigin>,
+            _: instrukt_connector::RequestContext<'_>,
         ) -> Result<AnswerReceipt, AnswerError> {
             Ok(AnswerReceipt::default())
         }
-        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: &str,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn unavailable_notice(
@@ -342,13 +349,19 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
+            _: instrukt_connector::RequestContext<'_>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
     }
@@ -380,6 +393,8 @@ mod tests {
             is_direct: false,
             thread: None,
             attachments: Vec::new(),
+            registration: None,
+            reply_reference: None,
         }
     }
 

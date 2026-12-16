@@ -759,10 +759,9 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Condvar, Mutex};
 
-        use instrukt_connector::Declaration;
         use instrukt_core::config::{
             COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, NativeCapabilities,
-            RuntimeDeclaration, install_connector_declarations, install_runtime_declarations,
+            RuntimeDeclaration, install_runtime_declarations,
         };
 
         static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
@@ -784,15 +783,6 @@ mod tests {
             legacy_history_normalizer: None,
         };
         static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
-        static SLACK_DECLARATION: Declaration = Declaration {
-            key: "slack",
-            transport: instrukt_connector::Transport::Connection,
-            message_chars: 12_000,
-            fields: &[],
-            setup: "",
-            manifest: None,
-        };
-        static CONNECTORS: [&Declaration; 1] = [&SLACK_DECLARATION];
 
         struct RecordingConnectors {
             opened: Arc<AtomicUsize>,
@@ -827,7 +817,7 @@ mod tests {
         }
 
         install_runtime_declarations(&RUNTIMES);
-        install_connector_declarations(&CONNECTORS);
+        crate::install_test_connectors();
 
         let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(root.path().to_path_buf());
