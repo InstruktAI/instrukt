@@ -235,9 +235,19 @@ entry rather than discovered by the running runner):
   up;
 - a value in the home's secrets file for each secret the declaration references,
   not blank;
+<!-- planned-change:teams-connector -->
 - at admission, the provider permissions the connector requires, as the provider
   reports them for the connector's own token
   (`project/instrukt/spec/feature/company/slack-connector`).
+<!-- change:teams-connector -->
+- for a kind receiving public requests, the corresponding registration
+  and route under `project/instrukt/spec/domain/configuration`. A conflicting
+  route withholds that intake without disabling unrelated connectors.
+- the kind's provider readiness check at admission. Its scope depends on
+  what the provider can establish before a message arrives
+  (`project/instrukt/spec/feature/company/slack-connector`,
+  `project/instrukt/spec/feature/company/teams-conversations`).
+<!-- /planned-change:teams-connector -->
 
 Every declared connector also carries a required non-blank `handle` naming the
 channel handle people address for that connector (for example `@office` or

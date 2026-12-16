@@ -138,6 +138,13 @@ Ingress claims share the cluster stream's duplicate window.
 
 ### Local conversation stream (`INSTRUKT_CONVERSATIONS`)
 
+<!-- planned:teams-connector -->
+A remote conversation request and its acknowledgement use live, paired
+subjects outside every stream on the TLS-first cluster endpoint
+(`project/instrukt/spec/domain/runner`). Local delivery skips that exchange.
+In both placements only the destination retains the addressed message.
+<!-- /planned:teams-connector -->
+
 Company inbound messages use a dedicated file-backed JetStream stream
 `INSTRUKT_CONVERSATIONS` on the local NATS endpoint alone (never on the cluster
 endpoint). Whenever any company home declares a connector — even when

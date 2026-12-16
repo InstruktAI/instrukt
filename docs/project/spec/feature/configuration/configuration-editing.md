@@ -116,6 +116,7 @@ verb.
   in one or a few lines: the text the type declares, which the specification
   owning the key states. A key that holds a `${NAME}` reference says so and
   names `instrukt secrets set` as the way its value is written.
+<!-- planned-change:teams-connector -->
 - Under `connectors`, it shows each connector kind instrukt has, with the
   fields its declaration takes and the kind's setup: what is created at the
   provider, with any manifest the kind's specification gives in full, which
@@ -123,6 +124,13 @@ verb.
   where the agent has to be made present. A kind's declaration and setup are
   published by the company context as data
   (`project/instrukt/spec/domain/company`); this verb prints them.
+<!-- change:teams-connector -->
+- Under `connectors`, show each kind's declared fields and setup, including
+  its full manifest when present, credential references, any inbound route,
+  provider approvals and checks for access. The company context supplies
+  these as data (`project/instrukt/spec/domain/company`). Schema inspection
+  makes no provider request.
+<!-- /planned-change:teams-connector -->
 - `<path>` is a dotted key path, such as `mcp` or `connectors.<kind>`; the
   output is then that key and what lies under it. A path the document cannot
   declare fails non-zero, naming the keys it can declare at that level.

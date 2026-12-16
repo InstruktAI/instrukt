@@ -1,5 +1,5 @@
 ---
-source_sha256: 58e5cebe380c3418e03bb6fab41fa51ebe42a2c5d2313c6be389a5b64915dd7a
+source_sha256: 39cf6999d8537033481dc36d67f2bdc8a8a14df34ebe59edb9b08d04fb6e68ac
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -11,6 +11,9 @@ model: gpt-6.3-astra
 ### Machine MCP sign-in
 - MUST use synthetic host client, loopback OAuth and MCP service, candidate receiver and ephemeral NATS in one isolated slot; follow CLI link through receiver, check identity seen by service on subsequent invocation in separate process with same isolated home -- prove persisted login across processes (`project/instrukt/spec/feature/runner/mcp-access`).
 - blind spots = vendor registration, real browser consent and reach of remote revocation.
+### Teams conversation intake
+- MUST use local webhook and daemon slots, synthetic company declarations, temporary credentials, isolated NATS and loopback receiver. Split placement -> separate roots, TLS-first cluster endpoint and distinct local stores. Observe destination stream acceptance and runtime delivery, separate reply process on same destination home. Keep private keys and message bodies in slot (`sdlc/policy/security-awareness`).
+- MUST exercise client boundary with signed exchanges against controlled Microsoft service double, preserve production trust and endpoint checks, record where candidate cannot reach double. No declared Teams sandbox. Local blind spots = public routing, real consent, file sharing, preservation of bot identity and card content in history.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges); CI macOS-runner-only surface class -> execution host = `ci` via trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` (`candidate_ref`, `candidate_sha`, optional `test_filter`, optional `stt_timings`).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

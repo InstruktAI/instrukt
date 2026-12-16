@@ -175,6 +175,7 @@ onboarded company runs step 11, then step 7, then step 10.
    declaration takes; `instrukt config schema --company <key>
    connectors.<kind>` shows that kind's setup at the provider and the app it
    installs. When the company's messaging app has a kind there:
+<!-- planned-change:teams-connector -->
    - Prepare the app from that setup. Lead the workspace's administrator
      through creating and installing it, one action at a time, each with what
      you prepared and what they see when it is done.
@@ -190,6 +191,24 @@ onboarded company runs step 11, then step 7, then step 10.
      `im:read`; when you add a scope to an app already installed, the
      administrator reinstalls it to the workspace and enters the bot token it
      then issues.
+<!-- change:teams-connector -->
+   - Prepare the app from the kind's setup. If it calls a public endpoint,
+     prepare the exact HTTPS address and have the platform operator route it
+     through the existing ingress. Resume when the operator confirms the
+     route is ready for controlled checks. Keep machine credentials with
+     the platform operator. Leave ingress unchanged for a kind that connects out.
+   - Show each approver what the app can read and do. Guide the administrator
+     through registration and the company's authority choices, then each
+     required owner through installation and consent. Resume when they see
+     the expected grants in the provider's controls. Follow the kind's setup
+     when permissions change.
+   - Have the credential holder enter each secret through private entry into
+     the store named by setup. Confirm the references resolve without showing
+     values. Declare the connector with `instrukt config patch` against the
+     company worktree's current revision, including its channel `handle`,
+     optional `purpose` and the fields the kind requires.
+<!-- /planned-change:teams-connector -->
+<!-- planned-change:teams-connector -->
    - Run `instrukt config validate --company <key>`; it names each token that
      is missing or blank, which you have entered and stored, and validate
      again. Once valid, commit the change in the onboarding worktree (allowing
@@ -197,6 +216,15 @@ onboarded company runs step 11, then step 7, then step 10.
      validated configuration-only commits per `general/policy/commits`); step 8
      pushes and integrates the worktree onto `main` so the runner admits it
      from committed `main` and CI updates `SKILL.md` on merge.
+<!-- change:teams-connector -->
+   - Validate the company with `instrukt config validate`. Resolve missing
+     prerequisites with their owners and validate again. Once valid,
+     commit the change in the onboarding worktree (allowing
+     `pre-commit` to render and stage `AGENTS.md`, using `--exempt` for
+     validated configuration-only commits per `general/policy/commits`); step 8
+     pushes and integrates the worktree onto `main` so the runner admits it
+     from committed `main` and CI updates `SKILL.md` on merge.
+<!-- /planned-change:teams-connector -->
    - Recommend creating a `#knowledge` channel (or designating an existing
      channel in company knowledge) and inviting the agent's channel handle so
      non-admin knowledge proposals land in one shared review channel from day
@@ -257,8 +285,19 @@ onboarded company runs step 11, then step 7, then step 10.
    A missing identity or source finding stays open in step 10 with the prior
    outputs preserved. This procedure grants no writes to another company's
    repository and imposes no all-company release gate.
+<!-- planned-change:teams-connector -->
 9. **Prove that a person is answered.** With a person of the company present,
    have them address the agent where they talk, and read:
+<!-- change:teams-connector -->
+9. **Prove that a person is answered.** For a public endpoint, verify that
+   only the intended home accepts a request. On separate computers, prove
+   the protected route in both directions. Run each kind's setup checks in
+   every installed scope with the company and its approvers. A valid
+   declaration alone cannot establish provider access. Report a missing
+   grant or failed check in step 10 and keep that route out of service
+   until the check passes. With a person of the company present, have
+   them address the agent where they talk, and read:
+<!-- /planned-change:teams-connector -->
    - the answer arrives in the same conversation and nowhere else;
    - asked what it can do, the agent names the company's connected services
      and explains in plain business language that it keeps and updates the

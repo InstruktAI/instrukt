@@ -116,6 +116,7 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   `instrukt docs get <procedure-id> --closure` before the message is handled.
   The procedure is read from current publication when the session starts; a
   woken session keeps the assignment it started with.
+<!-- planned-change:teams-connector -->
 - Under `session_scope: conversation` (the default), each `(company, connector,
   conversation)` has its own session keyed by
   `instrukt:conversation:<company>:<connector>:<conversation>`. Under
@@ -130,6 +131,25 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   alongside the conversation-context and member envelopes so the shared agent
   maintains cross-user awareness and knows which conversation ID to address when
   replying.
+<!-- change:teams-connector -->
+- Under `session_scope: conversation` (the default), each `(company, connector,
+  conversation)` has its own session keyed by
+  `instrukt:conversation:<company>:<connector>:<conversation>`. Under
+  `session_scope: company`, one shared standing session keyed by
+  `instrukt:conversation:<company>:<connector>` serves all admitted direct
+  messages and channel threads of that `(company, connector)` serially. For a push
+  connector both keys also distinguish its provider registration. The same
+  connector name under another registration cannot acquire an existing
+  binding or its admitted destinations (`sdlc/policy/security-awareness`). Every
+  incoming turn delivered to a company-scoped session is preceded by a sanitized
+  turn-context header naming the connector, opaque conversation ID,
+  direct-message flag, connector-supplied thread identifier (when threaded) and
+  display label (when available), and authoritative speaker metadata (provider
+  ID, email, administrator flag, and sanitized display name on separate fields),
+  alongside the conversation-context and member envelopes so the shared agent
+  maintains cross-user awareness and knows which conversation ID to address when
+  replying.
+<!-- /planned-change:teams-connector -->
 - **Binding-pinned policy and scope transitions:** a connector's declared
   `role` and `session_scope` are recorded on the durable conversation binding
   when it is created and remain fixed for that binding's lifetime (so an
@@ -310,6 +330,13 @@ reason in its lifetime (`sdlc/policy/state-storage`). The same person's
 other contributions can still appear as context.
 
 ### The answer back
+
+<!-- planned:teams-connector -->
+For a provider requiring a verified destination, the selected conversation
+also needs the reply reference under `project/instrukt/spec/domain/company`.
+If verification fails, the answer stays unsent. Status, refusal and outage
+handling preserve that same audience (`sdlc/policy/security-awareness`).
+<!-- /planned:teams-connector -->
 
 - **Universal explicit frontstage:** Raw turn output is never scraped from a
   runtime database or posted to any channel. Every company connector and role
@@ -494,6 +521,13 @@ code-owned constants declared with the company conversation core
 (`project/instrukt/spec/domain/company`).
 
 ### After the agent was offline
+
+<!-- planned:teams-connector -->
+A push connector has no socket to reconnect and runs no discovery scan.
+Before acceptance it depends on provider redelivery. Reading a known
+discussion for context cannot recover an unseen question. After acceptance
+the local stream owns delivery (`project/instrukt/spec/feature/runner/event-transport`).
+<!-- /planned:teams-connector -->
 
 A connector with history reads back what was written while disconnected
 (`project/instrukt/spec/feature/company/slack-connector`), using a minimal

@@ -40,6 +40,24 @@ This covers the local boundary in `project/instrukt/spec/feature/runner/mcp-acce
 It cannot establish vendor registration, real browser consent or the reach
 of revocation at a remote provider.
 
+<!-- planned:teams-connector -->
+### Teams conversation intake
+
+Use the local webhook and daemon slots with synthetic company declarations,
+temporary credentials and isolated NATS. Exercise the receiver on loopback.
+For split placement use separate roots, a TLS-first cluster endpoint and
+distinct local stores. Observe acceptance at the destination stream and
+delivery at the runtime boundary. A separate reply process uses that same
+destination home. Keep private keys and message bodies inside the slot
+(`sdlc/policy/security-awareness`).
+
+Signed exchanges with a controlled Microsoft service double exercise the
+client boundary. Keep production trust and endpoint checks intact. Record
+where the candidate binary cannot reach the double. There is no declared
+Teams sandbox. Local evidence cannot establish public routing, real consent,
+file sharing or preservation of bot identity and card content in history.
+<!-- /planned:teams-connector -->
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,

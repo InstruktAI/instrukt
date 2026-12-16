@@ -5,16 +5,25 @@ description: "One loopback receiver verifies and unconditionally relays authenti
 
 ## What it is
 
+<!-- planned-change:teams-connector -->
 Exactly one configured ingress computer accepts external requests for the
 cluster, and exactly one computer reacts to them: the ingress, or the computer
 `ingress.reactions` names. Every other computer consumes cluster events without
 an inbound public listener. The receiver verifies and publishes facts; local reactions consume the
 same stream as remote reactions, without a direct request-dispatch path.
+<!-- change:teams-connector -->
+One configured computer receives external requests for the cluster.
+For external events, the ingress or its designated reacting computer
+consumes the published facts through the same stream as remote consumers.
+Conversation requests have a separate destination and acceptance boundary
+(`project/instrukt/spec/domain/runner`).
+<!-- /planned-change:teams-connector -->
 
 ## Canonical fields
 
 ### Receiver and public edge
 
+<!-- planned-change:teams-connector -->
 The global-only `ingress.computer` names the existing stable instrukt machine ID,
 not a hostname inferred at runtime. Only that computer serves source endpoints
 and the MCP sign-in return.
@@ -24,6 +33,17 @@ computer whenever `runner.runtime` is configured or the computer acts as a
 receive-only ingress, and so does `ingress.url` set there; an empty map or a
 non-runner, non-receive-only machine does not. Installation/withdrawal
 mechanisms belong to S7.
+<!-- change:teams-connector -->
+The global-only `ingress.computer` names the existing stable instrukt machine ID.
+Only that computer serves source endpoints, the MCP sign-in return and
+configured conversation routes.
+The receiver checks placement before serving and exits when no longer ingress.
+A valid nonempty `webhooks:` source set supplies receiver demand on the ingress
+computer whenever `runner.runtime` is configured or the computer acts as a
+receive-only ingress, and so does `ingress.url` set there; an empty map or a
+non-runner, non-receive-only machine does not. Installation/withdrawal
+mechanisms belong to S7.
+<!-- /planned-change:teams-connector -->
 
 The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`.
 A local operator-controlled edge terminates TLS, filters abuse and forwards only
@@ -36,6 +56,15 @@ NATS endpoint as a bounded, short-lived entry that is no event
 (`project/instrukt/spec/feature/runner/mcp-access`). The edge
 filters abuse of this path, its rate and size, as for sources. No
 session-control, work-command or general public API surface is exposed.
+
+<!-- planned:teams-connector -->
+The edge forwards a conversation POST only on its configured path, with
+the provider authorization header and body intact. Limit request size,
+rate and duration there and at the receiver. Keep authorization and message
+content out of access logs (`sdlc/policy/security-awareness`). An unavailable
+verification or handoff returns a temporary failure. An authenticated
+activity that addresses nobody needs no handoff.
+<!-- /planned:teams-connector -->
 
 The admitted service manager holds the listening socket across receiver restarts
 and passes it to each process. Connections queue during restart within provider
