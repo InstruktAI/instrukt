@@ -256,6 +256,13 @@ It translates directory evidence, message history and file references into
 the shared connector vocabulary under
 `project/instrukt/spec/feature/company/teams-conversations`.
 
+The adapter verifies a channel file's effective grants against the current
+audience. For a site-local group it resolves membership only on the verified
+site of that channel, using a separate read credential scoped to selected
+sites. It counts only identified principals with proven coverage. Neither
+the folder location nor a group name establishes permission
+(`sdlc/policy/security-awareness`).
+
 An admitted message can require its provider record to complete its file
 list. The connector supplies that ordered list before attachment preparation,
 even when the notification named no files. The core distinguishes an
@@ -692,6 +699,7 @@ The company context emits no events.
 
 <!-- planned:teams-connector -->
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md) — choice of Microsoft protocol client and transport boundary.
+- [project/instrukt/adr/0011-resolve-channel-site-groups](../../adr/0011-resolve-channel-site-groups.md) — resolution of site-local grants for channel files.
 <!-- /planned:teams-connector -->
 
 - [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
@@ -757,4 +765,5 @@ The company context emits no events.
 ## See Also
 
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md)
+- [project/instrukt/adr/0011-resolve-channel-site-groups](../../adr/0011-resolve-channel-site-groups.md)
 <!-- /planned-change:teams-connector -->
