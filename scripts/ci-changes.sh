@@ -20,6 +20,8 @@ ratchet=false binary=false
 rust_mode=none rust_lib_mode=none rust_packages='' rust_lib_packages=''
 force_workspace_rust=false
 fallback_all=false
+reused=false
+pr_proof_eligible=false
 reason=classified
 
 everything() {
@@ -230,6 +232,8 @@ emit() {
         "rust_packages=$rust_packages" \
         "rust_lib_packages=$rust_lib_packages" \
         "precommit_skip=${skip#,}" \
+        "reused=$reused" \
+        "pr_proof_eligible=$pr_proof_eligible" \
         "reason=$reason" \
         "selection_complete=true"
 }
@@ -273,6 +277,17 @@ case "${1:-}" in
     ;;
 esac
 
+if [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+    if [ "${PUSH_REUSED:-}" = "true" ]; then
+        reused=true
+        reason=${PUSH_PROOF_REASON:-verified-pr-run}
+        emit
+        exit 0
+    fi
+    everything "${PUSH_PROOF_REASON:-push-no-verified-pr}"
+    emit
+    exit 0
+fi
 if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
     everything non-pr-event
     emit
@@ -285,4 +300,9 @@ if ! diff_to_file "$BASE_SHA...$HEAD_SHA" "$tmp/paths"; then
     unreadable "the pull request's changed files could not be read" unreadable-diff
 fi
 classify_file "$tmp/paths"
+if proof_out=$("$script_dir/ci-evidence.sh" --pr-eligible 2>/dev/null); then
+    case "$proof_out" in
+    *"eligible=true"*) pr_proof_eligible=true ;;
+    esac
+fi
 emit
