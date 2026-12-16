@@ -316,33 +316,15 @@ fn dispatch_one(
     }
     let (role, occurrence) = match assignment.lane {
         Lane::TaskRun => {
-            let timing = candidate.timing.as_ref()?;
-            let pending = match crate::keyed::pending_task(
-                cx.home,
-                project.slug.as_str(),
-                todo.as_str(),
-                timing.last_fired.as_ref().map(|f| f.occurrence),
-            ) {
-                Ok(pending) => pending,
+            let occurrence = match select_task_occurrence(cx, project, candidate) {
+                Ok(Some(occurrence)) => occurrence,
+                Ok(None) => return None,
                 Err(error) => {
-                    tracing::warn!(event="task_start_unreadable",error=%error);
+                    tracing::warn!(event = "task_start_unreadable", error = %error);
                     return None;
                 }
             };
-            if let Some(occurrence) = pending {
-                (RoleName::parse(TASK_RUNNER_ROLE).ok()?, Some(occurrence))
-            } else {
-                match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
-                    Decision::Fire {
-                        occurrence,
-                        catch_up,
-                    } => {
-                        tracing::info!(event = "task_due", project = %project.slug, todo = %todo, occurrence = %occurrence, catch_up);
-                        (RoleName::parse(TASK_RUNNER_ROLE).ok()?, Some(occurrence))
-                    }
-                    Decision::NotDue | Decision::InFlight => return None,
-                }
-            }
+            (RoleName::parse(TASK_RUNNER_ROLE).ok()?, Some(occurrence))
         }
         Lane::Prepare | Lane::Work => (assignment.orchestrator?, None),
     };
@@ -528,6 +510,42 @@ fn dispatch_one(
     }
     tracing::info!(event = "todo_dispatched", project = %project.slug, todo = %todo, session = %started.session);
     Some(Dispatched::Started { todo: todo.clone() })
+}
+
+/// Selects the next due or pending task occurrence without performing role
+/// discovery, claim acquisition, or native launch.
+fn select_task_occurrence(
+    cx: &DispatchContext<'_>,
+    project: &ProjectRef,
+    candidate: &PickupCandidate,
+) -> Result<Option<Timestamp>, StateError> {
+    let Some(timing) = candidate.timing.as_ref() else {
+        return Ok(None);
+    };
+    if let Some(occurrence) = crate::keyed::pending_task(
+        cx.home,
+        project.slug.as_str(),
+        candidate.todo.as_str(),
+        timing.last_fired.as_ref().map(|f| f.occurrence),
+    )? {
+        return Ok(Some(occurrence));
+    }
+    match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
+        Decision::Fire {
+            occurrence,
+            catch_up,
+        } => {
+            tracing::info!(
+                event = "task_due",
+                project = %project.slug,
+                todo = %candidate.todo,
+                occurrence = %occurrence,
+                catch_up,
+            );
+            Ok(Some(occurrence))
+        }
+        Decision::NotDue | Decision::InFlight => Ok(None),
+    }
 }
 
 /// Appends a start that found no model in the order, in a transaction of
