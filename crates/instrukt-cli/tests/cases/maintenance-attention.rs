@@ -365,7 +365,13 @@ fn unreadable_worktree_blocks_advance_and_reaches_owner_once() -> Result<(), Box
     common::wait_until(
         "checkout stall delivered to owner",
         Duration::from_secs(20),
-        || harness.runtime.message_count("s1") >= 1,
+        || {
+            harness
+                .runtime
+                .threads()
+                .first()
+                .is_some_and(|id| harness.runtime.message_count(id) >= 1)
+        },
     );
     assert_eq!(harness.runtime.threads().len(), 1);
     assert_eq!(harness.runtime.message_count("s1"), 1);
