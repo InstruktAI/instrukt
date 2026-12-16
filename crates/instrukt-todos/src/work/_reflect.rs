@@ -408,13 +408,6 @@ enum UploadError {
     GitHub(GitHubError),
 }
 
-fn on_missing_address(allow_reconcile: bool) -> impl FnOnce(GitHubError) -> UploadError {
-    move |err| match err {
-        GitHubError::NotFound { .. } if allow_reconcile => UploadError::MissingAddress,
-        other => UploadError::GitHub(other),
-    }
-}
-
 fn clear_artifact_remote(artifact: &mut super::_model::Artifact) {
     artifact.address = None;
     for version in &mut artifact.versions {
@@ -492,8 +485,9 @@ fn upload_artifact_once(
         .max()
         .unwrap_or(0);
     let mut remote = match artifact.address {
-        Some(address) if recovered => remote_versions(gh, number, address, confirmed)
-            .map_err(on_missing_address(allow_reconcile))?,
+        Some(address) if recovered => {
+            remote_versions(gh, number, address, confirmed).map_err(UploadError::GitHub)?
+        }
         _ => Vec::new(),
     };
     // Uploaded or matched versions map strictly after `floor`; a version
@@ -558,13 +552,16 @@ fn upload_artifact_once(
             Some(address) => {
                 let path = format!("/issues/{number}/artifacts/{address}");
                 let body = json!({"body": content});
-                matches!(
-                    send(reflection, target, version_identity, || {
-                        gh.patch(&path, &body)
-                    })
-                    .map_err(on_missing_address(allow_reconcile))?,
-                    Sent::Accepted(_)
-                )
+                match send(reflection, target, version_identity, || {
+                    gh.patch(&path, &body)
+                }) {
+                    Ok(Sent::Accepted(_)) => true,
+                    Ok(Sent::Refused) => false,
+                    Err(GitHubError::NotFound { .. }) if allow_reconcile => {
+                        return Err(UploadError::MissingAddress);
+                    }
+                    Err(err) => return Err(UploadError::GitHub(err)),
+                }
             }
         };
         if !sent {
@@ -577,13 +574,11 @@ fn upload_artifact_once(
                 message: "a created artifact without a number".to_owned(),
             }));
         };
-        let newest =
-            newest_version(gh, number, address).map_err(on_missing_address(allow_reconcile))?;
-        version.remote = match newest {
+        version.remote = match newest_version(gh, number, address).map_err(UploadError::GitHub)? {
             Some((n, digest)) if n > floor && digest == version.digest.as_str() => Some(n),
             _ => {
-                remote = remote_versions(gh, number, address, floor)
-                    .map_err(on_missing_address(allow_reconcile))?;
+                remote =
+                    remote_versions(gh, number, address, floor).map_err(UploadError::GitHub)?;
                 remote
                     .iter()
                     .rev()
