@@ -22,24 +22,18 @@ truth at each section's declared altitude (`general/principle/priming`).
 ## Preconditions
 
 - A complete draft or existing public surface is in hand to inspect.
-- The target surface is bound (with per-section positive jobs and verification
-  modes for multi-job pages) and a voice brief is recorded in
-  `project/<slug>/concept/marketing-strategy`. If that fill or its voice brief
-  is absent, report the gap rather than inventing an ad hoc audience binding or
-  style target.
+- `project/<slug>/concept/marketing-strategy` binds the target surface and
+  records a voice brief.
 - Authoritative company, product, or legal sources are reachable for the
   verification pass.
 
 ## Steps
 
-1. **Resolve each target surface and its configured section contract.** Read
-   the target surface's full binding from
-   `project/<slug>/concept/marketing-strategy`: bound audience profile
-   (existing tools, assumptions, concerns), awareness stages, top-down
-   commercial essence, ranked differentiator and strongest credible example,
-   voice brief (anchor, per-audience modulation, and sample passages),
-   per-section positive jobs, declared verification modes with governing truth
-   sources, awareness-matched next steps, and settled choices.
+1. **Resolve each target surface and its configured section contract.** In
+   `project/<slug>/concept/marketing-strategy`, read the target surface's
+   binding (`marketing/concept/positioning-and-awareness`), its bound audience
+   profile, the top-down commercial essence with its ranked differentiator and
+   strongest credible example, and the voice brief.
 
    Judge each audience surface cleanly against its own configured contract.
    When reviewing multiple surfaces across different audiences (such as a
@@ -57,12 +51,9 @@ truth at each section's declared altitude (`general/principle/priming`).
    incompatible audiences call for separation:
 
    - **Pass A — Pure bound-reader chair (no technical specs or legal docs
-     loaded).** Receive the complete reader-facing binding: the draft surface,
-     bound audience profile (existing tools, assumptions, concerns), awareness
-     stage, top-down commercial essence, ranked differentiator and strongest
-     credible example where applicable, each section's positive job, the voice
-     brief, awareness-matched next step, and settled choices. Judge cold as an
-     impatient, sharp member of the bound audience:
+     loaded).** Receive the draft surface and the reader-facing part of Step
+     1's reading: everything except verification modes and their governing
+     sources. Judge cold as an impatient, sharp member of the bound audience:
      - *Top-down impact and action:* whether orienting commercial and action
        sections land the ranked outcome and strongest credible example quickly
        — flagging openings derived bottom-up from technical lists, timid
@@ -71,24 +62,26 @@ truth at each section's declared altitude (`general/principle/priming`).
        pages.
      - *Audience fit, altitude, and respect:* whether the copy honors what this
        reader already uses, knows, and assumes without caricaturing familiar
-       tools or advertising everyday defaults (ordinary language, routine login
-       scoping) as opening hooks.
-     - *Voice fidelity:* whether each section holds the project's declared
-       voice anchor, per-audience modulation, and sample-passage cadence
-       without sliding into generic business prose or slogan parody.
+       tools or advertising everyday defaults as opening hooks.
+     - *Voice fidelity:* whether each section holds the project's voice brief
+       without sliding into generic business prose, slogan parody, booster
+       adjectives, vague abstractions, or pitch phrasing that could describe
+       unrelated offers.
      - *Pacing, show-over-tell, and continuity:* whether scanning headings
-       conveys the arc, each beat carries one sharp idea, purchase-ready or
-       evaluation sections match reader readiness, stories reach their human
-       payoff, settled choices hold, and the next step matches the awareness
-       stage.
+       conveys the arc, each beat carries one sharp idea free of fact-stacked
+       specification clauses, purchase-ready or evaluation sections match
+       reader readiness, stories reach their human payoff, settled choices
+       hold, and the next step matches the awareness stage.
 
    - **Pass B — Grounded truth and plausibility verification.** Receive the
      draft surface, each section's positive job, its declared verification mode
      from `marketing/concept/positioning-and-awareness`, and the governing
      truth sources for the claims and promises that section actually makes
      (`general/principle/grounding`). Check operational plausibility (every
-     stated or implied trigger or behavior holds up literally on first read)
-     and evidence honesty (`marketing/concept/proof-and-honesty`). Apply each
+     stated or implied trigger or behavior holds up literally on first read,
+     with no shorthand implying a trigger or capability the system does not
+     perform) and evidence honesty (`marketing/concept/proof-and-honesty`).
+     Apply each
      section's verification mode to set emphasis and altitude-matched closure:
      - *Unsupported or untrue promises on any section:* state closure as
        aligning the claim with verified evidence (including checking ownership,
@@ -100,11 +93,8 @@ truth at each section's declared altitude (`general/principle/priming`).
        as returning to an honest buyer-level outcome while the owning
        evaluation or legal page carries the technical/legal scope.
      - *`competitor-grounding`, `narrative-plausibility`, `spec-fidelity`, and
-       `legal-compliance`:* verify each against the exact standard defined in
-       `marketing/concept/positioning-and-awareness` — distinguishing vendor
-       docs (capabilities) from buyer-workflow evidence (buyer experience),
-       confirming standalone illustrative framing and payoffs on showcases, and
-       requiring one-to-one precision on technical and legal surfaces.
+       `legal-compliance`:* verify each against the exact standard its mode
+       sets in `marketing/concept/positioning-and-awareness`.
 
 3. **Reconcile Pass A and Pass B per surface and section.** Merge findings from
    both passes surface-by-surface and section-by-section, resolving any tension
@@ -126,19 +116,16 @@ truth at each section's declared altitude (`general/principle/priming`).
 
 ## Outputs
 
-- Per-surface, per-section reconciled findings grounded in
-  `project/<slug>/concept/marketing-strategy`,
-  `marketing/policy/audience-split-craft`,
-  `marketing/concept/proof-and-honesty`, and authoritative sources, with
-  altitude-matched closure conditions.
+- Reconciled findings per surface and section, each with its altitude-matched
+  closure condition.
 - Any recurring positioning, voice, section-contract, or upstream craft lessons
   surfaced for consolidation.
 
 ## Recovery
 
 - **`project/<slug>/concept/marketing-strategy` or its voice brief is
-  missing:** report the missing fill or voice brief; evaluate only objective
-  factual, plausibility, or already-bound defects until established via
+  missing:** report the gap; evaluate only objective factual, plausibility, or
+  already-bound defects until it is established via
   `marketing/procedure/positioning-and-strategy`.
 - **A multi-job page lacks per-section bindings or verification modes:** flag
   the coarse binding as a strategy gap and evaluate each section against its
@@ -148,14 +135,6 @@ truth at each section's declared altitude (`general/principle/priming`).
   sources:** check authoritative product or competitor documentation before
   passing the claim; flag ungrounded claims as findings or surface to the
   owner.
-
-## Discipline
-
-Hold the judge stance cleanly: run Pass A first in a clean bound-reader context
-without technical/legal contamination, run Pass B strictly against each
-section's verification mode and actual promises with altitude-matched closures,
-reconcile per surface and section, and report findings without silently
-rewriting copy or reopening strategy.
 
 ## See Also
 

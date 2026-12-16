@@ -15,28 +15,25 @@ visibility: internal
 
 ### Surface binding and continuity
 
-- **Bind every surface and section before authoring.** Read the bound audience,
-  primary awareness stage, positive job, verification mode, and conversion next
-  step for the surface — and each distinct section on multi-job pages — from
-  `project/<slug>/concept/marketing-strategy` before drafting or editing any
-  public surface, staying inside each single job rather than duplicating sibling
-  pages or sections.
+- **Write each surface and section from its binding.** Take the binding
+  (`marketing/concept/positioning-and-awareness`) for the surface — and for
+  each distinct section on a multi-job page — from
+  `project/<slug>/concept/marketing-strategy`, and stay inside its single job
+  so sibling pages and sections each carry their own material.
 - **Preserve settled choices unless asked to reopen them.** Distinguish
   refining expression from changing settled positioning, page structure, or
   approved copy recorded in project strategy or the active conversation.
-- **Hold the project's declared voice brief.** Follow the voice anchor,
-  per-audience modulation, and sample passages recorded
-  in `project/<slug>/concept/marketing-strategy`
-  (`marketing/concept/voice-and-style`), borrowing craft and cadence rather
-  than imitating slogans or sliding into generic business prose.
+- **Write in the project's voice.** Follow the voice brief
+  (`marketing/concept/voice-and-style`) recorded in
+  `project/<slug>/concept/marketing-strategy`.
 
 ### Commercial decision-maker surfaces
 
 - **Lead with the highest-leverage outcome and strongest credible example.**
   Open heroes, chapters, and value statements in a concrete moment the
-  decision-maker recognises and wants for themselves, selecting the strongest
-  credible example that makes that change imaginable rather than a dull
-  clerical floor. Leave secondary strengths for the surfaces that own them.
+  decision-maker recognises and wants for themselves, using the strongest
+  credible example that makes that change imaginable. Secondary strengths
+  appear on the surfaces that own them.
 - **Let awareness stage and job govern pacing.** On orienting commercial
   surfaces, sequence Desire → Proof → Reassurance by default: earn attention
   and imagination first, substantiate with concrete scenes or proof, and place
@@ -44,20 +41,20 @@ visibility: internal
   doubt naturally arises. On purchase-ready, safety-sensitive, or direct-action
   surfaces (such as contact or onboarding pages), provide immediate reassurance
   or action instead of an orienting hook.
-- **Keep human defaults and baseline hygiene out of opening hooks.** Leave
-  everyday human expectations and baseline hygiene (such as communicating in
-  ordinary language or routine login scoping) for evaluation sections; readers
-  already assume them, and foregrounding them signals builder perspective.
+- **Place what readers already assume in evaluation sections.** Everyday
+  human expectations and baseline hygiene (such as communicating in ordinary
+  language or routine login scoping) belong where the reader checks details;
+  openings carry what is new to the reader.
 - **Give each beat room to breathe.** Express one sharp idea per headline,
-  card, or short paragraph instead of fact-stacking multiple specification
-  clauses into one sentence, which exhausts attention before conviction forms.
+  card, or short paragraph, so conviction forms while attention lasts.
 - **Ground comparisons and respect what the reader already uses.** When
   contrasting with an existing tool, provider, or habit, verify the strongest
   relevant alternative against current authoritative evidence
   (`general/principle/grounding`), distinguish what it demonstrably provides,
   what the buyer actually experiences in their setup, and what this offer
-  demonstrably adds, and omit contrast on any dimension where none is
-  defensible. Shrinking familiar tools into caricatures destroys trust.
+  demonstrably adds, and contrast only on dimensions where the difference is
+  defensible. Describe familiar tools at their real strength; fairness to what
+  the reader already uses earns their trust.
 - **Lead invisible engines with visible experience.** When a deep internal
   engine powers a primary advantage, open with the observable difference the
   buyer notices over real use, then explain the engine behind it plainly in the
@@ -71,11 +68,12 @@ visibility: internal
 
 ### Technical and domain evaluator surfaces
 
-- **Drop sales pacing and speak directly.** On architecture, security, and
-  deep-dive surfaces bound to technical or specialist evaluators, state how the
-  system works, its boundaries, trade-offs, and failure modes in clear, plain
-  language. Translating engineering detail clearly belongs here, where
-  mechanism is what the reader came to verify.
+- **Speak directly in plain engineering language.** On architecture,
+  security, and deep-dive surfaces bound to technical or specialist
+  evaluators, state how the system works, its boundaries, trade-offs, and
+  failure modes in clear, plain language, at the pace of one engineer
+  explaining to another. Translating engineering detail clearly belongs here,
+  where mechanism is what the reader came to verify.
 
 ### Legal and verification surfaces
 
@@ -100,14 +98,11 @@ visibility: internal
   before presentation or publication (`general/principle/grounding`), resolving
   unsupported claims with the owner. Follow `marketing/procedure/author-copy`
   for when to load governing sources by verification mode.
-- **Pass the operational plausibility read.** State what the system actually
-  triggers, detects, or performs so every claimed capability holds up to a
-  skeptical reader on first read; replace any compressed shorthand that implies
-  an automated trigger or capability the system does not perform with the real
-  mechanism.
-- **Use concrete facts over filler.** Prefer specific, observable outcomes and
-  natural human prose over generic booster adjectives, vague abstractions, or
-  formulaic pitch phrasing that could describe unrelated offers.
+- **Name the real mechanism.** State what the system actually triggers,
+  detects, or performs, so every claimed capability holds up to a skeptical
+  reader on first read.
+- **Use concrete facts.** Write specific, observable outcomes in natural human
+  prose that could describe only this offer.
 
 ## Rationale
 

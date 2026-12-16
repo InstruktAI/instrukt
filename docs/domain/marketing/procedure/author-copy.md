@@ -19,33 +19,21 @@ world, desired change, positive section jobs, and declared voice
 
 ## Preconditions
 
-- The target surface is bound (with per-section positive jobs and verification
-  modes on multi-job pages) and a voice brief is recorded in
-  `project/<slug>/concept/marketing-strategy`. If that fill is absent, lacks a
-  voice brief, or does not bind the target surface, report the gap and run
-  `marketing/procedure/positioning-and-strategy` before drafting commercial
-  copy.
+- `project/<slug>/concept/marketing-strategy` binds the target surface and
+  records a voice brief.
 - Authoritative company or product sources (and any project-owned house style,
   locale, or launch rules already active in the project's context) are
   available.
 
 ## Steps
 
-1. **Lock the positive surface and section contract.** Read the target
-   surface's binding, top-down commercial essence, and voice brief in
-   `project/<slug>/concept/marketing-strategy` to fix six anchors:
-   - bound audience (existing tools, starting assumptions, depth, and what they
-     care about);
-   - primary awareness stage for the surface and each distinct section;
-   - positive job owned by each section, plus the top-down commercial essence,
-     ranked lead differentiator, and strongest credible example;
-   - declared voice brief (voice anchor, per-audience modulation, and sample
-     passages) and its reference writers, read at their source as
-     `marketing/concept/voice-and-style` gives them for the brief's anchor;
-   - each section's assigned verification mode (defined in
-     `marketing/concept/positioning-and-awareness`) and governing truth sources;
-   - awareness-matched next step and settled wording or structural choices that
-     remain unchanged.
+1. **Read the surface's contract.** In
+   `project/<slug>/concept/marketing-strategy`, read the target surface's
+   binding (`marketing/concept/positioning-and-awareness`), the top-down
+   commercial essence with its ranked lead differentiator and strongest
+   credible example, and the voice brief. Read the brief's reference writers
+   at their source as `marketing/concept/voice-and-style` gives them for the
+   brief's anchor.
 
    Match source timing to the section's verification mode
    (`general/principle/priming`, `general/principle/grounding`):
@@ -82,17 +70,14 @@ world, desired change, positive section jobs, and declared voice
 
 ## Outputs
 
-- Drafted or revised public surface copy aligned with the surface's bound
-  audience, positive section jobs, top-down commercial essence, declared voice
-  brief, settled choices, and altitude-appropriate truth, ready for or updated
-  after `marketing/procedure/critique-copy`.
+- Drafted or revised copy for the target surface, ready for or updated after
+  `marketing/procedure/critique-copy`.
 
 ## Recovery
 
 - **`project/<slug>/concept/marketing-strategy` is missing, omits this surface,
-  or lacks a voice brief:** stop drafting, report the missing fill, binding, or
-  voice brief, and establish it via
-  `marketing/procedure/positioning-and-strategy` first.
+  or lacks a voice brief:** report the gap and establish it via
+  `marketing/procedure/positioning-and-strategy` before drafting.
 - **Draft reads stiff or loses reader pull:** restart Step 2 from the top-down
   commercial essence, each section's positive job, and the voice brief's sample
   passages, then let `marketing/procedure/critique-copy` inspect the complete
@@ -100,13 +85,6 @@ world, desired change, positive section jobs, and declared voice
 - **Two pages or sections pull toward the same material:** stop revising copy
   and tighten the surface/section binding table via
   `marketing/procedure/positioning-and-strategy`.
-
-## Discipline
-
-Write each section top-down from the bound reader's world, positive job, and
-declared voice first; once the draft stands whole, run
-`marketing/procedure/critique-copy` and resolve findings at each section's
-declared altitude.
 
 ## See Also
 

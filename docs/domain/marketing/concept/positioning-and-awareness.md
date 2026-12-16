@@ -105,6 +105,8 @@ the shared positive bar used by both author and reviewer:
     and platform-verification accuracy.
 - **Conversion next step:** the awareness-matched action offered once the
   surface completes its job.
+- **Settled choices:** the wording or structure already decided for this
+  surface or section.
 
 ## Why
 
