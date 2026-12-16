@@ -124,18 +124,7 @@ pub struct Upstream {
     pub digest: Option<ContentDigest>,
 }
 
-/// Where a todo stands in the record (`work` domain, "Todo" lifecycle).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TodoStatus {
-    Active,
-    Iceboxed,
-    /// A group parent outside the todo lifecycle.
-    StructuralHolder,
-    Delivered,
-    /// Withdrawn, within its recovery window.
-    Removed,
-}
+pub use instrukt_runner::interfaces::TodoStatus;
 
 /// The name an artifact is written under (`instrukt todo artifacts write
 /// <slug> <name> …`). Its identity in the record is its provider address;

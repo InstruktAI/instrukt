@@ -42,7 +42,7 @@ pub use crate::_task_interfaces::{
     ActiveSessionBinding, ActiveTaskBinding, CatchUp, CronExpr, Firing, OutstandingTaskRun,
     ReservedTaskRun, ScheduleError, TaskFirings, TaskOccurrenceStanding, TaskOutcome,
     TaskPreparerStatus, TaskRunAuthorization, TaskRunReservationRequest, TaskSchedule, TaskTiming,
-    TaskTimingBasis,
+    TaskTimingBasis, TodoStatus,
 };
 
 /// A project the runner considers: its slug and checkout path, as recorded

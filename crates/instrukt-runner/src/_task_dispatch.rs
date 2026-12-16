@@ -187,6 +187,9 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
                 TaskOccurrenceStanding::OutcomeRecorded => TaskGateOutcome::Obsolete {
                     reason: "task occurrence already has a recorded outcome".into(),
                 },
+                TaskOccurrenceStanding::Missing => TaskGateOutcome::Obsolete {
+                    reason: "task record is missing".into(),
+                },
                 TaskOccurrenceStanding::Inactive { status } => TaskGateOutcome::Obsolete {
                     reason: format!("task status is `{status}`"),
                 },

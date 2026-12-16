@@ -82,14 +82,48 @@ pub struct ActiveSessionBinding {
     pub assignment: crate::interfaces::AssignmentKind,
 }
 
+/// Where a todo stands in the record (`work` domain, "Todo" lifecycle).
+/// Declared once at the cross-context interface boundary alongside [`TodoKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Active,
+    Iceboxed,
+    /// A group parent outside the todo lifecycle.
+    StructuralHolder,
+    Delivered,
+    /// Withdrawn, within its recovery window.
+    Removed,
+}
+
+impl TodoStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Iceboxed => "iceboxed",
+            Self::StructuralHolder => "structural_holder",
+            Self::Delivered => "delivered",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+impl std::fmt::Display for TodoStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Work-owned standing of a task and occurrence checked before delivering or
 /// reconciling a retained `kind = 'task'` wake.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskOccurrenceStanding {
     /// The occurrence already has a recorded `TaskOutcome` stamp.
     OutcomeRecorded,
-    /// The todo is no longer active (e.g. delivered, removed, or icebox).
-    Inactive { status: String },
+    /// The todo no longer exists in the project.
+    Missing,
+    /// The todo is no longer active (e.g. delivered, removed, or iceboxed).
+    Inactive { status: TodoStatus },
     /// The todo is currently claimed by a session.
     ClaimedBySession,
     /// The todo is active without a session claim (though prerequisites or a hold may defer pickup).

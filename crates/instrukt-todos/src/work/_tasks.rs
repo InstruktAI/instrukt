@@ -763,24 +763,15 @@ pub(super) fn task_occurrence_standing(
 ) -> Result<TaskOccurrenceStanding, WorkInterfaceError> {
     let s = Session::open_read(work, project)?;
     let Some(index) = s.find(todo, true) else {
-        return Ok(TaskOccurrenceStanding::Inactive {
-            status: "missing".into(),
-        });
+        return Ok(TaskOccurrenceStanding::Missing);
     };
     let record = &s.items[index].record;
     if has_outcome(record, occurrence) {
         return Ok(TaskOccurrenceStanding::OutcomeRecorded);
     }
     if record.status != TodoStatus::Active {
-        let status = match record.status {
-            TodoStatus::Active => "active",
-            TodoStatus::Iceboxed => "iceboxed",
-            TodoStatus::StructuralHolder => "structural_holder",
-            TodoStatus::Delivered => "delivered",
-            TodoStatus::Removed => "removed",
-        };
         return Ok(TaskOccurrenceStanding::Inactive {
-            status: status.into(),
+            status: record.status,
         });
     }
     if record
