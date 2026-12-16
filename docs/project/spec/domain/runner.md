@@ -884,9 +884,11 @@ Rejected or ignored requests end there. Only addressed messages proceed.
 Intake neither consults event reaction placement nor activates a procedure.
 
 On the declaring computer the destination is local. For a remote destination,
-the receiver makes one expiring request over the cluster NATS connection to
-that computer's route. Request and response are authenticated and encrypted
-between the configured peers. Each binds direction, route, destination,
+the receiver makes one expiring Core NATS request on the existing cluster
+connection to that computer's route. Request and reply subjects lie outside
+the fleet and event streams. Broker permissions restrict both directions.
+Only the paired endpoints can open the authenticated, encrypted payloads,
+even if another subscriber receives them. Each binds direction, route, destination,
 expiry and a fresh request identity. Neither is retained. The long-lived
 runner answers only for its own current route. The receiving side checks
 the binding through the company interface before publishing to the local conversation

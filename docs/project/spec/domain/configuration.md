@@ -201,8 +201,9 @@ computer, company and named connector. A registration identifies a single
 route. The receiving computer checks the same binding against its local
 declaration. Duplicate, incomplete or conflicting bindings withhold the
 affected routes. An inbound route requires the public ingress URL. A remote
-pair requires the protected cluster transport and reciprocal public keys.
-Each side resolves only its own transport key reference, from the machine
+pair requires the TLS-first cluster endpoint with per-computer authentication.
+Each route also pins the two peers' public encryption keys independently
+of broker login. Each side resolves only its own private key, from the machine
 secrets at ingress and the company secrets at the destination. A route grants
 no access to the bot credential (`sdlc/policy/security-awareness`).
 
