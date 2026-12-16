@@ -2267,6 +2267,82 @@ fn ci_push_denies_reuse_when_job_attempt_mismatches_run_attempt() {
 }
 
 #[test]
+fn ci_push_denies_reuse_when_runs_page_is_incomplete() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp(
+        "runs.resp",
+        &serde_json::json!({
+            "total_count": 2,
+            "workflow_runs": [pr_run_json(98, &head, "success")]
+        })
+        .to_string(),
+    );
+    f.set_resp(
+        "jobs-98-1.resp",
+        &serde_json::json!({
+            "total_count": 6,
+            "jobs": pr_jobs_vec(98, 1, &base, &head, "success")
+        })
+        .to_string(),
+    );
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    assert_eq!(f.api_counts(), (1, 0));
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=incomplete-runs-page
+    ");
+}
+
+#[test]
+fn ci_push_denies_reuse_when_job_run_id_mismatches_chosen_run() {
+    let f = CiFixture::new();
+    let (base, head) = f.setup_pr_branch("feat/x");
+    f.set_resp(
+        "runs.resp",
+        &serde_json::json!({
+            "total_count": 1,
+            "workflow_runs": [pr_run_json(99, &head, "success")]
+        })
+        .to_string(),
+    );
+    let mut jobs = pr_jobs_vec(99, 1, &base, &head, "success");
+    jobs[0]["run_id"] = serde_json::json!(999);
+    f.set_resp(
+        "jobs-99-1.resp",
+        &serde_json::json!({ "total_count": 6, "jobs": jobs }).to_string(),
+    );
+    let out = f.stdout_of(
+        "ci-evidence.sh",
+        &["--push-proof"],
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_SHA", &head),
+            ("BEFORE_SHA", &base),
+            ("AFTER_SHA", &head),
+        ],
+        None,
+    );
+    assert_eq!(f.api_counts(), (1, 1));
+    insta::assert_snapshot!(out, @r"
+    reused=false
+    reason=job-run-mismatch
+    ");
+}
+
+#[test]
 fn ci_push_denies_reuse_when_gh_api_fails_and_counts_failed_attempt() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("feat/x");
