@@ -53,14 +53,27 @@ fn error(path: &Path, reason: impl std::fmt::Display) -> Value {
 }
 fn refused_recorded_checkout(cwd: &Path, records: &[PublishedRecord]) -> Option<Value> {
     let canonical_cwd = git::canonical_path(cwd);
-    let record = records
+    let (record, checkout) = records
         .iter()
-        .find(|record| git::canonical_path(&record.checkout) == canonical_cwd)?;
+        .map(|record| (record, git::canonical_path(&record.checkout)))
+        .filter(|(_, checkout)| canonical_cwd.starts_with(checkout))
+        .max_by_key(|(_, checkout)| checkout.components().count())?;
     match git::run_output(cwd, ["rev-parse", "--git-dir"]) {
-        Ok(output) if output.status.success() => Some(error(
-            &record.checkout,
-            "git found a repository here but refused working-tree discovery",
-        )),
+        Ok(output) if output.status.success() => {
+            let git_dir = std::str::from_utf8(&output.stdout).ok()?.trim();
+            if git_dir.is_empty() {
+                return None;
+            }
+            let resolved = git::canonical_path(&cwd.join(git_dir));
+            let expected = git::canonical_path(&checkout.join(".git"));
+            if resolved != expected || canonical_cwd.starts_with(&resolved) {
+                return None;
+            }
+            Some(error(
+                &record.checkout,
+                "git found a repository here but refused working-tree discovery",
+            ))
+        }
         Ok(_) => None,
         Err(reason) => Some(error(&record.checkout, reason)),
     }
