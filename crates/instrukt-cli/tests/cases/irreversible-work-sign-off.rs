@@ -937,7 +937,15 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         .assert()
         .success();
     let held_slug = "fix-held-destructive-repair";
-    tracked.todo(["update", held_slug, "--hold", "--reason", "manual hold"]);
+    tracked.todo([
+        "update",
+        held_slug,
+        "--hold",
+        "--reason",
+        "manual hold",
+        "--needs-human",
+        "true",
+    ]);
     tracked.todo([
         "stamp",
         held_slug,
@@ -1312,7 +1320,15 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     tracked.repo.commit("config: remove board declaration");
 
     prepare_change(&tracked, "toggle-held", "Plan: irreversible toggle test.");
-    tracked.todo(["update", "toggle-held", "--hold", "--reason", "manual hold"]);
+    tracked.todo([
+        "update",
+        "toggle-held",
+        "--hold",
+        "--reason",
+        "manual hold",
+        "--needs-human",
+        "true",
+    ]);
     tracked.todo([
         "stamp",
         "toggle-held",

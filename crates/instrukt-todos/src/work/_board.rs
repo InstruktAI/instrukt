@@ -15,6 +15,8 @@
 //! know; a later setup finds the board and never asks again (`github-record`,
 //! Known caveats).
 
+use std::collections::BTreeSet;
+
 use instrukt_core::config::BoardRef;
 use serde_json::{Value, json};
 
@@ -224,6 +226,20 @@ fn field_id(field: &Value) -> Result<&str, GitHubError> {
         .ok_or_else(|| unreadable("field has no node id"))
 }
 
+fn supported_rest_field_ids(gh: &GitHub, board: &BoardRef) -> Result<BTreeSet<u64>, GitHubError> {
+    gh.list_api(&format!(
+        "/orgs/{}/projectsV2/{}/fields",
+        board.owner, board.number
+    ))?
+    .iter()
+    .map(|f| {
+        f["id"]
+            .as_u64()
+            .ok_or_else(|| unreadable("project REST field has no numeric id"))
+    })
+    .collect()
+}
+
 #[derive(Clone, Copy)]
 enum OwnedView {
     Board,
@@ -256,11 +272,30 @@ impl OwnedView {
                 .is_some_and(|fields| fields.len() == 1 && fields[0]["id"] == targets.status["id"]),
         }
     }
+    /// Default `sort_by` pairs filtered to REST-advertised numeric field IDs.
+    /// A GraphQL-only ID (e.g. built-in `Updated` absent from REST fields) can
+    /// cause GitHub to reject the entire view creation with HTTP 400. `Needs you`
+    /// uses `"asc"` so marked (`Yes`) cards appear before unmarked cards.
+    fn default_sort_by(self, targets: &Targets, rest_field_ids: &BTreeSet<u64>) -> Vec<Value> {
+        let mut sort_by = Vec::new();
+        if let Self::Board = self
+            && let Some(id) = targets.needs["databaseId"]
+                .as_u64()
+                .filter(|id| rest_field_ids.contains(id))
+        {
+            sort_by.push(json!([id, "asc"]));
+        }
+        if let Some(id) = targets.updated_id.filter(|id| rest_field_ids.contains(id)) {
+            sort_by.push(json!([id, "desc"]));
+        }
+        sort_by
+    }
     fn create(
         self,
         gh: &GitHub,
         board: &BoardRef,
         targets: &Targets,
+        rest_field_ids: &BTreeSet<u64>,
     ) -> Result<String, GitHubError> {
         let layout = match self {
             Self::Board => "board",
@@ -275,11 +310,9 @@ impl OwnedView {
             })?;
             input["vertical_group_by"] = json!([database_id]);
         }
-        if let Some(updated_id) = targets.updated_id {
-            input["sort_by"] = json!([[updated_id, "desc"]]);
-        } else {
-            tracing::warn!(owner = %board.owner, number = board.number, view = self.name(),
-                "GitHub project has no Updated field id; creating view without default sorting");
+        let sort_by = self.default_sort_by(targets, rest_field_ids);
+        if !sort_by.is_empty() {
+            input["sort_by"] = Value::Array(sort_by);
         }
         let created = gh.post_api(
             &format!("/orgs/{}/projectsV2/{}/views", board.owner, board.number),
@@ -338,6 +371,7 @@ pub(crate) fn configure(gh: &GitHub, board: &BoardRef) -> Result<(), GitHubError
         }
         after = cursor;
     }
+    let mut rest_field_ids: Option<BTreeSet<u64>> = None;
     for kind in [OwnedView::Board, OwnedView::NeedsYou] {
         let owned = views
             .iter()
@@ -352,7 +386,15 @@ pub(crate) fn configure(gh: &GitHub, board: &BoardRef) -> Result<(), GitHubError
                 .as_str()
                 .ok_or_else(|| unreadable("view has no node id"))?
                 .to_owned(),
-            None => kind.create(gh, board, &targets)?,
+            None => {
+                // Discover REST-supported field IDs lazily on the first actual
+                // create in this pass and reuse that set for the second view.
+                let supported = match &rest_field_ids {
+                    Some(ids) => ids,
+                    None => rest_field_ids.insert(supported_rest_field_ids(gh, board)?),
+                };
+                kind.create(gh, board, &targets, supported)?
+            }
         };
         let layout = kind.layout();
         let filter = kind.filter();
@@ -630,5 +672,70 @@ mod tests {
         assert_eq!(sent[0]["name"], existing[0]["name"]);
         assert_eq!(sent[0]["color"], existing[0]["color"]);
         assert_eq!(sent[1]["name"], OPTIONS[0]);
+    }
+
+    fn sample_targets() -> Targets {
+        Targets {
+            project: "PVT_1".into(),
+            status: json!({"id": "PVTF_10", "databaseId": 10, "name": FIELD}),
+            needs: json!({"id": "PVTF_20", "databaseId": 20, "name": NEEDS_FIELD}),
+            updated_id: Some(30),
+            repaired: false,
+        }
+    }
+
+    #[test]
+    fn board_default_sort_orders_needs_you_ascending_then_updated_descending_when_both_supported() {
+        assert_eq!(
+            OwnedView::Board.default_sort_by(&sample_targets(), &BTreeSet::from([10, 20, 30])),
+            vec![json!([20, "asc"]), json!([30, "desc"])]
+        );
+    }
+
+    #[test]
+    fn board_default_sort_keeps_needs_you_ascending_when_updated_is_absent_from_rest() {
+        assert_eq!(
+            OwnedView::Board.default_sort_by(&sample_targets(), &BTreeSet::from([10, 20])),
+            vec![json!([20, "asc"])]
+        );
+    }
+
+    #[test]
+    fn board_default_sort_keeps_updated_descending_when_needs_you_is_absent_from_rest() {
+        assert_eq!(
+            OwnedView::Board.default_sort_by(&sample_targets(), &BTreeSet::from([10, 30])),
+            vec![json!([30, "desc"])]
+        );
+    }
+
+    #[test]
+    fn needs_you_view_default_sort_uses_only_updated_descending_when_supported() {
+        assert_eq!(
+            OwnedView::NeedsYou.default_sort_by(&sample_targets(), &BTreeSet::from([10, 20, 30])),
+            vec![json!([30, "desc"])]
+        );
+    }
+
+    #[test]
+    fn needs_you_view_omits_default_sort_when_updated_is_absent_from_rest() {
+        assert!(
+            OwnedView::NeedsYou
+                .default_sort_by(&sample_targets(), &BTreeSet::from([10, 20]))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_optional_graphql_field_ids_produce_no_default_sort() {
+        let targets = Targets {
+            needs: json!({"id": "PVTF_20", "name": NEEDS_FIELD}),
+            updated_id: None,
+            ..sample_targets()
+        };
+        assert!(
+            OwnedView::Board
+                .default_sort_by(&targets, &BTreeSet::from([10, 20, 30]))
+                .is_empty()
+        );
     }
 }

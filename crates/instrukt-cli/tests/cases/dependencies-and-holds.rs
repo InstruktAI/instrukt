@@ -103,6 +103,8 @@ fn a_held_todo_shows_why_it_waits_and_keeps_its_recorded_work() {
         "--hold",
         "--reason",
         "waiting for the renderer rewrite to land",
+        "--needs-human",
+        "false",
     ]);
     let shown = project.ok(["show", "nested-lists"]);
 
@@ -115,6 +117,8 @@ fn a_held_todo_shows_why_it_waits_and_keeps_its_recorded_work() {
             "--hold",
             "--reason",
             "restating why it waits on the renderer rewrite",
+            "--needs-human",
+            "false",
         ],
     );
     insta::assert_snapshot!("second-hold-refused", refused);
@@ -169,6 +173,8 @@ fn converged_work_filed_on_hold_waits_from_its_first_revision_and_a_refused_fili
         "--hold",
         "--reason",
         "waiting for the renderer binary to roll out",
+        "--needs-human",
+        "false",
     ]);
     let shown = project.ok(["show", "nested-lists"]);
     let listed = project.ok(["list"]);
@@ -179,10 +185,20 @@ fn converged_work_filed_on_hold_waits_from_its_first_revision_and_a_refused_fili
     );
 
     let refused = [
-        refused_creation(&project, &["--hold", "--reason", "   "]),
         refused_creation(
             &project,
-            &["--hold", "--reason", "waiting for the rollout", "--icebox"],
+            &["--hold", "--reason", "   ", "--needs-human", "false"],
+        ),
+        refused_creation(
+            &project,
+            &[
+                "--hold",
+                "--reason",
+                "waiting for the rollout",
+                "--needs-human",
+                "false",
+                "--icebox",
+            ],
         ),
         refused_creation(&project, &["--hold"]),
     ]

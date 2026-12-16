@@ -1,11 +1,11 @@
 ---
-source_sha256: 9499601483c81b631f8c9364ee2d3cd4827dfae3763ee72d9673e8c3d7840928
-model: gemini-4-neon
+source_sha256: bd1e1db28fcc17a700d1ef37623885da2032b1f101095333bfee8e095e5fbf34
+model: claude-fable-5-2
 ---
 ## Surface binding and continuity
 - MUST read bound audience, primary awareness stage, positive job, verification mode and conversion next step for the surface (and each distinct section on multi-job pages) from `project/<slug>/concept/marketing-strategy` before drafting or editing any public surface, staying inside each single job rather than duplicating sibling pages or sections -- blending incompatible reader questions dilutes every audience.
 - MUST distinguish refining expression from changing settled positioning, page structure or approved copy recorded in project strategy or active conversation; preserve settled choices unless asked to reopen them.
-- MUST hold the voice anchor, per-audience modulation and "Not this -> This" calibration pairs recorded in `project/<slug>/concept/marketing-strategy` (`marketing/concept/voice-and-style`), borrowing craft and cadence rather than imitating slogans or sliding into generic business prose.
+- MUST hold the voice anchor, per-audience modulation and sample passages recorded in `project/<slug>/concept/marketing-strategy` (`marketing/concept/voice-and-style`), borrowing craft and cadence rather than imitating slogans or sliding into generic business prose.
 ## Commercial decision-maker surfaces
 - MUST open heroes, chapters and value statements in a concrete moment the decision-maker recognises and wants for themselves, selecting the strongest credible example that makes that change imaginable rather than a dull clerical floor, and leaving secondary strengths for the surfaces that own them.
 - MUST let declared awareness stage and job govern pacing: PREFER Desire -> Proof -> Reassurance on orienting commercial surfaces (attention/imagination -> concrete scenes/proof -> safeguards/access/approvals/exit where evaluation doubt arises); on purchase-ready, safety-sensitive or direct-action surfaces (contact, onboarding) provide immediate reassurance or action instead of an orienting hook.

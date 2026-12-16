@@ -784,8 +784,9 @@ impl<'w> ReflectionSession<'w> {
         }
     }
 
-    /// Whether a todo's card shows `Needs you`. A todo shown as held already
-    /// needs you: its record is not projected for approval.
+    /// Whether a todo's card shows `Needs you`: true when an active hold waits
+    /// on a person (without projecting approval history), or when a current
+    /// human approval gate waits.
     fn needs_you(&self, item: &super::_store::LocalItem, irreversible_sign_off: bool) -> bool {
         let owner_gate = super::_ports::owner_gate_for_todo(
             self.session.home(),
@@ -794,8 +795,11 @@ impl<'w> ReflectionSession<'w> {
         )
         .ok()
         .flatten();
-        let Ok(needs) =
-            super::_ports::waits_on_person(super::_envelope::record_status(&item.record), || {
+        let hold_needs_human = item.record.hold.as_ref().is_some_and(|h| h.needs_human);
+        let Ok(needs) = super::_ports::waits_on_person(
+            super::_envelope::record_status(&item.record),
+            hold_needs_human,
+            || {
                 Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
                     &super::_ports::to_evidence_with_gate(
                         item.record.clone(),
@@ -804,7 +808,8 @@ impl<'w> ReflectionSession<'w> {
                     ),
                     irreversible_sign_off,
                 ))
-            });
+            },
+        );
         needs
     }
 

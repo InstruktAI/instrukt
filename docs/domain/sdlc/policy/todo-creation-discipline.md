@@ -42,7 +42,6 @@ Apply these configured action values to the identified assignment and session.
   dependency. Whoever satisfies the condition releases the hold or tells the
   project's coordinator, which releases it once it reads the evidence
   (**Coordinator pauses and retirements**).
-<!-- planned:hold-records-who-it-waits-on -->
 - **State whether the hold waits on a person.** Every hold is placed with an
   explicit statement that it waits on a person or that it does not
   (`instrukt todo create`, `instrukt todo update`); there is no default, and
@@ -62,7 +61,6 @@ Apply these configured action values to the identified assignment and session.
   wrong, the session that placed the hold or the project's coordinator changes
   it with `instrukt todo update`. The hold and its reason stay as recorded. The
   value is never changed by releasing the hold and placing another.
-<!-- /planned:hold-records-who-it-waits-on -->
 - **Bound investigation by an obtainable next observation.** Missing evidence
   can justify a concrete, bounded acquisition step. When the available inquiry
   is exhausted and no such step or admissible unblock condition remains,
@@ -149,15 +147,6 @@ once, deduplicated, while preserving the existing restoration obligation.
   In either case preserve the outcome, constraints and origin
   (`general/policy/human-contract`). Leave technical investigation to
   preparation when only the kind is at issue.
-<!-- planned-change:hold-records-who-it-waits-on -->
-- **Place a filing by what it waits on.** Converged work waiting on another
-  todo is created with `--after <slugs>`, and leaves the wait on its own when
-  they deliver. Converged work waiting on a concrete condition outside the
-  project's todos — the merge of a branch carrying its written-ahead
-  contracts included — is created with `--hold --reason <text>`, the reason
-  naming that condition under the hold rule above, so it is held from its
-  first revision.
-<!-- change:hold-records-who-it-waits-on -->
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo is created with `--after <slugs>`, and leaves the wait on its own when
   they deliver. Converged work waiting on a concrete condition outside the
@@ -165,7 +154,6 @@ once, deduplicated, while preserving the existing restoration obligation.
   contracts included — is created held (`instrukt todo create`), its reason
   naming that condition and its hold stating whether it waits on a person
   under the hold rules above, so it is held from its first revision.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 - **Run the bounded creation check before every `instrukt todo create` and
   before starting ad-hoc work.** Read `instrukt todo list`, which lists the
   live work — the todos a new one could overlap with. For each plausible
@@ -367,27 +355,6 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
     (preserving the original originating-conversation pointer on the todo,
     resuming only the settled and clearly authorized scope, and holding any
     scope still left unresolved).
-  <!-- planned-change:hold-records-who-it-waits-on -->
-  Do this read-only as part of entry audit: dispatch no separate outsider
-  checker, record no `--intent-checked` stamp, and do not rewrite human-lineage
-  `input` on your own authority. Leave conversation content in the runtime:
-  write only a concise, publishable summary and release condition into
-  work-record fields that external issue tracking or record reflection
-  publishes (such as hold reasons, review findings, or `log`), never verbatim
-  conversation excerpts or private runtime paths. When the comparison finds a
-  concrete discrepancy — a dropped restriction, a revived rejected direction, a
-  contradiction with what was agreed, or an unresolved human-owned choice —
-  place a hold on only the affected work (`instrukt todo update <slug> --hold
-  --reason <text>`) naming the publishable discrepancy and its release
-  condition (a revised `input` from the authorizing settlement when material
-  intent changes, or a confirmation in `log` when the existing `input` stands
-  unchanged), release any execution claim you hold (`instrukt todo update
-  <slug> --unclaim`) once the hold is recorded so settlement restores normal
-  pickup, and return the conversation-grounded evidence and a recommended
-  resolution to the actual originating conversation through
-  `runtime.message_peer`. The actual originating conversation corrects a
-  misrecording or resolves any new choice with the human:
-  <!-- change:hold-records-who-it-waits-on -->
   Do this read-only as part of entry audit: dispatch no separate outsider
   checker, record no `--intent-checked` stamp, and do not rewrite human-lineage
   `input` on your own authority. Leave conversation content in the runtime:
@@ -407,7 +374,6 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   resolution to the actual originating conversation through
   `runtime.message_peer`. The actual originating conversation corrects a
   misrecording or resolves any new choice with the human:
-  <!-- /planned-change:hold-records-who-it-waits-on -->
   - When that originating session can mutate the todo directly, it writes the
     corrected `input` if material intent changed — or records confirmation in
     `log` if the existing `input` stands unchanged — and releases the hold with
@@ -529,18 +495,11 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
     A defense is not a request for the flagger's permission: after sending the
     grounded basis, the claimant resumes preparation. A permitted follow-up
     reopens the pause once.
-  <!-- planned-change:hold-records-who-it-waits-on -->
-  - **Hold.** Run `instrukt todo update <slug> --hold --reason <text>`
-    to set the todo's automatic dispatch brake, then write the flag's source
-    address and the reason the premise may become valid later to the todo's
-    `log` artifact. The log retains the reason for parking and the reconciliation breadcrumb.
-  <!-- change:hold-records-who-it-waits-on -->
   - **Hold.** Hold the todo with `instrukt todo update`, stating whether the
     hold waits on a person, to set the todo's automatic dispatch brake, then
     write the flag's source address and the reason the premise may become valid
     later to the todo's `log` artifact. The log retains the reason for parking
     and the reconciliation breadcrumb.
-  <!-- /planned-change:hold-records-who-it-waits-on -->
   - **Stand down.** Settle the claimant's preparation children through their
     recorded sessions. Before releasing the claim, make the todo tell the truth
     by holding it with the log entry above, or — for agent-originated work
@@ -628,15 +587,6 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
 The project's standing coordinator (`sdlc/procedure/lifecycle/coordinate`)
 acts on todos it does not hold, within these bounds alone.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-- **A pause waits for a named settlement.** When work it returned to an origin
-  (`general/principle/origin-routing`) must not advance until that origin
-  answers, the coordinator sets `hold` on the affected todo with a reason that
-  names what releases it, and tells the live claimant, which stops building on
-  the challenged premise at its next safe point. The coordinator releases the
-  hold when the settlement is applied. It pauses only the work the settlement
-  concerns and never parks work without its release.
-<!-- change:hold-records-who-it-waits-on -->
 - **A pause waits for a named settlement.** When work it returned to an origin
   (`general/principle/origin-routing`) must not advance until that origin
   answers, the coordinator sets `hold` on the affected todo, stated as waiting
@@ -645,7 +595,6 @@ acts on todos it does not hold, within these bounds alone.
   point. The coordinator releases the
   hold when the settlement is applied. It pauses only the work the settlement
   concerns and never parks work without its release.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 - **A stated unblock condition is released once it is met.** A manual hold
   whose reason names a condition outside the project's todos and the address
   of the evidence that releases it is the coordinator's to release, whoever
@@ -655,14 +604,12 @@ acts on todos it does not hold, within these bounds alone.
   releases none on age, on a message alone, or on its own judgment that the
   condition stopped mattering, and a hold whose evidence it cannot read stays
   as it is.
-<!-- planned:hold-records-who-it-waits-on -->
 - **A hold's statement of who it waits on is corrected once it is wrong.**
   Whether a hold waits on a person is the coordinator's to correct, whoever
   placed the hold. Whenever it is woken, the coordinator reads each hold's
   reason against the value it records and corrects a value that **State
   whether the hold waits on a person** above contradicts. A hold whose reason
   names no readable evidence keeps the value it has.
-<!-- /planned:hold-records-who-it-waits-on -->
 - **A redundant agent filing is retired by the coordinator.** A todo that
   agents filed and that duplicates another carries no person's request. The
   coordinator writes into the surviving todo's `log` what the redundant filing
@@ -820,7 +767,6 @@ one standing reader of every todo's hold, and releasing on the evidence the
 hold itself names applies the condition as recorded rather than judging it, so
 no placer's absence keeps the work waiting.
 
-<!-- planned:hold-records-who-it-waits-on -->
 A hold says that work waits; it does not say on whom. Read as a person's wait
 by default, every pause for an upstream release or a branch merge lands in
 front of a person who can do nothing about it, and the holds that do need them
@@ -830,7 +776,6 @@ at the moment it knows what releases the hold. The statement is a judgment
 about the reason, and a reason outlives its placer: the coordinator, already
 the standing reader of every hold, corrects it in place, because releasing a
 hold to place a corrected one hands the todo to the runner in between.
-<!-- /planned:hold-records-who-it-waits-on -->
 
 ## Scope
 
@@ -856,13 +801,8 @@ this policy.
   withdrawing its own agent-originated filing is not a flagger.
 - A filer that leaves its own disproven filing in preparation, or withdraws a
   filing that carries a human's request, violates this policy.
-<!-- planned-change:hold-records-who-it-waits-on -->
-- Parking a flagged todo with `instrukt todo update <slug> --hold --reason <text>` without
-  the associated todo-log explanation is incomplete reconciliation.
-<!-- change:hold-records-who-it-waits-on -->
 - Parking a flagged todo on hold (`instrukt todo update`) without the
   associated todo-log explanation is incomplete reconciliation.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 - Reviewers apply **Coordinator pauses and retirements** to the coordinator's
   holds, releases, log writes and withdrawals as the work record shows them. A
   coordinator acting within it is not a flagger.
@@ -870,11 +810,9 @@ this policy.
   it waits on** to the placement it chose. The project's coordinator, reading a
   hold under `sdlc/concept/coordination-cases`, points a hold whose reason
   names another todo's delivery back to the session that recorded it.
-<!-- planned:hold-records-who-it-waits-on -->
 - Reviewers and peers reading a hold apply **State whether the hold waits on
   a person** to the value it records, and the project's coordinator reads it
   under `sdlc/concept/coordination-cases`.
-<!-- /planned:hold-records-who-it-waits-on -->
 
 ## Exceptions
 

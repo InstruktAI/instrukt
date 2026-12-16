@@ -68,14 +68,9 @@ and compact runtime acts, kept in the activity store on every home whatever
 **Task schedule**
 : A task’s one-off `at` or recurring `cron` schedule and `catch_up` policy.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-**Dispatch hold**
-: An attributed pause on automatic pickup, carrying its cause.
-<!-- change:hold-records-who-it-waits-on -->
 **Dispatch hold**
 : An attributed pause on automatic pickup, carrying its cause and whether it waits on a
 person.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 **Reflection**
 : The one-way showing of a todo on GitHub — its issue, labels, board card,

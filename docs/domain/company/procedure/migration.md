@@ -49,13 +49,14 @@ Move one hosted company cleanly from a source host box to a destination host box
    - Re-verify on the source host box that both the source guest's `instrukt` runner (and its OS boot/wake-up registrations) and its agent runtime service remain stopped and disabled (zero chance of dual-active connectors).
    - Inside the destination guest, enable and start the agent runtime service first and confirm it is reachable locally (while the `instrukt` runner and connectors remain stopped so no company messages are handled yet).
    - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges the runtime project against the running runtime and starts/restarts the managed runner service and connectors) followed by an installation check. Confirm zero findings.
-   - Verify `instrukt events status` reports every company connector connected and healthy, and re-link the operator's remote runtime UI to the destination guest (plus any technical company owner's direct link).
+   - Verify `instrukt events status` reports every company connector connected and healthy. Confirm the operator's runtime environment reaches the destination guest, linking it again with a pairing code the destination guest issues where it does not, and confirm the company's own account still reaches the guest where the company holds one (`company/procedure/hosting`, Step 5).
 
 6. **Verify transferred state and live operation, then retire the source guest.**
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.
    - Prove at least one live company interaction on the destination guest (connector answer + tool call under a member's own login).
    - Confirm offsite `instrukt backup run` succeeds from the destination guest (when configured).
    - Only after verification and live proof succeed, remove the stopped source guest from the old host box and prune its stale remote link (`general/policy/shared-machine-resources`).
+   - **Who administers after the move:** A move changes the host box, not who administers the company. The operator's link continues on the destination guest, on a company owner's own machine too, until the company appoints another administrator. Ending it then means revoking, in the destination guest, the operator's link and everything paired through it (`company/procedure/hosting`, Step 5).
 
 ## Outputs
 

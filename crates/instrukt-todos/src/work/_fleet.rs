@@ -144,12 +144,17 @@ mod tests {
     }
 
     fn held(source: HoldSource) -> TodoRecord {
+        let by = Actor::Person { name: "dev".into() };
+        let at: jiff::Timestamp = "2026-11-03T11:00:00Z".parse().unwrap();
         TodoRecord {
             hold: Some(HoldRecord {
                 source,
                 reason: "waiting".into(),
-                by: Actor::Person { name: "dev".into() },
-                at: "2026-11-03T11:00:00Z".parse().unwrap(),
+                needs_human: true,
+                needs_human_by: by.clone(),
+                needs_human_at: at,
+                by,
+                at,
             }),
             ..record()
         }
@@ -265,5 +270,18 @@ mod tests {
         };
         assert_eq!(facts(Some(&iceboxed), &held), None);
         assert_eq!(facts(Some(&held), &iceboxed), None);
+    }
+
+    #[test]
+    fn changing_hold_needs_human_alone_emits_no_fleet_attention_facts() {
+        let before = held(HoldSource::Manual);
+        let mut after = before.clone();
+        let hold = after.hold.as_mut().unwrap();
+        hold.needs_human = false;
+        hold.needs_human_by = Actor::Person {
+            name: "coordinator".into(),
+        };
+        hold.needs_human_at = "2026-11-03T12:00:00Z".parse().unwrap();
+        assert_eq!(facts(Some(&before), &after), None);
     }
 }
