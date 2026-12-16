@@ -229,6 +229,34 @@ snapshot, rather than opening conversation tables. This boundary follows
 - **Lifecycle:** Declared in the company home under `connectors.<name>`; hosted
   while `instrukt run` runs; ends when the declaration is removed.
 
+<!-- planned:teams-connector -->
+#### Incoming conversation requests
+
+A push connector supplies a verifier for the public identity in a route and
+a translator for the corresponding home declaration. The verifier needs no
+posting credential. Only the matching home accepts its addressed result,
+under the local company and connector names. Acceptance and subsequent use
+require the same provider identity. Changing a registration cannot transfer
+pending messages, reply destinations or session authority to its replacement
+(`sdlc/policy/security-awareness`). Runner owns the handoff
+(`project/instrukt/spec/domain/runner`).
+
+The Teams adapter binds the tenant and bot to the admitted route. It carries
+the verified conversation reference with the message, including the service
+destination and the containing chat or channel and thread as applicable.
+Reply operations use only that reference under the matching declaration.
+It translates directory evidence, message history and file references into
+the shared connector vocabulary under
+`project/instrukt/spec/feature/company/teams-conversations`.
+
+An admitted message can require its provider record to complete its file
+list. The connector supplies that ordered list before attachment preparation,
+even when the notification named no files. The core distinguishes an
+unavailable record from a complete empty list. File references remain
+credential-free and only the fetch operation takes file content
+(`project/instrukt/spec/feature/company/message-attachments`).
+<!-- /planned:teams-connector -->
+
 #### Company host
 
 - **Root entity:** One company's hosting environment under
@@ -569,11 +597,19 @@ knowledge and never published.
   their settings, members and resolved secrets, and the declared connectors;
   work supplies the state database's file, writer lock and migrations. These
   relationships are specified in the context map position below.
+<!-- planned-change:teams-connector -->
 - **Implementation roots:** `instrukt-company` (the conversation core, direct
   outbound replies and outreach, curated status, and connector host),
   `instrukt-connector` (the connector interface and the declaration data),
   `instrukt-connector-slack` (the Slack connector). Their place among the
   crates is `project/instrukt/design/architecture/overview`.
+<!-- change:teams-connector -->
+- **Implementation roots:** `instrukt-company` (conversation core, outbound
+  operations, status and connector host), `instrukt-connector` (connector
+  interface and declarations), `instrukt-connector-slack` and
+  `instrukt-connector-teams` (provider adapters). The Teams adapter consumes
+  `teams-protocol` through the boundary in `project/instrukt/design/architecture/overview`.
+<!-- /planned-change:teams-connector -->
 
 `instrukt company list` shares the `company` CLI namespace and is not this
 context's: it lists the computer's recognised company homes and belongs to
@@ -635,6 +671,10 @@ The company context emits no events.
   — ask a company's agent where the team talks, be answered there by the one session that knows the conversation.
 - **Slack connector** — [project/instrukt/spec/feature/company/slack-connector](../feature/company/slack-connector.md)
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
+<!-- planned:teams-connector -->
+- **Teams conversations** — [project/instrukt/spec/feature/company/teams-conversations](../feature/company/teams-conversations.md)
+  — ask privately or bring the agent into a shared discussion with its files.
+<!-- /planned:teams-connector -->
 
 - **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
   — speak to the company's agent with a voice message and be answered as if typed; send it other files and it reads them.
@@ -642,6 +682,10 @@ The company context emits no events.
   — a call carries the login of the person being answered; this context supplies who that person is.
 
 ## Governing designs and decisions
+
+<!-- planned:teams-connector -->
+- [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md) — choice of Microsoft protocol client and transport boundary.
+<!-- /planned:teams-connector -->
 
 - [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
 - [project/instrukt/adr/0005-per-company-linux-guest-isolation](../../adr/0005-per-company-linux-guest-isolation.md) — why each company is isolated in its own full Linux guest rather than host-orchestrated thin Docker containers.
@@ -698,6 +742,12 @@ The company context emits no events.
   `instrukt-outside::Gate`
   (`project/instrukt/design/architecture/outside-gate`).
 
+<!-- planned-change:teams-connector -->
 ## Known caveats
 
 - Slack is the one connector. Other channels and help desks are outside instrukt.
+<!-- change:teams-connector -->
+## See Also
+
+- [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md)
+<!-- /planned-change:teams-connector -->

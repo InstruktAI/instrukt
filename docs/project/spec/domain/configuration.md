@@ -194,6 +194,24 @@ be absent outside that runtime and does not change runtime selection.
 - **Implementation roots** — the configuration module of the `instrukt-core`
   crate; its module layout is set by the architecture design.
 
+<!-- planned:teams-connector -->
+**Conversation routes.** For a kind receiving public requests, the global
+ingress settings bind one opaque route to one provider registration, target
+computer, company and named connector. A registration identifies a single
+route. The receiving computer checks the same binding against its local
+declaration. Duplicate, incomplete or conflicting bindings withhold the
+affected routes. An inbound route requires the public ingress URL. A remote
+pair requires the protected cluster transport and reciprocal public keys.
+Each side resolves only its own transport key reference, from the machine
+secrets at ingress and the company secrets at the destination. A route grants
+no access to the bot credential (`sdlc/policy/security-awareness`).
+
+Connector declarations express typed identifiers and sets of identifiers
+alongside secret references and counts. Schema, editing, validation and
+admission consume the same field rules. The provider defines the meaning of
+these settings (`project/instrukt/spec/domain/company`).
+<!-- /planned:teams-connector -->
+
 Global messaging endpoint configuration extends this boundary
 (`project/instrukt/spec/feature/configuration/layered-configuration`):
 
