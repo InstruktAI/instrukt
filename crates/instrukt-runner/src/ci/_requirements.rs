@@ -572,50 +572,43 @@ pub fn cached_candidate_checks(
     else {
         return Ok(None);
     };
-    let requirements =
-        match walk_branch_requirements(api_url, repository, canonical_branch, |url| {
-            Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-        }) {
-            Ok(Some((reqs, _))) => match evaluate_requirements(
-                &reqs,
-                &evidence.status,
-                &evidence.runs,
-                evidence.checks.state,
-                reviewer,
-                |slug| {
-                    let url = app_url(api_url, slug);
-                    let Some(entry) = validators.answers.get(&url) else {
-                        return Ok(AppResolution::CacheMiss);
-                    };
-                    parse_app_record(&url, slug, &entry.body).map(AppResolution::Resolved)
-                },
-            ) {
-                Ok(requirements) => requirements,
-                Err(error) => {
-                    // Fail closed on positive completion while preserving raw
-                    // commit evidence (such as Red failures) for the caller.
-                    tracing::warn!(
-                        event = "ci_cached_requirements_unreadable",
-                        project = %project,
-                        commit = %commit,
-                        error = %error
-                    );
-                    CandidateRequirements::Unavailable
-                }
-            },
-            Ok(None) => CandidateRequirements::Unavailable,
-            Err(error) => {
-                // Fail closed on positive completion while preserving raw
-                // commit evidence (such as Red failures) for the caller.
-                tracing::warn!(
-                    event = "ci_cached_requirements_unreadable",
-                    project = %project,
-                    commit = %commit,
-                    error = %error
-                );
-                CandidateRequirements::Unavailable
-            }
+    let resolve_requirements = || -> Result<CandidateRequirements, CiError> {
+        let Some((reqs, _)) =
+            walk_branch_requirements(api_url, repository, canonical_branch, |url| {
+                Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
+            })?
+        else {
+            return Ok(CandidateRequirements::Unavailable);
         };
+        evaluate_requirements(
+            &reqs,
+            &evidence.status,
+            &evidence.runs,
+            evidence.checks.state,
+            reviewer,
+            |slug| {
+                let url = app_url(api_url, slug);
+                let Some(entry) = validators.answers.get(&url) else {
+                    return Ok(AppResolution::CacheMiss);
+                };
+                parse_app_record(&url, slug, &entry.body).map(AppResolution::Resolved)
+            },
+        )
+    };
+    let requirements = match resolve_requirements() {
+        Ok(requirements) => requirements,
+        Err(error) => {
+            // Fail closed on positive completion while preserving raw commit
+            // evidence (such as Red failures) for the caller.
+            tracing::warn!(
+                event = "ci_cached_requirements_unreadable",
+                project = %project,
+                commit = %commit,
+                error = %error
+            );
+            CandidateRequirements::Unavailable
+        }
+    };
     Ok(Some(CandidateChecks {
         checks: evidence.checks,
         requirements,
