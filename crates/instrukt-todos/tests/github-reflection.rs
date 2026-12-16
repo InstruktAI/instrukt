@@ -1141,3 +1141,205 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
     assert_eq!(newest_status["state"].as_str(), Some("failure"));
     Ok(())
 }
+
+#[test]
+fn missing_remote_artifact_is_recreated_and_delivery_closes_issue()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-artifact-recreate")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "first draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let stale_addr = work
+        .show(&fixture.project, &address)?
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing prd artifact address")?;
+
+    // Simulate missing remote artifact (e.g., recreated repo / deleted artifact).
+    github.delete_artifact(REPO, issue_num, stale_addr)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "second draft")?;
+    let head = instrukt_core::ids::CommitSha::parse(
+        git::run(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
+    )?;
+    let delivered = work.deliver(&fixture.project, &slug, &head)?;
+
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    assert_eq!(issue["state"].as_str(), Some("closed"));
+    assert_eq!(issue["state_reason"].as_str(), Some("completed"));
+
+    let shown = work.show(&fixture.project, &TodoAddress::exact(&delivered.value))?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let prd = shown.record.artifact("prd").ok_or("missing local prd")?;
+    let new_addr = prd.address.ok_or("missing reconciled prd address")?;
+    assert_ne!(new_addr, stale_addr);
+    assert_eq!(
+        prd.versions.iter().map(|v| v.remote).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+
+    let remote_prds: Vec<_> = github
+        .artifacts(REPO, issue_num)?
+        .into_iter()
+        .filter(|a| a["artifact"]["name"].as_str() == Some("prd"))
+        .collect();
+    assert_eq!(remote_prds.len(), 1);
+    assert_eq!(
+        remote_prds[0]["artifact"]["number"].as_u64(),
+        Some(new_addr)
+    );
+    let remote_bodies: Vec<_> = remote_prds[0]["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| (v["version"].as_u64(), v["body"].as_str()))
+        .collect();
+    assert_eq!(
+        remote_bodies,
+        vec![
+            (Some(2), Some("second draft")),
+            (Some(1), Some("first draft"))
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_remote_artifact_readdresses_existing_artifact_by_name_without_duplicates()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-artifact-readdress")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "first draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let stale_addr = work
+        .show(&fixture.project, &address)?
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing prd artifact address")?;
+
+    // Replace the remote artifact at a different address that already carries v1.
+    github.delete_artifact(REPO, issue_num, stale_addr)?;
+    let existing_addr =
+        github.seed_artifact(REPO, issue_num, "generic", "prd", &["first draft"])?;
+    assert_ne!(existing_addr, stale_addr);
+
+    work.write_artifact(&fixture.project, &slug, "prd", "second draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let prd = shown.record.artifact("prd").ok_or("missing local prd")?;
+    assert_eq!(prd.address, Some(existing_addr));
+    assert_eq!(
+        prd.versions.iter().map(|v| v.remote).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+
+    let remote_prds: Vec<_> = github
+        .artifacts(REPO, issue_num)?
+        .into_iter()
+        .filter(|a| a["artifact"]["name"].as_str() == Some("prd"))
+        .collect();
+    assert_eq!(remote_prds.len(), 1);
+    assert_eq!(
+        remote_prds[0]["artifact"]["number"].as_u64(),
+        Some(existing_addr)
+    );
+    let remote_bodies: Vec<_> = remote_prds[0]["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| (v["version"].as_u64(), v["body"].as_str()))
+        .collect();
+    assert_eq!(
+        remote_bodies,
+        vec![
+            (Some(2), Some("second draft")),
+            (Some(1), Some("first draft"))
+        ]
+    );
+
+    // Subsequent writes PATCH the persisted re-addressed artifact directly without hitting stale_addr.
+    github.clear_requests()?;
+    work.write_artifact(&fixture.project, &slug, "prd", "third draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let stale_path = format!("/repos/{REPO}/issues/{issue_num}/artifacts/{stale_addr}");
+    assert!(
+        github.requests_to("PATCH", &stale_path)?.is_empty(),
+        "must not retry stale address after reconciliation persisted"
+    );
+    let new_path = format!("/repos/{REPO}/issues/{issue_num}/artifacts/{existing_addr}");
+    assert_eq!(github.requests_to("PATCH", &new_path)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn missing_remote_artifact_on_version_confirmation_reconciles()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-artifact-confirm")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "first draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let addr = work
+        .show(&fixture.project, &address)?
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing prd artifact address")?;
+
+    // Simulate 404 during newest_version / versions_page confirmation after PATCH.
+    github.respond_once(
+        "GET",
+        &format!("/issues/{issue_num}/artifacts/{addr}"),
+        github::CannedResponse {
+            status: 404,
+            headers: vec![],
+            body: json!({"message": "Not Found"}),
+        },
+    )?;
+
+    work.write_artifact(&fixture.project, &slug, "prd", "second draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let prd = shown.record.artifact("prd").ok_or("missing local prd")?;
+    assert_eq!(prd.address, Some(addr));
+    assert_eq!(
+        prd.versions.iter().map(|v| v.remote).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+    Ok(())
+}
