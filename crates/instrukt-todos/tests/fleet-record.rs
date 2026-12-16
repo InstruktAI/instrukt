@@ -42,16 +42,16 @@ fn has_manual_hold_counts_only_unreleased_manual_holds_on_active_todos()
         [],
     )?;
     db.conn().execute(
-        "INSERT INTO holds(todo_id,source,reason,set_by,set_at)
-         VALUES('t1','automatic','anomaly','{}','2026-12-10T00:01:00Z')",
+        "INSERT INTO holds(todo_id,source,reason,needs_human,needs_human_by,needs_human_at,set_by,set_at)
+         VALUES('t1','automatic','anomaly',1,'{}','2026-12-10T00:01:00Z','{}','2026-12-10T00:01:00Z')",
         [],
     )?;
     assert!(!check(&db)?);
 
     // Active todo with released manual hold -> false.
     db.conn().execute(
-        "INSERT INTO holds(todo_id,source,reason,set_by,set_at,released_at,released_by)
-         VALUES('t1','manual','done','{}','2026-12-10T00:02:00Z','2026-12-10T00:03:00Z','{}')",
+        "INSERT INTO holds(todo_id,source,reason,needs_human,needs_human_by,needs_human_at,set_by,set_at,released_at,released_by)
+         VALUES('t1','manual','done',0,'{}','2026-12-10T00:02:00Z','{}','2026-12-10T00:02:00Z','2026-12-10T00:03:00Z','{}')",
         [],
     )?;
     assert!(!check(&db)?);
@@ -63,8 +63,8 @@ fn has_manual_hold_counts_only_unreleased_manual_holds_on_active_todos()
         [],
     )?;
     db.conn().execute(
-        "INSERT INTO holds(todo_id,source,reason,set_by,set_at)
-         VALUES('t2','manual','stale','{}','2026-12-10T00:04:00Z')",
+        "INSERT INTO holds(todo_id,source,reason,needs_human,needs_human_by,needs_human_at,set_by,set_at)
+         VALUES('t2','manual','stale',0,'{}','2026-12-10T00:04:00Z','{}','2026-12-10T00:04:00Z')",
         [],
     )?;
     assert!(!check(&db)?);
@@ -76,8 +76,8 @@ fn has_manual_hold_counts_only_unreleased_manual_holds_on_active_todos()
         [],
     )?;
     db.conn().execute(
-        "INSERT INTO holds(todo_id,source,reason,set_by,set_at)
-         VALUES('t3','manual','waits on main','{}','2026-12-10T00:05:00Z')",
+        "INSERT INTO holds(todo_id,source,reason,needs_human,needs_human_by,needs_human_at,set_by,set_at)
+         VALUES('t3','manual','waits on main',0,'{}','2026-12-10T00:05:00Z','{}','2026-12-10T00:05:00Z')",
         [],
     )?;
     assert!(check(&db)?);

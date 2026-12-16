@@ -12,7 +12,7 @@ intent:
 reflection: pending: not yet reflected
 issue: #1
 claim: not held
-hold: prepared; work autostart disabled for change — release hold to start build (automatic, by session t3:instrukt:launch:<event 1>, <time>)
+hold: prepared; work autostart disabled for change — release hold to start build (automatic, waits on person, by session t3:instrukt:launch:<event 1>, <time>)
 sessions:
   todo-orchestrator/1: t3:instrukt:launch:<event 1>
     key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
