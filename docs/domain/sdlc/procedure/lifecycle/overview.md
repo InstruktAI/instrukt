@@ -59,7 +59,7 @@ table.
 Choose only the primitives that earn their keep for this todo's actual scope
 and blast radius. Every route is reversible: if a fast-tracked build discovers
 unexpected blast radius or needs a contract/spec rewrite, pause implementation
-and route to `planner`, `intaker`, or doc updates cleanly in the same
+and route to `planner`, your own intake, or doc updates cleanly in the same
 `<slug>/work` worktree.
 
 - **Bounded 5-minute bug or small localized change:**
@@ -126,10 +126,13 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `--finalize-ready` + `--unclaim` → `integrate`.
 
 - **Feature (`kind: feature`):**
-  1. Dispatch `intaker` (`sdlc/procedure/lifecycle/prepare/intake`) to author
-     `prd` (and pending feature-spec scenarios when applicable), then
+  1. Perform intake yourself, in this conversation with the human: read
+     `sdlc/procedure/lifecycle/prepare/intake` when you take this route and
+     author `prd` (and pending feature-spec material when applicable) in
+     `<slug>/work` while no workspace attempt is open. Then dispatch an
      independent `prd-reviewer`
-     (`sdlc/procedure/lifecycle/prepare/review-prd`).
+     (`sdlc/procedure/lifecycle/prepare/review-prd`) and handle its findings
+     as the PRD's author.
   2. Obtain the human's PRD approval. Present the reviewed PRD clearly, unclaim
      (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
      automatically when the approval arrives.
@@ -149,6 +152,21 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
   unclaim and wait for the human's approval. Once approved, the
   runner dispatches `task-runner` (`sdlc/procedure/lifecycle/task/run-task`) on
   schedule.
+
+### Starting model and step-down
+
+You start on the model intake needs, because a feature's intake is yours and
+comes first. Orchestrating the rest needs less. Keep the starting model while
+a feature's PRD approval is still open: you author and revise the PRD then,
+and a change request leaves the model as it is. In every other state step
+down under `general/procedure/switching-own-model`, to the `default` entry's
+candidate, as the last act of the turn you are in: for a feature the turn
+that records the human's PRD approval, for the other kinds your first turn.
+
+When you must author or revise a PRD after stepping down, for instance after
+a kind correction to `feature`, return to your own role's candidate the same
+way and author from your next turn when the human is in the conversation to
+start it. With no one to start that turn, author on the model you have.
 
 ### Waiting & Re-Dispatch Discipline
 
@@ -284,7 +302,7 @@ When invoking a peer role or exchanging messages across sessions (for example
    `runtime.read_thread` and origin return via `runtime.message_peer`.
 
    **Correct a feature/change mismatch.** You own the kind decision at that
-   audit and when the intaker or planner returns new evidence. Apply
+   audit, during your own intake and when the planner returns new evidence. Apply
    `sdlc/policy/todo-creation-discipline` in either direction. For a settled
    change, choose planning or the bounded fast track. A capability
    needing product decisions goes to feature intake.
@@ -381,7 +399,7 @@ When invoking a peer role or exchanging messages across sessions (for example
        reads from published canonical docs for untouched
        fills) without ad hoc merges during preparation.
 3. **Select and route the next primitive.** Every admitted role that shares
-   `<slug>/work` (`intaker`, `architect`, `planner`, `diagnoser`,
+   `<slug>/work` (`architect`, `planner`, `diagnoser`,
    `drift-analyzer`, `builder`, `build-reviewer`, `verifier`,
    `prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `deferrer`,
    `finalizer`) reserves each round with
@@ -612,7 +630,7 @@ When invoking a peer role or exchanging messages across sessions (for example
   disposition (Step 4b), push, and re-stamp `--finalize-ready`.
 
 - If pull-request co-review revises the build-review verdict to `changes_requested` after `--finalize-ready`, finalize readiness clears automatically (preserving `plan_review`) and the runner resumes this orchestrator with the converged `review-findings`. Route remediation through a `builder` round (`sdlc/procedure/lifecycle/fix-review-findings`), obtain fresh independent exact-SHA `build-reviewer` approval and live verification disposition (Step 4b), push, and re-stamp `--finalize-ready`.
-- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this orchestrator (updating preparation artifacts or routing to `intaker` / `planner` / `builder` as the scope change requires) — the reviewer never modifies todo intent directly.
+- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this orchestrator (revising the PRD yourself under `sdlc/procedure/lifecycle/prepare/intake`, updating other preparation artifacts, or routing to `planner` / `builder` as the scope change requires) — the reviewer never modifies todo intent directly.
 
 ## See also
 

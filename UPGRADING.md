@@ -2,6 +2,24 @@
 
 ## 0.1.0
 
+### Feature intake by the todo-orchestrator
+
+The `todo-orchestrator` now performs a feature's intake itself, and the
+shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
+take the models the `intaker` entry named. Where its runtime can switch a
+conversation's model, the orchestrator steps down to its profile's candidate
+under `default` once intake is over.
+
+1. Read `instrukt config show agents`. An `agents.yaml` that sets its own
+   `roles.todo-orchestrator.candidates` keeps them, so intake runs on those
+   models. Set the models you want intake to run on with
+   `instrukt config patch --agents`.
+2. Check `default.candidates`: they are the models the orchestrator steps
+   down to. On a runtime that cannot switch, the orchestrator keeps its
+   starting model for the whole todo.
+3. Remove a `roles.intaker` entry of your own. It stays valid, and no
+   procedure uses it.
+
 ### MCP requests use the speaker's own access
 
 The `--obo` option is retired from `mcp list-tools` and `mcp call`. Both

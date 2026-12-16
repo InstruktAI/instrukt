@@ -47,8 +47,8 @@ build-review-fix loops.
   never rewrite them. A finding is resolved by changing code, or — when it
   reveals the intent or plan itself is wrong — by kicking back to
   `todo-orchestrator`. A builder never edits a prepare artifact to make
-  a finding pass; `todo-orchestrator` routes those edits to `intaker` or
-  `planner` on the same `<slug>/work` worktree.
+  a finding pass; `todo-orchestrator` makes PRD edits itself and routes plan
+  edits to `planner` on the same `<slug>/work` worktree.
 
 ## Primary flows
 
