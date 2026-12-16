@@ -1,4 +1,5 @@
 //! The values a connector and the connector host exchange.
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -200,6 +201,40 @@ pub enum PermissionCheck {
     /// permissions are missing; the connector serves while surfacing `finding`
     /// and re-checking after `wait`.
     Degraded { finding: String, wait: Option<Wait> },
+}
+
+/// Public route identity supplied to [`crate::Kind::verify_ingress`] when
+/// verifying an inbound push webhook delivery without loading company secrets.
+#[derive(Debug, Clone, Copy)]
+pub struct IngressRoute<'a> {
+    pub kind: &'a str,
+    pub connector: &'a str,
+    pub registration: &'a BTreeMap<String, String>,
+    pub canonical_registration: &'a str,
+}
+
+/// Outcome of verifying one inbound push HTTP delivery for a conversation route.
+#[derive(Debug, Clone)]
+pub enum IngressOutcome {
+    /// Verified new addressed message ready for durable retention or relay.
+    Addressed(Box<Incoming>),
+    /// Authenticated provider activity that does not start a turn (respond 200
+    /// without publishing or relaying).
+    Ignored,
+}
+
+/// Classified refusal or transient outage during push HTTP ingress verification.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum IngressVerifyError {
+    /// Missing, invalid, expired, or mismatched provider authentication.
+    #[error("{0}")]
+    Unauthorized(String),
+    /// Malformed payload, unsupported route fields, or inconsistent parentage.
+    #[error("{0}")]
+    Malformed(String),
+    /// Temporary signing-key discovery or outside-gate unavailability (HTTP 503).
+    #[error("{0}")]
+    Unavailable(#[from] ConnectorError),
 }
 
 /// Maximum serialized byte size for a persisted credential-free reply reference.

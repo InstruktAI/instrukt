@@ -16,14 +16,17 @@ mod _outside;
 mod _standing;
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
     Connector, ConnectorError, ContextSelector, Declaration, Declared, DirectMessageError,
-    DirectMessageReceipt, FetchedAttachment, Inbox, Kind, Limits, PermissionCheck, Place,
-    PostOrigin, RequestContext, SecretResolver,
+    DirectMessageReceipt, FetchedAttachment, Inbox, IngressOutcome, IngressRoute,
+    IngressVerifyError, Kind, Limits, PermissionCheck, Place, PostOrigin, RequestContext,
+    SecretResolver,
 };
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
@@ -72,6 +75,7 @@ struct CachePartitionKey {
 pub struct TeamsKind {
     endpoint: TeamsEndpoint,
     caches: Mutex<HashMap<CachePartitionKey, GenerationCache>>,
+    verifier: Mutex<Option<Arc<TeamsIngressVerifier>>>,
 }
 
 impl TeamsKind {
@@ -80,7 +84,18 @@ impl TeamsKind {
         Self {
             endpoint,
             caches: Mutex::new(HashMap::new()),
+            verifier: Mutex::new(None),
         }
+    }
+
+    fn shared_ingress_verifier(&self) -> Result<Arc<TeamsIngressVerifier>, ConnectorError> {
+        let mut guard = self.verifier.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let created = Arc::new(TeamsIngressVerifier::new(&self.endpoint)?);
+        *guard = Some(Arc::clone(&created));
+        Ok(created)
     }
 
     /// Build a `TeamsKind` matching `instrukt_company::BuildKind` (`env_lookup`,
@@ -221,6 +236,61 @@ impl Kind for TeamsKind {
             },
             cache,
         }))
+    }
+
+    fn verify_ingress<'a>(
+        &'a self,
+        route: IngressRoute<'a>,
+        authorization: Option<&'a str>,
+        body: &'a [u8],
+    ) -> Pin<Box<dyn Future<Output = Result<IngressOutcome, IngressVerifyError>> + Send + 'a>> {
+        Box::pin(async move {
+            if route.kind != TEAMS {
+                return Err(IngressVerifyError::Malformed(
+                    "Teams verifier received non-Teams route kind".into(),
+                ));
+            }
+            let tenant_id = route
+                .registration
+                .get("tenant_id")
+                .map(|s| s.trim())
+                .filter(|s| is_guid(s))
+                .ok_or_else(|| {
+                    IngressVerifyError::Malformed("Teams route missing valid tenant_id".into())
+                })?;
+            let app_id = route
+                .registration
+                .get("app_id")
+                .map(|s| s.trim())
+                .filter(|s| is_guid(s))
+                .ok_or_else(|| {
+                    IngressVerifyError::Malformed("Teams route missing valid app_id".into())
+                })?;
+            let identity = TeamsRouteIdentity::new(tenant_id, app_id);
+            if identity.registration != route.canonical_registration {
+                return Err(IngressVerifyError::Malformed(
+                    "Teams route canonical registration mismatch".into(),
+                ));
+            }
+            let verifier = self
+                .shared_ingress_verifier()
+                .map_err(IngressVerifyError::Unavailable)?;
+            match verifier
+                .verify_and_translate(&identity, route.connector, authorization, body)
+                .await
+            {
+                Ok(IntakeOutcome::Addressed(incoming)) => Ok(IngressOutcome::Addressed(incoming)),
+                Ok(IntakeOutcome::Ignored { .. }) => Ok(IngressOutcome::Ignored),
+                Err(IntakeError::Unauthorized(msg)) => Err(IngressVerifyError::Unauthorized(msg)),
+                Err(IntakeError::Malformed(msg)) => Err(IngressVerifyError::Malformed(msg)),
+                Err(IntakeError::Unavailable { cause, wait }) => {
+                    Err(IngressVerifyError::Unavailable(match wait {
+                        Some(w) => ConnectorError::waiting(cause, w),
+                        None => ConnectorError::new(cause),
+                    }))
+                }
+            }
+        })
     }
 }
 

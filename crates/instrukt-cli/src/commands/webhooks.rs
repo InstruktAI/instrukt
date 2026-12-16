@@ -32,11 +32,15 @@ impl WebhooksArgs {
 pub fn run(args: WebhooksArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         WebhooksCommand::Serve { socket_activation } => {
+            let intake = crate::wiring::conversation_intake(ctx);
             instrukt_runner::webhooks::serve_prepared(instrukt_runner::webhooks::ServeRequest {
                 home: &ctx.home,
                 clock: ctx.clock.shared(),
                 socket_activation,
                 prepared: ctx.receiver.take(),
+                conversation_intake: Some(intake),
+                meter: Some(ctx.meter.clone()),
+                shutdown: None,
             })?
         }
     }

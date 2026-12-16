@@ -23,8 +23,9 @@ pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
     CapturedSource, Clock, ConnectorError, ContextDecision, ContextScope, ConversationDisplay,
     DirectMessageError, DirectMessageReceipt, Earlier, EarlierCandidate, EarlierFact,
-    FetchedAttachment, Incoming, Limits, MAX_REPLY_REFERENCE_BYTES, OriginEvidence,
-    OriginMalformed, PermissionCheck, Place, PostOrigin, REPLY_REFERENCE_VERSION, ReachableChannel,
-    ReachableMember, ReadBackError, ReadBackPage, RefusalReason, ReplyReferenceEnvelope,
-    RequestContext, ResolvedTarget, Sender, Status, TargetError, TargetKind, TargetSpec,
+    FetchedAttachment, Incoming, IngressOutcome, IngressRoute, IngressVerifyError, Limits,
+    MAX_REPLY_REFERENCE_BYTES, OriginEvidence, OriginMalformed, PermissionCheck, Place, PostOrigin,
+    REPLY_REFERENCE_VERSION, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
+    RefusalReason, ReplyReferenceEnvelope, RequestContext, ResolvedTarget, Sender, Status,
+    TargetError, TargetKind, TargetSpec,
 };

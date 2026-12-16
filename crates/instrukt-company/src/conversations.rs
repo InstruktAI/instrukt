@@ -58,7 +58,7 @@ pub use _outbound::{
     ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_channels, list_members,
     send_explicit_reply, send_outreach, split,
 };
-pub use _ports::Ports;
+pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,

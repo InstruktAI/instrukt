@@ -21,7 +21,9 @@ use instrukt_connector::{
     Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, PermissionCheck,
     SecretResolver,
 };
-use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
+use instrukt_core::config::{
+    Admitted, AdmittedConversationRoute, AdmittedSecrets, Current, Env, connector_declaration,
+};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
@@ -84,17 +86,37 @@ pub trait Connectors: Send + Sync {
 pub struct ConnectorIdentity {
     entry: Value,
     secrets: AdmittedSecrets,
+    route: Option<AdmittedConversationRoute>,
+    is_push: bool,
 }
 
 fn identity(admitted: &Admitted, company: &ProjectSlug, key: &str) -> Option<ConnectorIdentity> {
-    let company = admitted.company(company)?;
-    let declared = company
+    let admitted_company = admitted.company(company)?;
+    let declared = admitted_company
         .connectors
         .iter()
         .find(|connector| connector.key == key)?;
+    let is_push =
+        connector_declaration(&declared.kind).is_some_and(|decl| decl.transport.is_push());
+    let route = if is_push {
+        // Push connectors require a matching admitted conversation route to
+        // become ready; a missing, removed, or conflicting route withholds
+        // readiness and stops stale supervision immediately.
+        let route = admitted.conversation_route_for(company, key)?.clone();
+        let expected_reg =
+            conversations::current_push_registration(admitted, company, key).ok()??;
+        if route.canonical_registration() != expected_reg {
+            return None;
+        }
+        Some(route)
+    } else {
+        None
+    };
     Some(ConnectorIdentity {
         entry: declared.entry.clone(),
-        secrets: company.secrets.clone(),
+        secrets: admitted_company.secrets.clone(),
+        route,
+        is_push,
     })
 }
 
@@ -430,6 +452,7 @@ impl Connections {
             exited: Some(exit),
             wake: self.supervise.clone(),
         };
+        let is_push = identity.is_push;
         let admitted_identity = identity.clone();
         let task = self.runtime.spawn(async move {
             let _notice = notice;
@@ -448,7 +471,8 @@ impl Connections {
                     );
                 }
                 let result =
-                    _workers::supervise(Arc::clone(&connection), permission, shutdown).await;
+                    _workers::supervise(Arc::clone(&connection), permission, is_push, shutdown)
+                        .await;
                 connection
                     .connectors
                     .set_ready(&connection.company, &connection.key, None);

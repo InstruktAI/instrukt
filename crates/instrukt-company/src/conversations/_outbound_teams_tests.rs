@@ -588,3 +588,23 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         "partial failed reply must NOT settle turn"
     );
 }
+
+#[test]
+fn teams_canonical_registration_matches_core_canonical_registration() {
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert(
+        "tenant_id".to_owned(),
+        "11111111-1111-4111-8111-111111111111".to_owned(),
+    );
+    fields.insert(
+        "app_id".to_owned(),
+        "22222222-2222-4222-8222-222222222222".to_owned(),
+    );
+    assert_eq!(
+        instrukt_connector_teams::canonical_teams_registration(
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+        ),
+        instrukt_core::config::canonical_registration("teams", &fields),
+    );
+}

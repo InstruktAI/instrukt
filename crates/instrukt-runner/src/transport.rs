@@ -1,7 +1,10 @@
 //! Scoped event publication over the two messaging endpoints. A source
 //! identity names a server, never a credential.
 
+pub mod _conversation_relay;
 pub mod nats;
+
+pub use _conversation_relay as conversation_relay;
 
 use async_nats::jetstream::stream;
 use instrukt_core::config::Configuration;
@@ -224,6 +227,15 @@ impl EventTransport {
             nats::message_id(msg_id),
             payload,
         )?;
+        if accepted.stream != CONVERSATIONS_STREAM {
+            return Err(TransportError::Nats(NatsError::Failed {
+                what: "publish",
+                detail: format!(
+                    "unexpected JetStream PubAck stream `{}` (expected `{CONVERSATIONS_STREAM}`)",
+                    accepted.stream
+                ),
+            }));
+        }
         Ok(TransportCoordinate {
             source: self.source(EventScope::Local),
             stream: accepted.stream,

@@ -1,21 +1,28 @@
 //! Company ports exposed to the runner.
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use instrukt_connector::{RequestContext, TargetKind, TargetSpec};
-use instrukt_core::config::{Admitted, ConnectorNotify, Env};
+use instrukt_connector::{
+    IngressOutcome, IngressRoute, IngressVerifyError, Kind, RequestContext, TargetKind, TargetSpec,
+};
+use instrukt_core::config::{Admitted, ConnectorNotify, ConversationRoute, Env};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
 use instrukt_runner::interfaces::{
-    CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
+    AcceptedConversationSubmission, CompanyError, CompanyPorts, CompanyStart, CompanySupervision,
+    ConversationConsumerContext, ConversationIngressRequest, ConversationIntake,
+    ConversationIntakeError, ConversationVerifyOutcome,
 };
 use jiff::Timestamp;
 
 use crate::connector_host::Connectors;
 
+use super::_binding::{current_push_registration, validate_incoming_context};
 use super::_ephemeral::EphemeralTracker;
 use super::_handler::{ConversationHandler, HandlerArgs};
-use super::_intake::admitted_demand;
+use super::_intake::{InboundConversationMessage, admitted_demand, message_id};
 use super::_status::status_at;
 use super::_store::{prune_removed_connectors, prune_settled_turns};
 use super::_transcribe::OpenAiTranscriber;
@@ -36,6 +43,192 @@ pub struct Ports {
     builders: Vec<crate::RegisteredKind>,
     meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
+}
+
+/// Standalone provider-neutral conversation ingress port built from registered
+/// kinds and the process meter, independent of `Ports.hosted` so `webhooks serve`
+/// and `instrukt run` relay responders share the exact same verification and
+/// local acceptance implementation.
+pub struct CompanyConversationIntake {
+    builders: Vec<crate::RegisteredKind>,
+    env: Env,
+    meter: instrukt_outside::CallMeter,
+    gate: instrukt_outside::Gate,
+    kinds: Mutex<BTreeMap<String, Arc<dyn Kind>>>,
+}
+
+impl CompanyConversationIntake {
+    pub fn new(
+        builders: Vec<crate::RegisteredKind>,
+        env: Env,
+        meter: instrukt_outside::CallMeter,
+        clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    ) -> Self {
+        let gate = instrukt_outside::Gate::new(
+            clock,
+            Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::log(),
+        );
+        Self {
+            builders,
+            env,
+            meter,
+            gate,
+            kinds: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn kind_for(&self, key: &str) -> Result<Arc<dyn Kind>, ConversationIntakeError> {
+        {
+            let guard = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = guard.get(key) {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let entry = self
+            .builders
+            .iter()
+            .find(|entry| entry.declaration.key == key && entry.declaration.transport.is_push())
+            .ok_or(ConversationIntakeError::Conflict)?;
+        let lookup = |name: &str| self.env.get(name).map(str::to_owned);
+        let caller = format!("ingress.{}", entry.declaration.key);
+        let built: Arc<dyn Kind> = Arc::from(
+            (entry.build)(&lookup, self.gate.clone(), self.meter.clone(), &caller)
+                .map_err(|err| ConversationIntakeError::Unavailable(err.cause))?,
+        );
+        let mut guard = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(
+            guard.entry(key.to_owned()).or_insert_with(|| built),
+        ))
+    }
+}
+
+impl ConversationIntake for CompanyConversationIntake {
+    fn verify_http<'a>(
+        &'a self,
+        request: ConversationIngressRequest<'a>,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<ConversationVerifyOutcome, ConversationIntakeError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let kind = self.kind_for(&request.route.kind)?;
+            let canonical = request.route.canonical_registration();
+            let ingress_route = IngressRoute {
+                kind: &request.route.kind,
+                connector: request.route.connector.as_str(),
+                registration: &request.route.registration,
+                canonical_registration: &canonical,
+            };
+            let remaining = request
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(ConversationIntakeError::Unavailable(
+                    "ingress deadline expired before provider verification".into(),
+                ));
+            }
+            let verified = tokio::time::timeout(
+                remaining,
+                kind.verify_ingress(ingress_route, request.authorization, request.body),
+            )
+            .await
+            .map_err(|_| {
+                ConversationIntakeError::Unavailable("provider verification timed out".into())
+            })?;
+
+            match verified {
+                Ok(IngressOutcome::Ignored) => Ok(ConversationVerifyOutcome::Ignored),
+                Ok(IngressOutcome::Addressed(incoming)) => {
+                    let msg_id = message_id(request.route.company.as_str(), &incoming);
+                    let wire = InboundConversationMessage {
+                        company: request.route.company.to_string(),
+                        incoming: *incoming,
+                    };
+                    let payload = serde_json::to_vec(&wire)
+                        .map_err(|_| ConversationIntakeError::Malformed)?;
+                    Ok(ConversationVerifyOutcome::Addressed(
+                        AcceptedConversationSubmission { msg_id, payload },
+                    ))
+                }
+                Err(IngressVerifyError::Unauthorized(_)) => {
+                    Err(ConversationIntakeError::Unauthorized)
+                }
+                Err(IngressVerifyError::Malformed(_)) => Err(ConversationIntakeError::Malformed),
+                Err(IngressVerifyError::Unavailable(err)) => {
+                    Err(ConversationIntakeError::Unavailable(err.cause))
+                }
+            }
+        })
+    }
+
+    fn validate_local_acceptance(
+        &self,
+        home: &Home,
+        admitted: Option<&Admitted>,
+        route: &ConversationRoute,
+        msg_id: &str,
+        payload: &[u8],
+    ) -> Result<(), ConversationIntakeError> {
+        let loaded;
+        let current = match admitted {
+            Some(existing) => existing,
+            None => {
+                loaded = Admitted::load(home)
+                    .map_err(|err| ConversationIntakeError::Unavailable(err.to_string()))?
+                    .generation;
+                &loaded
+            }
+        };
+
+        let admitted_route = current
+            .conversation_route(&route.route)
+            .ok_or(ConversationIntakeError::Conflict)?;
+        let expected_reg = route.canonical_registration();
+        if admitted_route.kind != route.kind
+            || admitted_route.company != route.company
+            || admitted_route.connector != route.connector
+            || admitted_route.computer != route.computer
+            || admitted_route.canonical_registration() != expected_reg
+        {
+            return Err(ConversationIntakeError::Conflict);
+        }
+
+        let live_reg = current_push_registration(current, &route.company, route.connector.as_str())
+            .map_err(|_| ConversationIntakeError::Conflict)?;
+        if live_reg.as_deref() != Some(expected_reg.as_str()) {
+            return Err(ConversationIntakeError::Conflict);
+        }
+
+        let wire: InboundConversationMessage =
+            serde_json::from_slice(payload).map_err(|_| ConversationIntakeError::Malformed)?;
+        if wire.company != route.company.as_str()
+            || wire.incoming.connector != route.connector.as_str()
+        {
+            return Err(ConversationIntakeError::Conflict);
+        }
+        validate_incoming_context(&wire.incoming, Some(&expected_reg))
+            .map_err(|_| ConversationIntakeError::Conflict)?;
+        let expected_msg_id = message_id(route.company.as_str(), &wire.incoming);
+        if msg_id != expected_msg_id {
+            return Err(ConversationIntakeError::Malformed);
+        }
+        Ok(())
+    }
+}
+
+/// Build a standalone [`ConversationIntake`] port from registered connector
+/// kinds and the process meter (independent of `Ports.hosted`).
+pub fn conversation_intake(
+    builders: Vec<crate::RegisteredKind>,
+    env: Env,
+    meter: instrukt_outside::CallMeter,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+) -> Arc<dyn ConversationIntake> {
+    Arc::new(CompanyConversationIntake::new(builders, env, meter, clock))
 }
 
 impl Ports {
@@ -404,6 +597,19 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             text,
             now,
         )
+    }
+
+    fn conversation_intake(
+        &self,
+        env: &Env,
+        clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    ) -> Option<Arc<dyn ConversationIntake>> {
+        Some(conversation_intake(
+            self.builders.clone(),
+            env.clone(),
+            self.meter.clone(),
+            clock,
+        ))
     }
 }
 

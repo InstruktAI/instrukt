@@ -1,5 +1,7 @@
 //! The operations of a channel provider and of one company's connector, and
 //! the host's side they call back into.
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,9 +12,10 @@ use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
     ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
-    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, Limits, PermissionCheck, Place,
-    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RequestContext,
-    ResolvedTarget, TargetError, TargetSpec,
+    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressOutcome, IngressRoute,
+    IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin, ReachableChannel,
+    ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, TargetError,
+    TargetSpec,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -193,4 +196,18 @@ pub trait Kind: Send + Sync {
         declared: &Declared,
         secrets: &dyn SecretResolver,
     ) -> Result<Box<dyn Connector>, ConnectorError>;
+    /// Verify and translate one inbound push HTTP delivery using ONLY the
+    /// public [`IngressRoute`] identity (no company secrets).
+    fn verify_ingress<'a>(
+        &'a self,
+        _route: IngressRoute<'a>,
+        _authorization: Option<&'a str>,
+        _body: &'a [u8],
+    ) -> Pin<Box<dyn Future<Output = Result<IngressOutcome, IngressVerifyError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(IngressVerifyError::Malformed(
+                "this connector kind does not accept HTTP ingress".into(),
+            ))
+        })
+    }
 }

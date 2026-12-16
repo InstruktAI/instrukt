@@ -47,17 +47,25 @@ impl TeamsRouteIdentity {
     }
 }
 
-/// Canonical registration identity for a Teams connector (`kind:app_id=...&tenant_id=...`),
-/// matching `instrukt_core::config::canonical_registration` (sorted field names).
+/// Canonical registration identity for a Teams connector matching
+/// `instrukt_core::config::canonical_registration` (`<len>:<kind>|<len>:<field>=<len>:<value>...`
+/// sorted by field name).
 pub fn canonical_teams_registration(tenant_id: &str, app_id: &str) -> String {
     let mut fields = BTreeMap::new();
     fields.insert("app_id", app_id);
     fields.insert("tenant_id", tenant_id);
-    let pairs: Vec<String> = fields
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
-    format!("{TEAMS}:{}", pairs.join("&"))
+    let mut out = format!("{}:{TEAMS}", TEAMS.len());
+    for (field, value) in fields {
+        out.push('|');
+        out.push_str(&field.len().to_string());
+        out.push(':');
+        out.push_str(field);
+        out.push('=');
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+    }
+    out
 }
 
 /// Serializable conversation scope persisted inside [`TeamsDestination`].

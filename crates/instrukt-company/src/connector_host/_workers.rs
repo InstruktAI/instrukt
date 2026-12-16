@@ -70,6 +70,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 pub(super) async fn supervise(
     connection: Arc<Connection>,
     admitted_permission: AdmittedPermission,
+    is_push: bool,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), String> {
     if *stop.borrow() {
@@ -78,17 +79,23 @@ pub(super) async fn supervise(
     let (shutdown, stopping) = watch::channel(false);
     let scans = Arc::new(Notify::new());
     let mut workers = JoinSet::new();
-    workers.spawn({
-        let (connection, stopping, scans) = (
-            Arc::clone(&connection),
-            stopping.clone(),
-            Arc::clone(&scans),
-        );
-        async move {
-            listen(&connection, stopping, scans).await;
-            "listener"
-        }
-    });
+    if is_push {
+        // Push connectors receive traffic through the HTTP ingress endpoint,
+        // not a long-lived outward listener or reconnect read-back loop.
+        connection.state(conversations::ConnectionState::Connected, None);
+    } else {
+        workers.spawn({
+            let (connection, stopping, scans) = (
+                Arc::clone(&connection),
+                stopping.clone(),
+                Arc::clone(&scans),
+            );
+            async move {
+                listen(&connection, stopping, scans).await;
+                "listener"
+            }
+        });
+    }
     workers.spawn({
         let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
         async move {
@@ -117,10 +124,12 @@ pub(super) async fn supervise(
             "permission-recheck"
         });
     }
-    workers.spawn(async move {
-        _read_back::worker(&connection, stopping, &scans).await;
-        "read-back"
-    });
+    if !is_push {
+        workers.spawn(async move {
+            _read_back::worker(&connection, stopping, &scans).await;
+            "read-back"
+        });
+    }
 
     let result = tokio::select! {
         biased;

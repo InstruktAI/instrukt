@@ -41,7 +41,7 @@ instrukt-blueprint.workspace = true
 instrukt-runtime.workspace = true
 jiff.workspace = true
 jsonwebtoken.workspace = true
-nkeys.workspace = true
+nkeys = { workspace = true, features = ["xkeys"] }
 ring.workspace = true
 semver.workspace = true
 serde.workspace = true
@@ -57,6 +57,7 @@ darwin-libproc.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+instrukt-connector.workspace = true
 
 [lints]
 workspace = true
