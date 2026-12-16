@@ -79,9 +79,8 @@ Every voice brief pairs its anchor with:
   actual domain, taken from the text the business may keep. Each shows the
   cadence, vocabulary, and restraint a fresh session reproduces. The brief
   holds wanted prose only (`general/principle/priming`). A business that
-  holds no finished writing yet records its reference writers as the whole
-  anchor; the first copy its owner approves then supplies the sample
-  passages.
+  holds no finished writing records its reference writers as the whole
+  anchor.
 - **Per-audience modulation:** how the voice shifts cleanly across bound
   audiences (for example, commercial pages carrying the primary blend,
   showcases shifting to lived-in storytelling, and technical evaluator pages
