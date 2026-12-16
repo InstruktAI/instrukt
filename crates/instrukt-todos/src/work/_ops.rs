@@ -3499,8 +3499,16 @@ mod tests {
         assert_eq!(hold.needs_human_at, hold.at);
     }
 
-    #[test]
-    fn in_place_hold_needs_human_updates_provenance_without_re_placing_and_noop_records_nothing() {
+    fn held_todo_with_coordinator(
+        hold: Option<ManualHold>,
+    ) -> (
+        tempfile::TempDir,
+        Work,
+        ProjectRef,
+        TodoSlug,
+        TodoRecord,
+        jiff::Timestamp,
+    ) {
         struct CoordCaller;
         impl instrukt_core::interfaces::CallerIdentityLookup for CoordCaller {
             fn lookup_caller(
@@ -3516,7 +3524,7 @@ mod tests {
                 &["T3CODE_THREAD_ID"]
             }
         }
-        let (_dir, work_a, project, repo_dir) = work_fixture(
+        let (dir, work_a, project, _repo_dir) = work_fixture(
             "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
         );
         let slug = TodoSlug::parse("hold-flip").unwrap();
@@ -3533,19 +3541,11 @@ mod tests {
                     schedule: None,
                     catch_up: None,
                     human_involved: None,
-                    hold: Some(ManualHold {
-                        reason: "waiting for upstream crate".into(),
-                        needs_human: true,
-                    }),
+                    hold,
                 },
             )
             .unwrap()
             .value;
-        let original_hold = created.hold.expect("created on hold");
-        assert!(original_hold.needs_human);
-        assert_eq!(created.revision, 1);
-
-        // Same-value update records nothing: no revision bump, no provenance overwrite.
         let env_coord = instrukt_core::config::Env::from_pairs([
             ("T3CODE_THREAD_ID", "coord-2"),
             ("GIT_AUTHOR_NAME", "Coordinator"),
@@ -3558,6 +3558,17 @@ mod tests {
             std::sync::Arc::new(move || later),
             instrukt_runtime::RuntimeRegistry::default(),
         );
+        (dir, work_coord, project, slug, created, later)
+    }
+
+    #[test]
+    fn updating_hold_needs_human_to_its_current_value_is_a_no_op() {
+        let (_dir, work_coord, project, slug, created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        let original_hold = created.hold.expect("created on hold");
         let noop = work_coord
             .update(
                 &project,
@@ -3571,10 +3582,18 @@ mod tests {
             .unwrap()
             .value
             .record;
-        assert_eq!(noop.revision, 1);
+        assert_eq!(noop.revision, created.revision);
         assert_eq!(noop.hold.as_ref(), Some(&original_hold));
+    }
 
-        // Flipping needs_human by another session preserves source/reason/by/at and updates provenance.
+    #[test]
+    fn updating_hold_needs_human_in_place_updates_provenance_without_re_placing_the_hold() {
+        let (_dir, work_coord, project, slug, created, later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        let original_hold = created.hold.expect("created on hold");
         let flipped = work_coord
             .update(
                 &project,
@@ -3588,7 +3607,7 @@ mod tests {
             .unwrap()
             .value
             .record;
-        assert_eq!(flipped.revision, 2);
+        assert_eq!(flipped.revision, created.revision + 1);
         assert!(flipped.hold_history.is_empty());
         let hold = flipped.hold.expect("still held");
         assert_eq!(hold.source, original_hold.source);
@@ -3598,8 +3617,15 @@ mod tests {
         assert!(!hold.needs_human);
         assert_ne!(hold.needs_human_by, original_hold.by);
         assert_eq!(hold.needs_human_at, later);
+    }
 
-        // Conflicting update requests are refused without changing the record.
+    #[test]
+    fn updating_hold_needs_human_alongside_release_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
         assert!(
             work_coord
                 .update(
@@ -3614,6 +3640,15 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn updating_hold_needs_human_alongside_hold_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
         assert!(
             work_coord
                 .update(
@@ -3631,31 +3666,16 @@ mod tests {
                 )
                 .is_err()
         );
+    }
 
-        // Unheld update with hold_needs_human is refused.
-        let unheld_slug = TodoSlug::parse("unheld-item").unwrap();
-        work_a
-            .create(
-                &project,
-                CreateRequest {
-                    slug: unheld_slug.clone(),
-                    content: "Not held.".into(),
-                    kind: TodoKind::Change,
-                    icebox: false,
-                    after: Vec::new(),
-                    group: None,
-                    schedule: None,
-                    catch_up: None,
-                    human_involved: None,
-                    hold: None,
-                },
-            )
-            .unwrap();
+    #[test]
+    fn updating_hold_needs_human_on_an_unheld_todo_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) = held_todo_with_coordinator(None);
         assert!(
             work_coord
                 .update(
                     &project,
-                    &unheld_slug,
+                    &slug,
                     UpdateRequest {
                         hold_needs_human: Some(false),
                         ..Default::default()
@@ -3664,6 +3684,5 @@ mod tests {
                 )
                 .is_err()
         );
-        let _ = repo_dir;
     }
 }

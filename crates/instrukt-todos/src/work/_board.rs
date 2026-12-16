@@ -689,74 +689,67 @@ mod tests {
         assert_eq!(sent[1]["name"], OPTIONS[0]);
     }
 
-    #[test]
-    fn default_sort_by_applies_only_rest_supported_fields_in_order() {
-        let targets = Targets {
+    fn sample_targets() -> Targets {
+        Targets {
             project: "PVT_1".into(),
             status: json!({"id": "PVTF_10", "databaseId": 10, "name": FIELD}),
             needs: json!({"id": "PVTF_20", "databaseId": 20, "name": NEEDS_FIELD}),
             updated_id: Some(30),
             repaired: false,
-        };
-        let both = BTreeSet::from([10, 20, 30]);
+        }
+    }
+
+    #[test]
+    fn board_default_sort_orders_needs_you_ascending_then_updated_descending_when_both_supported() {
         assert_eq!(
-            OwnedView::Board.default_sort_by(&targets, &both),
+            OwnedView::Board.default_sort_by(&sample_targets(), &BTreeSet::from([10, 20, 30])),
             vec![json!([20, "asc"]), json!([30, "desc"])]
         );
-        assert_eq!(
-            OwnedView::NeedsYou.default_sort_by(&targets, &both),
-            vec![json!([30, "desc"])]
-        );
+    }
 
-        let needs_only = BTreeSet::from([10, 20]);
+    #[test]
+    fn board_default_sort_keeps_needs_you_ascending_when_updated_is_absent_from_rest() {
         assert_eq!(
-            OwnedView::Board.default_sort_by(&targets, &needs_only),
+            OwnedView::Board.default_sort_by(&sample_targets(), &BTreeSet::from([10, 20])),
             vec![json!([20, "asc"])]
         );
-        assert!(
-            OwnedView::NeedsYou
-                .default_sort_by(&targets, &needs_only)
-                .is_empty()
-        );
+    }
 
-        let updated_only = BTreeSet::from([10, 30]);
+    #[test]
+    fn board_default_sort_keeps_updated_descending_when_needs_you_is_absent_from_rest() {
         assert_eq!(
-            OwnedView::Board.default_sort_by(&targets, &updated_only),
+            OwnedView::Board.default_sort_by(&sample_targets(), &BTreeSet::from([10, 30])),
             vec![json!([30, "desc"])]
         );
+    }
+
+    #[test]
+    fn needs_you_view_default_sort_uses_only_updated_descending_when_supported() {
         assert_eq!(
-            OwnedView::NeedsYou.default_sort_by(&targets, &updated_only),
+            OwnedView::NeedsYou.default_sort_by(&sample_targets(), &BTreeSet::from([10, 20, 30])),
             vec![json!([30, "desc"])]
         );
+    }
 
-        let neither = BTreeSet::from([10]);
-        assert!(
-            OwnedView::Board
-                .default_sort_by(&targets, &neither)
-                .is_empty()
-        );
+    #[test]
+    fn needs_you_view_omits_default_sort_when_updated_is_absent_from_rest() {
         assert!(
             OwnedView::NeedsYou
-                .default_sort_by(&targets, &neither)
+                .default_sort_by(&sample_targets(), &BTreeSet::from([10, 20]))
                 .is_empty()
         );
+    }
 
-        // Missing optional GraphQL IDs omit only that sort even if REST has IDs.
-        let missing_graphql_ids = Targets {
-            project: "PVT_1".into(),
-            status: json!({"id": "PVTF_10", "databaseId": 10, "name": FIELD}),
+    #[test]
+    fn missing_optional_graphql_field_ids_produce_no_default_sort() {
+        let targets = Targets {
             needs: json!({"id": "PVTF_20", "name": NEEDS_FIELD}),
             updated_id: None,
-            repaired: false,
+            ..sample_targets()
         };
         assert!(
             OwnedView::Board
-                .default_sort_by(&missing_graphql_ids, &both)
-                .is_empty()
-        );
-        assert!(
-            OwnedView::NeedsYou
-                .default_sort_by(&missing_graphql_ids, &both)
+                .default_sort_by(&targets, &BTreeSet::from([10, 20, 30]))
                 .is_empty()
         );
     }

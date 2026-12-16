@@ -3298,11 +3298,14 @@ fn cockpit_view_creation_meets_wire_budget_across_idle_repair_and_paginated_fiel
     );
     assert!(!marked_needs_you(&project, 1, 1));
     assert!(marked_needs_you(&project, 1, 2));
+}
 
-    // Empty active list still includes the sorting reference when a board is
-    // recorded, while non-active selections (`--iceboxed`) omit it.
-    project.ok(["freeze", "budget-one"]);
-    project.ok(["freeze", "budget-two"]);
+#[test]
+fn an_empty_active_list_still_shows_the_board_sorting_reference() {
+    let project = Project::new();
+    project.create("empty-list", "change", "Freeze after setup.");
+    project.tick();
+    project.ok(["freeze", "empty-list"]);
     insta::assert_snapshot!(project.ok(["list"]), @r"
     no todos
 
@@ -3311,10 +3314,18 @@ fn cockpit_view_creation_meets_wire_budget_across_idle_repair_and_paginated_fiel
     “Needs you” table — “Updated” descending (newest first) only.
     The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
     ");
-    insta::assert_snapshot!(project.ok(["list", "--iceboxed"]), @"
-    budget-one · change · iceboxed · on hold: wait · reflection pending
-    budget-two · change · iceboxed · on hold: two · reflection pending
-    ");
+}
+
+#[test]
+fn non_active_todo_lists_omit_the_board_sorting_reference() {
+    let project = Project::new();
+    project.create("icebox-list", "change", "Freeze after setup.");
+    project.tick();
+    project.ok(["freeze", "icebox-list"]);
+    insta::assert_snapshot!(
+        project.ok(["list", "--iceboxed"]),
+        @"icebox-list · change · iceboxed · reflection pending"
+    );
 }
 
 #[test]

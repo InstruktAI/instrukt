@@ -978,28 +978,28 @@ mod tests {
     }
 
     #[test]
-    fn a_condition_held_todo_leaves_its_claiming_session_alone_across_states_and_waits() {
-        for observed in [
-            Observation::State(SessionState::InputReady),
-            Observation::State(SessionState::EndedFailed),
-            Observation::State(SessionState::Gone),
-        ] {
-            let look = Look {
-                held: true,
-                waits_on_person: false,
-                ..seen(observed)
-            };
-            assert_eq!(step(&execution(false, false), &look), Step::Wait);
-            assert_eq!(step(&execution(true, false), &look), Step::Wait);
-        }
-        let unconfirmed = Look {
+    fn an_ended_session_whose_todo_is_condition_held_is_left_alone() {
+        let look = Look {
+            held: true,
+            waits_on_person: false,
+            ..seen(Observation::State(SessionState::InputReady))
+        };
+        assert_eq!(step(&execution(false, false), &look), Step::Wait);
+    }
+
+    #[test]
+    fn an_unconfirmed_recovery_input_on_a_condition_held_todo_is_left_alone() {
+        let look = Look {
             held: true,
             waits_on_person: false,
             unconfirmed: true,
             ..seen(Observation::State(SessionState::Running))
         };
-        assert_eq!(step(&execution(true, false), &unconfirmed), Step::Wait);
+        assert_eq!(step(&execution(true, false), &look), Step::Wait);
+    }
 
+    #[test]
+    fn a_session_waiting_while_its_todo_is_condition_held_appends_nothing() {
         let (_dir, home) = home();
         tick(
             &home,

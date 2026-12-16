@@ -1406,21 +1406,23 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_waits_on_a_person_only_when_needs_human_or_an_approval_gate_waits() {
-        // Active, unheld, no approval gate -> false.
-        let unheld = todo(TodoKind::Change).build();
-        assert!(!waits(&unheld));
+    fn an_unheld_active_todo_without_an_approval_gate_does_not_wait_on_a_person() {
+        assert!(!waits(&todo(TodoKind::Change).build()));
+    }
 
-        // Active, held (needs_human = true), no approval gate -> true.
-        let person_held = todo(TodoKind::Change).held_for_person().build();
-        assert!(waits(&person_held));
+    #[test]
+    fn a_person_held_active_todo_waits_on_a_person() {
+        assert!(waits(&todo(TodoKind::Change).held_for_person().build()));
+    }
 
-        // Active, held (needs_human = false), no approval gate -> false.
-        let condition_held = todo(TodoKind::Change).held_for_condition().build();
-        assert!(!waits(&condition_held));
+    #[test]
+    fn a_condition_held_active_todo_without_an_approval_gate_does_not_wait_on_a_person() {
+        assert!(!waits(&todo(TodoKind::Change).held_for_condition().build()));
+    }
 
-        // Active, held (needs_human = false), open approval gate -> true.
-        let condition_held_with_approval = todo(TodoKind::Feature)
+    #[test]
+    fn a_condition_held_active_todo_with_an_open_approval_gate_waits_on_a_person() {
+        let record = todo(TodoKind::Feature)
             .held_for_condition()
             .artifact(artifact_names::PRD, "prd-v1")
             .artifact(artifact_names::PRD_REVIEW_FINDINGS, "ok")
@@ -1431,14 +1433,16 @@ mod tests {
                 report: digest("ok"),
             })
             .build();
-        assert!(waits(&condition_held_with_approval));
+        assert!(waits(&record));
+    }
 
-        // Non-active (Delivered), held (needs_human = true) -> false.
-        let delivered = todo(TodoKind::Change)
+    #[test]
+    fn a_delivered_todo_does_not_wait_on_a_person() {
+        let record = todo(TodoKind::Change)
             .held_for_person()
             .status(TodoStatus::Delivered)
             .build();
-        assert!(!waits(&delivered));
+        assert!(!waits(&record));
     }
 
     #[test]
