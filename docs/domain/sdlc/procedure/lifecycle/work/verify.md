@@ -139,7 +139,9 @@ Read in full:
 - Available artifact names via `instrukt todo artifacts list {slug}`, then read
   each present artifact body explicitly via
   `instrukt todo artifacts read {slug} <name>` (`input`, `log`, and `prd` /
-  `diagnosis` / `implementation-plan` when present).
+  `diagnosis` / `implementation-plan` when present). Treat
+  `implementation-plan` strictly as context for what the build changed — never
+  as authority over `verification-plan`, oracle selection, or disposition.
 - Exact candidate HEAD and diff from the checked `$base` against the supplied
   candidate SHA (any non-zero exit returns `Verdict: BLOCKED`):
   ```bash

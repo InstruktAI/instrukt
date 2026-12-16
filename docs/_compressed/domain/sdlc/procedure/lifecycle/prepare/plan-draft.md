@@ -1,6 +1,6 @@
 ---
-source_sha256: 9658a6c196682c491ea44533dac31b828c07372d36106be179ff8d721e0d53cc
-model: gpt-6.3-astra
+source_sha256: cf54a0ea9f4fa3fe772fb6b32805c2de4e2e6ebfc259ff767b240c273d7561e4
+model: gemini-4-hydrogen
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
 
@@ -146,7 +146,7 @@ model: gpt-6.3-astra
 
 ### 5. Write artifacts
 
-- MUST atomic -> `instrukt todo artifacts write {slug} implementation-plan <content>` full tasks/rationale/verification from approved intent + optional reviewed architecture reasoning/pending design in `<slug>/work`; each task references delivered intent criteria and Category A feature-spec scenarios (`sdlc/policy/preparation-artifact-quality`).
+- MUST atomic -> `instrukt todo artifacts write {slug} implementation-plan <content>` full tasks/rationale/build-time verification (unit/integration tests, static checks, Layer 1/2 readiness) from approved intent + optional reviewed architecture reasoning/pending design in `<slug>/work`; NEVER prescribe `verifier` Layer 3 `verification-plan`, oracle, unprovisioned credential demands absent from `project/<project>/spec/verification-substrate`, or `BLOCKED` conditions (`sdlc/policy/live-verification`); each task references delivered intent criteria and Category A feature-spec scenarios (`sdlc/policy/preparation-artifact-quality`).
 - NEVER write grounding fields directly; work record provenance, fact provider grounding/current worktree facts.
 - MUST grouping per step 2 release boundary only: create independent children, parent frozen-input stateless holder, no further writes/prepare/work to parent; child inputs verbatim human constraints/origin pointer and relevant intent slice/approved architecture-snippet context; unreleased change/bug return partition/order/rationale to `todo-orchestrator`, no filing.
 
