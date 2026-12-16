@@ -798,11 +798,6 @@ And no failed start is reported for the pickup
 
 ## Known caveats
 
-<!-- planned:restore-task-continuity -->
-The successor cases here apply only to assignments that permit succession.
-Task execution stays bound to its preparer even after an unconfirmed recovery.
-<!-- /planned:restore-task-continuity -->
-
 - A legacy native admission whose original startup request is unknown remains
   pending after terminal presence until its owner supplies an authorized
   successor assignment; existing worktree attachment never invents its brief.

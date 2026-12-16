@@ -32,7 +32,7 @@ authorized instruction set the task executes on every run — and then request
 the human's authorization. Do not execute the task during
 preparation or create other todos. On a runner occurrence addressed to
 you as the plan writer, skip drafting and follow
-`instrukt docs get sdlc/procedure/lifecycle/task/run-task --closure`
+`sdlc/procedure/lifecycle/task/run-task`
 in this conversation. It is the task route of `instrukt todo work {slug}`.
 A task is non-SDLC: no PRD, architecture, implementation-plan, or reviewer
 verdict applies.

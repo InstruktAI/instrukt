@@ -42,8 +42,8 @@ shared delegation keeps all workers in that single recorded workspace.
 The task execution assignment continues the approved version's writer
 under the existing role. The shipped workflow uses the task preparation
 entry procedure's occurrence route for execution. Its run instructions
-are supporting knowledge. The shipped manifest and agent defaults omit
-`task-runner`. No separate execution role is selected or delegated.
+are supporting knowledge. No separate execution role is selected or
+delegated.
 <!-- /planned:restore-task-continuity -->
 
 `instrukt todo show <slug> [--json]` and `instrukt todo work <slug> [--json]`

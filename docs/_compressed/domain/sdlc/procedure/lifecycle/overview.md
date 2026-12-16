@@ -1,5 +1,5 @@
 ---
-source_sha256: 2f7b5c5f0e083823d657ebe9156bc4f7351dd394e46746de52af048c4aadfe64
+source_sha256: 5515148da2e11cbc9b4f5a1bb3f43d399d051c43d04dc6a1deefcc0ca82db6a6
 model: gpt-6.3-astra
 ---
 - goal = end-to-end single `todo-orchestrator`, one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; intelligence routes composable primitives by scope/blast radius/risk, not rigid transition table.
@@ -31,7 +31,7 @@ model: gpt-6.3-astra
 4. MUST builder -> independent review/live verification 4b with CI push -> fix-review-findings on changes_requested/FAIL, 4b blocker resolution on BLOCKED -> deferrer -> exact push/finalize-ready/unclaim -> integrate.
 
 ### Task (kind: task)
-- NEVER git worktree; draft `task-plan` directly | delegate `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) worktree-less `instrukt todo attempt` / `bind` sans `--worktree`, `--branch`, `--base`, complete `--role-complete`; keep child's plan as written; present plan, unclaim/wait human approval. Writer MAY settle, keeps execution; NEVER start executor. Runner occurrence addressed to you as writer -> MUST read `instrukt docs get sdlc/procedure/lifecycle/task/run-task --closure` and follow here, NEVER restart preparation.
+- NEVER git worktree; draft `task-plan` directly | delegate `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) worktree-less `instrukt todo attempt` / `bind` sans `--worktree`, `--branch`, `--base`, complete `--role-complete`; keep child's plan as written; present plan, unclaim/wait human approval. Writer MAY settle, keeps execution; NEVER start executor. Runner occurrence addressed to you as writer -> MUST read `sdlc/procedure/lifecycle/task/run-task` and follow here, NEVER restart preparation.
 
 ## Waiting and re-dispatch
 

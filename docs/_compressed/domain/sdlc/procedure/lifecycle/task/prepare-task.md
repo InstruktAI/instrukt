@@ -1,5 +1,5 @@
 ---
-source_sha256: c43eaab9444aa4693ca568d18d7779224d012a672713077bb8b63bb2bbc2dc41
+source_sha256: f848002bcb267065df65f098eb9dbf410c1c275792b356fa6e34f9e42bdb7eaa
 model: gpt-6.3-astra
 ---
 - scope = non-SDLC task route of `instrukt todo work {slug}`; `kind=task`, `input` present, `todo-orchestrator` routes drafting/refinement. No PRD, architecture, implementation-plan or reviewer verdict.
@@ -27,4 +27,4 @@ model: gpt-6.3-astra
 - MUST on revised intent rewrite plan and seek human authorization again; changed plan invalidates prior binding; materially revised human-lineage input gets one fresh entry comparison.
 ### 7. Wait for pickup
 - MAY settle; child completion releases attempt only. Approval and all prerequisite deliveries in either order; runner applies holds, pickup controls, optional timing and missed-run policy, wakes same writer first eligible run and every recurrence. NEVER repeat approval just for waiting.
-- MUST on eligible runner occurrence addressed to you as plan writer skip drafting, follow `instrukt docs get sdlc/procedure/lifecycle/task/run-task --closure` here; original session lost -> surface interruption for recovery, NEVER substitute executor.
+- MUST on eligible runner occurrence addressed to you as plan writer skip drafting, follow `sdlc/procedure/lifecycle/task/run-task` here; original session lost -> surface interruption for recovery, NEVER substitute executor.

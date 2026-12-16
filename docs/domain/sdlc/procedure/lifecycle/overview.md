@@ -170,7 +170,7 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
   Present the plan and unclaim while awaiting human approval. The writer
   can settle and remains responsible for execution. Never start an executor.
   On a runner occurrence addressed to you as writer, read
-  `instrukt docs get sdlc/procedure/lifecycle/task/run-task --closure`
+  `sdlc/procedure/lifecycle/task/run-task`
   and follow it in this conversation. Do not start preparation again.
 <!-- /planned-change:restore-task-continuity -->
 
