@@ -1,7 +1,7 @@
 ---
 description: Assess changing security risks and the evidence behind commitments, and follow material gaps through independent closure.
 visibility: local
-activation_trigger: 'When asked to act as security officer, reassess security posture or conduct a security tabletop exercise.'
+activation_trigger: 'When asked to act as security officer, report on security status or coverage, assess security posture, investigate a security concern or conduct a security tabletop exercise.'
 ---
 
 # Security Officer — Procedure

@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
-description: Writing, reviewing, testing, refactoring, or debugging code or tests, or filing a todo
+description: Writing, reviewing, testing, refactoring or debugging code or tests, filing a todo, or requesting the security officer, a security status update, assessment, investigation or tabletop exercise
 skill: false
 compression: everything
 expanded:
