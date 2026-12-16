@@ -468,6 +468,31 @@ impl FakeGitHub {
         Ok(())
     }
 
+    /// Deletes an issue artifact out of band.
+    pub fn delete_artifact(&self, repo: &str, issue: u64, number: u64) -> Result<()> {
+        if let Some(item) = self.lock()?.repo(repo)?.issues.get_mut(&issue) {
+            item.artifacts.remove(&number);
+        }
+        Ok(())
+    }
+
+    /// Seeds an issue artifact with `versions` (oldest first) out of band,
+    /// returning its assigned artifact number.
+    pub fn seed_artifact(
+        &self,
+        repo: &str,
+        issue: u64,
+        kind: &str,
+        name: &str,
+        versions: &[&str],
+    ) -> Result<u64> {
+        let mut state = self.lock()?;
+        let login = state.login.clone();
+        state
+            .create_artifact(repo, issue, &login, kind, name, versions)?
+            .ok_or(FixtureError::Invalid("missing issue"))
+    }
+
     /// Sets explicit repository permission (`admin`, `write`, `read`, `none`)
     /// returned by `GET /collaborators/{login}/permission`.
     pub fn set_collaborator_permission(

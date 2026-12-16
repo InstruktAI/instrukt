@@ -1297,26 +1297,28 @@ pub(crate) fn admission(live: &LocalItem, base: &LocalItem) -> Admission {
 }
 
 /// The carrying step: `mine`'s record with the `live` row's reflection
-/// state, and the live artifact address, remote version and content
-/// wherever `mine` holds none.
+/// state, the live row's authoritative artifact addresses and matching
+/// remote version numbers, and `content` filled wherever `mine` holds none.
 pub(crate) fn carry(live: &LocalItem, mine: &LocalItem) -> LocalItem {
     let mut record = mine.record.clone();
-    learn(&mut record, &live.record);
+    learn(&mut record, None, &live.record);
     LocalItem {
         record,
         reflection: live.reflection.clone(),
     }
 }
 
-/// Fills in `record` what `from` learned of the same artifact versions,
-/// matched by artifact name and version sequence and digest, wherever
-/// `record` holds none.
-fn learn(record: &mut TodoRecord, from: &TodoRecord) {
+/// Applies artifact addresses and remote version numbers learned from `from`
+/// onto `record` (and fills missing `content`). When `loaded` is `Some`,
+/// updates only fields that changed relative to `loaded` or are `None`; when
+/// `loaded` is `None`, `from` is authoritative for `address` and `remote`.
+fn learn(record: &mut TodoRecord, loaded: Option<&TodoRecord>, from: &TodoRecord) {
     for artifact in &mut record.artifacts {
         let Some(source) = from.artifacts.iter().find(|a| a.name == artifact.name) else {
             continue;
         };
-        if artifact.address.is_none() {
+        let was = loaded.and_then(|l| l.artifacts.iter().find(|a| a.name == artifact.name));
+        if was.is_none_or(|w| source.address != w.address) || artifact.address.is_none() {
             artifact.address = source.address;
         }
         for version in &mut artifact.versions {
@@ -1327,7 +1329,12 @@ fn learn(record: &mut TodoRecord, from: &TodoRecord) {
             else {
                 continue;
             };
-            if version.remote.is_none() {
+            let prev = was.and_then(|w| {
+                w.versions
+                    .iter()
+                    .find(|v| v.sequence == version.sequence && v.digest == version.digest)
+            });
+            if prev.is_none_or(|p| known.remote != p.remote) || version.remote.is_none() {
                 version.remote = known.remote;
             }
             if version.content.is_none() {
@@ -1347,16 +1354,17 @@ pub(crate) fn rebase_local(live: &LocalItem, mine: &LocalItem) -> LocalItem {
 
 /// What a flush of `loaded` that produced `reflected` leaves on the `live`
 /// row: every reflection field the flush changed takes its value, every
-/// other keeps the live one, and the artifact values it learned attach to
-/// the matching versions. Pending clears only while the live record is the
-/// one reflected; a newer local record stays pending and loses its `ETag`.
+/// other keeps the live one, and the artifact values it learned or reconciled
+/// attach to the matching versions. Pending clears only while the live record
+/// is the one reflected; a newer local record stays pending and loses its
+/// `ETag`.
 pub(crate) fn merge_reflection(
     live: &LocalItem,
     loaded: &LocalItem,
     reflected: &LocalItem,
 ) -> LocalItem {
     let mut next = live.clone();
-    learn(&mut next.record, &reflected.record);
+    learn(&mut next.record, Some(&loaded.record), &reflected.record);
     let (to, from, was) = (
         &mut next.reflection,
         &reflected.reflection,
@@ -2572,6 +2580,57 @@ mod tests {
             .map(|v| v.remote)
             .collect();
         assert_eq!(remotes, vec![Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn merge_reflection_and_carry_update_reconciled_artifact_address_and_remote_versions() {
+        let mut loaded = learned(item(2, &["started", "joined"]));
+        loaded.reflection.pending = true;
+        let live = loaded.clone();
+
+        let mut reconciled = loaded.clone();
+        reconciled.record.artifacts[0].address = Some(12);
+        reconciled.record.artifacts[0].versions[0].remote = Some(2);
+        reconciled.record.artifacts[0].versions[1].remote = Some(3);
+        reconciled.reflection.pending = false;
+
+        let merged = merge_reflection(&live, &loaded, &reconciled);
+        assert_eq!(merged.record.artifacts[0].address, Some(12));
+        assert_eq!(
+            merged.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+
+        let carried = carry(&merged, &loaded);
+        assert_eq!(carried.record.artifacts[0].address, Some(12));
+        assert_eq!(
+            carried.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+
+        let mut cleared = loaded.clone();
+        cleared.record.artifacts[0].address = None;
+        for v in &mut cleared.record.artifacts[0].versions {
+            v.remote = None;
+        }
+        let merged_cleared = merge_reflection(&live, &loaded, &cleared);
+        assert_eq!(merged_cleared.record.artifacts[0].address, None);
+        assert_eq!(
+            merged_cleared.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![None, None]
+        );
     }
 
     #[test]
