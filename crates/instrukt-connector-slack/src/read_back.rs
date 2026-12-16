@@ -1,6 +1,9 @@
 //! Slack history traversal for reconnect watermark read-back
 //! (`project/instrukt/spec/feature/company/slack-connector`).
-use super::{Incoming, Me, Slack, SlackError, newly_written, own_message, ts_micros, ts_time};
+use super::{
+    Incoming, Me, Slack, SlackError, human_sender, mentions_agent, newly_written, ts_micros,
+    ts_time,
+};
 use instrukt_connector::{ReadBackError, ReadBackPage};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -238,14 +241,14 @@ fn recover(
     message: &Value,
     from: Timestamp,
 ) -> Result<Option<(Incoming, String)>, ReadBackError> {
-    let Some(sender) = message["user"].as_str().filter(|user| !user.is_empty()) else {
-        return Ok(None);
-    };
-    if !newly_written(message) || own_message(message, me) || message.get("bot_id").is_some() {
+    if !newly_written(message) {
         return Ok(None);
     }
+    let Some(sender) = human_sender(message, me) else {
+        return Ok(None);
+    };
     let text = message["text"].as_str().unwrap_or_default();
-    if !direct && !text.contains(&format!("<@{}>", me.user)) {
+    if !direct && !mentions_agent(message, me) {
         return Ok(None);
     }
     let ts = field(message, "ts")?;

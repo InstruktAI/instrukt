@@ -315,13 +315,35 @@ struct Me {
 /// the conversation.
 const NEWLY_WRITTEN: [&str; 3] = ["file_share", "me_message", "thread_broadcast"];
 
+/// Whether `event`'s subtype is absent or one of [`NEWLY_WRITTEN`].
+fn has_newly_written_subtype(event: &Value) -> bool {
+    event
+        .get("subtype")
+        .and_then(Value::as_str)
+        .is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype))
+}
+
 /// Whether `event` is a message a person newly wrote, which can start a turn:
 /// no subtype or one of [`NEWLY_WRITTEN`], and not marked as an edit of an
 /// earlier message. An edit, a deletion and every other record start nothing.
 /// What accompanies an addressed message is not filtered by this.
 fn newly_written(event: &Value) -> bool {
-    let subtype = event.get("subtype").and_then(Value::as_str);
-    subtype.is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype)) && event.get("edited").is_none()
+    has_newly_written_subtype(event) && event.get("edited").is_none()
+}
+
+/// Nonempty human sender of `message`, excluding self and bot posts.
+fn human_sender<'a>(message: &'a Value, me: &Me) -> Option<&'a str> {
+    if own_message(message, me) || message.get("bot_id").is_some() {
+        return None;
+    }
+    message["user"].as_str().filter(|user| !user.is_empty())
+}
+
+/// Whether `message`'s text mentions this app's user identity (`<@U...>`).
+fn mentions_agent(message: &Value, me: &Me) -> bool {
+    message["text"]
+        .as_str()
+        .is_some_and(|text| text.contains(&format!("<@{}>", me.user)))
 }
 
 /// Whether `message` is one of Slack's own notices about a conversation.
@@ -927,25 +949,13 @@ fn is_prior_addressed(message: &Value, cut: ContextCut, me: Option<&Me>) -> bool
     let Some(me) = me else {
         return false;
     };
-    if own_message(message, me)
-        || message.get("bot_id").is_some()
-        || !message["user"].as_str().is_some_and(|u| !u.is_empty())
-    {
+    if human_sender(message, me).is_none() {
         return false;
     }
-    let subtype_ok = message
-        .get("subtype")
-        .and_then(Value::as_str)
-        .is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype));
     match cut {
         ContextCut::ChannelHistory => false,
-        ContextCut::DirectMessage => subtype_ok,
-        ContextCut::ThreadReply => {
-            newly_written(message)
-                && message["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains(&format!("<@{}>", me.user)))
-        }
+        ContextCut::DirectMessage => has_newly_written_subtype(message),
+        ContextCut::ThreadReply => newly_written(message) && mentions_agent(message, me),
     }
 }
 
