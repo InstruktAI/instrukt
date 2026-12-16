@@ -20,6 +20,7 @@ parameters:
 - [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
+- [sdlc/policy/process-change-authority](../../policy/process-change-authority.md)
 
 ## Goal
 

@@ -1,6 +1,6 @@
 ---
-source_sha256: 689bc1cc1e7fe7aefcb8ab59bc06ebc5d05514b581118d16eb6aac08df03dd1a
-model: claude-fable-5-2
+source_sha256: 4d29e5db7a0dc8d32f42f4ef2304be22d893c5c09f08d6a524151d4bff3bf329
+model: gemini-4-hydrogen
 ---
 - goal = end-to-end single `todo-orchestrator`, one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; intelligence routes composable primitives by scope/blast radius/risk, not rigid transition table.
 - code enforces facts and three hard integrity invariants:

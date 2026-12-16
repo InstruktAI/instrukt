@@ -1,6 +1,6 @@
 ---
-source_sha256: 1cbff8e78e4df38972ae48e4f338f31d1cb5028fd100573ba2484688df1aaab4
-model: claude-opus-5-5
+source_sha256: 544472dc634e9bc7790063b68d9b68a8f08905cd75847112e5feb19dd2f82184
+model: gemini-4-hydrogen
 ---
 - MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
 - MUST keep tree clean; ignored build outputs permitted, slots/raw evidence/all other run files outside worktree. Approved `input` plus feature `prd` or bug settled `diagnosis` readable by name.
@@ -24,7 +24,7 @@ model: claude-opus-5-5
 - MUST recheck briefly if no publication or detached post-merge lag; persistent lag -> BLOCKED citing published vs canonical fill commits. Never infer absence/use stale fill/sync separately; runner and git hooks own canonical publication (`sdlc/procedure/lifecycle/integrate`). Once current, read delivered fill without `--target`, report absence if unlisted.
 
 ### 1. Ground intent, diff and fills
-- MUST list via `instrukt todo artifacts list {slug}`, explicitly read full present bodies via `instrukt todo artifacts read {slug} <name>` (`input`, `log`, and `prd` / `diagnosis` / `implementation-plan` when present); read both resolved fills in full; check HEAD against supplied SHA and read full diff, nonzero -> BLOCKED:
+- MUST list via `instrukt todo artifacts list {slug}`, explicitly read full present bodies via `instrukt todo artifacts read {slug} <name>` (`input`, `log`, and `prd` / `diagnosis` / `implementation-plan` when present; `implementation-plan` = build context only, NEVER authority over `verification-plan`, oracle, or disposition); read both resolved fills in full; check HEAD against supplied SHA and read full diff, nonzero -> BLOCKED:
   git rev-parse HEAD &&
   base=$(git merge-base HEAD "<canonical-ref>") && [ -n "$base" ] &&
   git diff "$base..HEAD" --stat &&
