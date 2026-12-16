@@ -36,8 +36,9 @@ the business's own.
 
 Each kind of sample text has one home:
 
-- **The owner's own material** is recorded in the project's voice brief,
-  quoted as the owner said or wrote it.
+- **Text the business may keep** — the owner's own material, and writing its
+  author gave the business — is recorded in the project's voice brief, quoted
+  as it was said or written.
 - **Reference writers** are recorded by name with where to read them (a
   homepage, an essay, a named advertisement). The authoring session reads them
   at their public source when it drafts, and their text stays at that source.
@@ -72,8 +73,9 @@ the blend's proportions, and writes with that prose in view.
 Every voice brief pairs its anchor with:
 
 - **Three to five sample passages of the wanted voice** in the business's
-  actual domain: the owner's own sentences, spoken or written, or writing by
-  a person the owner points to. Each shows the cadence, vocabulary, and restraint a
+  actual domain, taken from text the business may keep: the owner's own
+  sentences, spoken or written, or writing its author gave the business. Each
+  shows the cadence, vocabulary, and restraint a
   fresh session reproduces. The brief holds wanted prose only
   (`general/principle/priming`).
 - **Per-audience modulation:** how the voice shifts cleanly across bound

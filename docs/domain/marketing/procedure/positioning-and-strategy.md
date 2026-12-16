@@ -99,7 +99,7 @@ than improvised per page.
      ready; or
    - combine both, then lock the voice with three to five sample passages of
      the wanted voice in the project's domain (the owner's own sentences or
-     writing by a person the owner points to) plus how the voice modulates
+     writing its author gave the business) plus how the voice modulates
      across bound audiences, and record each reference writer by name with
      where to read them.
 
