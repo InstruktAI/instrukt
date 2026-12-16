@@ -1295,3 +1295,237 @@ fn missing_remote_artifact_readdresses_existing_artifact_by_name_without_duplica
     assert_eq!(github.requests_to("PATCH", &new_path)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn missing_remote_artifact_reconciles_fully_confirmed_siblings_without_collision()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-confirmed-siblings")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v2")?;
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let before = work.show(&fixture.project, &address)?;
+    let old_addrs: Vec<u64> = before
+        .record
+        .artifacts
+        .iter()
+        .filter_map(|a| a.address)
+        .collect();
+    assert_eq!(old_addrs.len(), 3);
+
+    // Simulate a recreated issue that holds no artifacts while `input` and
+    // `implementation-plan` are fully confirmed and `prd` gets a new version.
+    for addr in old_addrs {
+        github.delete_artifact(REPO, issue_num, addr)?;
+    }
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v2")?;
+    let head = instrukt_core::ids::CommitSha::parse(
+        git::run(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
+    )?;
+    let delivered = work.deliver(&fixture.project, &slug, &head)?;
+
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    assert_eq!(issue["state"].as_str(), Some("closed"));
+    assert_eq!(issue["state_reason"].as_str(), Some("completed"));
+
+    let shown = work.show(&fixture.project, &TodoAddress::exact(&delivered.value))?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+
+    let remote = github.artifacts(REPO, issue_num)?;
+    assert_eq!(
+        remote.len(),
+        3,
+        "every artifact must be reconciled onto the issue"
+    );
+    for artifact in &shown.record.artifacts {
+        let local_addr = artifact.address.ok_or("missing local artifact address")?;
+        let matching: Vec<_> = remote
+            .iter()
+            .filter(|a| a["artifact"]["number"].as_u64() == Some(local_addr))
+            .collect();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(
+            matching[0]["artifact"]["name"].as_str(),
+            Some(artifact.name.as_str()),
+            "recorded address {local_addr} must name `{}` on GitHub",
+            artifact.name
+        );
+    }
+    let plan_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["name"].as_str() == Some("implementation-plan"))
+        .ok_or("missing reconciled implementation-plan on GitHub")?;
+    let plan_bodies: Vec<_> = plan_remote["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| v["body"].as_str())
+        .collect();
+    assert_eq!(plan_bodies, vec![Some("plan v2"), Some("plan v1")]);
+    Ok(())
+}
+
+#[test]
+fn recreated_issue_reconciles_all_fully_confirmed_artifacts()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("recreated-issue-confirmed")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v2")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    // Recreate the repository while all artifacts are already confirmed locally.
+    github.add_repo(REPO)?;
+
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let new_issue = shown.issue.ok_or("missing recreated issue")?;
+    let remote = github.artifacts(REPO, new_issue)?;
+    assert_eq!(remote.len(), 2);
+    for artifact in &shown.record.artifacts {
+        let local_addr = artifact.address.ok_or("missing local artifact address")?;
+        let found = remote
+            .iter()
+            .find(|a| a["artifact"]["number"].as_u64() == Some(local_addr))
+            .ok_or("recorded address missing on recreated issue")?;
+        assert_eq!(
+            found["artifact"]["name"].as_str(),
+            Some(artifact.name.as_str())
+        );
+    }
+
+    // Subsequent edits PATCH the reconciled artifact cleanly.
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v3")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let plan_remote = github
+        .artifacts(REPO, new_issue)?
+        .into_iter()
+        .find(|a| a["artifact"]["name"].as_str() == Some("implementation-plan"))
+        .ok_or("missing implementation-plan")?;
+    let plan_bodies: Vec<_> = plan_remote["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| v["body"].as_str())
+        .collect();
+    assert_eq!(
+        plan_bodies,
+        vec![Some("plan v3"), Some("plan v2"), Some("plan v1")]
+    );
+    Ok(())
+}
+
+#[test]
+fn mismatched_artifact_name_at_recorded_address_is_reconciled_instead_of_colliding()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("mismatched-artifact-name")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let orig_issue = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    let orig_title = orig_issue["title"]
+        .as_str()
+        .ok_or("missing title")?
+        .to_owned();
+    let orig_body = orig_issue["body"]
+        .as_str()
+        .ok_or("missing body")?
+        .to_owned();
+
+    // Recreate the repository with the same issue number holding an unrelated
+    // artifact at #1 (the address locally recorded for `input`) and no #2 (`prd`).
+    github.add_repo(REPO)?;
+    let seeded_issue = github.seed_issue(
+        REPO,
+        github::IssueSeed {
+            title: orig_title,
+            body: orig_body,
+            labels: vec!["instrukt".into()],
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(seeded_issue, issue_num);
+    let other_addr = github.seed_artifact(REPO, issue_num, "generic", "other", &["unrelated"])?;
+    assert_eq!(other_addr, 1);
+
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v2")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let input_addr = shown
+        .record
+        .artifact("input")
+        .and_then(|a| a.address)
+        .ok_or("missing reconciled input address")?;
+    let prd_addr = shown
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing reconciled prd address")?;
+    assert_ne!(input_addr, other_addr);
+    assert_ne!(prd_addr, other_addr);
+    assert_ne!(input_addr, prd_addr);
+
+    let remote = github.artifacts(REPO, issue_num)?;
+    let other_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["number"].as_u64() == Some(other_addr))
+        .ok_or("unrelated artifact disappeared")?;
+    assert_eq!(other_remote["artifact"]["name"].as_str(), Some("other"));
+    let other_bodies: Vec<_> = other_remote["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| v["body"].as_str())
+        .collect();
+    assert_eq!(other_bodies, vec![Some("unrelated")]);
+
+    let input_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["number"].as_u64() == Some(input_addr))
+        .ok_or("missing reconciled input on GitHub")?;
+    assert_eq!(input_remote["artifact"]["name"].as_str(), Some("input"));
+
+    let prd_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["number"].as_u64() == Some(prd_addr))
+        .ok_or("missing reconciled prd on GitHub")?;
+    assert_eq!(prd_remote["artifact"]["name"].as_str(), Some("prd"));
+    Ok(())
+}

@@ -124,6 +124,7 @@ pub(crate) fn flush(
     opts: &FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending || opts.issue_sync_owed {
+        let issue_newly_bound = item.reflection.issue.is_none();
         let Some(issue) = ensure_issue(gh, item, opts.irreversible_sign_off)? else {
             // GitHub refused the issue itself: kept with its reason, and
             // not sent again until the record changes it.
@@ -131,7 +132,7 @@ pub(crate) fn flush(
             return Ok(());
         };
         if item.reflection.pending && !opts.preserve_remote_bidirectional_labels {
-            upload_artifacts(gh, item, issue)?;
+            upload_artifacts(gh, item, issue, issue_newly_bound)?;
         }
         let mut fields = _envelope::issue(&item.record, opts.irreversible_sign_off);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
@@ -415,6 +416,48 @@ fn clear_artifact_remote(artifact: &mut super::_model::Artifact) {
     }
 }
 
+/// Verifies every recorded artifact address on `item` against `existing` (the
+/// artifacts currently on `issue`), clearing any recorded address that does
+/// not exist on `issue` or names a different artifact there (and, when
+/// `issue_newly_bound`, any stale remote version bindings left without an
+/// address). Returns `true` when any artifact's remote bindings were cleared.
+fn reconcile_recorded_addresses(
+    item: &mut LocalItem,
+    issue: IssueRef,
+    existing: &[Value],
+    issue_newly_bound: bool,
+) -> bool {
+    let mut cleared = false;
+    for artifact in &mut item.record.artifacts {
+        match artifact.address {
+            Some(stale_address) => {
+                let matches = existing.iter().any(|a| {
+                    a["number"].as_u64() == Some(stale_address)
+                        && a["name"].as_str() == Some(artifact.name.as_str())
+                });
+                if !matches {
+                    tracing::warn!(
+                        event = "work_artifact_reconcile",
+                        todo = %item.record.slug,
+                        issue = issue.number,
+                        artifact = %artifact.name,
+                        stale_address,
+                        "recorded artifact address does not match issue; clearing bindings to reconcile"
+                    );
+                    clear_artifact_remote(artifact);
+                    cleared = true;
+                }
+            }
+            None if issue_newly_bound && artifact.versions.iter().any(|v| v.remote.is_some()) => {
+                clear_artifact_remote(artifact);
+                cleared = true;
+            }
+            None => {}
+        }
+    }
+    cleared
+}
+
 /// Uploads every artifact version not yet on GitHub and learns the
 /// provider's version numbers by digest. An upload to an artifact whose
 /// address the record holds reads no earlier version: it is confirmed by
@@ -423,17 +466,51 @@ fn clear_artifact_remote(artifact: &mut super::_model::Artifact) {
 /// confirmed are read only to recover: for an address just found on the
 /// issue (a creation whose answer was lost), whose versions a retry then
 /// reuses instead of uploading them twice, for a confirmation that does not
-/// match, or when a recorded artifact address no longer exists on GitHub
-/// (`github-record`, Reflection retains unfinished work across retries).
-fn upload_artifacts(gh: &GitHub, item: &mut LocalItem, issue: IssueRef) -> Result<(), GitHubError> {
+/// match, or when a newly bound issue or a `NotFound` PATCH reveals recorded
+/// artifact addresses missing or mismatched on GitHub (`github-record`,
+/// Reflection retains unfinished work across retries).
+fn upload_artifacts(
+    gh: &GitHub,
+    item: &mut LocalItem,
+    issue: IssueRef,
+    issue_newly_bound: bool,
+) -> Result<(), GitHubError> {
     let number = issue.number;
     let mut listed: Option<Vec<Value>> = None;
-    for artifact in &mut item.record.artifacts {
-        if artifact.versions.iter().all(|v| v.remote.is_some()) {
-            continue;
-        }
-        let mut reconciled = false;
-        loop {
+    let mut reconciled = false;
+
+    if issue_newly_bound
+        && item
+            .record
+            .artifacts
+            .iter()
+            .any(|a| a.address.is_some() || a.versions.iter().any(|v| v.remote.is_some()))
+    {
+        let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
+        reconcile_recorded_addresses(item, issue, &existing, true);
+        listed = Some(existing);
+        reconciled = true;
+    }
+
+    'pass: loop {
+        for idx in 0..item.record.artifacts.len() {
+            if item.record.artifacts[idx]
+                .versions
+                .iter()
+                .all(|v| v.remote.is_some())
+            {
+                continue;
+            }
+            if item.record.artifacts[idx].address.is_none() && !reconciled {
+                let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
+                let cleared = reconcile_recorded_addresses(item, issue, &existing, false);
+                listed = Some(existing);
+                reconciled = true;
+                if cleared {
+                    continue 'pass;
+                }
+            }
+            let artifact = &mut item.record.artifacts[idx];
             match upload_artifact_once(
                 gh,
                 &mut item.reflection,
@@ -442,17 +519,31 @@ fn upload_artifacts(gh: &GitHub, item: &mut LocalItem, issue: IssueRef) -> Resul
                 &mut listed,
                 !reconciled,
             ) {
-                Ok(()) => break,
+                Ok(()) => {}
                 Err(UploadError::MissingAddress) => {
+                    let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
+                    let stale_address = item.record.artifacts[idx].address;
+                    let cleared = reconcile_recorded_addresses(item, issue, &existing, false);
+                    if !cleared && let Some(stale_address) = stale_address {
+                        tracing::warn!(
+                            event = "work_artifact_reconcile",
+                            todo = %item.record.slug,
+                            issue = issue.number,
+                            artifact = %item.record.artifacts[idx].name,
+                            stale_address,
+                            "recorded artifact address returned NotFound on PATCH; clearing bindings to reconcile"
+                        );
+                        clear_artifact_remote(&mut item.record.artifacts[idx]);
+                    }
+                    listed = Some(existing);
                     reconciled = true;
-                    clear_artifact_remote(artifact);
-                    listed = None;
+                    continue 'pass;
                 }
                 Err(UploadError::GitHub(err)) => return Err(err),
             }
         }
+        return Ok(());
     }
-    Ok(())
 }
 
 fn upload_artifact_once(
@@ -794,6 +885,14 @@ fn reflect_pull_request(
                         if let Some(artifact) = item.record.artifacts.iter_mut().find(|a| {
                             a.name.as_str() == crate::evidence::artifact_names::REVIEW_FINDINGS
                         }) {
+                            tracing::warn!(
+                                event = "work_artifact_reconcile",
+                                todo = %item.record.slug,
+                                issue = issue.number,
+                                artifact = %artifact.name,
+                                stale_address = address,
+                                "recorded review-findings artifact address returned NotFound; clearing bindings to reconcile"
+                            );
                             clear_artifact_remote(artifact);
                         }
                         item.reflection.pending = true;
