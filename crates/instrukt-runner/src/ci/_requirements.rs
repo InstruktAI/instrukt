@@ -1,25 +1,62 @@
-//! Canonical-branch required-check acquisition and typed parsing
-//! (`integration-gate`, "Candidate and verification"; `event-activation`,
-//! "Sources and reactions").
+//! Canonical-branch required-check acquisition, reporter resolution, and
+//! matching (`integration-gate`, "Candidate and verification";
+//! `event-activation`, "Sources and reactions").
 //!
 //! Reads both of GitHub's applicable views for the canonical branch — classic
 //! branch protection (`GET /repos/{owner}/{repo}/branches/{branch}`) and
 //! active branch rules (`GET /repos/{owner}/{repo}/rules/branches/{branch}`)
-//! — through one shared live/cache walker. Missing, opaque, or malformed
-//! responses fail closed as unavailable rather than synthesizing empty
-//! requirements.
+//! — through one shared live/cache walker, and verifies source-pinned status
+//! creators via `GET /apps/{slug}` only when no matching check run satisfies
+//! the pin. Missing, opaque, or malformed responses fail closed as unavailable
+//! rather than synthesizing empty requirements.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
 use super::{
-    CiClient, CiError, CommitChecks, StatusRoute, Validators, load_validators, parse,
-    walk_commit_checks,
+    CheckRun, CheckRuns, CiClient, CiError, CiState, CombinedStatus, CommitChecks, CommitEvidence,
+    StatusRoute, Validators, load_validators, parse, walk_commit_checks,
 };
 use crate::state::RunnerState;
+
+/// The selected reviewer App identity: its bot actor (for status creator
+/// separation) and numeric GitHub App ID (for source-pinned `instrukt/review`
+/// delegation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewerIdentity {
+    pub bot: instrukt_core::github::Bot,
+    pub app_id: u64,
+}
+
+/// Whether the canonical branch's required CI checks were established and
+/// satisfied on the active candidate commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateRequirements {
+    /// Canonical requirements were established and empty after eligible
+    /// automatic-review delegation; `no_ci` remains permitted when the
+    /// canonical head also reports nothing.
+    NoneRequired,
+    /// Canonical requirements were established, non-empty, and every required
+    /// check is satisfied on this exact candidate.
+    Satisfied,
+    /// Canonical requirements were established, and at least one required
+    /// check is missing, skipped, or from a non-matching source.
+    Unsatisfied,
+    /// Canonical requirements or a needed status-reporter App could not be
+    /// established (inaccessible, malformed, or cache-incomplete).
+    Unavailable,
+}
+
+/// Cached candidate commit evidence alongside its evaluated requirement
+/// standing from the same `request_validators` snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateChecks {
+    pub checks: CommitChecks,
+    pub requirements: CandidateRequirements,
+}
 
 /// Page size for active branch rules; a shorter page ends pagination.
 const RULES_PAGE: usize = 100;
@@ -57,6 +94,150 @@ pub(crate) fn rules_page_url(api_url: &str, repository: &str, branch: &str, page
         api_url.trim_end_matches('/'),
         encode_segment(branch),
     )
+}
+
+pub(crate) fn app_url(api_url: &str, slug: &str) -> String {
+    format!(
+        "{}/apps/{}",
+        api_url.trim_end_matches('/'),
+        encode_segment(slug),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubAppRecord {
+    id: u64,
+    slug: String,
+}
+
+fn parse_bot_slug(creator: Option<&serde_json::Value>) -> Option<&str> {
+    let creator = creator?;
+    if creator.get("type").and_then(serde_json::Value::as_str) != Some("Bot") {
+        return None;
+    }
+    let login = creator.get("login").and_then(serde_json::Value::as_str)?;
+    let slug = login.strip_suffix("[bot]")?;
+    let valid = !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    valid.then_some(slug)
+}
+
+fn parse_app_record(url: &str, expected_slug: &str, body: &str) -> Result<u64, CiError> {
+    let record: GitHubAppRecord = parse(url, body)?;
+    if record.id == 0 || !record.slug.eq_ignore_ascii_case(expected_slug) {
+        return Err(body_error(
+            url,
+            "GitHub App identity does not match requested bot slug",
+        ));
+    }
+    Ok(record.id)
+}
+
+fn is_delegated_review(req: &RequiredCheck, reviewer: Option<&ReviewerIdentity>) -> bool {
+    let Some(reviewer) = reviewer else {
+        return false;
+    };
+    req.context
+        .eq_ignore_ascii_case(super::REVIEW_STATUS_CONTEXT)
+        && req.app_id.is_none_or(|pin| pin == reviewer.app_id)
+}
+
+enum AppResolution {
+    Resolved(u64),
+    CacheMiss,
+}
+
+/// Evaluates coalesced canonical-branch requirements against observed commit
+/// evidence on one exact candidate SHA. Calls `resolve_app` only when raw
+/// checks are green, no other requirement is already unmet, and a pinned
+/// requirement lacks a matching check run but has a successful Bot-created
+/// status; deduplicates lookups by case-insensitive slug within the call.
+fn evaluate_requirements(
+    requirements: &[RequiredCheck],
+    status: &CombinedStatus,
+    runs: &CheckRuns,
+    raw_state: CiState,
+    reviewer: Option<&ReviewerIdentity>,
+    mut resolve_app: impl FnMut(&str) -> Result<AppResolution, CiError>,
+) -> Result<CandidateRequirements, CiError> {
+    let effective: Vec<&RequiredCheck> = requirements
+        .iter()
+        .filter(|req| !is_delegated_review(req, reviewer))
+        .collect();
+    if effective.is_empty() {
+        return Ok(CandidateRequirements::NoneRequired);
+    }
+    if raw_state != CiState::Green {
+        return Ok(CandidateRequirements::Unsatisfied);
+    }
+
+    // Keep only the latest check run per `(name, app_id)` so an older success
+    // cannot override a newer skipped/non-attesting report.
+    let mut latest_runs: BTreeMap<(&str, Option<u64>), (u64, usize, &CheckRun)> = BTreeMap::new();
+    for (idx, run) in runs.check_runs.iter().enumerate() {
+        let key = (run.name.as_str(), run.app_id());
+        let replace = latest_runs
+            .get(&key)
+            .is_none_or(|(prev_id, prev_idx, _)| (run.id, idx) >= (*prev_id, *prev_idx));
+        if replace {
+            latest_runs.insert(key, (run.id, idx, run));
+        }
+    }
+
+    let mut needed_pins: Vec<(&str, u64)> = Vec::new();
+    for req in &effective {
+        let satisfied_by_run = match req.app_id {
+            Some(pin) => latest_runs
+                .get(&(req.context.as_str(), Some(pin)))
+                .is_some_and(|(_, _, run)| run.attests_execution()),
+            None => latest_runs
+                .iter()
+                .any(|((name, _), (_, _, run))| *name == req.context && run.attests_execution()),
+        };
+        if satisfied_by_run {
+            continue;
+        }
+        let matching_status = status.statuses.iter().find(|entry| {
+            entry
+                .context
+                .as_deref()
+                .is_some_and(|ctx| ctx.eq_ignore_ascii_case(&req.context))
+        });
+        let Some(entry) = matching_status.filter(|entry| entry.state == "success") else {
+            return Ok(CandidateRequirements::Unsatisfied);
+        };
+        if let Some(pin) = req.app_id {
+            let Some(slug) = parse_bot_slug(entry.creator.as_ref()) else {
+                return Ok(CandidateRequirements::Unsatisfied);
+            };
+            needed_pins.push((slug, pin));
+        }
+    }
+
+    let mut resolved: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    let mut cache_miss = false;
+    for (slug, pin) in needed_pins {
+        let key = slug.to_ascii_lowercase();
+        let app_id = if let Some(&known) = resolved.get(&key) {
+            known
+        } else {
+            let fetched = match resolve_app(slug)? {
+                AppResolution::Resolved(id) => Some(id),
+                AppResolution::CacheMiss => None,
+            };
+            resolved.insert(key, fetched);
+            fetched
+        };
+        match app_id {
+            Some(id) if id == pin => {}
+            Some(_) => return Ok(CandidateRequirements::Unsatisfied),
+            None => cache_miss = true,
+        }
+    }
+    if cache_miss {
+        Ok(CandidateRequirements::Unavailable)
+    } else {
+        Ok(CandidateRequirements::Satisfied)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -333,8 +514,43 @@ pub(crate) fn read_live_branch_requirements(
     }
 }
 
+/// Live conditional read and evaluation of the canonical branch's required
+/// checks (and any needed Bot reporter Apps) for `evidence`. On any
+/// incomplete or malformed policy/App refresh, invalidates the affected
+/// validator entries so offline reevaluation cannot resurrect an earlier
+/// permissive answer.
+pub(crate) fn evaluate_live_candidate_requirements(
+    client: &CiClient<'_>,
+    branch: &str,
+    evidence: &CommitEvidence,
+    validators: &mut Validators,
+    interval: &mut Option<i64>,
+) -> Result<CandidateRequirements, CiError> {
+    let requirements = read_live_branch_requirements(client, branch, validators, interval)?;
+    evaluate_requirements(
+        &requirements,
+        &evidence.status,
+        &evidence.runs,
+        evidence.checks.state,
+        client.reviewer.as_ref(),
+        |slug| {
+            let url = app_url(&client.api_url, slug);
+            let parsed = client
+                .get(&url, validators, interval)
+                .and_then(|body| parse_app_record(&url, slug, &body));
+            match parsed {
+                Ok(id) => Ok(AppResolution::Resolved(id)),
+                Err(err) => {
+                    validators.invalidate(&url);
+                    Err(err)
+                }
+            }
+        },
+    )
+}
+
 /// Lock-free read of the active candidate's cached CI evidence and canonical
-/// branch requirements from `request_validators` (zero GitHub calls).
+/// branch requirement standing from `request_validators` (zero GitHub calls).
 pub fn cached_candidate_checks(
     state: &RunnerState,
     project: &ProjectSlug,
@@ -342,23 +558,45 @@ pub fn cached_candidate_checks(
     repository: &str,
     commit: &CommitSha,
     canonical_branch: &str,
-    reviewer: Option<&instrukt_core::github::Bot>,
-) -> Result<Option<CommitChecks>, CiError> {
+    reviewer: Option<&ReviewerIdentity>,
+) -> Result<Option<CandidateChecks>, CiError> {
     let validators = load_validators(state, project)?;
     let base = format!(
         "{}/repos/{repository}/commits/{commit}",
         api_url.trim_end_matches('/')
     );
-    let Some(checks) = walk_commit_checks(&base, StatusRoute::Listing, reviewer, |url| {
+    let reviewer_bot = reviewer.map(|r| &r.bot);
+    let Some(evidence) = walk_commit_checks(&base, StatusRoute::Listing, reviewer_bot, |url| {
         Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
     })?
     else {
         return Ok(None);
     };
-    let _requirements = walk_branch_requirements(api_url, repository, canonical_branch, |url| {
-        Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-    })?;
-    Ok(Some(checks))
+    let requirements =
+        match walk_branch_requirements(api_url, repository, canonical_branch, |url| {
+            Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
+        }) {
+            Ok(Some((reqs, _))) => evaluate_requirements(
+                &reqs,
+                &evidence.status,
+                &evidence.runs,
+                evidence.checks.state,
+                reviewer,
+                |slug| {
+                    let url = app_url(api_url, slug);
+                    let Some(entry) = validators.answers.get(&url) else {
+                        return Ok(AppResolution::CacheMiss);
+                    };
+                    parse_app_record(&url, slug, &entry.body).map(AppResolution::Resolved)
+                },
+            )
+            .unwrap_or(CandidateRequirements::Unavailable),
+            Ok(None) | Err(_) => CandidateRequirements::Unavailable,
+        };
+    Ok(Some(CandidateChecks {
+        checks: evidence.checks,
+        requirements,
+    }))
 }
 
 #[cfg(test)]
@@ -495,5 +733,233 @@ mod tests {
 
         let malformed_rule = r#"[{"type":"required_status_checks","parameters":{}}]"#;
         assert!(parse_rules_page("u", malformed_rule).is_err());
+    }
+
+    fn run(id: u64, name: &str, conclusion: &str, app_id: Option<u64>) -> CheckRun {
+        CheckRun {
+            id,
+            name: name.into(),
+            status: "completed".into(),
+            conclusion: Some(conclusion.into()),
+            app: app_id.map(|id| super::super::CheckRunApp { id }),
+        }
+    }
+
+    fn bot_status(
+        context: &str,
+        state: &str,
+        login: &str,
+        kind: &str,
+    ) -> super::super::StatusEntry {
+        super::super::StatusEntry {
+            state: state.into(),
+            context: Some(context.into()),
+            creator: Some(
+                serde_json::json!({"id": 999, "node_id": "BOT_999", "login": login, "type": kind}),
+            ),
+        }
+    }
+
+    #[test]
+    fn required_skip_and_newer_skip_do_not_attest_while_optional_skip_remains_benign() {
+        let reqs = [RequiredCheck {
+            context: "ci/test".into(),
+            app_id: None,
+        }];
+        let empty = CombinedStatus::default();
+        let skipped = CheckRuns {
+            total_count: 1,
+            check_runs: vec![run(10, "ci/test", "skipped", None)],
+        };
+        assert_eq!(
+            evaluate_requirements(&reqs, &empty, &skipped, CiState::Green, None, |_| {
+                unreachable!("no App lookup expected")
+            })
+            .unwrap(),
+            CandidateRequirements::Unsatisfied
+        );
+
+        let older_pass_newer_skip = CheckRuns {
+            total_count: 2,
+            check_runs: vec![
+                run(10, "ci/test", "success", Some(15368)),
+                run(20, "ci/test", "skipped", Some(15368)),
+            ],
+        };
+        assert_eq!(
+            evaluate_requirements(
+                &reqs,
+                &empty,
+                &older_pass_newer_skip,
+                CiState::Green,
+                None,
+                |_| unreachable!("no App lookup expected"),
+            )
+            .unwrap(),
+            CandidateRequirements::Unsatisfied
+        );
+
+        let required_neutral_optional_skip = CheckRuns {
+            total_count: 2,
+            check_runs: vec![
+                run(11, "ci/test", "neutral", None),
+                run(12, "optional/docs", "skipped", None),
+            ],
+        };
+        assert_eq!(
+            evaluate_requirements(
+                &reqs,
+                &empty,
+                &required_neutral_optional_skip,
+                CiState::Green,
+                None,
+                |_| unreachable!("no App lookup expected"),
+            )
+            .unwrap(),
+            CandidateRequirements::Satisfied
+        );
+    }
+
+    #[test]
+    fn pinned_run_skips_app_lookup_and_pinned_bot_status_deduplicates_or_rejects() {
+        let reqs = [
+            RequiredCheck {
+                context: "run-pinned".into(),
+                app_id: Some(15368),
+            },
+            RequiredCheck {
+                context: "status-a".into(),
+                app_id: Some(42),
+            },
+            RequiredCheck {
+                context: "status-b".into(),
+                app_id: Some(42),
+            },
+        ];
+        let status = CombinedStatus {
+            state: "success".into(),
+            statuses: vec![
+                bot_status("status-a", "success", "ci-bot[bot]", "Bot"),
+                bot_status("STATUS-B", "success", "ci-bot[bot]", "Bot"),
+            ],
+        };
+        let runs = CheckRuns {
+            total_count: 1,
+            check_runs: vec![run(1, "run-pinned", "success", Some(15368))],
+        };
+        let mut lookups = 0usize;
+        let outcome = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |slug| {
+            lookups += 1;
+            assert_eq!(slug, "ci-bot");
+            Ok(AppResolution::Resolved(42))
+        })
+        .unwrap();
+        assert_eq!(outcome, CandidateRequirements::Satisfied);
+        assert_eq!(lookups, 1, "two contexts from one Bot share one App lookup");
+
+        // Mismatched App ID stays unsatisfied.
+        let wrong = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
+            Ok(AppResolution::Resolved(99))
+        })
+        .unwrap();
+        assert_eq!(wrong, CandidateRequirements::Unsatisfied);
+
+        // Non-Bot creator cannot satisfy a pinned status and performs zero App lookups.
+        let user_status = CombinedStatus {
+            state: "success".into(),
+            statuses: vec![bot_status("status-a", "success", "ci-bot[bot]", "User")],
+        };
+        assert_eq!(
+            evaluate_requirements(
+                &reqs[1..2],
+                &user_status,
+                &CheckRuns::default(),
+                CiState::Green,
+                None,
+                |_| unreachable!("non-Bot creator must not trigger App lookup"),
+            )
+            .unwrap(),
+            CandidateRequirements::Unsatisfied
+        );
+
+        // Cache miss on App lookup fails closed as Unavailable.
+        assert_eq!(
+            evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
+                Ok(AppResolution::CacheMiss)
+            })
+            .unwrap(),
+            CandidateRequirements::Unavailable
+        );
+    }
+
+    #[test]
+    fn review_context_delegates_only_when_admitted_and_unpinned_or_matching_reviewer_app_id() {
+        let reviewer = ReviewerIdentity {
+            bot: instrukt_core::github::Bot {
+                id: 3,
+                node_id: "BOT_3".into(),
+                login: "reviewer[bot]".into(),
+            },
+            app_id: 30,
+        };
+        let empty = CombinedStatus::default();
+        let no_runs = CheckRuns::default();
+
+        // Admitted automatic review delegates unpinned or matching-App-ID `instrukt/review`,
+        // leaving effective CI requirements empty (`NoneRequired`) so `no_ci` stays eligible.
+        for pin in [None, Some(30)] {
+            let reqs = [RequiredCheck {
+                context: "instrukt/review".into(),
+                app_id: pin,
+            }];
+            assert_eq!(
+                evaluate_requirements(
+                    &reqs,
+                    &empty,
+                    &no_runs,
+                    CiState::NothingReported,
+                    Some(&reviewer),
+                    |_| unreachable!("delegated review needs no lookup"),
+                )
+                .unwrap(),
+                CandidateRequirements::NoneRequired
+            );
+        }
+
+        // Pinned to bot user ID (3) instead of App ID (30) must NOT delegate!
+        let wrong_pin = [RequiredCheck {
+            context: "instrukt/review".into(),
+            app_id: Some(3),
+        }];
+        assert_eq!(
+            evaluate_requirements(
+                &wrong_pin,
+                &empty,
+                &no_runs,
+                CiState::NothingReported,
+                Some(&reviewer),
+                |_| unreachable!(),
+            )
+            .unwrap(),
+            CandidateRequirements::Unsatisfied
+        );
+
+        // Without automatic review admission, `instrukt/review` is an ordinary CI requirement.
+        let unpinned = [RequiredCheck {
+            context: "instrukt/review".into(),
+            app_id: None,
+        }];
+        assert_eq!(
+            evaluate_requirements(
+                &unpinned,
+                &empty,
+                &no_runs,
+                CiState::NothingReported,
+                None,
+                |_| unreachable!(),
+            )
+            .unwrap(),
+            CandidateRequirements::Unsatisfied
+        );
     }
 }

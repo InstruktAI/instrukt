@@ -1,11 +1,21 @@
 //! CI observations and failed-check evidence from GitHub (`integration-gate`, "Candidate and
 //! verification"; `event-activation`, "Sources and reactions").
 //!
-//! A commit's result is read from its combined status and its check runs:
-//! green when the combined status is `success` (or there are no statuses)
-//! and every check run completed as `success`, `neutral` or `skipped`, with
-//! at least one status or check run; red when any status or check run
-//! failed; pending otherwise, including when nothing has reported yet.
+//! A commit's raw result is read from its statuses and check runs: green when
+//! statuses are `success` (or absent) and every check run completed as
+//! `success`, `neutral` or `skipped`, with at least one status or check run;
+//! red when any status or check run failed; pending otherwise, including when
+//! nothing has reported yet.
+//!
+//! For the active integration candidate, positive results (`Success` and
+//! `NoCi`) are additionally gated by the canonical branch's required checks
+//! from GitHub branch protection and active branch rules: every required CI
+//! check must have a matching successful status or exact-name successful or
+//! neutral completed run on that exact candidate (matching any specified App
+//! source), and `no_ci` applies only when canonical CI requirements are known
+//! empty and the canonical head has no statuses or check runs. Missing or
+//! unreadable requirements keep positive results pending without hiding red
+//! failures.
 //!
 //! Requests are conditional: the `ETag` of each answer is kept with its
 //! body in the runner's state, so an unchanged `304` costs no rate quota.
@@ -17,7 +27,9 @@ use std::time::Duration;
 #[path = "ci/_requirements.rs"]
 mod _requirements;
 
-pub use _requirements::cached_candidate_checks;
+pub use _requirements::{
+    CandidateChecks, CandidateRequirements, ReviewerIdentity, cached_candidate_checks,
+};
 
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use jiff::{SignedDuration, Timestamp};
@@ -66,19 +78,32 @@ pub struct ReviewGate {
     pub status: Option<String>,
 }
 
+/// The candidate's observed CI state, canonical-branch requirement standing,
+/// and review gate passed to [`events`].
+#[derive(Debug, Clone, Copy)]
+pub struct CandidateDecision<'a> {
+    pub sha: &'a CommitSha,
+    pub state: CiState,
+    pub requirements: CandidateRequirements,
+    pub review: Option<&'a ReviewGate>,
+}
+
 /// The candidate's result: local gate holds decide first on every project
 /// regardless of `review.automatic` (`integration-gate`, Candidate and
 /// verification): a revised change request fails it, an unsatisfied owner gate
 /// keeps it pending. Then, when `automatic_review` is true, needs work fails
 /// it, an absent or `pending` review status keeps it pending, and a failure
-/// status fails it. Then its own CI's completed result, or — only while
-/// nothing has reported for the candidate — "no CI" when the canonical
-/// head carries no status and no check run either. A candidate with nothing
-/// reported on a project whose canonical head has CI is pending.
+/// status fails it. Next, any raw red CI failure fails the candidate even when
+/// requirement evidence is missing or unavailable. Positive completion
+/// (`Success`) requires green raw checks and established, satisfied (or empty)
+/// canonical-branch requirements; `NoCi` requires nothing reported on the
+/// candidate, known empty canonical CI requirements, and nothing reported on
+/// the canonical head. Unmet or unavailable requirements stay pending (`None`).
 pub fn candidate_result(
     candidate: CiState,
     canonical_head: Option<CiState>,
     review: Option<&ReviewGate>,
+    requirements: CandidateRequirements,
 ) -> Option<CiResult> {
     if let Some(review) = review {
         match review.gate_hold {
@@ -99,33 +124,42 @@ pub fn candidate_result(
             }
         }
     }
-    match (candidate, canonical_head) {
-        (CiState::NothingReported, Some(CiState::NothingReported)) => Some(CiResult::NoCi),
-        (state, _) => state.completed(),
+    match (candidate, requirements, canonical_head) {
+        (CiState::Red, _, _) => Some(CiResult::Failure),
+        (
+            CiState::Green,
+            CandidateRequirements::NoneRequired | CandidateRequirements::Satisfied,
+            _,
+        ) => Some(CiResult::Success),
+        (
+            CiState::NothingReported,
+            CandidateRequirements::NoneRequired,
+            Some(CiState::NothingReported),
+        ) => Some(CiResult::NoCi),
+        _ => None,
     }
 }
 
 /// The events one CI read yields: `runner.ci_completed` for the active
 /// candidate's completed result (or `no_ci`, decided from canonical main's
-/// head), and `runner.main_failing` when canonical main's head itself is
-/// red. Only the current head is ever read, so a red result on a commit
-/// that is no longer the head is not observed; the event log's idempotency
-/// reports a head's red result once and a new red head afresh.
+/// requirements and head), and `runner.main_failing` when canonical main's
+/// head itself is red. Only the current head is ever read, so a red result on
+/// a commit that is no longer the head is not observed; the event log's
+/// idempotency reports a head's red result once and a new red head afresh.
 pub fn events(
     project: &ProjectSlug,
-    candidate: Option<&CommitSha>,
-    candidate_state: Option<CiState>,
-    candidate_review: Option<&ReviewGate>,
+    candidate: Option<CandidateDecision<'_>>,
     head: Option<&CommitSha>,
     head_state: Option<CiState>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
-    if let (Some(candidate), Some(state)) = (candidate, candidate_state)
-        && let Some(result) = candidate_result(state, head_state, candidate_review)
+    if let Some(cand) = candidate
+        && let Some(result) =
+            candidate_result(cand.state, head_state, cand.review, cand.requirements)
     {
         events.push(Event::CiCompleted {
             project: project.clone(),
-            candidate: candidate.clone(),
+            candidate: cand.sha.clone(),
             result,
         });
     }
@@ -206,7 +240,7 @@ pub fn reduce(
 
 /// The review status's context (`github-apps`, Review verdict on the
 /// reviewed commit).
-const REVIEW_STATUS_CONTEXT: &str = "instrukt/review";
+pub(crate) const REVIEW_STATUS_CONTEXT: &str = "instrukt/review";
 
 /// A status listing's page size; a shorter page ends it.
 const STATUS_PAGE: usize = 100;
@@ -219,6 +253,12 @@ pub struct CheckRuns {
     pub check_runs: Vec<CheckRun>,
 }
 
+/// The GitHub App that created a check run, as far as source pinning needs it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CheckRunApp {
+    pub id: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CheckRun {
     pub id: u64,
@@ -226,6 +266,8 @@ pub struct CheckRun {
     pub status: String,
     #[serde(default)]
     pub conclusion: Option<String>,
+    #[serde(default)]
+    pub app: Option<CheckRunApp>,
 }
 
 /// Classifies a commit's statuses and check runs.
@@ -274,11 +316,12 @@ pub enum CiError {
 pub enum CiRead {
     /// The source asked not to be polled before this time.
     Deferred(Timestamp),
-    /// The state of each commit asked for, in order, together with any
-    /// failure while establishing the active candidate's branch requirements.
+    /// The state of each commit asked for, in order, together with the active
+    /// candidate's evaluated requirement standing (or failure) when the
+    /// candidate was read.
     States {
         commits: Vec<CommitChecks>,
-        candidate_policy_error: Option<CiError>,
+        candidate_requirements: Option<Result<CandidateRequirements, CiError>>,
     },
 }
 
@@ -292,6 +335,14 @@ pub struct CommitChecks {
     pub review_status: Option<String>,
 }
 
+/// One commit's raw reduced status and check-run evidence alongside its
+/// classified summary, retained for candidate requirement evaluation.
+pub(crate) struct CommitEvidence {
+    pub(crate) checks: CommitChecks,
+    pub(crate) status: CombinedStatus,
+    pub(crate) runs: CheckRuns,
+}
+
 impl CheckRun {
     fn failed(&self) -> bool {
         self.status == "completed"
@@ -299,6 +350,17 @@ impl CheckRun {
                 self.conclusion.as_deref(),
                 Some("success" | "neutral" | "skipped")
             )
+    }
+
+    pub(crate) fn app_id(&self) -> Option<u64> {
+        self.app.as_ref().map(|app| app.id).filter(|&id| id > 0)
+    }
+
+    /// Whether this run attests execution of a required check (`skipped` is
+    /// benign for optional runs but supplies no evidence for required checks).
+    pub(crate) fn attests_execution(&self) -> bool {
+        self.status == "completed"
+            && matches!(self.conclusion.as_deref(), Some("success" | "neutral"))
     }
 }
 
@@ -378,7 +440,7 @@ pub(crate) fn walk_commit_checks(
     status_route: StatusRoute,
     reviewer: Option<&instrukt_core::github::Bot>,
     mut fetch_page: impl FnMut(&str) -> Result<Option<String>, CiError>,
-) -> Result<Option<CommitChecks>, CiError> {
+) -> Result<Option<CommitEvidence>, CiError> {
     let (status, review_status) = match status_route {
         StatusRoute::Listing => {
             let mut all: Vec<StatusEntry> = Vec::new();
@@ -432,10 +494,15 @@ pub(crate) fn walk_commit_checks(
         .filter(|run| run.failed())
         .cloned()
         .collect();
-    Ok(Some(CommitChecks {
-        state: classify(&status, &checks),
-        failed_checks,
-        review_status,
+    let state = classify(&status, &checks);
+    Ok(Some(CommitEvidence {
+        checks: CommitChecks {
+            state,
+            failed_checks,
+            review_status,
+        },
+        status,
+        runs: checks,
     }))
 }
 
@@ -460,9 +527,10 @@ pub fn cached_commit_checks(
     } else {
         StatusRoute::Combined
     };
-    walk_commit_checks(&base, route, reviewer, |url| {
+    Ok(walk_commit_checks(&base, route, reviewer, |url| {
         Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-    })
+    })?
+    .map(|evidence| evidence.checks))
 }
 
 /// Replaces `project`'s validators and poll deferral in one transaction,
@@ -538,9 +606,9 @@ pub struct CiClient<'a> {
     token: String,
     state: &'a RunnerState,
     project: &'a ProjectSlug,
-    /// On a project that opted in, the reviewer identity's bot: statuses
-    /// are read as a listing and its review status is set apart.
-    reviewer: Option<instrukt_core::github::Bot>,
+    /// On a project that opted in, the reviewer identity: statuses are read as
+    /// a listing and its review status is set apart and delegated.
+    pub(crate) reviewer: Option<ReviewerIdentity>,
     /// Active candidate commit and its canonical branch when candidate
     /// requirements must be observed in this read.
     candidate: Option<(CommitSha, String)>,
@@ -569,7 +637,7 @@ impl<'a> CiClient<'a> {
 
     /// Reads statuses as a listing and sets the reviewer bot's review
     /// status apart, as on a project that opted in to automatic review.
-    pub fn with_reviewer(mut self, reviewer: instrukt_core::github::Bot) -> Self {
+    pub fn with_reviewer(mut self, reviewer: ReviewerIdentity) -> Self {
         self.reviewer = Some(reviewer);
         self
     }
@@ -601,13 +669,14 @@ impl<'a> CiClient<'a> {
         validators.cause = None;
         let mut states = Vec::with_capacity(commits.len());
         let mut failure = None;
-        let mut candidate_read = false;
+        let mut candidate_evidence = None;
+        let reviewer_bot = self.reviewer.as_ref().map(|r| &r.bot);
         for commit in commits {
             let is_candidate = self
                 .candidate
                 .as_ref()
                 .is_some_and(|(cand, _)| cand == *commit);
-            let status_route = if is_candidate || self.reviewer.is_some() {
+            let status_route = if is_candidate || reviewer_bot.is_some() {
                 StatusRoute::Listing
             } else {
                 StatusRoute::Combined
@@ -616,14 +685,14 @@ impl<'a> CiClient<'a> {
                 "{}/repos/{}/commits/{commit}",
                 self.api_url, self.repository
             );
-            match walk_commit_checks(&base, status_route, self.reviewer.as_ref(), |url| {
+            match walk_commit_checks(&base, status_route, reviewer_bot, |url| {
                 self.get(url, &mut validators, &mut interval).map(Some)
             }) {
-                Ok(Some(checks)) => {
+                Ok(Some(evidence)) => {
+                    states.push(evidence.checks.clone());
                     if is_candidate {
-                        candidate_read = true;
+                        candidate_evidence = Some(evidence);
                     }
-                    states.push(checks);
                 }
                 Ok(None) => {
                     failure = Some(CiError::Body {
@@ -638,17 +707,17 @@ impl<'a> CiClient<'a> {
                 }
             }
         }
-        let candidate_policy_error = if failure.is_none()
-            && candidate_read
+        let candidate_requirements = if failure.is_none()
+            && let Some(evidence) = candidate_evidence.as_ref()
             && let Some((_, branch)) = &self.candidate
         {
-            _requirements::read_live_branch_requirements(
+            Some(_requirements::evaluate_live_candidate_requirements(
                 self,
                 branch,
+                evidence,
                 &mut validators,
                 &mut interval,
-            )
-            .err()
+            ))
         } else {
             None
         };
@@ -663,7 +732,7 @@ impl<'a> CiClient<'a> {
         }
         Ok(CiRead::States {
             commits: states,
-            candidate_policy_error,
+            candidate_requirements,
         })
     }
 
@@ -1099,6 +1168,7 @@ mod tests {
                     name: "test".into(),
                     status: (*status).into(),
                     conclusion: conclusion.map(str::to_owned),
+                    app: None,
                 })
                 .collect(),
         }
@@ -1164,22 +1234,59 @@ mod tests {
     }
 
     #[test]
-    fn no_ci_is_decided_from_the_canonical_head_never_from_the_candidate() {
+    fn no_ci_requires_empty_canonical_requirements_and_empty_canonical_head() {
+        use CandidateRequirements::{NoneRequired, Satisfied, Unavailable, Unsatisfied};
         use CiState::{Green, NothingReported, Pending, Red};
         assert_eq!(
-            candidate_result(NothingReported, Some(NothingReported), None),
+            candidate_result(NothingReported, Some(NothingReported), None, NoneRequired),
             Some(CiResult::NoCi)
         );
-        assert_eq!(candidate_result(NothingReported, Some(Green), None), None);
-        assert_eq!(candidate_result(NothingReported, Some(Pending), None), None);
-        assert_eq!(candidate_result(NothingReported, None, None), None);
-        assert_eq!(candidate_result(Pending, Some(NothingReported), None), None);
         assert_eq!(
-            candidate_result(Green, Some(NothingReported), None),
+            candidate_result(NothingReported, Some(NothingReported), None, Unsatisfied),
+            None
+        );
+        assert_eq!(
+            candidate_result(NothingReported, Some(NothingReported), None, Unavailable),
+            None
+        );
+        assert_eq!(
+            candidate_result(NothingReported, Some(Green), None, NoneRequired),
+            None
+        );
+        assert_eq!(
+            candidate_result(NothingReported, Some(Pending), None, NoneRequired),
+            None
+        );
+        assert_eq!(
+            candidate_result(NothingReported, None, None, NoneRequired),
+            None
+        );
+        assert_eq!(
+            candidate_result(Pending, Some(NothingReported), None, NoneRequired),
+            None
+        );
+        assert_eq!(
+            candidate_result(Green, Some(NothingReported), None, NoneRequired),
             Some(CiResult::Success)
         );
         assert_eq!(
-            candidate_result(Red, Some(Green), None),
+            candidate_result(Green, Some(Green), None, Satisfied),
+            Some(CiResult::Success)
+        );
+        assert_eq!(
+            candidate_result(Green, Some(Green), None, Unsatisfied),
+            None
+        );
+        assert_eq!(
+            candidate_result(Green, Some(Green), None, Unavailable),
+            None
+        );
+        assert_eq!(
+            candidate_result(Red, Some(Green), None, Unavailable),
+            Some(CiResult::Failure)
+        );
+        assert_eq!(
+            candidate_result(Red, Some(Green), None, Unsatisfied),
             Some(CiResult::Failure)
         );
     }
@@ -1219,7 +1326,12 @@ mod tests {
             status: Some("success".into()),
         };
         assert_eq!(
-            candidate_result(CiState::Green, Some(CiState::Green), Some(&revised)),
+            candidate_result(
+                CiState::Green,
+                Some(CiState::Green),
+                Some(&revised),
+                CandidateRequirements::Unavailable,
+            ),
             Some(CiResult::Failure)
         );
         let owner = ReviewGate {
@@ -1229,20 +1341,31 @@ mod tests {
             status: Some("success".into()),
         };
         assert_eq!(
-            candidate_result(CiState::Green, Some(CiState::Green), Some(&owner)),
+            candidate_result(
+                CiState::Green,
+                Some(CiState::Green),
+                Some(&owner),
+                CandidateRequirements::Satisfied,
+            ),
             None
         );
         assert_eq!(
             candidate_result(
                 CiState::NothingReported,
                 Some(CiState::NothingReported),
-                Some(&owner)
+                Some(&owner),
+                CandidateRequirements::NoneRequired,
             ),
             None
         );
         let pending_status = gate(false, Some("pending"));
         assert_eq!(
-            candidate_result(CiState::Green, Some(CiState::Green), Some(&pending_status)),
+            candidate_result(
+                CiState::Green,
+                Some(CiState::Green),
+                Some(&pending_status),
+                CandidateRequirements::Satisfied,
+            ),
             None
         );
     }
@@ -1250,7 +1373,12 @@ mod tests {
     #[test]
     fn a_needs_work_verdict_fails_the_candidate_whatever_status_it_carries() {
         assert_eq!(
-            candidate_result(CiState::Green, None, Some(&gate(true, Some("success")))),
+            candidate_result(
+                CiState::Green,
+                None,
+                Some(&gate(true, Some("success"))),
+                CandidateRequirements::Unavailable,
+            ),
             Some(CiResult::Failure)
         );
     }
@@ -1258,7 +1386,12 @@ mod tests {
     #[test]
     fn a_candidate_without_a_review_status_is_pending() {
         assert_eq!(
-            candidate_result(CiState::Green, None, Some(&gate(false, None))),
+            candidate_result(
+                CiState::Green,
+                None,
+                Some(&gate(false, None)),
+                CandidateRequirements::Satisfied,
+            ),
             None
         );
     }
@@ -1266,7 +1399,12 @@ mod tests {
     #[test]
     fn a_failing_review_status_fails_the_candidate() {
         assert_eq!(
-            candidate_result(CiState::Green, None, Some(&gate(false, Some("failure")))),
+            candidate_result(
+                CiState::Green,
+                None,
+                Some(&gate(false, Some("failure"))),
+                CandidateRequirements::Unavailable,
+            ),
             Some(CiResult::Failure)
         );
     }
@@ -1274,13 +1412,46 @@ mod tests {
     #[test]
     fn an_approving_review_status_leaves_the_ci_result() {
         assert_eq!(
-            candidate_result(CiState::Red, None, Some(&gate(false, Some("success")))),
+            candidate_result(
+                CiState::Red,
+                None,
+                Some(&gate(false, Some("success"))),
+                CandidateRequirements::Unavailable,
+            ),
             Some(CiResult::Failure)
         );
         assert_eq!(
-            candidate_result(CiState::Green, None, Some(&gate(false, Some("success")))),
+            candidate_result(
+                CiState::Green,
+                None,
+                Some(&gate(false, Some("success"))),
+                CandidateRequirements::Satisfied,
+            ),
             Some(CiResult::Success)
         );
+        assert_eq!(
+            candidate_result(
+                CiState::Green,
+                None,
+                Some(&gate(false, Some("success"))),
+                CandidateRequirements::Unsatisfied,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn reduce_without_reviewer_treats_review_context_as_ordinary_and_deduplicates_case_insensitively()
+     {
+        let listing = [
+            listed("CI", "success", (9, "U_9")),
+            listed("ci", "failure", (9, "U_9")),
+            listed("instrukt/review", "failure", (3, "BOT_3")),
+        ];
+        let (status, review) = reduce(&listing, None);
+        assert_eq!(review, None);
+        assert_eq!(status.statuses.len(), 2);
+        assert_eq!(classify(&status, &checks(&[])), CiState::Red);
     }
 
     #[test]
@@ -1329,24 +1500,27 @@ mod tests {
         let project = ProjectSlug::parse("demo").unwrap();
         let head = sha('a');
         assert_eq!(
-            events(&project, None, None, None, Some(&head), Some(CiState::Red)),
+            events(&project, None, Some(&head), Some(CiState::Red)),
             [Event::MainFailing {
                 project: project.clone(),
                 head: head.clone()
             }]
         );
         for state in [CiState::Green, CiState::Pending, CiState::NothingReported] {
-            assert!(events(&project, None, None, None, Some(&head), Some(state)).is_empty());
+            assert!(events(&project, None, Some(&head), Some(state)).is_empty());
         }
         let candidate = sha('b');
         assert_eq!(
             events(
                 &project,
-                Some(&candidate),
-                Some(CiState::Green),
-                None,
+                Some(CandidateDecision {
+                    sha: &candidate,
+                    state: CiState::Green,
+                    requirements: CandidateRequirements::NoneRequired,
+                    review: None,
+                }),
                 Some(&head),
-                Some(CiState::Red)
+                Some(CiState::Red),
             ),
             [
                 Event::CiCompleted {

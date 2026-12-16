@@ -1309,13 +1309,25 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
         "candidate observation must read canonical branch rules: {initial_requests:?}"
     );
 
-    // Idle cached reevaluation makes no GitHub calls and still withholds completion.
+    // Idle cached reevaluation makes no CI/policy GitHub calls and still withholds completion.
     project.github.clear_requests().unwrap();
     let t2 = t1 + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t2.to_string()).success();
+    let idle_ci_requests: Vec<_> = project
+        .github
+        .requests()
+        .unwrap()
+        .into_iter()
+        .filter(|req| {
+            req.path.contains("/commits/")
+                || req.path.ends_with("/branches/main")
+                || req.path.contains("/rules/branches/")
+                || req.path.starts_with("/apps/")
+        })
+        .collect();
     assert!(
-        project.github.requests().unwrap().is_empty(),
-        "idle cached reevaluation must issue zero GitHub requests"
+        idle_ci_requests.is_empty(),
+        "idle cached reevaluation must issue zero CI/policy GitHub requests: {idle_ci_requests:?}"
     );
     assert_eq!(
         project.rt.sent_count(INTEGRATOR),
@@ -1370,5 +1382,201 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
     assert!(
         delivery.contains(&candidate) && delivery.contains("\"success\""),
         "integrator wake must carry exact candidate success: {delivery}"
+    );
+}
+
+#[test]
+fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_policy_failure() {
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    let main_head = project.repo.head();
+    push_candidate(&project, &candidate);
+
+    // Seed a commit status from a non-review Bot App (App ID 2) with no check runs.
+    project.github.set_login("instruktai-author[bot]").unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &candidate, "ci/bot-gate", StatusState::Success)
+        .unwrap();
+    project.github.set_login("instrukt-test").unwrap();
+
+    let rules_for = |app_id: u64| common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/bot-gate", "integration_id": app_id}
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    };
+
+    // 1. Pinned to wrong App ID (99 vs author's 2) -> remains Pending.
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules_for(99))
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "mismatched Bot App ID must keep candidate pending"
+    );
+
+    // 2. Canonical head turns Red while candidate's rules read fails with 500:
+    //    red canonical head still reaches the integrator, candidate does not complete.
+    project
+        .github
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Failure)
+        .unwrap();
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/rules/branches/main",
+            common::github::CannedResponse {
+                status: 500,
+                body: serde_json::json!({"message": "Internal Server Error"}),
+                headers: Vec::new(),
+            },
+        )
+        .unwrap();
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t2.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "red canonical head must still wake the integrator when candidate policy fails"
+    );
+    let red_delivery = project.rt.sent(INTEGRATOR, 1);
+    assert!(
+        red_delivery.contains("runner.main_failing") && red_delivery.contains(&main_head),
+        "expected main_failing delivery: {red_delivery}"
+    );
+    project.rt.set_status(INTEGRATOR, "ended ok");
+
+    // 3. On an idle tick after the 500 policy failure, cached reevaluation must
+    //    not resurrect any earlier policy or complete the candidate.
+    let t3 = t2 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t3.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "idle reevaluation after failed policy refresh must remain pending"
+    );
+
+    // 4. Matching App ID (2) on the next sweep completes the candidate via commit status alone.
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules_for(2))
+        .unwrap();
+    let t4 = t2 + jiff::SignedDuration::from_mins(31);
+    let t4_str = t4.to_string();
+    crate::common::github::sync_auth_clock(project.env.home(), Some(&t4_str));
+    project.tick_at(&t4_str).success();
+    crate::common::github::sync_auth_clock(project.env.home(), None);
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        2,
+        "matching pinned Bot status must complete the candidate without a check run"
+    );
+    let ok_delivery = project.rt.sent(INTEGRATOR, 2);
+    assert!(
+        ok_delivery.contains("runner.ci_completed")
+            && ok_delivery.contains(&candidate)
+            && ok_delivery.contains("\"success\""),
+        "expected candidate success delivery: {ok_delivery}"
+    );
+}
+
+#[test]
+fn admitted_reviewer_delegates_review_requirement_while_preserving_review_gate() {
+    use crate::fixtures::reviewed::{REPOSITORY as REVIEW_REPO, REVIEWER_APP, Reviewed};
+
+    let project = Reviewed::opted_in();
+    let candidate = project.push("integrate", "reviewed.txt");
+    project
+        .github
+        .set_check_run(
+            REVIEW_REPO,
+            &candidate,
+            "ci/unit",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+
+    let rules = || common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/unit", "integration_id": null},
+                    {"context": "instrukt/review", "integration_id": REVIEWER_APP},
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    };
+
+    // Before review approval, the independent review gate holds the candidate
+    // even though `ci/unit` passed and `instrukt/review` is delegated.
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules())
+        .unwrap();
+    project.tick();
+    assert_eq!(
+        logged(&project, "runner.ci_completed", &candidate),
+        0,
+        "admitted reviewer path must keep candidate pending until review approves"
+    );
+
+    // Once an independent reviewer approves, the next tick publishes the
+    // `instrukt/review = success` status, and the following sweep observes it
+    // so the delegated requirement + green CI completes the candidate.
+    project
+        .record("independent-reviewer", &candidate, "approve")
+        .success();
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules())
+        .unwrap();
+    let publish_tick = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project
+        .env
+        .instrukt(project.env.home())
+        .env("INSTRUKT_NOW", publish_tick.to_string())
+        .arg("tick")
+        .assert()
+        .success();
+    assert!(
+        project
+            .github
+            .statuses(REVIEW_REPO, &candidate)
+            .unwrap()
+            .iter()
+            .any(|s| s["context"] == "instrukt/review" && s["state"] == "success"),
+        "reviewer bot must publish approving instrukt/review status"
+    );
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules())
+        .unwrap();
+    let observe_tick = publish_tick + jiff::SignedDuration::from_mins(31);
+    project
+        .env
+        .instrukt(project.env.home())
+        .env("INSTRUKT_NOW", observe_tick.to_string())
+        .arg("tick")
+        .assert()
+        .success();
+    assert_eq!(
+        logged(&project, "runner.ci_completed", &candidate),
+        1,
+        "approved candidate with delegated review requirement and green CI must complete"
     );
 }
