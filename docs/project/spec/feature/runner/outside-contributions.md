@@ -13,8 +13,7 @@ project's stated bar. Screening and a tool-less assessment read its text and
 judge the rest of the bar. The project's owners then receive the assessment
 and decide whether the project adopts it
 (`project/instrukt/spec/feature/work/contribution-adoption`). The assessment
-is advice to the owner. What the owner decides on is the pull request itself,
-which they read.
+is advice to the owner.
 
 Outside text and code are untrusted. Until an owner adopts a contribution,
 only three things read its text: the model-free checks, untrusted-text
@@ -25,11 +24,6 @@ runs only on GitHub's own runners, without the project's secrets and without
 write access to the repository, and never on a project computer. No todo
 orchestrator or other tool-capable agent session starts for an outside pull
 request before adoption.
-
-These limits bound what a stage can do when the text it reads manipulates it:
-a model without tools can return a wrong judgment and nothing else. They do
-not make a stage's outcome true. Neither a `safe` screening verdict nor a
-favourable assessment guarantees anything about the contribution.
 
 ## Canonical fields
 
@@ -143,11 +137,11 @@ Then the owners are addressed on the pull request with the head marked as flagge
 
 - Screening and the assessment guarantee nothing. Screening lowers, but does
   not remove, the chance that a manipulative contribution reaches an owner as
-  `safe`. The assessment is the judgment of a model that read outside text,
-  and that text can steer it
-  (`project/instrukt/spec/feature/screening/capability-free-calls`, Known
-  caveats). The check before adoption is the owner's own reading of the pull
-  request.
+  `safe`. The assessment is the judgment of a model that read outside text:
+  having no tools bounds what that model can do, not whether its judgment is
+  right (`project/instrukt/spec/feature/screening/capability-free-calls`,
+  Known caveats). What the owner decides on is stated in
+  `project/instrukt/spec/feature/work/contribution-adoption`.
 - The assessment and the owners' decisions are posted on the pull request, so
   on a public repository they are publicly visible.
 
