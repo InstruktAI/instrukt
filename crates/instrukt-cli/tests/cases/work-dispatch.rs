@@ -312,22 +312,27 @@ fn an_expired_model_mark_lapses_before_dispatch() {
 }
 
 #[test]
-fn a_fresh_firing_uses_the_task_runner_choices() {
+fn a_task_run_preserves_its_preparer_identity_despite_changed_model_choices() {
     let mut p = Tracked::without_nats(true);
+    let preparer = p.authorized_task("selected-task", "2030-01-06T09:00:00Z", &[]);
+    let fake = runtime::FakeT3::create(&p.env);
+    let original_model = fake.model(&preparer);
     selection_config(
         &p,
-        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {task-runner: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
+        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {task-preparer: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
     );
-    p.authorized_task("selected-task", "2030-01-06T09:00:00Z", &[]);
     p.tick_at("2030-01-06T09:00:01Z");
-    assert_eq!(p.rt.started_count(), 1);
-    let session = launched_session(&p);
-    insta::assert_json_snapshot!((&session["provider"], &session["model"]), @r#"
-    [
-      "antigravity",
-      "gemini-4-neon"
-    ]
-    "#);
+    assert_eq!(p.rt.started_count(), 1, "must not launch a fresh session");
+    assert_eq!(
+        p.rt.sent_count(&preparer),
+        1,
+        "must wake the preparer in place"
+    );
+    assert_eq!(
+        fake.model(&preparer),
+        original_model,
+        "preparer retains its original selection"
+    );
 }
 
 #[test]

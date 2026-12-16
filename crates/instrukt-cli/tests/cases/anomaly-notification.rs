@@ -9,22 +9,22 @@
 use crate::fixtures::flavor;
 use flavor::Tracked;
 
-/// A project with an authorized one-off task due at 09:00, dispatched by
-/// the wake-up at its time into session `s1`. Anomaly reporting is left
-/// at its default: the runtime's own notification, which the fake runtime
-/// records.
-fn dispatched_task() -> Tracked {
+/// A project with an authorized one-off task due at 09:00, woken in its
+/// preparing conversation at its time. Anomaly reporting is left at its
+/// default: the runtime's own notification, which the fake runtime records.
+fn dispatched_task() -> (Tracked, String) {
     let mut project = Tracked::new(true);
-    project.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
+    let preparer = project.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
     project.tick_at("2030-01-06T09:00:20Z");
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
-    project
+    assert_eq!(project.rt.sent_count(&preparer), 1);
+    (project, preparer)
 }
 
 fn check_configured_notification() {
-    let mut project = dispatched_task();
+    let (mut project, preparer) = dispatched_task();
     project.todo_in_session(
-        "s1",
+        &preparer,
         [
             "stamp",
             "weekly-status",
@@ -37,25 +37,25 @@ fn check_configured_notification() {
 
     // While the conversation waits for the developer, the failure is in
     // its thread: no notification.
-    project.rt.set_status("s1", "needs-input");
+    project.rt.set_status(&preparer, "needs-input");
     project.tick_at("2030-01-06T09:01:20Z");
     assert!(project.rt.notifications().is_empty());
 
     // The conversation ended: nobody waits on it.
-    project.rt.set_status("s1", "ended failed");
+    project.rt.set_status(&preparer, "ended failed");
     project.tick_at("2030-01-06T09:02:20Z");
     project.tick_at("2030-01-06T09:03:20Z");
 
     assert_eq!(
         project.rt.notifications(),
-        [format!("t3:{}", project.rt.native_id("s1"))]
+        [format!("t3:{}", project.rt.native_id(&preparer))]
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN1
 #[test]
 fn a_stopped_execution_is_visible_without_a_notification_command() {
-    let mut project = dispatched_task();
+    let (mut project, preparer) = dispatched_task();
     let path = project.env.instrukt_home().join("instrukt.yaml");
     let mut settings: serde_yaml_ng::Value =
         serde_yaml_ng::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -71,7 +71,7 @@ fn a_stopped_execution_is_visible_without_a_notification_command() {
             .success();
         serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()
     };
-    project.rt.set_status("s1", "ended ok");
+    project.rt.set_status(&preparer, "ended ok");
     // The pump accepted the recovery before the execution observer recorded it.
     let db = instrukt_core::state_db::rusqlite::Connection::open(
         project.env.instrukt_home().join("state/instrukt.db"),
@@ -82,19 +82,19 @@ fn a_stopped_execution_is_visible_without_a_notification_command() {
         SELECT 't3',?1,'recovery:' || session || ':' || workflow_state,'asap','interrupted recovery','accepted','recovery',
         '2030-01-06T09:01:00Z','2030-01-06T09:01:00Z',1,'recovery:' || session || ':' || workflow_state,'interrupted recovery'
         FROM executions WHERE session=?2",
-        [project.rt.native_id("s1"),format!("t3:{}",project.rt.native_id("s1"))],
+        [project.rt.native_id(&preparer),format!("t3:{}",project.rt.native_id(&preparer))],
     ).unwrap();
     project.tick_at("2030-01-06T09:04:20Z");
     let report = status(&project);
     assert_eq!(report["notification_configured"], false);
     assert_eq!(
         report["stopped_executions"][0]["session"],
-        format!("t3:{}", project.rt.native_id("s1"))
+        format!("t3:{}", project.rt.native_id(&preparer))
     );
     assert_eq!(report["stopped_executions"][0]["todo"], "weekly-status");
     assert!(project.rt.notifications().is_empty());
     project.todo_in_session(
-        "s1",
+        &preparer,
         ["stamp", "weekly-status", "--task-outcome", "success"],
     );
     project.tick_at("2030-01-06T09:05:20Z");
@@ -243,24 +243,27 @@ fn check_backup_staleness_notification() {
 
 #[test]
 fn a_failed_recovery_send_retries_the_same_thread_without_starting_another() {
-    let mut project = dispatched_task();
-    project.rt.set_status("s1", "ended ok");
+    let (mut project, preparer) = dispatched_task();
+    project.rt.set_status(&preparer, "ended ok");
     let failure = project.rt.state_dir().join("send-failure");
     std::fs::write(&failure, "").unwrap();
     project.tick_at("2030-01-06T09:01:20Z");
-    assert_eq!(project.rt.sent_count("s1"), 0);
+    assert_eq!(project.rt.sent_count(&preparer), 1);
     assert!(project.rt.notifications().is_empty());
 
     std::fs::remove_file(failure).unwrap();
     project.tick_at("2030-01-06T09:02:20Z");
-    assert_eq!(project.rt.sent_count("s1"), 1);
+    assert_eq!(project.rt.sent_count(&preparer), 2);
     assert_eq!(project.rt.started_count(), 1);
     assert!(project.rt.notifications().is_empty());
 }
 
 #[test]
 fn a_confirmed_gone_thread_is_replaced_for_an_eligible_execution() {
-    let mut project = dispatched_task();
+    let mut project = Tracked::new(true);
+    flavor::change(&project, "parser");
+    project.tick_at("2030-01-06T09:00:20Z");
+    assert_eq!(project.rt.started_count(), 1);
     let fake = crate::fixtures::t3::FakeT3::create(&project.env);
     let old = fake.native_id("s1");
     fake.delete("s1");
@@ -316,7 +319,7 @@ fn set_connector_notify(env: &crate::common::TestEnv, target: &str) {
 // spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN2
 #[test]
 fn unattended_anomalies_deliver_through_company_slack_connector() {
-    let mut project = dispatched_task();
+    let (mut project, preparer) = dispatched_task();
     let slack = setup_slack_alert_company(&mut project.env, "operator@example.test");
 
     let status_out = project
@@ -328,7 +331,7 @@ fn unattended_anomalies_deliver_through_company_slack_connector() {
     assert_eq!(status["notification_configured"], true);
 
     project.todo_in_session(
-        "s1",
+        &preparer,
         [
             "stamp",
             "weekly-status",
@@ -338,7 +341,7 @@ fn unattended_anomalies_deliver_through_company_slack_connector() {
             "upstream timeout",
         ],
     );
-    project.rt.set_status("s1", "ended failed");
+    project.rt.set_status(&preparer, "ended failed");
     project.tick_at("2030-01-06T09:02:20Z");
     project.tick_at("2030-01-06T09:03:20Z");
 
@@ -348,7 +351,7 @@ fn unattended_anomalies_deliver_through_company_slack_connector() {
         1,
         "expected exactly one DM alert, got: {messages:?}"
     );
-    let native_id = project.rt.native_id("s1");
+    let native_id = project.rt.native_id(&preparer);
     insta::assert_json_snapshot!(snapshot_dm(&messages[0], &native_id), @r#"
     {
       "channel": "D_OPERATOR",
