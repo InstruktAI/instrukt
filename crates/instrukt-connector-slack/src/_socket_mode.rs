@@ -494,54 +494,70 @@ mod tests {
         assert_eq!(incoming.attachments[0].size, Some(12345));
     }
 
+    fn assert_receive_excluded(raw: serde_json::Value) {
+        let body: SlackEventCallbackBody = serde_json::from_value(raw.clone()).unwrap();
+        assert!(
+            receive("slack", &me(), &raw, body).unwrap().is_none(),
+            "expected event to be excluded: {raw}"
+        );
+    }
+
     #[test]
-    fn receive_excludes_self_bot_empty_sender_and_bare_channel_messages() {
-        for raw in [
-            json!({
-                "type": "app_mention",
-                "channel": "C1",
-                "user": "UAGENT",
-                "text": "<@UAGENT> self mention",
-                "ts": "1700000001.000500"
-            }),
-            json!({
-                "type": "app_mention",
-                "channel": "C1",
-                "user": "U1",
-                "bot_id": "BOTHER",
-                "text": "<@UAGENT> bot mention",
-                "ts": "1700000001.000501"
-            }),
-            json!({
-                "type": "app_mention",
-                "channel": "C1",
-                "user": "",
-                "text": "<@UAGENT> empty sender",
-                "ts": "1700000001.000502"
-            }),
-            json!({
-                "type": "message",
-                "channel": "C1",
-                "channel_type": "channel",
-                "user": "U1",
-                "text": "<@UAGENT> bare channel message",
-                "ts": "1700000001.000503"
-            }),
-            json!({
-                "type": "message",
-                "channel": "D1",
-                "channel_type": "im",
-                "user": "U1",
-                "text": "edited dm",
-                "ts": "1700000001.000504",
-                "edited": {"user": "U1", "ts": "1700000002.000000"}
-            }),
-        ] {
-            let body: SlackEventCallbackBody = serde_json::from_value(raw.clone()).unwrap();
-            assert!(
-                receive("slack", &me(), &raw, body).unwrap().is_none(),
-                "expected event to be excluded: {raw}"
-            );
-        }
+    fn receive_excludes_self_app_mention() {
+        assert_receive_excluded(json!({
+            "type": "app_mention",
+            "channel": "C1",
+            "user": "UAGENT",
+            "text": "<@UAGENT> self mention",
+            "ts": "1700000001.000500"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_bot_app_mention() {
+        assert_receive_excluded(json!({
+            "type": "app_mention",
+            "channel": "C1",
+            "user": "U1",
+            "bot_id": "BOTHER",
+            "text": "<@UAGENT> bot mention",
+            "ts": "1700000001.000501"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_empty_sender_app_mention() {
+        assert_receive_excluded(json!({
+            "type": "app_mention",
+            "channel": "C1",
+            "user": "",
+            "text": "<@UAGENT> empty sender",
+            "ts": "1700000001.000502"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_bare_channel_message() {
+        assert_receive_excluded(json!({
+            "type": "message",
+            "channel": "C1",
+            "channel_type": "channel",
+            "user": "U1",
+            "text": "<@UAGENT> bare channel message",
+            "ts": "1700000001.000503"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_edited_direct_message() {
+        assert_receive_excluded(json!({
+            "type": "message",
+            "channel": "D1",
+            "channel_type": "im",
+            "user": "U1",
+            "text": "edited dm",
+            "ts": "1700000001.000504",
+            "edited": {"user": "U1", "ts": "1700000002.000000"}
+        }));
     }
 }

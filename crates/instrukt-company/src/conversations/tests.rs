@@ -1614,22 +1614,28 @@ mod turn_file_flow {
     }
 
     #[tokio::test]
-    async fn dispatch_returns_receiver_changed_when_binding_session_changes_after_framing() {
-        let mut f = Fixture::new(false).await;
-        // Simulate framing captured before the binding acquired a new session.
+    async fn dispatch_returns_receiver_changed_when_unbound_binding_acquires_session_after_framing()
+    {
+        let f = Fixture::new(false).await;
         let new_session: SessionRef = "t3:s-successor".parse().unwrap();
         super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false)
             .unwrap();
-        // `f.binding.session` is still `None`, while the stored row now has `Some(new_session)`.
         let step = dispatch_once_blocking(&f.delivery_ctx());
         assert!(matches!(step, DispatchStep::ReceiverChanged));
         assert!(f.adapter.created_files.lock().unwrap().is_empty());
         assert!(f.adapter.dispatched_files.lock().unwrap().is_empty());
+    }
 
-        // Same check when the binding moved from one session to another.
+    #[tokio::test]
+    async fn dispatch_returns_receiver_changed_when_binding_switches_session_after_framing() {
+        let mut f = Fixture::new(false).await;
+        let new_session: SessionRef = "t3:s-successor".parse().unwrap();
+        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false)
+            .unwrap();
         f.binding.session = Some("t3:s-old".parse().unwrap());
         let step = dispatch_once_blocking(&f.delivery_ctx());
         assert!(matches!(step, DispatchStep::ReceiverChanged));
+        assert!(f.adapter.created_files.lock().unwrap().is_empty());
         assert!(f.adapter.dispatched_files.lock().unwrap().is_empty());
     }
 

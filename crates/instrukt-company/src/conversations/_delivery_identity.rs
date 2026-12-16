@@ -151,15 +151,14 @@ mod tests {
     }
 
     #[test]
-    fn post_origin_rejects_unsupported_version_and_malformed_shapes() {
+    fn post_origin_rejects_unsupported_version() {
         let session: SessionRef = "t3:session-a".parse().unwrap();
         let valid = create_post_origin("acme", "slack", &session).unwrap();
-
         assert_eq!(
             matches_post_origin(
                 &PostOrigin {
                     version: 9,
-                    ..valid.clone()
+                    ..valid
                 },
                 "acme",
                 "slack",
@@ -167,11 +166,17 @@ mod tests {
             ),
             Err(OriginMalformed::UnsupportedVersion)
         );
+    }
+
+    #[test]
+    fn post_origin_rejects_malformed_nonce() {
+        let session: SessionRef = "t3:session-a".parse().unwrap();
+        let valid = create_post_origin("acme", "slack", &session).unwrap();
         assert_eq!(
             matches_post_origin(
                 &PostOrigin {
                     nonce: "short".into(),
-                    ..valid.clone()
+                    ..valid
                 },
                 "acme",
                 "slack",
@@ -179,6 +184,12 @@ mod tests {
             ),
             Err(OriginMalformed::InvalidNonce)
         );
+    }
+
+    #[test]
+    fn post_origin_rejects_malformed_digest() {
+        let session: SessionRef = "t3:session-a".parse().unwrap();
+        let valid = create_post_origin("acme", "slack", &session).unwrap();
         assert_eq!(
             matches_post_origin(
                 &PostOrigin {

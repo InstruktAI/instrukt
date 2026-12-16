@@ -303,8 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn recover_canonicalizes_broadcast_threads_and_rejects_edits_and_bots() {
-        let me = me();
+    fn recover_canonicalizes_thread_broadcast_to_parent_thread() {
         let from = ts_time("1700000000.000000").unwrap();
         let broadcast = json!({
             "ts": "1700000005.000100",
@@ -313,54 +312,106 @@ mod tests {
             "user": "U1",
             "text": "<@UAGENT> broadcast follow-up"
         });
-        let (incoming, _) = recover("slack", &me, "C1", None, false, &broadcast, from)
+        let (incoming, _) = recover("slack", &me(), "C1", None, false, &broadcast, from)
             .unwrap()
             .unwrap();
         assert_eq!(incoming.conversation, "C1/1700000001.000100");
         assert_eq!(incoming.thread.as_deref(), Some("1700000001.000100"));
         assert!(!incoming.is_direct);
+    }
 
+    #[test]
+    fn recover_accepts_file_only_direct_message() {
+        let from = ts_time("1700000000.000000").unwrap();
         let file_only_dm = json!({
             "ts": "1700000006.000100",
             "subtype": "file_share",
             "user": "U1",
             "text": ""
         });
-        let (dm, _) = recover("slack", &me, "D1", None, true, &file_only_dm, from)
+        let (dm, _) = recover("slack", &me(), "D1", None, true, &file_only_dm, from)
             .unwrap()
             .unwrap();
         assert_eq!(dm.conversation, "D1");
         assert!(dm.is_direct);
         assert_eq!(dm.thread, None);
+    }
 
-        for (direct, rejected) in [
-            (
-                true,
-                json!({"ts": "1700000007.000100", "user": "U1", "text": "edited", "edited": {"ts": "1700000008.000100"}}),
-            ),
-            (
-                false,
-                json!({"ts": "1700000007.000200", "user": "U1", "text": "<@UAGENT> edited", "edited": {"ts": "1700000008.000200"}}),
-            ),
-            (
-                false,
-                json!({"ts": "1700000007.000300", "user": "U1", "text": "untagged"}),
-            ),
-            (
-                true,
-                json!({"ts": "1700000007.000400", "user": "U1", "bot_id": "BOT1", "text": "bot"}),
-            ),
-            (
-                true,
-                json!({"ts": "1700000007.000500", "user": "UAGENT", "text": "self"}),
-            ),
-        ] {
-            assert!(
-                recover("slack", &me, "C1", None, direct, &rejected, from)
-                    .unwrap()
-                    .is_none(),
-                "expected rejected record: {rejected}"
-            );
-        }
+    #[test]
+    fn recover_rejects_edited_direct_message() {
+        let from = ts_time("1700000000.000000").unwrap();
+        let record = json!({
+            "ts": "1700000007.000100",
+            "user": "U1",
+            "text": "edited",
+            "edited": {"ts": "1700000008.000100"}
+        });
+        assert!(
+            recover("slack", &me(), "D1", None, true, &record, from)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn recover_rejects_edited_channel_mention() {
+        let from = ts_time("1700000000.000000").unwrap();
+        let record = json!({
+            "ts": "1700000007.000200",
+            "user": "U1",
+            "text": "<@UAGENT> edited",
+            "edited": {"ts": "1700000008.000200"}
+        });
+        assert!(
+            recover("slack", &me(), "C1", None, false, &record, from)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn recover_rejects_untagged_channel_message() {
+        let from = ts_time("1700000000.000000").unwrap();
+        let record = json!({
+            "ts": "1700000007.000300",
+            "user": "U1",
+            "text": "untagged"
+        });
+        assert!(
+            recover("slack", &me(), "C1", None, false, &record, from)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn recover_rejects_bot_direct_message() {
+        let from = ts_time("1700000000.000000").unwrap();
+        let record = json!({
+            "ts": "1700000007.000400",
+            "user": "U1",
+            "bot_id": "BOT1",
+            "text": "bot"
+        });
+        assert!(
+            recover("slack", &me(), "D1", None, true, &record, from)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn recover_rejects_self_direct_message() {
+        let from = ts_time("1700000000.000000").unwrap();
+        let record = json!({
+            "ts": "1700000007.000500",
+            "user": "UAGENT",
+            "text": "self"
+        });
+        assert!(
+            recover("slack", &me(), "D1", None, true, &record, from)
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -1376,25 +1376,29 @@ mod tests {
     }
 
     #[test]
-    fn slack_protocol_filters_private_notices_and_classifies_edited_history_as_discussion() {
-        use super::{AddressEvidence, addressed_sender, is_instrukt_private};
-
-        let me = me();
+    fn is_instrukt_private_matches_private_metadata_event() {
         let private_dm = json!({
             "ts": "1.1",
             "user": "UAGENT",
             "metadata": {"event_type": "instrukt_private"},
             "text": "sign in link"
         });
-        assert!(is_instrukt_private(&private_dm));
-        assert!(!is_instrukt_private(&json!({
+        assert!(super::is_instrukt_private(&private_dm));
+    }
+
+    #[test]
+    fn is_instrukt_private_ignores_session_post_metadata_event() {
+        let reply = json!({
             "ts": "1.1",
             "user": "UAGENT",
             "metadata": {"event_type": super::SESSION_POST_METADATA_EVENT},
             "text": "reply"
-        })));
+        });
+        assert!(!super::is_instrukt_private(&reply));
+    }
 
-        // Edited DM and edited channel tag remain discussion, never addressed.
+    #[test]
+    fn addressed_sender_ignores_edited_direct_message_in_history() {
         let edited_dm = json!({
             "ts": "1.2",
             "user": "U1",
@@ -1402,9 +1406,17 @@ mod tests {
             "edited": {"user": "U1", "ts": "1.25"}
         });
         assert_eq!(
-            addressed_sender(&edited_dm, &me, AddressEvidence::HistoryDirectMessage),
+            super::addressed_sender(
+                &edited_dm,
+                &me(),
+                super::AddressEvidence::HistoryDirectMessage
+            ),
             None
         );
+    }
+
+    #[test]
+    fn addressed_sender_ignores_edited_channel_mention_in_history() {
         let edited_tag = json!({
             "ts": "1.3",
             "user": "U1",
@@ -1412,12 +1424,17 @@ mod tests {
             "edited": {"user": "U1", "ts": "1.35"}
         });
         assert_eq!(
-            addressed_sender(&edited_tag, &me, AddressEvidence::HistoryChannelOrThread),
+            super::addressed_sender(
+                &edited_tag,
+                &me(),
+                super::AddressEvidence::HistoryChannelOrThread
+            ),
             None
         );
+    }
 
-        // Fresh DM (including file_share) and fresh channel tag are addressed;
-        // unknown discussion subtypes remain unaddressed non-notice discussion.
+    #[test]
+    fn addressed_sender_accepts_file_share_direct_message_in_history() {
         let fresh_dm = json!({
             "ts": "1.4",
             "user": "U1",
@@ -1425,9 +1442,17 @@ mod tests {
             "text": ""
         });
         assert_eq!(
-            addressed_sender(&fresh_dm, &me, AddressEvidence::HistoryDirectMessage),
+            super::addressed_sender(
+                &fresh_dm,
+                &me(),
+                super::AddressEvidence::HistoryDirectMessage
+            ),
             Some("U1")
         );
+    }
+
+    #[test]
+    fn unknown_subtype_is_neither_notice_nor_addressed_in_channel_history() {
         let unknown_subtype = json!({
             "ts": "1.5",
             "user": "U2",
@@ -1436,81 +1461,128 @@ mod tests {
         });
         assert!(!notice(&unknown_subtype));
         assert_eq!(
-            addressed_sender(
+            super::addressed_sender(
                 &unknown_subtype,
-                &me,
-                AddressEvidence::HistoryChannelOrThread
+                &me(),
+                super::AddressEvidence::HistoryChannelOrThread
             ),
             None
         );
     }
 
     #[test]
-    fn decode_post_origin_distinguishes_absent_valid_and_malformed_markers() {
-        use super::{SESSION_POST_METADATA_EVENT, decode_post_origin};
-        use instrukt_connector::{OriginEvidence, OriginMalformed, PostOrigin};
+    fn decode_post_origin_is_absent_without_metadata() {
+        assert_eq!(
+            super::decode_post_origin(&json!({"ts": "1.1", "text": "ordinary"})),
+            instrukt_connector::OriginEvidence::Absent
+        );
+    }
 
+    #[test]
+    fn decode_post_origin_is_absent_for_unrelated_metadata_event() {
+        let record = json!({
+            "ts": "1.2",
+            "metadata": {"event_type": "other_app_event", "event_payload": {}}
+        });
         assert_eq!(
-            decode_post_origin(&json!({"ts": "1.1", "text": "ordinary"})),
-            OriginEvidence::Absent
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Absent
         );
+    }
+
+    #[test]
+    fn decode_post_origin_reports_missing_payload() {
+        let record = json!({
+            "ts": "1.3",
+            "metadata": {"event_type": super::SESSION_POST_METADATA_EVENT}
+        });
         assert_eq!(
-            decode_post_origin(&json!({
-                "ts": "1.2",
-                "metadata": {"event_type": "other_app_event", "event_payload": {}}
-            })),
-            OriginEvidence::Absent
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::MissingPayload
+            )
         );
-        assert_eq!(
-            decode_post_origin(&json!({
-                "ts": "1.3",
-                "metadata": {"event_type": SESSION_POST_METADATA_EVENT}
-            })),
-            OriginEvidence::Malformed(OriginMalformed::MissingPayload)
-        );
-        assert_eq!(
-            decode_post_origin(&json!({
-                "ts": "1.4",
-                "metadata": {
-                    "event_type": SESSION_POST_METADATA_EVENT,
-                    "event_payload": {"v": "abc", "n": "abcd", "d": "abcd"}
+    }
+
+    #[test]
+    fn decode_post_origin_reports_invalid_version() {
+        let record = json!({
+            "ts": "1.4",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "abc",
+                    super::SESSION_POST_NONCE_KEY: "abcd",
+                    super::SESSION_POST_DIGEST_KEY: "abcd"
                 }
-            })),
-            OriginEvidence::Malformed(OriginMalformed::InvalidVersion)
-        );
+            }
+        });
         assert_eq!(
-            decode_post_origin(&json!({
-                "ts": "1.5",
-                "metadata": {
-                    "event_type": SESSION_POST_METADATA_EVENT,
-                    "event_payload": {"v": "1", "n": "NOT_HEX", "d": "abcd"}
-                }
-            })),
-            OriginEvidence::Malformed(OriginMalformed::InvalidNonce)
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::InvalidVersion
+            )
         );
-        assert_eq!(
-            decode_post_origin(&json!({
-                "ts": "1.6",
-                "metadata": {
-                    "event_type": SESSION_POST_METADATA_EVENT,
-                    "event_payload": {"v": "1", "n": "0123456789abcdef0123456789abcdef", "d": ""}
+    }
+
+    #[test]
+    fn decode_post_origin_reports_invalid_nonce() {
+        let record = json!({
+            "ts": "1.5",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "1",
+                    super::SESSION_POST_NONCE_KEY: "NOT_HEX",
+                    super::SESSION_POST_DIGEST_KEY: "abcd"
                 }
-            })),
-            OriginEvidence::Malformed(OriginMalformed::InvalidDigest)
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::InvalidNonce
+            )
         );
-        assert_eq!(
-            decode_post_origin(&json!({
-                "ts": "1.7",
-                "metadata": {
-                    "event_type": SESSION_POST_METADATA_EVENT,
-                    "event_payload": {
-                        "v": "1",
-                        "n": "0123456789abcdef0123456789abcdef",
-                        "d": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    }
+    }
+
+    #[test]
+    fn decode_post_origin_reports_invalid_digest() {
+        let record = json!({
+            "ts": "1.6",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "1",
+                    super::SESSION_POST_NONCE_KEY: "0123456789abcdef0123456789abcdef",
+                    super::SESSION_POST_DIGEST_KEY: ""
                 }
-            })),
-            OriginEvidence::Present(PostOrigin {
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::InvalidDigest
+            )
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_decodes_valid_marker() {
+        let record = json!({
+            "ts": "1.7",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "1",
+                    super::SESSION_POST_NONCE_KEY: "0123456789abcdef0123456789abcdef",
+                    super::SESSION_POST_DIGEST_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Present(instrukt_connector::PostOrigin {
                 version: 1,
                 nonce: "0123456789abcdef0123456789abcdef".into(),
                 digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),

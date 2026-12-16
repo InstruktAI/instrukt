@@ -457,11 +457,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_fit_at_boundary_reports_no_omission_while_overflow_sets_left_out() {
+    async fn exact_fit_at_boundary_reports_no_omission() {
         let company = ProjectSlug::parse("acme").unwrap();
         let receiver: SessionRef = "t3:sess-recv".parse().unwrap();
         let own_origin = create_post_origin("acme", "teams", &receiver).unwrap();
-        // Exact fit: 2 eligible messages directly after receiving session's post, limit = 2.
         let exact = MemoryConnector::new(
             2,
             vec![
@@ -518,8 +517,11 @@ mod tests {
         .unwrap();
         assert_eq!(ids(&captured), vec![Some("m3"), Some("m4")]);
         assert!(!captured.accompanying.left_out);
+    }
 
-        // Overflow on initial discussion: 3 eligible messages with no boundary, limit = 2.
+    #[tokio::test]
+    async fn overflow_on_initial_discussion_sets_left_out() {
+        let company = ProjectSlug::parse("acme").unwrap();
         let overflow = MemoryConnector::new(
             2,
             vec![
@@ -663,8 +665,13 @@ mod tests {
             vec![Some("m2"), Some("m3"), Some("m4"), Some("m5")]
         );
         assert!(!captured.accompanying.left_out);
+    }
 
-        // Brand-new receiver (`None`) never treats another session's post as its own.
+    #[tokio::test]
+    async fn new_receiver_never_treats_marked_account_post_as_its_own() {
+        let company = ProjectSlug::parse("acme").unwrap();
+        let outreach_sender: SessionRef = "t3:sess-other".parse().unwrap();
+        let other_origin = create_post_origin("acme", "teams", &outreach_sender).unwrap();
         let fresh = MemoryConnector::new(
             5,
             vec![candidate(
