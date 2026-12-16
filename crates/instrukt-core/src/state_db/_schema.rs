@@ -901,11 +901,11 @@ fn migrate_v58_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
 /// while leaving connection-mode (Slack) and pre-migration rows `NULL`.
 fn migrate_v59_reply_reference(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     let mut stmt = tx.prepare("PRAGMA table_info(conversation_turns)")?;
-    let has_column = stmt
+    let columns: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
-        .any(|name| name.as_deref() == Ok("reply_reference"));
+        .collect::<rusqlite::Result<_>>()?;
     drop(stmt);
-    if !has_column {
+    if !columns.is_empty() && !columns.iter().any(|name| name == "reply_reference") {
         tx.execute_batch("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;")?;
     }
     Ok(())

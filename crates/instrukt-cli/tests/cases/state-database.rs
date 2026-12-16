@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 58);
+    assert_eq!(current, 59);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -414,7 +414,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        58
+        59
     );
     assert_eq!(
         db.query_row(
@@ -595,7 +595,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        58
+        59
     );
     for retired in [
         "conversation_messages",
@@ -709,7 +709,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        58
+        59
     );
     #[derive(Debug, PartialEq, Eq)]
     struct MigratedHold {
@@ -1455,7 +1455,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 58; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 59; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

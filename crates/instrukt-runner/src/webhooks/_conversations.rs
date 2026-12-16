@@ -296,7 +296,14 @@ async fn handle_request(mut request: Request, job: RequestJob) {
         Err(ConversationIntakeError::Unauthorized) => (401, "unauthorized\n"),
         Err(ConversationIntakeError::Malformed) => (400, "malformed request\n"),
         Err(ConversationIntakeError::Conflict) => (404, "route not found\n"),
-        Err(ConversationIntakeError::Unavailable(_)) => (503, "temporarily unavailable\n"),
+        Err(ConversationIntakeError::Unavailable(reason)) => {
+            tracing::warn!(
+                event = "conversation_intake_unavailable",
+                route = %route.route,
+                error = %reason,
+            );
+            (503, "temporarily unavailable\n")
+        }
         Ok(ConversationVerifyOutcome::Addressed(submission)) => {
             let endpoints = cached_endpoints(&endpoints_cache, &nats_settings);
             if !route.is_remote() {
@@ -513,12 +520,16 @@ fn resolve_declared_route(
     computer: &str,
     route_token: &str,
 ) -> Result<(ConversationRoute, NatsSettings), (u16, &'static str)> {
-    let global =
-        Configuration::load_global(home).map_err(|_| (503, "temporarily unavailable\n"))?;
-    let ingress = global
-        .ingress()
-        .map_err(|_| (503, "temporarily unavailable\n"))?;
+    let global = Configuration::load_global(home).map_err(|error| {
+        tracing::warn!(event = "conversation_route_global_load_failed", error = %error);
+        (503, "temporarily unavailable\n")
+    })?;
+    let ingress = global.ingress().map_err(|error| {
+        tracing::warn!(event = "conversation_route_ingress_failed", error = %error);
+        (503, "temporarily unavailable\n")
+    })?;
     if ingress.computer.as_str() != computer {
+        tracing::warn!(event = "conversation_route_computer_mismatch");
         return Err((503, "temporarily unavailable\n"));
     }
     let routes = global
@@ -528,9 +539,10 @@ fn resolve_declared_route(
         .get(route_token)
         .cloned()
         .ok_or((404, "route not found\n"))?;
-    let nats = global
-        .nats()
-        .map_err(|_| (503, "temporarily unavailable\n"))?;
+    let nats = global.nats().map_err(|error| {
+        tracing::warn!(event = "conversation_route_nats_failed", error = %error);
+        (503, "temporarily unavailable\n")
+    })?;
     Ok((route, nats))
 }
 

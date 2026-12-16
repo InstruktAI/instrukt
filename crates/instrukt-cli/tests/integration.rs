@@ -154,6 +154,8 @@ mod snippet_validation;
 mod state_database;
 #[path = "cases/task-timing.rs"]
 mod task_timing;
+#[path = "cases/teams-conversations.rs"]
+mod teams_conversations;
 #[path = "cases/thread-retention.rs"]
 mod thread_retention;
 #[path = "cases/todos.rs"]
