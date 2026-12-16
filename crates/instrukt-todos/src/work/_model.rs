@@ -689,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn orchestrator_session_rejects_non_qualifying_roles_and_non_driver_claims() {
+    fn orchestrator_session_returns_none_without_qualifying_driver() {
         use instrukt_runner::interfaces::AssignmentKind::{Driver, Task, Workspace};
         let mut record = reflected(2, None, None);
         record.claim = None;
@@ -699,14 +699,19 @@ mod tests {
             binding("builder", Workspace, Some("w1"), true, false),
         ];
         assert_eq!(record.orchestrator_session(), None);
+    }
 
-        record.bindings.push(binding(
+    #[test]
+    fn orchestrator_session_returns_none_for_non_driver_claimant() {
+        use instrukt_runner::interfaces::AssignmentKind::Driver;
+        let mut record = reflected(2, None, None);
+        record.bindings = vec![binding(
             "todo-orchestrator",
             Driver,
             Some("s1"),
             true,
             false,
-        ));
+        )];
         record.claim = Some(Claim {
             machine: MachineId::parse(&"cd".repeat(16)).unwrap(),
             session: Some(session("bare")),

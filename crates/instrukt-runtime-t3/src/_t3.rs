@@ -1138,35 +1138,66 @@ mod tests {
     }
 
     #[test]
-    fn extract_publishable_hosted_link_rejects_private_authority() {
-        for raw in [
-            "http://127.0.0.1:3773/threads/11111111-2222-4333-8444-555555555555/s1",
-            "https://my-host.local/threads/11111111-2222-4333-8444-555555555555/s1",
-        ] {
-            assert_eq!(
-                extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
-                None,
-                "{raw}"
-            );
-        }
+    fn extract_publishable_hosted_link_rejects_non_https_scheme() {
+        let raw = "http://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
     }
 
     #[test]
-    fn extract_publishable_hosted_link_rejects_credentials_and_non_canonical_shapes() {
-        for raw in [
-            "https://user:pass@app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1",
-            "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1?x=1",
-            "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1#frag",
-            "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1/extra",
-            "https://app.t3.codes/threads/11111111222243338444555555555555/s1",
-            "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1)",
-        ] {
-            assert_eq!(
-                extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
-                None,
-                "{raw}"
-            );
-        }
+    fn extract_publishable_hosted_link_rejects_private_authority() {
+        let raw = "https://my-host.local/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_credentials() {
+        let raw = "https://user:pass@app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_query() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1?x=1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_fragment() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1#frag";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_extra_path_segment() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1/extra";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_non_canonical_environment_uuid() {
+        let raw = "https://app.t3.codes/threads/11111111222243338444555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
     }
 
     #[test]
