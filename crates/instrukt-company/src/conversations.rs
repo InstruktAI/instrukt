@@ -9,6 +9,8 @@
 //! event procedure subscriptions (`UC-CV5`).
 
 mod _attachments;
+#[cfg(test)]
+mod _attachments_teams_tests;
 mod _availability;
 mod _binding;
 mod _cold_history;

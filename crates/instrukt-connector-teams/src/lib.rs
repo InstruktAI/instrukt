@@ -6,8 +6,10 @@
 //!   `check_permissions`.
 //! - Metered single-attempt HTTP over `instrukt-outside` (`_outside`).
 
+mod _audience;
 mod _context;
 mod _declaration;
+mod _files;
 mod _intake;
 mod _outside;
 mod _standing;
@@ -17,15 +19,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
-    ContextSelector, Declaration, Declared, Inbox, Kind, Limits, PermissionCheck, Place,
-    PostOrigin, RequestContext, SecretResolver,
+    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
+    Connector, ConnectorError, ContextSelector, Declaration, Declared, FetchedAttachment, Inbox,
+    Kind, Limits, PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver,
 };
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
 use teams_protocol::{
-    BotCredentials, ConnectorClient, GraphClient, SiteReaderCredentials, TokenProvider, is_guid,
-    validate_sharepoint_site_url,
+    BotCredentials, ConnectorClient, GraphClient, SharePointClient, SiteReaderCredentials,
+    TokenProvider, is_guid, validate_sharepoint_site_url,
 };
 use tokio::sync::watch;
 
@@ -54,6 +56,8 @@ struct GenerationCache {
     tokens: Arc<TokenProvider>,
     graph: Arc<GraphClient>,
     connector: Arc<ConnectorClient>,
+    sharepoint: Arc<SharePointClient>,
+    clock: teams_protocol::Clock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -128,13 +132,20 @@ impl TeamsKind {
         let connector = Arc::new(ConnectorClient::new(
             Arc::clone(&transport) as _,
             Arc::clone(&tokens),
-            clock,
+            Arc::clone(&clock),
+        ));
+        let sharepoint = Arc::new(SharePointClient::new(
+            Arc::clone(&transport) as _,
+            Arc::clone(&tokens),
+            Arc::clone(&clock),
         ));
         let created = GenerationCache {
             transport,
             tokens,
             graph,
             connector,
+            sharepoint,
+            clock,
         };
         let mut guard = self.caches.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(guard.entry(key).or_insert(created).clone())
@@ -395,6 +406,37 @@ impl Connector for TeamsConnector {
             &self.cache.tokens,
             &self.cache.graph,
             &self.cache.transport,
+        )
+        .await
+    }
+
+    async fn fetch_attachment(
+        &self,
+        conversation: &str,
+        message: &str,
+        attachment: &Attachment,
+        max_bytes: usize,
+        context: RequestContext<'_>,
+    ) -> Result<FetchedAttachment, AttachmentFetchError> {
+        let inputs = _files::FileFetchInputs {
+            registration: &self.registration,
+            tenant_id: &self.standing.tenant_id,
+            bot_app_id: &self.app_id,
+            creds: &self.standing.bot_credentials,
+            site_reader: self.standing.site_reader.as_ref(),
+            graph: &self.cache.graph,
+            connector: &self.cache.connector,
+            sharepoint: &self.cache.sharepoint,
+            transport: &self.cache.transport,
+            clock: &self.cache.clock,
+        };
+        _files::fetch_teams_attachment(
+            &inputs,
+            conversation,
+            message,
+            attachment,
+            max_bytes,
+            context,
         )
         .await
     }
