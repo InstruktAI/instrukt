@@ -24,7 +24,7 @@ webhook ingress or an `events` listener. Published releases are the baseline
 for every computer and the sole path for hosts without a local `instrukt`
 checkout or Rust toolchain; on `edge` machines with an adopted local checkout
 and toolchain, canonical `main` commits ahead of published `edge` are built,
-verified, and installed locally without waiting for a hosted release.
+tested on that host, and installed locally without waiting for a hosted release.
 <!-- /planned-change:self-update-from-checkout -->
 
 Compatible updates apply automatically and atomically through the verified
@@ -61,10 +61,10 @@ standing `installation-inspector` agent on that machine.
   touching any local working tree.
 - On an `edge` host with an adopted local `instrukt` git checkout and a Rust
   toolchain, when canonical `main` advances ahead of both the active binary
-  and the latest published `edge` release, the runner builds and verifies that
-  exact canonical `main` commit locally (never a pull request, feature branch,
-  or uncommitted tree) and installs it through the same `instrukt install`
-  convergence and post-install assessment boundary.
+  and the latest published `edge` release, the runner builds and tests that
+  exact canonical `main` commit locally on that host (never a pull request,
+  feature branch, or uncommitted tree) and installs it through the same
+  `instrukt install` convergence and post-install assessment boundary.
 - Self-update honors the deployment authority boundary
   (`project/instrukt/policy/deployment-authority`): ad-hoc development builds and
   isolated homes never overwrite the live machine installation or live home;
@@ -85,9 +85,10 @@ standing `installation-inspector` agent on that machine.
   never downgraded to that older published build; once a published `edge` build
   reaches or supersedes the active local build's `main` commit, the machine
   adopts the published `edge` build normally. When a local checkout build or its
-  host verification fails, the previously active binary remains intact and
-  running, the failure is surfaced in local update standing, and the machine
-  falls back to published `edge` releases.
+  host test check fails, the previously active binary remains intact and
+  running, the failure is surfaced in local update standing, and newer
+  published `edge` releases (not older than the active binary) remain eligible
+  as fallback.
 <!-- /planned:self-update-from-checkout -->
 - **`stable` channel (default):** every published SemVer release strictly newer
   than the active release within the active release's compatibility series —
@@ -204,13 +205,13 @@ Scenario Outline: A stable computer detects a release crossing its compatibility
 ```
 
 <!-- planned:self-update-from-checkout -->
-### UC-SU5: Build and install canonical main from a local checkout on edge
+### UC-SU5: Build, test, and install canonical main from a local checkout on edge
 
 ```gherkin
 Given an operator's computer on the edge channel holds an adopted local instrukt checkout and a Rust toolchain
 And canonical main has a commit newer than both the active binary and the latest published edge release
 When periodic self-update observes the newer canonical main commit
-Then the computer builds and verifies that exact canonical main commit locally without modifying any working tree or branch
+Then the computer builds and runs its platform tests on that exact canonical main commit locally without modifying any working tree or branch
 And installs it atomically and converges services and home state through the upgrade boundary
 And post-install health assessment completes automatically and records the active local build and healthy standing
 ```
@@ -225,10 +226,10 @@ When a later published edge release reaches or supersedes the active local build
 Then the computer installs that published edge release and converges through the upgrade boundary
 ```
 
-### UC-SU7: Fall back to published edge when a local checkout build fails
+### UC-SU7: Fall back to published edge when a local checkout build or test check fails
 
 ```gherkin
-Given an operator's computer on the edge channel detects a newer canonical main commit whose local build or verification fails
+Given an operator's computer on the edge channel detects a newer canonical main commit whose local build or host test check fails
 When self-update attempts the local checkout build
 Then the previously active binary remains intact and running
 And the local build failure is surfaced visibly in local update standing
