@@ -40,6 +40,10 @@ runtime:
   finish_thread: >-
     Settle the addressed conversation through the available conversation tools,
     retaining its context and unfinished obligations so it can be resumed.
+  switch_model: >-
+    Set the supplied model and options for this conversation's next turn where the
+    available tools offer that. Where they do not, this conversation keeps its model:
+    continue on it.
   discover_environments: >-
     Discover connected environments, projects and capabilities through the available
     environment tools. Report missing mappings or access.

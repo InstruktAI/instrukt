@@ -408,6 +408,7 @@ runtimes:
     start_thread: fixture start_thread
     cancel_child: fixture cancel_child
     finish_thread: fixture finish_thread
+    switch_model: fixture switch_model
     discover_environments: fixture discover_environments
     connect_environment: fixture connect_environment
     dispatch_remote: fixture dispatch_remote
@@ -421,7 +422,7 @@ runtimes:
 /// Agent actions as `(name, contract)`: the contract is the one line the
 /// configuration schema prints for the action; its execution wording lives
 /// only in configuration data.
-pub(crate) const ACTIONS: [(&str, &str); 17] = [
+pub(crate) const ACTIONS: [(&str, &str); 18] = [
     (
         "prepare_workspace",
         "Prepare or reuse this conversation's isolated runtime-recognized checkout for the supplied project, branch, base and continuing task; confirm repository, branch and head.",
@@ -477,6 +478,10 @@ pub(crate) const ACTIONS: [(&str, &str); 17] = [
     (
         "finish_thread",
         "Dormantly settle an addressed conversation, or this agent's own, so it stays wakeable in place with full context; external agents and runner automation never settle a standing agent, which may self-settle when parked dormant.",
+    ),
+    (
+        "switch_model",
+        "Set the model and options this agent's own conversation runs on from its next turn, keeping the conversation and its context; where the runtime has no such operation the conversation keeps its model.",
     ),
     (
         "discover_environments",
