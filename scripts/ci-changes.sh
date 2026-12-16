@@ -9,6 +9,8 @@
 #   scripts/ci-changes.sh --classify         classify newline-separated stdin
 #   scripts/ci-changes.sh --range BASE HEAD  classify ancestor range BASE..HEAD
 #   scripts/ci-changes.sh --edge             decide edge macOS and build work
+#   scripts/ci-changes.sh --resolve-edge     validate edge selector outputs or default full
+#   scripts/ci-changes.sh --report-ubuntu-mode  print Linux aggregate run/skip/reuse mode
 set -eu
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -222,6 +224,11 @@ emit() {
     [ "$shell" = true ] || skip="$skip,shellcheck"
     [ "$python" = true ] || skip="$skip,ruff-check,mypy"
     [ "$ratchet" = true ] || skip="$skip,ratchet"
+    if [ "$reused" = true ]; then
+        status_note="reused: verified by pull request ($reason)"
+    else
+        status_note="skipped: no changed inputs reached ($reason)"
+    fi
     printf '%s\n' \
         "shell=$shell" \
         "rust=$rust" \
@@ -240,6 +247,7 @@ emit() {
         "reused=$reused" \
         "pr_proof_eligible=$pr_proof_eligible" \
         "reason=$reason" \
+        "status_note=$status_note" \
         "selection_complete=true"
 }
 
@@ -337,9 +345,46 @@ run_edge_mode() {
     exit 0
 }
 
+resolve_edge_outputs() {
+    sel_outcome="${SELECT_OUTCOME:-}"
+    sel_complete="${SELECT_COMPLETE:-}"
+    sel_macos="${SELECT_MACOS:-}"
+    sel_build="${SELECT_BUILD:-}"
+    if [ "$sel_outcome" = success ] && [ "$sel_complete" = true ] && \
+        { [ "$sel_macos" = true ] || [ "$sel_macos" = false ]; } && \
+        { [ "$sel_build" = true ] || [ "$sel_build" = false ]; }; then
+        printf '%s\n' \
+            "run_macos=$sel_macos" \
+            "run_build=$sel_build" \
+            "rust_mode=${SELECT_RUST_MODE:-}" \
+            "rust_lib_mode=${SELECT_RUST_LIB_MODE:-}" \
+            "rust_packages=${SELECT_RUST_PACKAGES:-}" \
+            "rust_lib_packages=${SELECT_RUST_LIB_PACKAGES:-}"
+    else
+        echo "::warning::edge input selection did not complete cleanly; running full macOS and build" >&2
+        printf '%s\n' \
+            "run_macos=true" \
+            "run_build=true" \
+            "rust_mode=workspace" \
+            "rust_lib_mode=workspace" \
+            "rust_packages=" \
+            "rust_lib_packages="
+    fi
+}
+
+report_ubuntu_mode() {
+    if [ "${CHANGES_RESULT:-}" = success ] && [ "${CHANGES_REUSED:-}" = true ]; then
+        printf 'mode: reused (%s)\n' "${CHANGES_REASON:-verified-pr-run}"
+    elif [ "${CHANGES_RESULT:-}" = success ] && [ "${CHANGES_VALIDATE:-}" = false ] && [ "${CHANGES_RUST:-}" = false ]; then
+        printf 'mode: skipped (%s)\n' "${CHANGES_REASON:-classified}"
+    else
+        printf 'mode: ran (%s)\n' "${CHANGES_REASON:-fallback}"
+    fi
+}
+
 case "${1:-}" in
 --classify)
-    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD | --edge]" >&2; exit 2; }
+    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD | --edge | --resolve-edge | --report-ubuntu-mode]" >&2; exit 2; }
     cat > "$tmp/paths"
     classify_file "$tmp/paths"
     emit
@@ -365,10 +410,20 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh --edge" >&2; exit 2; }
     run_edge_mode
     ;;
+--resolve-edge)
+    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh --resolve-edge" >&2; exit 2; }
+    resolve_edge_outputs
+    exit 0
+    ;;
+--report-ubuntu-mode)
+    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh --report-ubuntu-mode" >&2; exit 2; }
+    report_ubuntu_mode
+    exit 0
+    ;;
 '')
     ;;
 *)
-    echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD | --edge]" >&2
+    echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD | --edge | --resolve-edge | --report-ubuntu-mode]" >&2
     exit 2
     ;;
 esac

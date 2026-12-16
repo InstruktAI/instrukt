@@ -81,6 +81,7 @@ jobs:
       precommit_skip: ${{ steps.changes.outputs.precommit_skip }}
       reused: ${{ steps.changes.outputs.reused }}
       reason: ${{ steps.changes.outputs.reason }}
+      status_note: ${{ steps.changes.outputs.status_note }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -117,14 +118,8 @@ jobs:
       - name: Report deselected check status
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.shell == 'false' }}
         env:
-          REUSED: ${{ needs.changes.outputs.reused }}
-          REASON: ${{ needs.changes.outputs.reason }}
-        run: |
-          if [ "$REUSED" = "true" ]; then
-            printf 'reused: shellcheck verified by pull request (%s)\n' "$REASON"
-          else
-            printf 'skipped: no changed inputs reached shellcheck (%s)\n' "$REASON"
-          fi
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: printf 'shellcheck: %s\n' "$STATUS_NOTE"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
       - name: Read pinned test tools
@@ -335,13 +330,19 @@ jobs:
       # The upstream results and outputs reach the script through the
       # environment, as data: an expression inside `run:` would be substituted
       # into the command before the shell parses it.
-      - name: require each selected job's record and success
+      - name: report Linux check mode
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CHANGES_VALIDATE: ${{ needs.changes.outputs.validate }}
           CHANGES_RUST: ${{ needs.changes.outputs.rust }}
           CHANGES_REUSED: ${{ needs.changes.outputs.reused }}
           CHANGES_REASON: ${{ needs.changes.outputs.reason }}
+        run: scripts/ci-changes.sh --report-ubuntu-mode
+      - name: require each selected job's record and success
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CHANGES_VALIDATE: ${{ needs.changes.outputs.validate }}
+          CHANGES_RUST: ${{ needs.changes.outputs.rust }}
           BUILD_RESULT: ${{ needs.ubuntu-build.result }}
           BUILD_RECORD: ${{ needs.ubuntu-build.outputs.record }}
           TEST_RESULT: ${{ needs.ubuntu-test.result }}
@@ -353,15 +354,7 @@ jobs:
           SHARD_6: ${{ needs.ubuntu-test.outputs.shard_6 }}
           SHARD_7: ${{ needs.ubuntu-test.outputs.shard_7 }}
           SHARD_8: ${{ needs.ubuntu-test.outputs.shard_8 }}
-        run: |
-          if [ "$CHANGES_RESULT" = "success" ] && [ "$CHANGES_REUSED" = "true" ]; then
-            printf 'mode: reused (%s)\n' "$CHANGES_REASON"
-          elif [ "$CHANGES_RESULT" = "success" ] && [ "$CHANGES_VALIDATE" = "false" ] && [ "$CHANGES_RUST" = "false" ]; then
-            printf 'mode: skipped (%s)\n' "$CHANGES_REASON"
-          else
-            printf 'mode: ran (%s)\n' "${CHANGES_REASON:-fallback}"
-          fi
-          scripts/ci-verify-jobs.sh "$CHANGES_RESULT" "$CHANGES_VALIDATE" "$CHANGES_RUST" "$BUILD_RESULT" "$BUILD_RECORD" "$TEST_RESULT" "$SHARD_1" "$SHARD_2" "$SHARD_3" "$SHARD_4" "$SHARD_5" "$SHARD_6" "$SHARD_7" "$SHARD_8"
+        run: scripts/ci-verify-jobs.sh "$CHANGES_RESULT" "$CHANGES_VALIDATE" "$CHANGES_RUST" "$BUILD_RESULT" "$BUILD_RECORD" "$TEST_RESULT" "$SHARD_1" "$SHARD_2" "$SHARD_3" "$SHARD_4" "$SHARD_5" "$SHARD_6" "$SHARD_7" "$SHARD_8"
 
   dependencies:
     name: dependency audit
@@ -372,14 +365,8 @@ jobs:
       - name: Report deselected check status
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.deps == 'false' }}
         env:
-          REUSED: ${{ needs.changes.outputs.reused }}
-          REASON: ${{ needs.changes.outputs.reason }}
-        run: |
-          if [ "$REUSED" = "true" ]; then
-            printf 'reused: dependency audit verified by pull request (%s)\n' "$REASON"
-          else
-            printf 'skipped: no changed inputs reached dependency audit (%s)\n' "$REASON"
-          fi
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: printf 'dependency audit: %s\n' "$STATUS_NOTE"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -412,14 +399,8 @@ jobs:
       - name: Report deselected check status
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.graphify == 'false' }}
         env:
-          REUSED: ${{ needs.changes.outputs.reused }}
-          REASON: ${{ needs.changes.outputs.reason }}
-        run: |
-          if [ "$REUSED" = "true" ]; then
-            printf 'reused: pinned Graphify contract verified by pull request (%s)\n' "$REASON"
-          else
-            printf 'skipped: no changed inputs reached pinned Graphify contract (%s)\n' "$REASON"
-          fi
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: printf 'pinned Graphify contract: %s\n' "$STATUS_NOTE"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -463,14 +444,8 @@ jobs:
       - name: Report deselected check status
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.t3 == 'false' }}
         env:
-          REUSED: ${{ needs.changes.outputs.reused }}
-          REASON: ${{ needs.changes.outputs.reason }}
-        run: |
-          if [ "$REUSED" = "true" ]; then
-            printf 'reused: pinned T3 contract verified by pull request (%s)\n' "$REASON"
-          else
-            printf 'skipped: no changed inputs reached pinned T3 contract (%s)\n' "$REASON"
-          fi
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: printf 'pinned T3 contract: %s\n' "$STATUS_NOTE"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable

@@ -99,27 +99,7 @@ jobs:
           SELECT_RUST_LIB_MODE: ${{ steps.select.outputs.rust_lib_mode }}
           SELECT_RUST_PACKAGES: ${{ steps.select.outputs.rust_packages }}
           SELECT_RUST_LIB_PACKAGES: ${{ steps.select.outputs.rust_lib_packages }}
-        run: |
-          if [ "$SELECT_OUTCOME" = "success" ] && [ "$SELECT_COMPLETE" = "true" ] && \
-             { [ "$SELECT_MACOS" = "true" ] || [ "$SELECT_MACOS" = "false" ]; } && \
-             { [ "$SELECT_BUILD" = "true" ] || [ "$SELECT_BUILD" = "false" ]; }; then
-            printf '%s\n' \
-              "run_macos=$SELECT_MACOS" \
-              "run_build=$SELECT_BUILD" \
-              "rust_mode=$SELECT_RUST_MODE" \
-              "rust_lib_mode=$SELECT_RUST_LIB_MODE" \
-              "rust_packages=$SELECT_RUST_PACKAGES" \
-              "rust_lib_packages=$SELECT_RUST_LIB_PACKAGES" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::edge input selection did not complete cleanly; running full macOS and build" >&2
-            printf '%s\n' \
-              "run_macos=true" \
-              "run_build=true" \
-              "rust_mode=workspace" \
-              "rust_lib_mode=workspace" \
-              "rust_packages=" \
-              "rust_lib_packages=" >> "$GITHUB_OUTPUT"
-          fi
+        run: scripts/ci-changes.sh --resolve-edge >> "$GITHUB_OUTPUT"
 
   macos:
     name: macos
