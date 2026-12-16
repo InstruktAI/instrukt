@@ -242,12 +242,18 @@ in-memory unavailable interval until delivery succeeds.
 <!-- change:conversation-context-in-core -->
 For each fresh delivery, the conversation core considers only messages written
 before the addressed message. Within that conversation it starts strictly
-after the most recent of the agent's own posts and earlier addressed messages.
-Either kind alone closes the window. Addressing is independent of admission.
-With neither boundary, including the first time someone brings the agent into
-a discussion, the available earlier discussion is eligible. A post in another
-conversation does not close this one. The agent never receives its own posts
-as context, even in the surrounding discussion.
+after the later of the previous addressed message and the last post written
+by the session receiving this turn. Either boundary suffices. Addressing is
+independent of admission. With neither boundary the most recent preceding
+discussion is eligible. Surrounding discussion from outside this conversation
+cannot close the window.
+
+The core excludes posts identified as the receiving session's own, even in
+surrounding discussion. Two sessions can post through the same account. A post
+from another session remains eligible, including when a new session receives
+its first request. A session with no prior output has no own-post boundary.
+Only positive evidence tying a post to this session establishes authorship
+(`project/instrukt/spec/domain/company`).
 
 Provider notices and private platform messages are absent before selection.
 The core keeps the most recent eligible messages up to the connector's limit,
@@ -255,11 +261,9 @@ presents them oldest first and reports an omission only if another eligible
 message was trimmed. A boundary, an excluded message or an exact fit alone
 causes no omission note.
 
-A connector with history supplies the relevant provider range. A connector
-without history supplies what the provider made available with or before the
-request, subject to the same selection (`project/instrukt/spec/domain/company`).
+The core accepts a finite range of observations as well as paged history.
 An empty available range is valid. A failed required read or inability to
-identify the agent's posts leaves the request waiting under the delivery
+identify the connector's account leaves the request waiting under the delivery
 failure rules. Fresh attempts can repeat eligible context after a retry,
 restart or out-of-order arrival. There is no record of which messages the
 agent has read (`sdlc/policy/state-storage`).
@@ -301,7 +305,8 @@ Presence and automatic native succession rules still apply.
   `instrukt-company` (`system/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
   selected messages as data with speaker, available canonical email and time,
-  and the omission note when applicable. A member envelope
+  and the omission note when applicable. A retained post from the connector's
+  account is marked as an agent post without a member email. A member envelope
   (`[Member (... · boundary)]`) follows with the addressed message's text
   as the connector supplies it and what the message carried
   (`project/instrukt/spec/feature/company/message-attachments`), with
@@ -523,9 +528,10 @@ own company and connector with no separate messaging queue or local outbox
   in a channel), it reaches the agent as a normal addressed turn with the
   outreach message visible as conversation context.
 <!-- change:conversation-context-in-core -->
-- **Ordinary conversation continuity.** Outreach is an ordinary agent post.
-  The recipient sees it and can address the agent in that conversation.
-  Their message starts a normal turn without echoing the outreach to the agent.
+- **Ordinary conversation continuity.** When a member addresses the agent
+  in response to outreach from another session, the normal turn carries the
+  outreach as context. The same selection rules apply when a single session
+  serves both conversations.
 <!-- /planned-change:conversation-context-in-core -->
 
 ### What a person experiences
@@ -899,7 +905,6 @@ But when a session outside an active company conversation binding requests works
 Then each command is refused
 ```
 
-<!-- planned-change:conversation-context-in-core -->
 ### UC-CV30: Send direct outreach to a company member or reachable channel
 
 ```gherkin
@@ -910,18 +915,6 @@ And a member addressing the agent in that conversation under the connector's add
 But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
 Then the command is refused naming the unresolved target and nothing is posted
 ```
-<!-- change:conversation-context-in-core -->
-### UC-CV30: Send direct outreach to a company member or reachable channel
-
-```gherkin
-Given an active company conversation session is bound to a company's connector
-When the agent sends a direct outreach message addressed to a workspace member by canonical email or to a reachable channel by name
-Then the message is posted to that member's direct-message conversation or to that channel under the same company and connector
-And a member addressing the agent in that conversation under the connector's addressing rules reaches the company's agent as a normal turn without the outreach post in the accompanying context
-But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
-Then the command is refused naming the unresolved target and nothing is posted
-```
-<!-- /planned-change:conversation-context-in-core -->
 
 ## Known caveats
 

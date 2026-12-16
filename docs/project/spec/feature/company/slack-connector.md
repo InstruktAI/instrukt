@@ -306,8 +306,9 @@ The connector supplies the range before the addressed message, newest first,
 to the conversation core and stops when the core has enough
 (`project/instrukt/spec/feature/company/conversations`). It identifies the
 posting app by its bot or user identity and supplies `context_messages` as
-the limit. It excludes Slack notices and uses Slack metadata to exclude
-private platform messages.
+the limit. It excludes Slack notices and private platform messages. On
+ordinary posts by this app it passes any session authorship marker back to
+the core using the same metadata read.
 
 The connector caches each user's `(name, email)` from
 the existing `users.info` reads (`users:read` and `users:read.email`), requiring
@@ -362,6 +363,10 @@ The post uses the existing `chat:write` bot scope.
 The connector prefixes the unavailable notice supplied by the conversation
 core with the waiting person's Slack mention and a space, and makes one
 bounded plain-text post (`project/instrukt/spec/feature/company/conversations`).
+For explicit replies and outreach, the connector carries the core's opaque
+marker in Slack message metadata on each piece. The marker contains no
+session name, runtime identifier, member information or message text.
+It serves only to recognize the writing session during context selection.
 Answer posts return Slack's raw `ts`, when present, as the
 opaque provider message id and its parsed posting time when available. A
 successful response without a timestamp still confirms acceptance. No outbound
@@ -515,7 +520,9 @@ lookup, so the total grows linearly with requests for the same pages.
   the resolved `conversation` is a verified Slack user ID (from email
   resolution), Slack routes `chat.postMessage(channel: <user_id>)` to that
   member's 1:1 direct message channel natively without calling
-  `conversations.open`. Slack identifies the app as the author of the outreach.
+  `conversations.open`. The app's outreach remains available as context
+  to the other session receiving a member's response
+  (`project/instrukt/spec/feature/company/conversations`).
 <!-- /planned-change:conversation-context-in-core -->
 
 
@@ -550,8 +557,8 @@ Given people talk in a channel thread where the agent has answered before
 When they write messages that do not tag the agent
 Then none of them starts a turn
 When someone then tags the agent in that thread in a message that carries a file
-Then the agent receives the text with the most recent discussion since the later of its last post and the previous tag in that thread
-And the agent's own posts are absent from that discussion
+Then the agent receives the text with the most recent discussion since the later of the receiving session's last post and the previous tag in that thread
+And the receiving session's own posts are absent from that discussion
 ```
 <!-- /planned-change:conversation-context-in-core -->
 
@@ -645,6 +652,9 @@ fallback label. Missing optional scope permits normal delivery.
 - The agent's earlier answers come back among the accompanying messages as
   Slack returns their text, which can differ from what the agent wrote.
 <!-- change:conversation-context-in-core -->
+- An app post without usable authorship metadata can appear as context even
+  if the receiving session wrote it. Slack's rendering can differ from the
+  original text. The app identity alone cannot distinguish sessions.
 <!-- /planned-change:conversation-context-in-core -->
 - Multiple named Slack apps may serve one company home when declared under distinct `connectors.<name>` entries with `kind: slack`.
 - Workspace members whose Slack records carry email addresses are distinguished

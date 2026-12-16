@@ -418,24 +418,21 @@ knowledge and never published.
   fixed member-facing text (`project/instrukt/spec/feature/company/conversations`).
   Connectors supply ordered earlier records with speaker, optional canonical
   email, time, text, authorship, addressing and whether the record belongs to
-  the conversation or its surrounding discussion. Connectors identify their
-  own posts using provider identity. They exclude provider notices and
+  the conversation or its surrounding discussion. Connectors identify
+  posts by their provider account. They exclude provider notices and
   private platform messages before offering records. The core tells the
   connector when it has enough. Reconnect deduplication uses the connector's
   opaque conversation and message identities.
-- **Sources of earlier records.** Where the provider supports history it
-  remains authoritative. Otherwise the source is the conversation traffic
-  available to that connector, including earlier records supplied with the
-  incoming message and evidence of the agent's own posts. The core considers
-  only the continuous range it can establish for that company, connector and
-  provider conversation, even in a shared session. A gap ends the available
-  range. Before an addressed request, a bounded tail of observed discussion
-  lives in company process memory. It holds at most the context limit and
-  one extra eligible record to detect truncation, and ends on loss of
-  continuity, including restart. When the provider cannot repeat the range,
-  the available evidence travels with the addressed input so redelivery
-  uses the same evidence. The selection itself is transient. The runner
-  owns retention and retry of the addressed input
+- **Session authorship.** The core supplies an opaque per-post marker for
+  each piece of an explicit reply or outreach. A connector carries that
+  marker with the post and returns it as evidence on earlier records from
+  its account. Only the core compares it with the receiving session, within
+  the same company and named connector. A shared account alone establishes
+  no session identity. A marker grants no authority.
+- **Sources of earlier records.** The same transient selection accepts a
+  finite range supplied by a connector or records read in pages. The scope
+  is the actual provider conversation even when sessions are shared. The
+  runner owns retention and retry of the addressed input
   (`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`).
 <!-- /planned:conversation-context-in-core -->
 
