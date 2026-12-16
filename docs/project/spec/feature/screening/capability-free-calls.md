@@ -5,6 +5,7 @@ description: Internal one-off model calls to a configured OpenAI-compatible endp
 
 ## What it is
 
+<!-- planned-change:llm-endpoint-failover -->
 A capability-free call is an internal instrukt client that puts one prompt in
 front of a model and returns one bounded text answer. instrukt makes it as a
 single chat-completions request to an OpenAI-compatible endpoint with `tools`
@@ -13,6 +14,16 @@ no shell and no session that outlives the request. A prompt that manipulates
 the model can change the answer and nothing else, so an internal caller can put
 text written outside the project in front of a model without giving that text
 any capability.
+<!-- change:llm-endpoint-failover -->
+A capability-free call is an internal instrukt client that puts one prompt in
+front of a model and returns one bounded text answer. Each attempt sends one
+chat-completions request to an OpenAI-compatible endpoint with `tools`
+omitted. The model receives text and returns text: it has no tools, no files,
+no shell and no session that outlives the request. A prompt that manipulates
+the model can change the answer and nothing else, so an internal caller can put
+text written outside the project in front of a model without giving that text
+any capability.
+<!-- /planned-change:llm-endpoint-failover -->
 
 The call is an internal capability, not a standalone prompt-forwarding CLI
 command. Untrusted-text screening
@@ -120,34 +131,30 @@ size-bounded request and returning `answered` from the first endpoint that
 produces a complete valid answer. An answer is never repaired, truncated or
 partly returned.
 
-A call is `refused` immediately, without retrying or failing over, and returns
-no answer when the model stops before finishing its answer because the size
-bound ran out, when the endpoint rejects the request as one it cannot serve
-(such as one too large for the model), or when the endpoint returns a malformed
-answer.
+If an endpoint rejects the request (HTTP 400, 413 or 422), cuts the answer
+short or returns a malformed answer, the call immediately tries the next
+ready endpoint. These refusals apply only to this call. They cause no
+outside-gate cooldown, so even after a larger model handles an oversized
+prompt, the next call starts with the primary if it is ready.
 
-When an endpoint cannot serve the call because it is temporarily unavailable or
-rate-limited (judged through the outside gate, including an endpoint already
-inside an active outside-gate wait in the current process) or returns quota
-exhaustion or another provider, authentication, transport or protocol error,
-the call fails over immediately to the next configured endpoint in order
-without pausing on the failed endpoint while later endpoints remain untried.
+The call also moves on immediately after provider, authentication, quota,
+transport or protocol failures. It skips endpoints already waiting under
+the outside gate and never pauses while another ready endpoint remains.
+Only temporary failures, including rate limits and timeouts, make an
+endpoint eligible for a later try on this call.
 
-Exhaustion across the configured list follows the outcomes observed:
+If no endpoint answers:
 
-- While at least one configured endpoint remains temporarily unavailable
-  (paced through the outside gate) and no endpoint has answered, the call stays
-  `waiting`: an unbounded caller pauses until the earliest unavailable
-  endpoint's next-try moment and retries in configured order (skipping
-  endpoints still inside an active wait and endpoints that failed non-retryably
-  for this call), while a caller with a bounded wait retries within its
-  remaining bound and receives the earliest wait once that bound expires (a
-  bound of nothing being at most one try per currently ready endpoint, with no
-  pause and no `answered` outcome).
-- Once every configured endpoint has failed with a non-transient provider,
-  authentication, client or protocol error and no temporarily unavailable
-  endpoint remains, the call fails without retrying as a defect
-  (`sdlc/principle/design-fundamentals`) and returns no answer.
+- While any endpoint is temporarily unavailable, the call is `waiting`.
+  It resumes at the earliest next try in declared order, skipping endpoints
+  still cooling down and those that already refused or failed permanently
+  for this call. A bounded caller receives the earliest wait when its
+  budget expires. A zero budget allows one pass over ready endpoints
+  without pausing.
+- Once no retry remains, a refusal returns `refused` with its reason.
+  If every endpoint failed with a non-retryable error, the call fails
+  with a scrubbed defect (`sdlc/principle/design-fundamentals`). Neither
+  outcome returns an answer.
 
 ### The endpoints
 
@@ -160,8 +167,8 @@ Exhaustion across the configured list follows the outcomes observed:
 
 Every try to an endpoint runs through the outside gate
 (`project/instrukt/design/architecture/outside-gate`), keyed independently per
-endpoint so a wait or cooldown on one endpoint never blocks another configured
-endpoint. Subsequent calls in the same process skip an endpoint while its
+endpoint so a wait on one endpoint never blocks another, even on the same
+host. Subsequent calls in the same process skip an endpoint while its
 outside-gate wait is active and resume trying it in declared order once its
 wait lapses, keeping capability-free calls stateless with no local database or
 durable failover store.
@@ -184,11 +191,9 @@ But a call while the server is down waits
 
 ```gherkin
 Given an operator configures an ordered list of OpenAI-compatible endpoints for capability-free calls
-When a call runs and an earlier endpoint returns a provider error, quota exhaustion, or temporary unavailability
-Then the call fails over to the next configured endpoint in order and returns its bounded answer without waiting on the failed endpoint
-And subsequent calls in the same process skip an endpoint that is still cooling down
-But when every configured endpoint is unavailable or fails
-Then the call waits while any endpoint remains temporarily unavailable or returns no answer without retrying once all endpoints fail non-retryably
+When the primary rejects an oversized prompt, the second endpoint is rate-limited and the third can answer
+Then the operator receives the third endpoint's complete bounded answer without waiting for the second
+And a smaller prompt in the same process goes to the primary first
 ```
 <!-- /planned:llm-endpoint-failover -->
 
@@ -197,5 +202,12 @@ Then the call waits while any endpoint remains temporarily unavailable or return
 - A capability-free call bounds what a manipulated model can do; it does not
   make the answer trustworthy. A caller treats the answer as the judgment of a
   model that read untrusted text.
+<!-- planned-change:llm-endpoint-failover -->
 - A cloud endpoint receives the prompt, and so the untrusted text in it.
   Choosing a local endpoint keeps that text on the operator's computer.
+<!-- change:llm-endpoint-failover -->
+- Every configured endpoint may receive the complete prompt, including
+  untrusted text. A local primary can fall back to a cloud endpoint even
+  after a size rejection. To keep prompts on the computer, configure only
+  local endpoints.
+<!-- /planned-change:llm-endpoint-failover -->
