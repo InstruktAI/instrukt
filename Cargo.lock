@@ -2230,6 +2230,7 @@ dependencies = [
  "instrukt-company",
  "instrukt-connector",
  "instrukt-connector-slack",
+ "instrukt-connector-teams",
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",

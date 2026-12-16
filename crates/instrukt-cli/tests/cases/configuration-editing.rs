@@ -356,6 +356,10 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         "company-slack-connector-schema",
         common::stdout(&schema(&["connectors.slack"]).success())
     );
+    insta::assert_snapshot!(
+        "company-teams-connector-schema",
+        common::stdout(&schema(&["connectors.teams"]).success())
+    );
 
     // The JSON Schema carries the same setup, the specification's manifest in
     // full, and the token fields a Slack entry requires.
@@ -373,11 +377,27 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         json["required"],
         serde_json::json!(["handle", "app_token", "bot_token"])
     );
+    let teams_json: serde_json::Value = serde_json::from_str(&common::stdout(
+        &schema(&["--json", "connectors.teams"]).success(),
+    ))
+    .unwrap();
+    let teams_setup = teams_json["description"].as_str().unwrap();
+    let (_, teams_manifest) = teams_setup.split_once("\nManifest:\n").unwrap();
+    let parsed_teams_manifest: serde_json::Value = serde_json::from_str(teams_manifest).unwrap();
+    assert_eq!(parsed_teams_manifest["bots"][0]["supportsFiles"], true);
+    assert_eq!(
+        teams_json["required"],
+        serde_json::json!(["handle", "tenant_id", "app_id", "app_secret"])
+    );
     let whole_json: serde_json::Value =
         serde_json::from_str(&common::stdout(&schema(&["--json"]).success())).unwrap();
     assert_eq!(
         whole_json["properties"]["connectors"]["properties"]["slack"],
         json
+    );
+    assert_eq!(
+        whole_json["properties"]["connectors"]["properties"]["teams"],
+        teams_json
     );
     // And a member entry as validation reads it.
     let members: serde_json::Value =
@@ -411,7 +431,12 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         )
     };
     // The token fields' values are written as the schema says they are.
-    for name in ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] {
+    for name in [
+        "SLACK_APP_TOKEN",
+        "SLACK_BOT_TOKEN",
+        "TEAMS_APP_SECRET",
+        "TEAMS_SUPPORT_SECRET",
+    ] {
         env.instrukt(&here)
             .args(["secrets", "set", name, "--company", "acme"])
             .write_stdin("token")
@@ -419,9 +444,17 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
             .success();
     }
     company_patch(
-        "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}}",
+        "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}, teams: {handle: '@office', tenant_id: '11111111-1111-1111-1111-111111111111', app_id: '22222222-2222-2222-2222-222222222222', app_secret: '${TEAMS_APP_SECRET}', admin_group_ids: ['33333333-3333-3333-3333-333333333333'], context_messages: 20}, support: {kind: teams, handle: '@support', tenant_id: '11111111-1111-1111-1111-111111111111', app_id: '44444444-4444-4444-4444-444444444444', app_secret: '${TEAMS_SUPPORT_SECRET}'}}",
     )
     .success();
+    let validation = common::stdout(&env.run(&here, ["config", "validate", "--company", "acme"]));
+    for key in ["connectors.slack", "connectors.teams", "connectors.support"] {
+        assert!(
+            !validation.contains(key),
+            "expected no connector schema findings for {key}, got:\n{validation}"
+        );
+    }
+    company_patch("connectors: {teams: {unknown_field: 'x'}}").failure();
     let refused =
         company_patch("connectors: {slack: {signing_secret: '${SLACK_SIGNING}'}}").failure();
     insta::assert_snapshot!(

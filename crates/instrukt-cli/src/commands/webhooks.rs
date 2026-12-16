@@ -10,8 +10,10 @@ pub struct WebhooksArgs {
 
 #[derive(Debug, clap::Subcommand)]
 enum WebhooksCommand {
-    /// Serve declared signed native/GitHub endpoints on ingress.port at 127.0.0.1.
-    /// Requires this computer's stable ID to equal global ingress.computer.
+    /// Serve declared signed native/GitHub endpoints, sign-in returns, and
+    /// push conversation intake routes (`/hooks/inbound/conversations/<route>`)
+    /// on ingress.port at 127.0.0.1. Requires this computer's stable ID to equal
+    /// global ingress.computer.
     Serve {
         /// Take the service-manager-owned named loopback socket instead of binding one.
         #[arg(long)]
