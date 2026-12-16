@@ -6,7 +6,8 @@
 # multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
 # when a second Rust binary repository needs it.
 #
-# Publishes the stable release of a pushed v<version> tag.
+# Publishes the stable release of a pushed v<version> tag once its version
+# check, ci and macos pass on the tagged revision.
 name: release
 
 on:

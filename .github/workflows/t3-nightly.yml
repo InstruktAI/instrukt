@@ -1,3 +1,5 @@
+# Hourly: records a new T3 nightly as a dependency head and dispatches its
+# contract check (scripts/t3-nightly.sh).
 name: T3 nightly discovery
 on:
   schedule:
