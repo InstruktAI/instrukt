@@ -101,6 +101,13 @@ pub(crate) fn read_events(
 /// irreversibility sign-off (`github-record`, `needs-sign-off`).
 pub(crate) const NEEDS_SIGN_OFF_LABEL: &str = "needs-sign-off";
 
+/// Prepared orchestrator conversation link for an owed issue write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrchestratorLink<'a> {
+    Resolved(Option<&'a str>),
+    Unavailable(&'a str),
+}
+
 /// Options passed from [`super::_reflection_session::ReflectionSession::flush_pass`]
 /// into [`flush`] for one reflected item.
 pub(crate) struct FlushOptions<'a> {
@@ -110,6 +117,7 @@ pub(crate) struct FlushOptions<'a> {
     pub waiting_sign_off: bool,
     pub preserve_remote_bidirectional_labels: bool,
     pub issue_sync_owed: bool,
+    pub orchestrator_link: OrchestratorLink<'a>,
 }
 
 /// Writes the item's pending changes to GitHub: its issue, any artifact
@@ -124,51 +132,66 @@ pub(crate) fn flush(
     opts: &FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending || opts.issue_sync_owed {
-        let mut fields = _envelope::issue(&item.record, opts.irreversible_sign_off);
-        let issue_newly_bound = item.reflection.issue.is_none();
-        let Some(issue) = ensure_issue(gh, item, &fields)? else {
-            // GitHub refused the issue itself: kept with its reason, and
-            // not sent again until the record changes it.
-            item.reflection.pending = false;
-            return Ok(());
-        };
-        if item.reflection.pending && !opts.preserve_remote_bidirectional_labels {
-            upload_artifacts(gh, item, issue, issue_newly_bound)?;
+        match opts.orchestrator_link {
+            OrchestratorLink::Unavailable(category) => {
+                // Defer the issue write without changing remote_revision or pending
+                // so a temporary runtime failure cannot drop a link on retry.
+                item.reflection.failure = Some(format!(
+                    "orchestrator conversation link unavailable ({category}); retrying on next reflection"
+                ));
+            }
+            OrchestratorLink::Resolved(link) => {
+                let mut fields = _envelope::issue_with_orchestrator_link(
+                    &item.record,
+                    opts.irreversible_sign_off,
+                    link,
+                );
+                let issue_newly_bound = item.reflection.issue.is_none();
+                let Some(issue) = ensure_issue(gh, item, &fields)? else {
+                    // GitHub refused the issue itself: kept with its reason, and
+                    // not sent again until the record changes it.
+                    item.reflection.pending = false;
+                    return Ok(());
+                };
+                if item.reflection.pending && !opts.preserve_remote_bidirectional_labels {
+                    upload_artifacts(gh, item, issue, issue_newly_bound)?;
+                }
+                let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
+                fields.labels = merge_issue_labels(
+                    fields.labels,
+                    &snapshot,
+                    opts.preserve_remote_bidirectional_labels,
+                );
+                let path = format!("/issues/{}", issue.number);
+                let body = fields.update_json();
+                send(
+                    &mut item.reflection,
+                    RefusedTarget::Issue,
+                    request_identity("PATCH", &path, &body, None),
+                    || gh.patch(&path, &body),
+                )?;
+                item.reflection.etag = None;
+                let deferred_artifacts = opts.preserve_remote_bidirectional_labels
+                    && item
+                        .record
+                        .artifacts
+                        .iter()
+                        .any(|artifact| artifact.versions.iter().any(|v| v.remote.is_none()));
+                item.reflection.pending = deferred_artifacts;
+                item.reflection.failure = None;
+                item.reflection.remote_revision = Some(item.record.revision);
+                if !opts.preserve_remote_bidirectional_labels {
+                    item.reflection.sign_off_reflected = opts.waiting_sign_off;
+                }
+                tracing::debug!(
+                    event = "work_reflected",
+                    todo = %item.record.slug,
+                    issue = issue.number,
+                    revision = item.record.revision,
+                    "work record reflected"
+                );
+            }
         }
-        let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
-        fields.labels = merge_issue_labels(
-            fields.labels,
-            &snapshot,
-            opts.preserve_remote_bidirectional_labels,
-        );
-        let path = format!("/issues/{}", issue.number);
-        let body = fields.update_json();
-        send(
-            &mut item.reflection,
-            RefusedTarget::Issue,
-            request_identity("PATCH", &path, &body, None),
-            || gh.patch(&path, &body),
-        )?;
-        item.reflection.etag = None;
-        let deferred_artifacts = opts.preserve_remote_bidirectional_labels
-            && item
-                .record
-                .artifacts
-                .iter()
-                .any(|artifact| artifact.versions.iter().any(|v| v.remote.is_none()));
-        item.reflection.pending = deferred_artifacts;
-        item.reflection.failure = None;
-        item.reflection.remote_revision = Some(item.record.revision);
-        if !opts.preserve_remote_bidirectional_labels {
-            item.reflection.sign_off_reflected = opts.waiting_sign_off;
-        }
-        tracing::debug!(
-            event = "work_reflected",
-            todo = %item.record.slug,
-            issue = issue.number,
-            revision = item.record.revision,
-            "work record reflected"
-        );
     }
     if pull_request_owed(item)
         && let Some(issue) = item.reflection.issue
