@@ -282,18 +282,29 @@ impl GitHub {
         decode(path, &answer)
     }
 
-    /// Every item of a list endpoint, validating each `Link` pagination URL's
-    /// scheme and authority against the configured API origin before following
-    /// it so installation tokens can never be downgraded to plaintext HTTP or
-    /// redirected off-origin.
+    /// Every item of a repository list endpoint, validating each `Link`
+    /// pagination URL's scheme and authority against the configured API origin
+    /// before following it so installation tokens can never be downgraded to
+    /// plaintext HTTP or redirected off-origin.
     pub fn list(&self, path: &str) -> Result<Vec<Value>, GitHubError> {
+        self.list_from(path, self.repo_route(path))
+    }
+
+    /// Every item of an account-scoped list endpoint on the configured API
+    /// origin, reusing the same pagination, origin validation, gate, and
+    /// metering path as [`Self::list`].
+    pub fn list_api(&self, path: &str) -> Result<Vec<Value>, GitHubError> {
+        self.list_from(path, path.to_owned())
+    }
+
+    fn list_from(&self, path: &str, base_route: String) -> Result<Vec<Value>, GitHubError> {
         let crab = self.octocrab()?;
         let base_uri: http::Uri = self
             .api
             .parse()
             .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
-        let sep = if path.contains('?') { '&' } else { '?' };
-        let route = format!("{}{sep}per_page=100", self.repo_route(path));
+        let sep = if base_route.contains('?') { '&' } else { '?' };
+        let route = format!("{base_route}{sep}per_page=100");
         let meter = self.meter();
         let call_key = self.call_key();
         let started = Instant::now();

@@ -414,7 +414,15 @@ fn a_commands_fact_is_on_its_stream_when_the_command_finishes() {
             )
             .unwrap()
     };
-    project.ok(["update", "held", "--hold", "--reason", "waiting"]);
+    project.ok([
+        "update",
+        "held",
+        "--hold",
+        "--reason",
+        "waiting",
+        "--needs-human",
+        "true",
+    ]);
     assert_eq!(publication("runner.attention.hold_placed"), "confirmed");
     server.stop();
     project.ok(["update", "held", "--release"]);

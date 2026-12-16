@@ -552,6 +552,9 @@ fn apply_on_hold_transition(
             record.hold = Some(crate::evidence::HoldRecord {
                 source: crate::evidence::HoldSource::GitHub,
                 reason: format!("held from GitHub by {login}"),
+                needs_human: true,
+                needs_human_by: actor.clone(),
+                needs_human_at: source_at,
                 by: actor.clone(),
                 at: source_at,
             });
@@ -642,6 +645,9 @@ mod tests {
         let original = HoldRecord {
             source: HoldSource::Manual,
             reason: "waiting on vendor".into(),
+            needs_human: false,
+            needs_human_by: Actor::Person { name: "dev".into() },
+            needs_human_at: Timestamp::UNIX_EPOCH,
             by: Actor::Person { name: "dev".into() },
             at: Timestamp::UNIX_EPOCH,
         };
@@ -659,6 +665,23 @@ mod tests {
         );
         assert_eq!(record.hold, Some(original));
         assert!(record.hold_history.is_empty());
+    }
+
+    #[test]
+    fn on_hold_labeled_sets_needs_human_true_with_actor_provenance() {
+        let mut record = sample_record();
+        let actor = Actor::GitHub {
+            login: "maintainer".into(),
+        };
+        let at = Timestamp::from_second(100).unwrap();
+        apply_on_hold_transition(&mut record, "labeled", "maintainer", &actor, at, None);
+        let hold = record.hold.expect("GitHub on-hold label must place a hold");
+        assert_eq!(hold.source, HoldSource::GitHub);
+        assert!(hold.needs_human);
+        assert_eq!(hold.needs_human_by, actor);
+        assert_eq!(hold.needs_human_at, at);
+        assert_eq!(hold.by, actor);
+        assert_eq!(hold.at, at);
     }
 
     #[test]

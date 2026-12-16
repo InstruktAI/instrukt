@@ -15,7 +15,7 @@ use instrukt_runner::interfaces::{
     ProjectRef, Reflection, ReflectionReport, ReflectionScope, TodoKind,
 };
 use instrukt_todos::work::{
-    CreateRequest, ReflectionStatus, TodoAddress, UpdateRequest, Work, describe,
+    CreateRequest, ManualHold, ReflectionStatus, TodoAddress, UpdateRequest, Work, describe,
 };
 use serde_json::{Value, json};
 
@@ -170,7 +170,10 @@ fn one_multi_item_reflection_reuses_authenticated_actor_facts_and_operation_cred
             &fixture.project,
             slug,
             UpdateRequest {
-                hold: Some("waiting".into()),
+                hold: Some(ManualHold {
+                    reason: "waiting".into(),
+                    needs_human: true,
+                }),
                 ..Default::default()
             },
             None,
@@ -371,7 +374,10 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
         &fixture.project,
         &slug,
         UpdateRequest {
-            hold: Some("waiting".into()),
+            hold: Some(ManualHold {
+                reason: "waiting".into(),
+                needs_human: true,
+            }),
             ..Default::default()
         },
         None,
@@ -649,7 +655,10 @@ fn local_todo_edit_reflects_outbound_with_empty_notice_scope()
         &fixture.project,
         &alpha,
         UpdateRequest {
-            hold: Some("waiting locally".into()),
+            hold: Some(instrukt_todos::work::ManualHold {
+                reason: "waiting locally".into(),
+                needs_human: true,
+            }),
             ..Default::default()
         },
         None,
