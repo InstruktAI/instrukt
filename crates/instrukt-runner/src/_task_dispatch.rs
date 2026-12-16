@@ -24,7 +24,7 @@ use crate::inputs::{
 use crate::interfaces::{
     Assignment, FleetRecord, Lane, PickupCandidate, ProjectRef, TaskOccurrenceStanding,
     TaskPreparerStatus, TaskRunAuthorization, TaskRunReservationRequest, TaskTimingBasis, TodoKind,
-    WorkPorts, WorkflowAssignments,
+    WorkInterfaceError, WorkPorts, WorkflowAssignments,
 };
 use crate::launch;
 use crate::sessions::{Sessions, SessionsError};
@@ -283,9 +283,7 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
             slug: meta.project.clone(),
             root: meta.checkout.clone(),
         };
-        self.work
-            .bindings
-            .cancel_unsent_task_run(&project, &meta.todo, &meta.key, reason)
+        cancel_unsent_reservation(self.work, &project, &meta.todo, &meta.key, reason)
             .map_err(|e| SessionsError::Refused(e.to_string()))
     }
 
@@ -459,18 +457,18 @@ fn raise_task_stalled(stall: &TaskStall<'_>) {
     }
 }
 
-fn cancel_unsent_or_warn(
+fn cancel_unsent_reservation(
     work: &WorkPorts,
     project: &ProjectRef,
     todo: &TodoSlug,
     key: &str,
     reason: &str,
-) -> bool {
+) -> Result<bool, WorkInterfaceError> {
     match work
         .bindings
         .cancel_unsent_task_run(project, todo, key, reason)
     {
-        Ok(true) => true,
+        Ok(true) => Ok(true),
         Ok(false) => {
             tracing::warn!(
                 event = "unstarted_task_reservation_retained",
@@ -479,7 +477,7 @@ fn cancel_unsent_or_warn(
                 key = %key,
                 reason = "reservation already started or claimed",
             );
-            false
+            Ok(false)
         }
         Err(error) => {
             tracing::warn!(
@@ -489,7 +487,7 @@ fn cancel_unsent_or_warn(
                 key = %key,
                 error = %error,
             );
-            false
+            Err(error)
         }
     }
 }
@@ -809,16 +807,15 @@ pub(crate) fn dispatch_task(
                 TaskPreparerStatus::Resolved { session, .. } if session == target
             );
             if !matches_current {
-                return if cancel_unsent_or_warn(
+                return match cancel_unsent_reservation(
                     work,
                     project,
                     todo,
                     &outstanding.semantic_key,
                     "superseded before wake retention",
                 ) {
-                    None
-                } else {
-                    Some(Dispatched::StartUncertain { todo: todo.clone() })
+                    Ok(true) => None,
+                    Ok(false) | Err(_) => Some(Dispatched::StartUncertain { todo: todo.clone() }),
                 };
             }
             let prep_role = RoleName::parse(TASK_PREPARER_ROLE).ok()?;
@@ -961,16 +958,15 @@ pub(crate) fn dispatch_task(
     ) {
         RetainOutcome::Retained => {}
         RetainOutcome::Refused(reason) => {
-            return if cancel_unsent_or_warn(
+            return match cancel_unsent_reservation(
                 work,
                 project,
                 todo,
                 &reserved.key,
                 &format!("assignment composition refused: {reason}"),
             ) {
-                None
-            } else {
-                Some(Dispatched::StartUncertain { todo: todo.clone() })
+                Ok(true) => None,
+                Ok(false) | Err(_) => Some(Dispatched::StartUncertain { todo: todo.clone() }),
             };
         }
         RetainOutcome::Uncertain => {

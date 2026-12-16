@@ -243,6 +243,66 @@ struct CommandSend<'a> {
     now: Timestamp,
 }
 
+fn apply_command_rejection(
+    state: &RunnerState,
+    target: &SessionRef,
+    input_id: &str,
+    rejection: CommandRejection,
+) -> Result<Option<String>, StateError> {
+    match rejection {
+        CommandRejection::Rotate {
+            new_cmd,
+            failure,
+            refreshed,
+        } => {
+            state.write::<_, StateError>(|tx| {
+                let path = state::db_path(tx);
+                if let Some((content, assignment, selected_content)) = refreshed {
+                    tx.execute(
+                        "UPDATE runtime_inputs
+                         SET content = ?4, assignment = ?5, dispatch_command_id = ?6, selected_content = ?7, failure = ?8
+                         WHERE runtime = ?1 AND session = ?2 AND input_id = ?3 AND waiting = 1",
+                        params![
+                            target.runtime.as_str(),
+                            target.id.as_str(),
+                            input_id,
+                            content,
+                            assignment,
+                            new_cmd,
+                            selected_content,
+                            failure,
+                        ],
+                    )
+                    .map_err(state::sql(&path))?;
+                } else {
+                    tx.execute(
+                        "UPDATE runtime_inputs SET dispatch_command_id=?4,failure=?5 WHERE runtime=?1 AND session=?2 AND input_id=?3 AND waiting=1",
+                        params![
+                            target.runtime.as_str(),
+                            target.id.as_str(),
+                            input_id,
+                            new_cmd,
+                            failure,
+                        ],
+                    )
+                    .map_err(state::sql(&path))?;
+                }
+                Ok(())
+            })?;
+            Ok(Some(new_cmd))
+        }
+        CommandRejection::Fail { reason } => {
+            fail_input(state, target, input_id, &reason, true)?;
+            Ok(None)
+        }
+        CommandRejection::Defer { reason } => {
+            revert_waiting_to_pending(state, target, input_id, Some(&reason))?;
+            Ok(None)
+        }
+        CommandRejection::LeaveWaiting => Ok(None),
+    }
+}
+
 fn dispatch_command_input(
     state: &RunnerState,
     adapter: &dyn RuntimeAdapter,
@@ -296,55 +356,8 @@ fn dispatch_command_input(
                 crate::runtime::RuntimeError::CommandPreviouslyRejected { .. }
             ) || adapter.send_certainly_rejected(req.target, &inner);
             if rejected {
-                match policy.on_rejected(&inner.to_string())? {
-                    CommandRejection::Rotate {
-                        new_cmd,
-                        failure,
-                        refreshed,
-                    } => {
-                        state.write::<_, StateError>(|tx| {
-                            let path = state::db_path(tx);
-                            if let Some((content, assignment, selected_content)) = refreshed {
-                                tx.execute(
-                                    "UPDATE runtime_inputs
-                                     SET content = ?4, assignment = ?5, dispatch_command_id = ?6, selected_content = ?7, failure = ?8
-                                     WHERE runtime = ?1 AND session = ?2 AND input_id = ?3 AND waiting = 1",
-                                    params![
-                                        req.target.runtime.as_str(),
-                                        req.target.id.as_str(),
-                                        req.input_id,
-                                        content,
-                                        assignment,
-                                        new_cmd,
-                                        selected_content,
-                                        failure,
-                                    ],
-                                )
-                                .map_err(state::sql(&path))?;
-                            } else {
-                                tx.execute(
-                                    "UPDATE runtime_inputs SET dispatch_command_id=?4,failure=?5 WHERE runtime=?1 AND session=?2 AND input_id=?3 AND waiting=1",
-                                    params![
-                                        req.target.runtime.as_str(),
-                                        req.target.id.as_str(),
-                                        req.input_id,
-                                        new_cmd,
-                                        failure,
-                                    ],
-                                )
-                                .map_err(state::sql(&path))?;
-                            }
-                            Ok(())
-                        })?;
-                    }
-                    CommandRejection::Fail { reason } => {
-                        fail_input(state, req.target, req.input_id, &reason, true)?;
-                    }
-                    CommandRejection::Defer { reason } => {
-                        revert_waiting_to_pending(state, req.target, req.input_id, Some(&reason))?;
-                    }
-                    CommandRejection::LeaveWaiting => {}
-                }
+                let rejection = policy.on_rejected(&inner.to_string())?;
+                apply_command_rejection(state, req.target, req.input_id, rejection)?;
             }
             Err(SessionsError::Runtime(inner))
         }
@@ -476,13 +489,6 @@ fn retire_obsolete_task(
         fail_input(state, target, input_id, reason, false)?;
         Ok(true)
     } else {
-        tracing::warn!(
-            event = "unstarted_task_reservation_retained",
-            project = %meta.project,
-            todo = %meta.todo,
-            key = %meta.key,
-            reason = "reservation already started or claimed while retiring obsolete wake",
-        );
         Ok(false)
     }
 }
@@ -570,13 +576,6 @@ impl CommandDeliveryPolicy for TaskPolicy<'_> {
                 if self.gate.cancel_unsent(self.meta, &reason)? {
                     Ok(CommandRejection::Fail { reason })
                 } else {
-                    tracing::warn!(
-                        event = "unstarted_task_reservation_retained",
-                        project = %self.meta.project,
-                        todo = %self.meta.todo,
-                        key = %self.meta.key,
-                        reason = "reservation already started or claimed after command rejection",
-                    );
                     Ok(CommandRejection::LeaveWaiting)
                 }
             }
@@ -874,48 +873,33 @@ pub(crate) fn handle_waiting_task(
             if row.status == "accepted" {
                 return Ok(());
             }
-            match task_gate.check_standing(&meta) {
-                TaskGateOutcome::Obsolete { reason } => {
-                    retire_obsolete_task(state, task_gate, row.target, row.id, &meta, &reason)?;
-                    Ok(())
-                }
-                TaskGateOutcome::Defer { reason } => {
-                    revert_waiting_to_pending(state, row.target, row.id, Some(&reason))?;
-                    Ok(())
-                }
-                TaskGateOutcome::Ready => {
-                    let new_cmd = crate::keyed::request_id()?;
-                    state.write::<_, StateError>(|tx| {
-                        tx.execute(
-                            "UPDATE runtime_inputs SET dispatch_command_id=?4,failure='previous command rejected before acceptance' WHERE runtime=?1 AND session=?2 AND input_id=?3 AND waiting=1",
-                            params![
-                                row.target.runtime.as_str(),
-                                row.target.id.as_str(),
-                                row.id,
-                                new_cmd,
-                            ],
-                        )
-                        .map_err(state::sql(&state::db_path(tx)))?;
-                        Ok(())
-                    })?;
-                    if !row.dispatch {
-                        return Ok(());
-                    }
-                    dispatch_task_if_ready(
-                        state,
-                        adapter,
-                        task_gate,
-                        &CommandSend {
-                            target: row.target,
-                            input_id: row.id,
-                            dispatch_command_id: &new_cmd,
-                            content: row.content,
-                            now: row.now,
-                        },
-                        &meta,
-                    )
-                }
+            let policy = TaskPolicy {
+                gate: task_gate,
+                meta: &meta,
+                target: row.target,
+                now: row.now,
+            };
+            let rejection = policy.on_rejected("previous command rejected before acceptance")?;
+            let Some(new_cmd) = apply_command_rejection(state, row.target, row.id, rejection)?
+            else {
+                return Ok(());
+            };
+            if !row.dispatch {
+                return Ok(());
             }
+            dispatch_task_if_ready(
+                state,
+                adapter,
+                task_gate,
+                &CommandSend {
+                    target: row.target,
+                    input_id: row.id,
+                    dispatch_command_id: &new_cmd,
+                    content: row.content,
+                    now: row.now,
+                },
+                &meta,
+            )
         }
         Ok(SendEvidence::IdleWithoutInput | SendEvidence::Presence(Presence::Present)) => {
             if row.status == "accepted" {
