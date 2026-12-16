@@ -550,6 +550,88 @@ pub(super) fn resolve_persisted_reply_reference(
     })
 }
 
+/// Resolve the latest verified personal (`is_direct = 1`) `reply_reference`
+/// for `recipient` under `expected_registration` via lock-free WAL `StateRead`.
+///
+/// Strictly refuses shared conversations (`is_direct = 0`), other recipients,
+/// other registrations, waiting-only rows, malformed envelopes, and ambiguous
+/// highest-timestamp ties with distinct destinations. Returns `Ok(None)` when
+/// no verified personal destination exists for this recipient under the
+/// current registration.
+pub(crate) fn resolve_personal_reply_reference(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    recipient: &str,
+    expected_registration: &str,
+) -> Result<Option<String>, ConversationError> {
+    let expected_tag = registration_tag(expected_registration);
+    let prefix = format!("{PUSH_CONVERSATION_PREFIX}{expected_tag}:");
+    let Some(db) = StateRead::open(home).map_err(StateError::from)? else {
+        return Ok(None);
+    };
+
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT conversation, reply_reference
+             FROM conversation_turns
+             WHERE company=?1 AND connector=?2 AND sender=?3
+               AND is_direct = 1
+               AND sender_name IS NOT NULL
+               AND dispatch_command_id IS NOT NULL
+               AND reply_reference IS NOT NULL",
+        )
+        .map_err(state::sql(db.path()))?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(params![company.as_str(), connector, recipient], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(state::sql(db.path()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(state::sql(db.path()))?;
+
+    let mut best: Option<(jiff::Timestamp, String, String)> = None;
+    let mut ambiguous_tie = false;
+
+    for (storage_conv, raw) in rows {
+        if !storage_conv.starts_with(&prefix) {
+            continue;
+        }
+        let provider_conv = provider_conversation(&storage_conv);
+        let Ok(env) = validate_reply_reference(&raw, expected_registration, provider_conv) else {
+            continue;
+        };
+        match &best {
+            None => {
+                best = Some((env.activity_at, env.destination, raw));
+                ambiguous_tie = false;
+            }
+            Some((best_at, best_dest, _)) => match env.activity_at.cmp(best_at) {
+                std::cmp::Ordering::Greater => {
+                    best = Some((env.activity_at, env.destination, raw));
+                    ambiguous_tie = false;
+                }
+                std::cmp::Ordering::Equal => {
+                    if env.destination != *best_dest {
+                        ambiguous_tie = true;
+                    }
+                }
+                std::cmp::Ordering::Less => {}
+            },
+        }
+    }
+
+    if ambiguous_tie {
+        return Err(ConversationError::Refused(
+            "ambiguous personal destination: multiple dispatches tie on verified activity time with distinct destinations"
+                .into(),
+        ));
+    }
+
+    Ok(best.map(|(_, _, raw)| raw))
+}
+
 #[cfg(test)]
 mod tests {
     use instrukt_connector::{

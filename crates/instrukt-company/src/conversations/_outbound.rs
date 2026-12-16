@@ -293,8 +293,29 @@ pub(super) fn post_direct_pieces(
     context: RequestContext<'_>,
     now: Timestamp,
 ) -> Result<Vec<AnswerReceipt>, ConversationError> {
+    post_direct_pieces_with_check(
+        connector,
+        conversation,
+        parts,
+        origin_scope,
+        context,
+        now,
+        |_| Ok(()),
+    )
+}
+
+fn post_direct_pieces_with_check(
+    connector: &dyn Connector,
+    conversation: &str,
+    parts: &[String],
+    origin_scope: Option<PostOriginScope<'_>>,
+    context: RequestContext<'_>,
+    now: Timestamp,
+    mut before_piece: impl FnMut(usize) -> Result<(), ConversationError>,
+) -> Result<Vec<AnswerReceipt>, ConversationError> {
     let mut receipts = Vec::with_capacity(parts.len());
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
+        before_piece(index)?;
         let origin = origin_scope
             .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
             .transpose()?;
@@ -429,13 +450,28 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         session: caller,
     };
     let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
-    let receipts = post_direct_pieces(
+    let receipts = post_direct_pieces_with_check(
         connector.as_ref(),
         provider_conversation(&target),
         &parts,
         Some(origin_scope),
         context,
         now,
+        |index| {
+            if index > 0 && current_reg.is_some() {
+                let live_reg = current_push_registration_from_home(
+                    home,
+                    &binding.company,
+                    &binding.connector,
+                )?;
+                if live_reg != current_reg {
+                    return Err(ConversationError::Refused(
+                        "provider registration changed while posting reply pieces".into(),
+                    ));
+                }
+            }
+            Ok(())
+        },
     )?;
     record_posted_reply(PostedSettlement {
         home,

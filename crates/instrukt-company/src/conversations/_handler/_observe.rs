@@ -463,7 +463,14 @@ impl ConversationHandler {
                 Ok(connector) => {
                     let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
                     let mut err = None;
-                    for part in &parts {
+                    for (index, part) in parts.iter().enumerate() {
+                        if index > 0
+                            && let Err(e) =
+                                self.validate_incoming(&self.current.get(), k.company, incoming)
+                        {
+                            err = Some(e);
+                            break;
+                        }
                         if let Err(e) = connector
                             .answer(
                                 &validated.provider_conversation,

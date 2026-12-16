@@ -11,6 +11,7 @@ mod _context;
 mod _declaration;
 mod _files;
 mod _intake;
+mod _outbound;
 mod _outside;
 mod _standing;
 
@@ -20,8 +21,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
-    Connector, ConnectorError, ContextSelector, Declaration, Declared, FetchedAttachment, Inbox,
-    Kind, Limits, PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver,
+    Connector, ConnectorError, ContextSelector, Declaration, Declared, DirectMessageError,
+    DirectMessageReceipt, FetchedAttachment, Inbox, Kind, Limits, PermissionCheck, Place,
+    PostOrigin, RequestContext, SecretResolver,
 };
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
@@ -389,6 +391,18 @@ impl TeamsConnector {
     pub fn context_messages(&self) -> usize {
         self.context_messages
     }
+
+    fn outbound_inputs(&self) -> _outbound::OutboundInputs<'_> {
+        _outbound::OutboundInputs {
+            registration: &self.registration,
+            tenant_id: &self.standing.tenant_id,
+            bot_app_id: &self.app_id,
+            creds: &self.standing.bot_credentials,
+            connector: &self.cache.connector,
+            transport: &self.cache.transport,
+            clock: &self.cache.clock,
+        }
+    }
 }
 
 #[async_trait]
@@ -486,54 +500,40 @@ impl Connector for TeamsConnector {
     async fn answer(
         &self,
         conversation: &str,
-        _part: &str,
-        _origin: Option<&PostOrigin>,
+        part: &str,
+        origin: Option<&PostOrigin>,
         context: RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
-        let _ = _intake::parse_verified_destination(
-            &self.registration,
-            &self.standing.tenant_id,
-            &self.app_id,
-            conversation,
-            context,
-        )
-        .map_err(|err| AnswerError { cause: err.cause })?;
-        Err(AnswerError {
-            cause: "Teams outbound reply delivery is not yet wired".into(),
-        })
+        _outbound::post_answer(&self.outbound_inputs(), conversation, part, origin, context).await
     }
 
     async fn turn_away(
         &self,
         conversation: &str,
-        _text: &str,
+        text: &str,
         context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
-        let _ = _intake::parse_verified_destination(
-            &self.registration,
-            &self.standing.tenant_id,
-            &self.app_id,
-            conversation,
-            context,
-        )?;
-        Ok(())
+        _outbound::post_turn_away(&self.outbound_inputs(), conversation, text, context).await
     }
 
     async fn unavailable_notice(
         &self,
         conversation: &str,
         _member: &str,
-        _text: &str,
+        text: &str,
         context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
-        let _ = _intake::parse_verified_destination(
-            &self.registration,
-            &self.standing.tenant_id,
-            &self.app_id,
-            conversation,
-            context,
-        )?;
-        Ok(())
+        _outbound::post_unavailable_notice(&self.outbound_inputs(), conversation, text, context)
+            .await
+    }
+
+    async fn direct_message(
+        &self,
+        recipient: &str,
+        text: &str,
+        context: RequestContext<'_>,
+    ) -> Result<DirectMessageReceipt, DirectMessageError> {
+        _outbound::post_direct_message(&self.outbound_inputs(), recipient, text, context).await
     }
 
     fn place(&self, conversation: &str, message: &str) -> Place {
@@ -543,16 +543,9 @@ impl Connector for TeamsConnector {
     async fn status(
         &self,
         place: &Place,
-        _text: Option<&str>,
+        text: Option<&str>,
         context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
-        let _ = _intake::parse_verified_destination(
-            &self.registration,
-            &self.standing.tenant_id,
-            &self.app_id,
-            &place.0,
-            context,
-        )?;
-        Ok(())
+        _outbound::post_status(&self.outbound_inputs(), place, text, context).await
     }
 }

@@ -23,6 +23,8 @@ mod _handler;
 mod _intake;
 mod _migration;
 mod _outbound;
+#[cfg(test)]
+mod _outbound_teams_tests;
 mod _ports;
 mod _speaker;
 mod _status;
@@ -43,7 +45,9 @@ pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
-pub(crate) use _binding::{current_push_registration, provider_conversation};
+pub(crate) use _binding::{
+    current_push_registration, provider_conversation, resolve_personal_reply_reference,
+};
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
 pub use _intake::{

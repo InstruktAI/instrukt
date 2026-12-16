@@ -16,6 +16,33 @@ use tokio::sync::watch;
 use tokio::task::block_in_place;
 
 use super::super::{Connection, LOG_TARGET, sleep_until, stopped};
+use crate::conversations;
+
+fn resolve_sign_in_context(
+    connection: &Connection,
+    recipient: &str,
+) -> Result<(Option<String>, Option<String>), DirectMessageError> {
+    let Connection {
+        home, company, key, ..
+    } = connection;
+    let current_reg =
+        conversations::current_push_registration(&connection.current.get(), company, key)
+            .map_err(|err| DirectMessageError::Final(err.to_string()))?;
+    let Some(reg) = current_reg else {
+        return Ok((None, None));
+    };
+    let reply_ref = block_in_place(|| {
+        conversations::resolve_personal_reply_reference(home, company, key, recipient, &reg)
+    })
+    .map_err(|err| DirectMessageError::Final(err.to_string()))?
+    .ok_or_else(|| {
+        DirectMessageError::Final(
+            "no verified personal conversation exists for this recipient under the current registration"
+                .into(),
+        )
+    })?;
+    Ok((Some(reg), Some(reply_ref)))
+}
 
 /// Dedicated worker delivering private MCP sign-in links and outcome notices
 /// by direct message through the conversation's connector. Polls read-only via
@@ -259,10 +286,17 @@ async fn deliver_pending_sign_in_dms(
                 "To let the agent use {} as you, sign in here. The link works once, for ten minutes: {}",
                 item.server, item.link
             );
-            connector
-                .direct_message(&item.recipient, &message, RequestContext::default())
-                .await
-                .map(|_| ())
+            match resolve_sign_in_context(connection, &item.recipient) {
+                Ok((reg, reply_ref)) => connector
+                    .direct_message(
+                        &item.recipient,
+                        &message,
+                        RequestContext::new(reg.as_deref(), reply_ref.as_deref()),
+                    )
+                    .await
+                    .map(|_| ()),
+                Err(err) => Err(err),
+            }
         };
         block_in_place(|| {
             match send_outcome {
@@ -348,10 +382,17 @@ async fn deliver_pending_sign_in_dms(
                 }
                 _ => continue,
             };
-            connector
-                .direct_message(&item.recipient, &text, RequestContext::default())
-                .await
-                .map(|_| ())
+            match resolve_sign_in_context(connection, &item.recipient) {
+                Ok((reg, reply_ref)) => connector
+                    .direct_message(
+                        &item.recipient,
+                        &text,
+                        RequestContext::new(reg.as_deref(), reply_ref.as_deref()),
+                    )
+                    .await
+                    .map(|_| ()),
+                Err(err) => Err(err),
+            }
         };
         block_in_place(|| {
             match send_outcome {
