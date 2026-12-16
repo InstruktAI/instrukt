@@ -43,6 +43,8 @@ stronger one, and the work stays in this conversation throughout.
 
 - The runtime has no such operation, refuses the call, or does not offer the
   target: continue your work in this conversation on the model it has.
+- The entry your procedure names holds no candidate for your profile: set
+  nothing, and continue on the model you have.
 - Nothing will start a next turn: set nothing, and do the work on the model
   you have.
 - The setting read back differs from the target: report the difference to

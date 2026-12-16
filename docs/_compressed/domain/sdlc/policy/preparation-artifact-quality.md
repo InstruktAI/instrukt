@@ -1,6 +1,6 @@
 ---
-source_sha256: ba1de3dc68aa35b79af5b8b99a4759431f0757e90ec6efb7b1442772f54cc5fc
-model: gpt-6.3-astra
+source_sha256: d90ddf0924e7d5cdc029121ae600375b2d67396a423682b0cb75d4a3a03ff0bf
+model: claude-fable-5-2
 ---
 ## Referencing upstream intent
 

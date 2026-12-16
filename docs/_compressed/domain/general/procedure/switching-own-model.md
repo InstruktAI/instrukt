@@ -1,5 +1,5 @@
 ---
-source_sha256: 8933ec178ba5482a2733740734ba2b9b99bf0e129d0960f7c5a6b434f21f1b4d
+source_sha256: 6f96ee08607c66f19ba20dbc8e170a718d3793ce36a99c40a0c99142e72a944c
 model: claude-fable-5-2
 ---
 - goal = own conversation continues on another model from next turn, context intact; start on model first work needs, carry rest on cheaper one | return to stronger one; work stays in this conversation throughout.
@@ -11,5 +11,6 @@ model: claude-fable-5-2
 - outputs = conversation whose next turn runs on target | keeps its model for reason under Recovery.
 ### Recovery
 - runtime has no such operation | refuses call | does not offer target -> continue work in this conversation on model it has.
+- entry governing procedure names holds no candidate for own profile -> set nothing, continue on model you have.
 - nothing will start next turn -> set nothing, do work on model you have.
 - setting read back differs from target -> report difference to whoever governs your work, continue on model conversation has.
