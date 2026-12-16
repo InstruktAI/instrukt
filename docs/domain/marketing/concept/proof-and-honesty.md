@@ -1,5 +1,5 @@
 ---
-description: 'Evidence hierarchy and honesty standards for building buyer trust without invented social proof or apologetic hedging.'
+description: 'Evidence types matched to the specific claims each can support, preventing invented social proof and apologetic hedging.'
 visibility: internal
 ---
 
@@ -7,38 +7,42 @@ visibility: internal
 
 ## What
 
-Trust on public surfaces comes from matching the strength of every claim to the
-evidence the business actually holds. When real customer stories or metrics are
-scarce or confidential, strong proof still exists across six distinct rungs:
+Trust on public surfaces comes from matching every claim to an evidence type
+that legitimately supports it. Different evidence types answer different buyer
+questions; their usefulness depends on the claim being made rather than a fixed
+ranking:
 
-1. **Demonstrated proof:** live interactions, inspectable outputs, working
-   examples, or open-source work the reader can verify directly on the page.
-2. **Verifiable craft and track record:** real operating history, founder or
-   team experience, visible engineering or service discipline, and candid
-   statement of trade-offs and limits.
-3. **Real customer evidence:** named stories, genuine quotations, and measured
-   outcomes — used strictly when actually held and authorized for public use.
-4. **Illustrative scenarios:** realistic, concrete stories showing how a
-   representative customer's week changes, framed clearly as illustrations
-   rather than deployed testimonials, without sounding tentative or unfinished.
-5. **Low-risk entry and reversibility:** starting small on one clear problem,
-   keeping control over pace, transparent ownership, and a clean exit.
-6. **Structural and compounding promises:** advantages built into how the
-   product or open-source foundation improves over time. State the mechanism
-   and privacy boundary plainly as how the platform is designed to grow, never
-   implying present community scale or adoption numbers that do not exist.
+- **Demonstrated proof** (live interactions, inspectable outputs, working
+  examples, open-source work verifiable on the page): establishes observable
+  capability directly.
+- **Verifiable craft and track record** (operating history, founder or team
+  experience, visible engineering or service discipline, candid statement of
+  trade-offs and limits): establishes competence, reliability, and judgment.
+- **Real customer evidence** (named stories, genuine quotations, measured
+  results — strictly when actually held and authorized for public use):
+  establishes observed customer performance.
+- **Illustrative scenarios** (realistic representative stories showing how a
+  customer's week changes, framed clearly as illustrations without tentative
+  hedging): establishes plausibility and recognition, never observed customer
+  performance.
+- **Low-risk entry and reversibility** (small starting scope, pace control,
+  transparent ownership, clean exit): reduces adoption and lock-in risk.
+- **Structural and compounding promises** (advantages built into how a product
+  or open-source foundation improves over time, with privacy boundaries stated
+  plainly): establishes design trajectory and upside, never present community
+  scale or adoption numbers that do not exist.
 
 ## Why
 
-Marketing copy defaults to borrowed authority — vague popularity claims,
-invented percentages, and unverified endorsements — when an author lacks a
-clear inventory of real proof. The opposite mistake, apologizing for being
-early or hiding strong structural advantages, weakens legitimate value. An
-explicit proof inventory lets every project build conviction from what is
-provably true today while leaving clean placeholders for evidence that arrives
-later.
+Copy defaults to borrowed authority — vague popularity claims, invented
+percentages, and unverified endorsements — when authors lack an explicit map of
+what evidence the business holds and what each type can claim. Conversely,
+apologizing for being early or hiding genuine structural advantages weakens
+legitimate value. Pairing each claim with fitting evidence lets early and
+established businesses alike build conviction honestly.
 
 ## See Also
 
 - [marketing/concept/positioning-and-awareness](positioning-and-awareness.md)
 - [marketing/procedure/positioning-and-strategy](../procedure/positioning-and-strategy.md)
+- [marketing/procedure/critique-copy](../procedure/critique-copy.md)

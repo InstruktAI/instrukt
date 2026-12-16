@@ -1,11 +1,9 @@
 ---
-source_sha256: d343da4854b60b84f75c3176b226162ec923c15af66d8b9d6dd8dcf0646c15c0
+source_sha256: bee85679cb8c49c4524a0dc50a0b3b0df68d618799a944382614c33f0d265695
 model: gemini-4-neon
 ---
-- MUST bind every public surface to one primary reader role and depth before shaping any message -- no surface is written for everyone.
-- MUST step out of the builder's workshop and author from inside the bound reader's day, existing tools, assumptions, drains and ambitions -- translating builder vocabulary into simpler words preserves self-centered framing while context gravity pulls toward feature inventories.
-- MUST pitch altitude to the bound audience's depth in the subject (`general/principle/calibration`): commercial decision-makers enter through felt outcomes and believable capability before mechanics; technical confidants verifying a purchase enter through direct unembellished engineering truth without sales pacing.
-- MUST enter through what the reader values rather than what was hardest to build -- resonance earns attention before mechanism and safeguards earn conviction.
-- MUST leave everyday human expectations and baseline hygiene out of opening headlines and place them where evaluation questions arise -- foregrounding assumptions breaks reader perspective.
-- MUST separate generative authoring inside the reader's world from skeptical-reader judging in a distinct review pass -- drafting under a compliance checklist produces compressed anxious prose (`general/principle/priming`).
-- inside accuracy vs outside resonance = sequence resolves it (resonance -> mechanism and safeguards); respecting incumbents vs standing apart = honor what existing options do well and name the real ceiling the reader already experiences; universal craft vs local reality = shared principles guide thinking while each business's market, voice and evidence live in its own project strategy.
+- MUST step out of the builder's workshop and author from inside the bound reader's day, existing tools, assumptions, drains and ambitions -- translating builder vocabulary into simpler words leaves the builder's self-centered perspective intact while context gravity pulls toward internal priorities.
+- MUST pitch altitude to the bound reader's depth in the subject (`general/principle/calibration`): commercial decision-makers want felt outcomes and believable capability; technical confidants verifying the same choice want direct unembellished engineering truth without sales pacing.
+- MUST enter through what matters in the reader's life or work rather than what was hardest to build; operational craft rules per audience live in `marketing/policy/audience-split-craft`.
+- MUST keep generative authoring separate from critical judging by loading skeptical-reader judge criteria in a distinct critique pass -- drafting under a defect checklist produces compressed anxious prose (`general/principle/priming`).
+- inside accuracy vs outside resonance = matching content order to reader awareness resolves it; respecting incumbents vs standing apart = grounded differentiation keeps trust intact without caricaturing valued options; universal craft vs local reality = shared principles guide perspective while each business's real market, voice and evidence live in its own project strategy.

@@ -1,5 +1,5 @@
 ---
-description: 'Audience-split craft rules for public surfaces: register by bound audience, pacing, showing before telling, incumbent respect, and operational plausibility.'
+description: 'Audience-split craft rules for public surfaces: surface binding, editorial selection, pacing, incumbent respect, invisible-engine framing, and operational plausibility.'
 visibility: internal
 ---
 
@@ -13,37 +13,48 @@ visibility: internal
 
 ## Rules
 
-### Bind every surface before writing
+### Surface binding and continuity
 
-- Read the project's declared positioning and surface-to-audience binding
-  before drafting or editing any public surface. Every surface follows the
-  register of its bound audience and serves its single declared job rather than
-  repeating sibling pages.
+- **Bind every surface before authoring.** Read the surface's bound audience,
+  primary awareness stage, single job, and conversion next step from
+  `project/<slug>/concept/marketing-strategy` before drafting or editing any
+  public surface, and stay inside that single job rather than duplicating
+  sibling pages.
+- **Preserve settled choices unless asked to reopen them.** Distinguish
+  refining expression from changing settled positioning, page structure, or
+  approved copy recorded in project strategy or the active conversation.
 
 ### Commercial decision-maker surfaces
 
-- **Lead with the reader's world and ambition.** Open heroes, chapters, and
-  value statements in a concrete moment the decision-maker recognises and wants
-  to change, showing the high-leverage outcome rather than the lowest clerical
-  floor.
-- **Sequence Desire → Proof → Reassurance.** Earn attention and imagination
-  first, substantiate with concrete scenes or live proof, and place safeguards,
-  access rules, approval steps, and exit terms where evaluation doubt naturally
-  arises. Leave human defaults and baseline hygiene (such as communicating in
-  ordinary language or routine login scoping) out of opening hooks; readers
-  already assume them, and foregrounding them signals a builder perspective
-  rather than buyer understanding.
+- **Lead with the highest-leverage outcome and strongest credible example.**
+  Open heroes, chapters, and value statements in a concrete moment the
+  decision-maker recognises and wants for themselves, selecting the strongest
+  credible example that makes that change imaginable rather than a dull
+  clerical floor. Leave secondary strengths for the surfaces that own them.
+- **Let awareness stage and job govern pacing.** On orienting commercial
+  surfaces, sequence Desire → Proof → Reassurance by default: earn attention
+  and imagination first, substantiate with concrete scenes or proof, and place
+  safeguards, access rules, approval steps, and exit terms where evaluation
+  doubt naturally arises. On purchase-ready, safety-sensitive, or direct-action
+  surfaces (such as contact or onboarding pages), provide immediate reassurance
+  or action instead of an orienting hook.
+- **Keep human defaults and baseline hygiene out of opening hooks.** Leave
+  everyday human expectations and baseline hygiene (such as communicating in
+  ordinary language or routine login scoping) for evaluation sections; readers
+  already assume them, and foregrounding them signals builder perspective.
 - **Give each beat room to breathe.** Express one sharp idea per headline,
-  card, or short paragraph instead of compressing multiple specification
-  clauses into one sentence to cover a feature list — fact-stacking exhausts
-  attention before conviction forms.
-- **Respect what the reader already uses.** When contrasting with existing
-  tools, providers, or habits, acknowledge their real strengths accurately and
-  name the genuine ceiling the reader already experiences. Shrinking familiar
-  tools into caricatures triggers immediate distrust.
-- **Translate invisible engines into visible experience.** When a deep internal
-  advantage powers the product, open with the felt difference the buyer notices
-  over months of real use, then explain the engine behind it plainly in the
+  card, or short paragraph instead of fact-stacking multiple specification
+  clauses into one sentence, which exhausts attention before conviction forms.
+- **Ground comparisons and respect what the reader already uses.** When
+  contrasting with an existing tool, provider, or habit, verify the strongest
+  relevant alternative against current authoritative evidence
+  (`general/principle/grounding`), distinguish what it demonstrably provides,
+  what the buyer actually experiences in their setup, and what this offer
+  demonstrably adds, and omit contrast on any dimension where none is
+  defensible. Shrinking familiar tools into caricatures destroys trust.
+- **Lead invisible engines with visible experience.** When a deep internal
+  engine powers a primary advantage, open with the observable difference the
+  buyer notices over real use, then explain the engine behind it plainly in the
   reader's vocabulary.
 
 ### Operational and daily-user scenes
@@ -56,9 +67,9 @@ visibility: internal
 
 - **Drop sales pacing and speak directly.** On architecture, security, and
   deep-dive surfaces bound to technical or specialist evaluators, state how the
-  system actually works, its boundaries, trade-offs, and failure modes in
-  clear, plain language. Translating engineering detail clearly belongs here,
-  where mechanism is what the reader came to verify.
+  system works, its boundaries, trade-offs, and failure modes in clear, plain
+  language. Translating engineering detail clearly belongs here, where
+  mechanism is what the reader came to verify.
 
 ### Legal and verification surfaces
 
@@ -72,9 +83,9 @@ visibility: internal
 - **Show where showing beats explaining.** Prefer concrete scenes, live
   previews, diagrams, or visual reveals over abstract prose claims whenever the
   medium supports them.
-- **Match the call to action to the reader's awareness.** Offer an exploratory
-  next step where the reader is still orienting, and a direct, low-friction
-  conversation or sign-up step once proof and control are established.
+- **Match calls to action to awareness.** Offer an exploratory next step where
+  the reader is still orienting, and a direct, low-friction conversation or
+  sign-up step once proof and control are established.
 
 ### Grounding and operational plausibility
 
@@ -89,7 +100,7 @@ visibility: internal
   mechanism.
 - **Use concrete facts over filler.** Prefer specific, observable outcomes and
   natural human prose over generic booster adjectives, vague abstractions, or
-  formulaic pitch phrasing that could describe dozens of unrelated offers.
+  formulaic pitch phrasing that could describe unrelated offers.
 
 ## Rationale
 
@@ -107,10 +118,10 @@ evaluator pages, legal disclosures, and structured content authored under the
 
 ## Enforcement
 
-Authors apply these standards during Pass 1 and Pass 2 of
-`marketing/procedure/author-and-review-copy`; independent reviewers and
-skeptical-reader critiques check finished surfaces against the bound audience
-profile, project positioning, and source truth.
+Authors apply these standards in `marketing/procedure/author-copy`;
+skeptical-reader judges and independent reviewers enforce them in
+`marketing/procedure/critique-copy` against `project/<slug>/concept/marketing-strategy`
+and authoritative sources.
 
 ## Exceptions
 
@@ -119,4 +130,5 @@ None.
 ## See Also
 
 - [marketing/concept/proof-and-honesty](../concept/proof-and-honesty.md)
-- [marketing/procedure/author-and-review-copy](../procedure/author-and-review-copy.md)
+- [marketing/procedure/author-copy](../procedure/author-copy.md)
+- [marketing/procedure/critique-copy](../procedure/critique-copy.md)

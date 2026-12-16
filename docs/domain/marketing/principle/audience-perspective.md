@@ -1,5 +1,5 @@
 ---
-description: 'Author every public surface from inside the bound audience’s world, assumptions, and depth — never from the builder’s workshop translating down.'
+description: 'Author every public surface from inside the bound reader’s world, assumptions, and depth — never from the builder’s workshop translating down.'
 visibility: internal
 ---
 
@@ -13,68 +13,59 @@ visibility: internal
 ## Principle
 
 Every public surface belongs to a specific reader before it belongs to the
-business that publishes it. Authoring starts by stepping out of the builder's
+business that publishes it. Authoring begins by stepping out of the builder's
 workshop and standing inside that reader's day: what they already use and
-respect, what they take for granted without being told, what drains their time
-or ambition, and what would actually make them pause and lean forward.
+trust, what they take for granted without being told, what drains their time or
+ambition, and what would actually make them pause and lean forward.
 
-An organization naturally sees its own work from the inside out — architecture,
+An organization naturally sees its work from the inside out — architecture,
 safeguards, implementation milestones, and internal trade-offs. A reader meets
 the work from the outside in — through their own situation, skepticism, and
-desired outcome. Translating builder vocabulary into simpler words keeps the
+desired outcome. Translating builder vocabulary into simpler words leaves the
 builder's perspective intact; only the words change while the framing stays
 self-centered. Perspective shifts only when the writer enters the reader's
 world first and brings the business's truth to meet them there.
 
-Pitch altitude to the bound audience's depth in the subject
+Pitch altitude to the bound reader's depth in the subject
 (`general/principle/calibration`). A commercial decision-maker wants felt
-outcomes and believable capability before mechanics; a technical confidant
-verifying the same purchase wants direct, unembellished engineering truth
-without sales pacing. Both deserve full respect for their intelligence, and
-neither shares the same entry point.
+outcomes and believable capability; a technical confidant verifying the same
+choice wants direct, unembellished engineering truth without sales pacing. Both
+deserve full respect for their intelligence, and neither shares the same entry
+point.
 
 ## Rationale
 
-An AI agent entering a project holds the project's internal architecture,
-policies, and feature lists in its working context, while the reader's lived
-world is absent unless deliberately inhabited. Without an explicit perspective
-shift, context gravity pulls copy toward feature inventories, defensive
-comparisons, and hygiene details the reader already assumes.
+An AI agent entering a project holds internal architecture, policies, and
+feature inventories in its working context while the reader's lived world is
+absent unless deliberately inhabited. Without an explicit perspective shift,
+context gravity pulls copy toward internal priorities and defensive framing.
 
-Separating generative authoring from critical judging preserves this stance
-(`general/principle/priming`): a writer standing inside the reader's world
-produces vivid, human clarity, whereas drafting under a compliance checklist
+Keeping generative authoring separate from critical judging preserves this
+stance (`general/principle/priming`): a writer standing inside the reader's
+world produces vivid, human clarity, whereas drafting under a defect checklist
 produces compressed, anxious prose that satisfies rules while losing the
 reader.
 
 ## Implications
 
-- **Name the reader before shaping any message.** No page, section, or scene is
-  written for "everyone"; each surface binds to one primary reader role and
-  depth.
-- **Enter through what the reader values, not what was hardest to build.**
-  Engineering effort determines what is possible, not what opens a commercial
-  conversation.
-- **Honor what the reader already assumes.** Everyday human expectations and
-  baseline hygiene do not earn opening headlines; they belong where evaluation
-  questions actually arise.
-- **Separate creating from judging.** Inhabit the reader's ambition and voice
-  while drafting; switch to a skeptical-reader judge stance in a distinct
-  review pass.
+- **Inhabit the reader's world before drafting.** Enter through what matters in
+  the reader's life or work rather than what was hardest to build; operational
+  craft rules per audience live in `marketing/policy/audience-split-craft`.
+- **Separate creating from judging.** Draft from the reader's ambition and
+  voice; load skeptical-reader judge criteria in a distinct critique pass so
+  defect lists do not stiffen authoring.
 
 ## Tensions
 
 - **Inside accuracy vs. outside resonance.** Builders want every mechanism
-  represented immediately; readers abandon pages that open with internal
-  mechanics. Sequence resolves the tension: resonance earns attention, then
-  mechanism and safeguards earn conviction.
+  represented immediately; readers abandon surfaces that open with internal
+  mechanics. Matching content order to reader awareness resolves the tension.
 - **Respecting incumbents vs. standing apart.** Positioning requires contrast,
-  yet shrinking tools the reader already uses and values destroys trust.
-  Honest differentiation honors what existing options do well and names the
-  real ceiling the reader already experiences.
+  yet caricaturing options the reader already values destroys trust. Grounded
+  differentiation keeps both intact.
 - **Universal craft vs. local reality.** Shared marketing principles guide how
-  to think about audiences and pacing; each business's real market, voice, and
-  evidence live in its own project strategy.
+  to think about audiences and perspective; each business's real market, voice,
+  and evidence live in its own project strategy.
 
 ## See Also
 
