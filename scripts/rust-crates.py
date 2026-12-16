@@ -96,13 +96,9 @@ def owners(path: PurePath, crates: list[Crate]) -> set[str]:
     return {crate.name for crate in crates if crate.directory.parts and path.is_relative_to(crate.directory)}
 
 
-def selected(paths: list[PurePath], crates: list[Crate]) -> set[str]:
-    chosen: set[str] = set()
-    for path in paths:
-        found = owners(path, crates)
-        if not found:
-            return {crate.name for crate in crates}
-        chosen |= found
+def reverse_closure(seeds: set[str], crates: list[Crate]) -> set[str]:
+    """Return seeds plus every crate that transitively depends on them."""
+    chosen = set(seeds)
     grown = True
     while grown:
         dependents = {crate.name for crate in crates if crate.name not in chosen and crate.depends_on & chosen}
@@ -111,8 +107,27 @@ def selected(paths: list[PurePath], crates: list[Crate]) -> set[str]:
     return chosen
 
 
+def project_packages(chosen: set[str], crates: list[Crate]) -> tuple[list[str], list[str], list[str]]:
+    """Return sorted (all, lib, bin) package names for the chosen crates."""
+    picked = [crate for crate in crates if crate.name in chosen]
+    all_names = sorted(crate.name for crate in picked)
+    lib_names = sorted(crate.name for crate in picked if "lib" in crate.kinds)
+    bin_names = sorted(crate.name for crate in picked if "bin" in crate.kinds)
+    return all_names, lib_names, bin_names
+
+
+def selected(paths: list[PurePath], crates: list[Crate]) -> set[str]:
+    chosen: set[str] = set()
+    for path in paths:
+        found = owners(path, crates)
+        if not found:
+            return {crate.name for crate in crates}
+        chosen |= found
+    return reverse_closure(chosen, crates)
+
+
 def flags(names: list[str]) -> str:
-    return " ".join(f"-p {name}" for name in sorted(names))
+    return " ".join(f"-p {name}" for name in names)
 
 
 def main(argv: list[str]) -> None:
@@ -120,10 +135,10 @@ def main(argv: list[str]) -> None:
         return
     crates = workspace_crates()
     chosen = selected([PurePath(path) for path in argv], crates)
-    picked = [crate for crate in crates if crate.name in chosen]
-    print(flags([crate.name for crate in picked]))
-    print(flags([crate.name for crate in picked if "lib" in crate.kinds]))
-    print(flags([crate.name for crate in picked if "bin" in crate.kinds]))
+    all_names, lib_names, bin_names = project_packages(chosen, crates)
+    print(flags(all_names))
+    print(flags(lib_names))
+    print(flags(bin_names))
 
 
 if __name__ == "__main__":
