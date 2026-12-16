@@ -65,7 +65,10 @@ pub use _turn_status::{
     MAX_STATUS_BYTES, StatusText, TURN_STATUS_SCHEMA_VERSION, TurnStatusFile, TurnStatusIdentity,
     TurnStatusSummary, read_turn_status, set_turn_status,
 };
-pub use _turns::{STANDARD_ERROR_REPLY, UNOBSERVED_SENT_GRACE};
+pub use _turns::{
+    NOTICE, STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, UNAVAILABLE,
+    UNOBSERVED_SENT_GRACE, WORKING,
+};
 
 use instrukt_core::config::ConfigError;
 use instrukt_runner::runtime::RuntimeError;

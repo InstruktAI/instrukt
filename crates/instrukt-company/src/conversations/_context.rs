@@ -19,6 +19,7 @@ use super::LOG_TARGET;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Captured {
     pub display: Option<ConversationDisplay>,
+    pub fallback_label: Option<String>,
     /// The addressed text, mentions written as names.
     pub text: String,
     pub accompanying: Accompanying,
@@ -168,6 +169,7 @@ pub(super) async fn capture(
     source.selected_newest_first.reverse();
     Ok(Captured {
         display: source.display,
+        fallback_label: source.fallback_label,
         text: source.text,
         accompanying: Accompanying {
             messages: source.selected_newest_first,
@@ -186,7 +188,7 @@ mod tests {
     use instrukt_connector::{
         Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
         ContextScope, ContextSelector, Earlier, EarlierCandidate, Inbox, Limits, OriginEvidence,
-        OriginMalformed, Place, PostOrigin, RefusalReason, Status, select_from_candidates,
+        OriginMalformed, Place, PostOrigin, select_from_candidates,
     };
     use instrukt_core::ids::{ProjectSlug, SessionRef};
     use jiff::Timestamp;
@@ -244,6 +246,7 @@ mod tests {
             let selected_newest_first = select_from_candidates(selector, self.limit, candidates);
             Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: text.to_owned(),
                 selected_newest_first,
             })
@@ -256,16 +259,21 @@ mod tests {
         ) -> Result<AnswerReceipt, AnswerError> {
             Ok(AnswerReceipt::default())
         }
-        async fn turn_away(&self, _: &str, _: RefusalReason) -> Result<(), ConnectorError> {
+        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
             Ok(())
         }
     }

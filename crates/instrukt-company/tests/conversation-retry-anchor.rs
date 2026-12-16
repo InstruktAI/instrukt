@@ -12,8 +12,7 @@ use instrukt_company::conversations::{
 };
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
-    ContextSelector, Declaration, Declared, Inbox, Incoming, Kind, Limits, Place, RefusalReason,
-    SecretResolver, Status,
+    ContextSelector, Declaration, Declared, Inbox, Incoming, Kind, Limits, Place, SecretResolver,
 };
 use instrukt_core::config::{
     Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env,
@@ -113,11 +112,7 @@ impl Connector for StubConnector {
         })
     }
 
-    async fn turn_away(
-        &self,
-        _conversation: &str,
-        _reason: RefusalReason,
-    ) -> Result<(), ConnectorError> {
+    async fn turn_away(&self, _conversation: &str, _text: &str) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -125,6 +120,7 @@ impl Connector for StubConnector {
         &self,
         _conversation: &str,
         _member: &str,
+        _text: &str,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -133,7 +129,7 @@ impl Connector for StubConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _state: Option<&Status>) -> Result<(), ConnectorError> {
+    async fn status(&self, _place: &Place, _text: Option<&str>) -> Result<(), ConnectorError> {
         Ok(())
     }
 }

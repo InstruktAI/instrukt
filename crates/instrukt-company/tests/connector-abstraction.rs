@@ -12,7 +12,7 @@ use instrukt_company::conversations::Ports;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind,
-    Limits, Place, ResolvedTarget, SecretResolver, Status, TargetError, TargetKind, TargetSpec,
+    Limits, Place, ResolvedTarget, SecretResolver, TargetError, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConnectorNotify, Current, Env,
@@ -114,6 +114,7 @@ impl Connector for RecordingTeamsConnector {
     ) -> Result<CapturedSource, ConnectorError> {
         Ok(CapturedSource {
             display: None,
+            fallback_label: None,
             text: text.to_owned(),
             selected_newest_first: Vec::new(),
         })
@@ -129,11 +130,7 @@ impl Connector for RecordingTeamsConnector {
         Ok(AnswerReceipt::default())
     }
 
-    async fn turn_away(
-        &self,
-        _conversation: &str,
-        _reason: instrukt_connector::RefusalReason,
-    ) -> Result<(), ConnectorError> {
+    async fn turn_away(&self, _conversation: &str, _text: &str) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -141,6 +138,7 @@ impl Connector for RecordingTeamsConnector {
         &self,
         _conversation: &str,
         _member: &str,
+        _text: &str,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -158,7 +156,7 @@ impl Connector for RecordingTeamsConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _state: Option<&Status>) -> Result<(), ConnectorError> {
+    async fn status(&self, _place: &Place, _text: Option<&str>) -> Result<(), ConnectorError> {
         Ok(())
     }
 

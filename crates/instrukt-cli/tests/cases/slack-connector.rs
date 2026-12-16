@@ -5,8 +5,8 @@
 
 use crate::fixtures::conversing::{Company, company_home, slack_settings, wait};
 use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Post};
-use instrukt_company::conversations::{ConnectionState, Status};
-use instrukt_connector_slack::{API_URL_SETTING, WORKING};
+use instrukt_company::conversations::{ConnectionState, Status, WORKING};
+use instrukt_connector_slack::API_URL_SETTING;
 use instrukt_core::ids::ProjectSlug;
 
 /// What `instrukt run` says on standard error as it refuses to start. It
@@ -462,7 +462,7 @@ fn the_agents_answer_is_posted_as_markdown_it_wrote_and_a_long_one_in_parts() {
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL6
 #[test]
 fn a_member_is_answered_when_slack_cannot_read_the_earlier_messages() {
-    use instrukt_connector_slack::{NOTICE, UNAVAILABLE};
+    use instrukt_company::conversations::{NOTICE, UNAVAILABLE};
     let mut c = Company::new("");
     let clock = c.env.path("context-clock");
     std::fs::write(&clock, "2026-11-19T10:00:00Z").unwrap();

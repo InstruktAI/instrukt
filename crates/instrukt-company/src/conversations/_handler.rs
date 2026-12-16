@@ -35,7 +35,9 @@ use super::_store::{
     set_binding_failure,
 };
 use super::_transcribe::Transcriber;
-use super::_turns::{STANDARD_ERROR_REPLY, find_recent_turn, matches_active};
+use super::_turns::{
+    STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, find_recent_turn, matches_active,
+};
 use super::{ConversationError, LOG_TARGET};
 
 const TURN_POLL: Duration = Duration::from_millis(250);
@@ -213,9 +215,14 @@ impl ConversationHandler {
                         k.conversation,
                         &incoming.sender,
                         reason,
-                    ) && let Err(error) = connector.turn_away(k.conversation, reason).await
-                    {
-                        tracing::warn!(target: LOG_TARGET, event = "conversation_refusal_post_failed", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str(), %error);
+                    ) {
+                        let text = match reason {
+                            RefusalReason::NotOwn => TURN_AWAY,
+                            RefusalReason::NotAdmin => TURN_AWAY_NOT_ADMIN,
+                        };
+                        if let Err(error) = connector.turn_away(k.conversation, text).await {
+                            tracing::warn!(target: LOG_TARGET, event = "conversation_refusal_post_failed", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str(), %error);
+                        }
                     }
                     tracing::info!(target: LOG_TARGET, event = "conversation_sender_refused", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str());
                     return Some(None);

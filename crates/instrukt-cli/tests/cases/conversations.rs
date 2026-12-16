@@ -9,7 +9,8 @@ use crate::fixtures::documented;
 use crate::fixtures::slack::Fate;
 use common::clock::OperatorClock;
 use instrukt_company::conversations::{self, FailureStatus, STANDARD_ERROR_REPLY};
-use instrukt_connector_slack::{NOTICE, SLACK_MESSAGE_LIMIT, TURN_AWAY, UNAVAILABLE, WORKING};
+use instrukt_company::conversations::{NOTICE, TURN_AWAY, UNAVAILABLE, WORKING};
+use instrukt_connector_slack::SLACK_MESSAGE_LIMIT;
 use instrukt_runner::transport::EventScope;
 
 /// How many snapshot reads T3's readiness server served on sessions T3
@@ -3069,7 +3070,7 @@ fn a_connector_acknowledges_a_question_before_native_dispatch() {
 #[test]
 fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
     use crate::fixtures::conversing::MEMBERS;
-    use instrukt_connector_slack::TURN_AWAY_NOT_ADMIN;
+    use instrukt_company::conversations::TURN_AWAY_NOT_ADMIN;
 
     let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     // Add a custom standing role `specialist` under `roles:` in agents.yaml.

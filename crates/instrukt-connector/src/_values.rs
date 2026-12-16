@@ -371,13 +371,17 @@ pub enum ConversationDisplay {
 }
 
 /// What a connector returns from [`crate::Connector::capture`]: optional
-/// presentation facts, the addressed text with mentions rendered as names, and
-/// the earlier messages accepted by [`crate::ContextSelector`] in newest-first
-/// order. The company core reverses them and pairs them with the selector's
-/// limit and `left_out` flag to assemble [`Accompanying`].
+/// presentation facts, an optional static fallback label used when no display
+/// enrichment is available, the addressed text with mentions rendered as names,
+/// and the earlier messages accepted by [`crate::ContextSelector`] in
+/// newest-first order. The company core reverses them and pairs them with the
+/// selector's limit and `left_out` flag to assemble [`Accompanying`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedSource {
     pub display: Option<ConversationDisplay>,
+    /// Static connector-supplied fallback label used when `display` is absent
+    /// (e.g. `"Slack thread"`).
+    pub fallback_label: Option<String>,
     /// The addressed text, mentions written as names.
     pub text: String,
     /// Selected earlier messages, newest first, matching every

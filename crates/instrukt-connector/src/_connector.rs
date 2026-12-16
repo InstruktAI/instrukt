@@ -11,8 +11,8 @@ use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
     ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
     EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, Limits, PermissionCheck, Place,
-    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RefusalReason,
-    ResolvedTarget, Status, TargetError, TargetSpec,
+    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, ResolvedTarget,
+    TargetError, TargetSpec,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -113,18 +113,15 @@ pub trait Connector: Send + Sync {
         part: &str,
         origin: Option<&PostOrigin>,
     ) -> Result<AnswerReceipt, AnswerError>;
-    /// Post the connector's fixed reply to someone who is not answered.
-    async fn turn_away(
-        &self,
-        conversation: &str,
-        reason: RefusalReason,
-    ) -> Result<(), ConnectorError>;
-    /// Make one bounded post of the connector's fixed unavailable notice,
-    /// beginning with `member`'s mention. The caller records the attempt first.
+    /// Post the core-supplied fixed refusal `text` to someone who is not answered.
+    async fn turn_away(&self, conversation: &str, text: &str) -> Result<(), ConnectorError>;
+    /// Make one bounded post of the core-supplied unavailable notice `text`,
+    /// beginning with `member`'s provider mention. The caller records the attempt first.
     async fn unavailable_notice(
         &self,
         conversation: &str,
         member: &str,
+        text: &str,
     ) -> Result<(), ConnectorError>;
     /// Send a private direct message to `recipient` (a provider user identity) with `text`,
     /// such as an MCP sign-in link or outcome notice. The connector tags it private so it
@@ -140,9 +137,9 @@ pub trait Connector: Send + Sync {
     }
     /// Where the status for `message` of `conversation` sits.
     fn place(&self, conversation: &str, message: &str) -> Place;
-    /// Show `state` at `place`, or clear what is shown there with `None`;
+    /// Show `text` at `place`, or clear what is shown there with `None`;
     /// best effort.
-    async fn status(&self, place: &Place, state: Option<&Status>) -> Result<(), ConnectorError>;
+    async fn status(&self, place: &Place, text: Option<&str>) -> Result<(), ConnectorError>;
     /// List full workspace members for this connector.
     async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
         Err(ConnectorError::new(

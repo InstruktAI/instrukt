@@ -1092,8 +1092,7 @@ mod turn_file_flow {
     use async_trait::async_trait;
     use instrukt_connector::{
         Admission, Attachment, AttachmentFetchError, CapturedSource, Connector, ConnectorError,
-        ContextSelector, Declaration, FetchedAttachment, Inbox, Incoming, Limits, Place,
-        RefusalReason, Sender, Status,
+        ContextSelector, Declaration, FetchedAttachment, Inbox, Incoming, Limits, Place, Sender,
     };
     use instrukt_core::config::{
         Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Env,
@@ -1194,6 +1193,7 @@ mod turn_file_flow {
         ) -> Result<CapturedSource, ConnectorError> {
             Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: t.into(),
                 selected_newest_first: Vec::new(),
             })
@@ -1206,16 +1206,21 @@ mod turn_file_flow {
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(Default::default())
         }
-        async fn turn_away(&self, _: &str, _: RefusalReason) -> Result<(), ConnectorError> {
+        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn fetch_attachment(
@@ -1525,6 +1530,7 @@ mod turn_file_flow {
             };
             let captured = Captured {
                 display: None,
+                fallback_label: Some("Slack thread".into()),
                 text: incoming.text.clone(),
                 accompanying: Default::default(),
             };
@@ -1625,6 +1631,34 @@ mod turn_file_flow {
         let step = dispatch_once_blocking(&f.delivery_ctx());
         assert!(matches!(step, DispatchStep::ReceiverChanged));
         assert!(f.adapter.dispatched_files.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn enriched_display_replaces_connector_fallback_title() {
+        let f = Fixture::new(false).await;
+        let read_title = || -> Option<String> {
+            let db = StateDb::open(&f.home).unwrap();
+            db.conn()
+                .query_row(
+                    "SELECT display_title FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='D1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(read_title().as_deref(), Some("acme · Slack thread"));
+
+        let enriched = Captured {
+            display: Some(instrukt_connector::ConversationDisplay::Direct(
+                "Ada".into(),
+            )),
+            fallback_label: Some("Slack thread".into()),
+            text: f.incoming.text.clone(),
+            accompanying: Default::default(),
+        };
+        let _ =
+            frame_delivery(&f.state, &f.binding, &f.incoming, &f.sender, &enriched, &[]).unwrap();
+        assert_eq!(read_title().as_deref(), Some("acme · DM with Ada"));
     }
 
     #[tokio::test]

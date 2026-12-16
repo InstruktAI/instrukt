@@ -169,13 +169,15 @@ pub(super) fn frame_delivery(
         ConversationDisplay::Channel(channel) => format!("#{channel}"),
         ConversationDisplay::Direct(name) => format!("DM with {name}"),
     });
+    let fallback = captured.fallback_label.as_deref();
     let title = conversation_title(
         c.company.as_str(),
         captured.display.as_ref(),
+        fallback,
         &captured.text,
         &incoming.attachments,
     );
-    let default_title = conversation_title(c.company.as_str(), None, "", &[]);
+    let default_title = conversation_title(c.company.as_str(), None, fallback, "", &[]);
     let company_title = format!("{} · {}", c.company, c.connector);
     set_binding_display_title(
         state,
@@ -309,7 +311,7 @@ pub(super) fn is_misplaced_idle(error: &ConversationError) -> bool {
 fn display_title_for(state: &RunnerState, c: &Conversation) -> Result<String, ConversationError> {
     let default_title = match c.session_scope {
         SessionScope::Company => format!("{} · {}", c.company, c.connector),
-        SessionScope::Conversation => conversation_title(c.company.as_str(), None, "", &[]),
+        SessionScope::Conversation => conversation_title(c.company.as_str(), None, None, "", &[]),
     };
     Ok(state
         .read(|conn, path| {

@@ -14,8 +14,8 @@ use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
     DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
-    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RefusalReason,
-    ResolvedTarget, Rule, SecretResolver, Sender, Status, TargetError, TargetSpec,
+    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, ResolvedTarget, Rule,
+    SecretResolver, Sender, TargetError, TargetSpec,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -33,25 +33,9 @@ const LOG_TARGET: &str = "instrukt_runner::connectors";
 /// The connector's key under `connectors`.
 pub const SLACK: &str = "slack";
 
-/// The one fixed reply a sender who is not one of the company's own
-/// receives, in a channel and in a direct message alike.
-pub const TURN_AWAY: &str = "I only answer members of this workspace.";
-
-/// The one fixed reply a sender who is not a workspace administrator
-/// receives on an `admins_only` connector, in a channel and in a direct
-/// message alike.
-pub const TURN_AWAY_NOT_ADMIN: &str = "I only answer workspace administrators.";
-
-/// The one notice's sentence, after the waiting person's mention.
-pub const NOTICE: &str = "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again.";
-
-/// The text of Slack's status line from a message's admission until the
-/// agent has written in its running turn; Slack puts the app's name in front
-/// of it.
-pub const WORKING: &str = "is working on your request";
-
-/// The status text while the assistant cannot work on a message.
-pub const UNAVAILABLE: &str = "is temporarily unavailable — your message is saved";
+/// Fallback label supplied to the conversation core when optional Slack
+/// display enrichment is absent.
+const FALLBACK_CONVERSATION_LABEL: &str = "Slack thread";
 
 /// Slack's own user that posts its notices; never one of the company's own.
 const SLACKBOT: &str = "USLACKBOT";
@@ -942,15 +926,7 @@ impl Connector for Slack {
             })
     }
 
-    async fn turn_away(
-        &self,
-        conversation: &str,
-        reason: RefusalReason,
-    ) -> Result<(), ConnectorError> {
-        let text = match reason {
-            RefusalReason::NotOwn => TURN_AWAY,
-            RefusalReason::NotAdmin => TURN_AWAY_NOT_ADMIN,
-        };
+    async fn turn_away(&self, conversation: &str, text: &str) -> Result<(), ConnectorError> {
         self.api
             .post(conversation, text)
             .await
@@ -961,9 +937,10 @@ impl Connector for Slack {
         &self,
         conversation: &str,
         member: &str,
+        text: &str,
     ) -> Result<(), ConnectorError> {
         self.api
-            .post(conversation, &format!("<@{member}> {NOTICE}"))
+            .post(conversation, &format!("<@{member}> {text}"))
             .await
             .map_err(slack_failed)
     }
@@ -988,17 +965,11 @@ impl Connector for Slack {
         Place(channel.to_owned(), thread.unwrap_or(message).to_owned())
     }
 
-    /// The two fixed texts, the agent's own message as it wrote it, or an
-    /// empty status, which clears it.
-    async fn status(&self, place: &Place, state: Option<&Status>) -> Result<(), ConnectorError> {
-        let text = match state {
-            Some(Status::Working) => WORKING,
-            Some(Status::Unavailable) => UNAVAILABLE,
-            Some(Status::Update(text)) => text.as_str(),
-            None => "",
-        };
+    /// Show `text` on Slack's thread status line, or clear it with an empty
+    /// status when `None`.
+    async fn status(&self, place: &Place, text: Option<&str>) -> Result<(), ConnectorError> {
         self.api
-            .status(&place.0, &place.1, text)
+            .status(&place.0, &place.1, text.unwrap_or(""))
             .await
             .map_err(slack_failed)
     }
@@ -1232,6 +1203,7 @@ fn render_context(
         .collect();
     CapturedSource {
         display: None,
+        fallback_label: Some(FALLBACK_CONVERSATION_LABEL.to_owned()),
         text,
         selected_newest_first,
     }
