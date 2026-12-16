@@ -6,6 +6,8 @@
 
 use std::error::Error;
 use std::net::TcpListener;
+use std::process::Stdio;
+use std::time::Duration;
 
 use instrukt_core::state_db::rusqlite::Connection;
 use instrukt_runner::events::EventEnvelope;
@@ -13,8 +15,10 @@ use instrukt_runner::maintenance::{
     CheckoutRefusal, CheckoutStalled, ProjectUpkeepRecovered, UpkeepArea,
 };
 
+use crate::common;
 use crate::common::nats::NatsServer;
 use crate::common::{Repo, TestEnv};
+use crate::fixtures::conversing::Running;
 use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 
@@ -115,12 +119,29 @@ impl MaintenanceHarness {
         like_pattern: &str,
     ) -> Result<Vec<(String, String)>, Box<dyn Error>> {
         let db = Connection::open(self.env.instrukt_home().join("state/instrukt.db"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
         let mut stmt =
             db.prepare("SELECT id, name FROM events WHERE name LIKE ?1 ORDER BY seq ASC")?;
         let rows = stmt
             .query_map([like_pattern], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    fn last_sweep_at(&self) -> Result<Option<String>, Box<dyn Error>> {
+        let db = Connection::open(self.env.instrukt_home().join("state/instrukt.db"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let mut stmt = db.prepare("SELECT last_sweep_at FROM wakeups LIMIT 1")?;
+        Ok(stmt.query([])?.next()?.and_then(|row| row.get(0).ok()))
+    }
+
+    fn runner_admission(&self) -> Result<serde_json::Value, Box<dyn Error>> {
+        let out = self
+            .env
+            .run(self.env.home(), ["events", "status", "--json"])
+            .success();
+        let status: serde_json::Value = serde_json::from_slice(&out.get_output().stdout)?;
+        Ok(status["admission"]["runner"].clone())
     }
 }
 
@@ -286,5 +307,113 @@ fn an_outside_outage_wakes_nobody() -> Result<(), Box<dyn Error>> {
 
     assert!(harness.upkeep_event_rows("instrukt.upkeep.%")?.is_empty());
     assert!(harness.runtime.threads().is_empty());
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/maintenance-attention UC-MA4
+#[test]
+fn unreadable_worktree_blocks_advance_and_reaches_owner_once() -> Result<(), Box<dyn Error>> {
+    let mut harness = MaintenanceHarness::new("['instrukt.upkeep.checkout.*']")?;
+    let local_head = harness.repo.head();
+    let before_config = harness.repo.read("instrukt.yaml");
+    let clock = harness.env.path("runner-clock");
+    let set_clock = |at: &str| -> Result<(), Box<dyn Error>> {
+        let next = clock.with_extension("next");
+        std::fs::write(&next, at)?;
+        std::fs::rename(&next, &clock)?;
+        Ok(())
+    };
+    let startup = "2030-03-01T00:00:00Z";
+    set_clock(startup)?;
+    harness
+        .env
+        .set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
+
+    let mut runner = Running::spawn(
+        harness
+            .env
+            .instrukt_process(harness.env.home())
+            .arg("run")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let wait_sweep = |expected: &str, label: &str| {
+        common::wait_until(label, Duration::from_secs(20), || {
+            harness.last_sweep_at().ok().flatten().as_deref() == Some(expected)
+        });
+    };
+    wait_sweep(startup, "healthy startup sweep completes");
+    assert!(harness.upkeep_event_rows("instrukt.upkeep.%")?.is_empty());
+
+    // Flip only the isolated primary to bare and push a fast-forwardable upstream commit.
+    harness.repo.git(["config", "core.bare", "true"]);
+    let remote_head = harness.push_upstream("upstream.txt", "v1\n", "feat: upstream v1");
+    let advance_kept_sweep = |at: &str, label: &str| -> Result<(), Box<dyn Error>> {
+        set_clock(at)?;
+        wait_sweep(at, label);
+        let admission = harness.runner_admission()?;
+        assert_eq!(admission["outcome"], "kept");
+        assert_eq!(admission["at"], at);
+        Ok(())
+    };
+
+    advance_kept_sweep("2030-03-01T00:35:00Z", "first refusal sweep completes")?;
+    let rows = harness.upkeep_event_rows("instrukt.upkeep.checkout.%")?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, UpkeepArea::Checkout.stalled_type());
+
+    common::wait_until(
+        "checkout stall delivered to owner",
+        Duration::from_secs(20),
+        || harness.runtime.message_count("s1") >= 1,
+    );
+    assert_eq!(harness.runtime.threads().len(), 1);
+    assert_eq!(harness.runtime.message_count("s1"), 1);
+
+    let envelopes = delivered_envelopes(&harness.runtime.message("s1", 0));
+    assert_eq!(envelopes.len(), 1);
+    let envelope = &envelopes[0];
+    assert_eq!(envelope.id, rows[0].0);
+    assert_eq!(envelope.event_type, UpkeepArea::Checkout.stalled_type());
+    assert_eq!(envelope.subject.to_string(), "project:demo");
+
+    let stalled: CheckoutStalled =
+        serde_json::from_value(serde_json::Value::Object(envelope.data.clone()))?;
+    assert_eq!(stalled.project.as_str(), "demo");
+    assert_eq!(stalled.refusal, CheckoutRefusal::FastForwardFailed);
+    assert_eq!(stalled.local_head.as_deref(), Some(local_head.as_str()));
+    assert_eq!(stalled.remote_main.as_deref(), Some(remote_head.as_str()));
+    assert!(stalled.changed_paths.is_empty());
+    assert_eq!(stalled.clean, None);
+    let failure = stalled
+        .failure
+        .as_deref()
+        .ok_or("missing checkout stall failure detail")?;
+    insta::assert_snapshot!(
+        failure,
+        @"working-tree status check refused by git (exit status: 128)"
+    );
+
+    // A repeat sweep while the refusal persists leaves the checkout unchanged and sends no repeat.
+    harness.runtime.set_status("s1", "idle");
+    advance_kept_sweep("2030-03-01T01:10:00Z", "repeat refusal sweep completes")?;
+
+    assert_eq!(
+        harness
+            .upkeep_event_rows("instrukt.upkeep.checkout.%")?
+            .len(),
+        1
+    );
+    assert_eq!(harness.runtime.threads().len(), 1);
+    assert_eq!(harness.runtime.message_count("s1"), 1);
+    assert_eq!(
+        harness.repo.git(["rev-parse", "refs/heads/main"]),
+        local_head
+    );
+    assert_eq!(harness.repo.git(["config", "--get", "core.bare"]), "true");
+    assert!(!harness.repo.path().join("upstream.txt").exists());
+    assert_eq!(harness.repo.read("instrukt.yaml"), before_config);
+
+    runner.stop();
     Ok(())
 }
