@@ -18,11 +18,9 @@ pub(super) struct Project {
     title: String,
     /// Whether the project is public; GitHub creates projects private.
     public: bool,
-    /// Whether REST `GET /orgs/{owner}/projectsV2/{number}/fields` advertises
-    /// built-in `Updated` (GitHub omits it from REST fields today while still
-    /// returning its ID in GraphQL).
+    /// Whether REST project fields advertise built-in `Updated` (omitted by default).
     pub(super) rest_updated_field: bool,
-    /// Optional project-scoped page-size cap for REST `fields` pagination.
+    /// Optional page-size cap for REST project fields pagination.
     pub(super) rest_fields_page_size: Option<usize>,
     pub(super) fields: Vec<ProjectField>,
     items: Vec<ProjectItem>,
@@ -54,27 +52,16 @@ impl Project {
         self.database_id
     }
 
-    /// The numeric field IDs currently advertised by GitHub's ProjectsV2 REST
-    /// fields endpoint (`GET /orgs/{owner}/projectsV2/{number}/fields`).
     pub(super) fn rest_fields(&self) -> Vec<Value> {
         let mut out: Vec<Value> = self
             .fields
             .iter()
-            .map(|f| {
-                json!({
-                    "id": f.database_id,
-                    "node_id": f.id,
-                    "name": f.name,
-                    "data_type": if f.single_select { "single_select" } else { "text" },
-                })
-            })
+            .map(|f| json!({"id": f.database_id, "node_id": f.id, "name": f.name, "data_type": if f.single_select { "single_select" } else { "text" }}))
             .collect();
         if self.rest_updated_field {
-            out.push(json!({
-                "id": self.updated_field_id(),
-                "name": "Updated",
-                "data_type": "updated",
-            }));
+            out.push(
+                json!({"id": self.updated_field_id(), "name": "Updated", "data_type": "updated"}),
+            );
         }
         out
     }

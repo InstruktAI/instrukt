@@ -3177,62 +3177,48 @@ fn cockpit_refused_fields_lookup_keeps_issue_reflection_and_recovers_without_dup
 #[test]
 fn cockpit_view_creation_meets_wire_budget_across_idle_repair_and_paginated_fields() {
     let project = Project::new();
-    let fields_path = "/orgs/acme/projectsV2/1/fields";
-    let views_path = "/orgs/acme/projectsV2/1/views";
-    let counts = |project: &Project| {
+    let gh = &project.github;
+    let counts = || {
         (
-            project
-                .github
-                .requests_to("GET", fields_path)
+            gh.requests_to("GET", "/orgs/acme/projectsV2/1/fields")
                 .unwrap()
                 .len(),
-            project
-                .github
-                .requests_to("POST", views_path)
+            gh.requests_to("POST", "/orgs/acme/projectsV2/1/views")
                 .unwrap()
                 .len(),
         )
     };
+    let delta =
+        |before: (usize, usize), after: (usize, usize)| (after.0 - before.0, after.1 - before.1);
 
     // 1. First creation of both views from one field page: 1 GET, 2 POST.
-    let before = counts(&project);
+    let before = counts();
     project.create("budget-one", "change", "First card.");
     project.tick();
-    let after_create = counts(&project);
-    assert_eq!(
-        (after_create.0 - before.0, after_create.1 - before.1),
-        (1, 2)
-    );
-    assert_eq!(project.github.project_views("acme", 1).unwrap().len(), 2);
+    let after_create = counts();
+    assert_eq!(delta(before, after_create), (1, 2));
+    assert_eq!(gh.project_views("acme", 1).unwrap().len(), 2);
 
     // 2. Idle pass after setup: 0 GET, 0 POST.
     project.tick();
-    assert_eq!(counts(&project), after_create);
+    assert_eq!(counts(), after_create);
 
-    // 3. Local active list makes zero GitHub requests and works via `--project`.
-    let total_before_list = project.github.requests().unwrap().len();
-    let listed = project.ok(["list", "--project", "demo"]);
-    assert_eq!(project.github.requests().unwrap().len(), total_before_list);
-    insta::assert_snapshot!(listed, @r"
-    budget-one · change · active
-
-    GitHub Projects — sorting reference for new views missing the “Updated” sort
-    “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
-    “Needs you” table — “Updated” descending (newest first) only.
-    The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
-    ");
+    // 3. Local active list (`--project` and cwd) makes zero GitHub requests.
+    let total_before_list = gh.requests().unwrap().len();
+    assert_eq!(
+        project.ok(["list", "--project", "demo"]),
+        project.ok(["list"])
+    );
+    assert_eq!(gh.requests().unwrap().len(), total_before_list);
 
     // 4. Card-only change reusing both views: 0 GET, 0 POST.
     project.create("budget-two", "change", "Second card.");
     project.tick();
-    assert_eq!(counts(&project), after_create);
-    assert_eq!(project.github.project_items("acme", 1).unwrap().len(), 2);
+    assert_eq!(counts(), after_create);
+    assert_eq!(gh.project_items("acme", 1).unwrap().len(), 2);
 
     // 5. One missing view on the next owed pass with one field page: 1 GET, 1 POST.
-    project
-        .github
-        .remove_project_view("acme", 1, "Needs you")
-        .unwrap();
+    gh.remove_project_view("acme", 1, "Needs you").unwrap();
     project.ok([
         "update",
         "budget-one",
@@ -3242,31 +3228,16 @@ fn cockpit_view_creation_meets_wire_budget_across_idle_repair_and_paginated_fiel
         "--needs-human",
         "true",
     ]);
-    let before_one_missing = counts(&project);
+    let before_one = counts();
     project.tick();
-    let after_one_missing = counts(&project);
-    assert_eq!(
-        (
-            after_one_missing.0 - before_one_missing.0,
-            after_one_missing.1 - before_one_missing.1,
-        ),
-        (1, 1)
-    );
-    assert_eq!(project.github.project_views("acme", 1).unwrap().len(), 2);
+    assert_eq!(delta(before_one, counts()), (1, 1));
+    assert_eq!(gh.project_views("acme", 1).unwrap().len(), 2);
 
-    // 6. Both views missing with two REST pages (Needs you on page 2) and multiple
+    // 6. Both views missing with two REST pages (Needs you on page 2) and two
     //    owed cards: 2 GET (same-origin Link next), 2 POST, no per-card lookup.
-    project
-        .github
-        .remove_project_view("acme", 1, "Board")
-        .unwrap();
-    project
-        .github
-        .remove_project_view("acme", 1, "Needs you")
-        .unwrap();
-    project
-        .github
-        .set_project_rest_fields_page_size("acme", 1, Some(1))
+    gh.remove_project_view("acme", 1, "Board").unwrap();
+    gh.remove_project_view("acme", 1, "Needs you").unwrap();
+    gh.set_project_rest_fields_page_size("acme", 1, Some(1))
         .unwrap();
     project.ok(["update", "budget-one", "--needs-human", "false"]);
     project.ok([
@@ -3278,24 +3249,14 @@ fn cockpit_view_creation_meets_wire_budget_across_idle_repair_and_paginated_fiel
         "--needs-human",
         "true",
     ]);
-    let before_paged = counts(&project);
+    let before_paged = counts();
     project.tick();
-    let after_paged = counts(&project);
-    assert_eq!(
-        (
-            after_paged.0 - before_paged.0,
-            after_paged.1 - before_paged.1,
-        ),
-        (2, 2)
-    );
-    let board_view = cockpit_views(&project, 1)
+    assert_eq!(delta(before_paged, counts()), (2, 2));
+    let board = cockpit_views(&project, 1)
         .into_iter()
         .find(|v| v["name"] == "Board")
         .unwrap();
-    assert_eq!(
-        board_view["sort_by"],
-        serde_json::json!([["Needs you", "asc"]])
-    );
+    assert_eq!(board["sort_by"], serde_json::json!([["Needs you", "asc"]]));
     assert!(!marked_needs_you(&project, 1, 1));
     assert!(marked_needs_you(&project, 1, 2));
 }

@@ -226,26 +226,18 @@ fn field_id(field: &Value) -> Result<&str, GitHubError> {
         .ok_or_else(|| unreadable("field has no node id"))
 }
 
-/// Reads the numeric field IDs currently advertised by GitHub's ProjectsV2 REST
-/// fields endpoint.
-///
-/// GitHub's `POST /orgs/{owner}/projectsV2/{number}/views` rejects any
-/// `sort_by` field ID not advertised by this REST endpoint with HTTP 400
-/// `unsupported_ids` — failing the entire view creation — even when GraphQL
-/// exposes a `databaseId` for that field (such as built-in `Updated`).
 fn supported_rest_field_ids(gh: &GitHub, board: &BoardRef) -> Result<BTreeSet<u64>, GitHubError> {
-    let fields = gh.list_api(&format!(
+    gh.list_api(&format!(
         "/orgs/{}/projectsV2/{}/fields",
         board.owner, board.number
-    ))?;
-    fields
-        .iter()
-        .map(|field| {
-            field["id"]
-                .as_u64()
-                .ok_or_else(|| unreadable("project REST field has no numeric id"))
-        })
-        .collect()
+    ))?
+    .iter()
+    .map(|f| {
+        f["id"]
+            .as_u64()
+            .ok_or_else(|| unreadable("project REST field has no numeric id"))
+    })
+    .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -280,27 +272,20 @@ impl OwnedView {
                 .is_some_and(|fields| fields.len() == 1 && fields[0]["id"] == targets.status["id"]),
         }
     }
-    /// Default `sort_by` pairs for a newly created view, filtered to the
-    /// numeric IDs advertised by the project's REST fields endpoint.
-    ///
-    /// A GraphQL-only field ID (such as built-in `Updated` while absent from
-    /// REST fields) causes GitHub to reject the whole view creation with HTTP
-    /// 400 `unsupported_ids`, so unsupported keys are left out while supported
-    /// keys remain in order. `Needs you` uses `"asc"` because GitHub's
-    /// single-select ascending sort orders marked (`Yes`) cards ahead of
-    /// unmarked cards.
+    /// Default `sort_by` pairs filtered to REST-advertised numeric field IDs.
+    /// A GraphQL-only ID (e.g. built-in `Updated` absent from REST fields) can
+    /// cause GitHub to reject the entire view creation with HTTP 400. `Needs you`
+    /// uses `"asc"` so marked (`Yes`) cards appear before unmarked cards.
     fn default_sort_by(self, targets: &Targets, rest_field_ids: &BTreeSet<u64>) -> Vec<Value> {
-        let needs_id = targets.needs["databaseId"]
-            .as_u64()
-            .filter(|id| rest_field_ids.contains(id));
-        let updated_id = targets.updated_id.filter(|id| rest_field_ids.contains(id));
         let mut sort_by = Vec::new();
         if let Self::Board = self
-            && let Some(id) = needs_id
+            && let Some(id) = targets.needs["databaseId"]
+                .as_u64()
+                .filter(|id| rest_field_ids.contains(id))
         {
             sort_by.push(json!([id, "asc"]));
         }
-        if let Some(id) = updated_id {
+        if let Some(id) = targets.updated_id.filter(|id| rest_field_ids.contains(id)) {
             sort_by.push(json!([id, "desc"]));
         }
         sort_by
