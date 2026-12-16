@@ -1,5 +1,5 @@
 ---
-description: 'Concrete voice-anchoring options — the owner’s own words, named reference writers read at their source, and sample passages of the wanted voice — recorded per project rather than hardcoded globally.'
+description: 'Concrete voice-anchoring options — the business’s own finished writing, named reference writers read at their source, and sample passages of the wanted voice — recorded per project rather than hardcoded globally.'
 visibility: internal
 ---
 
@@ -23,10 +23,10 @@ cadence, rhythm, sentence length, and verb choice reliably:
 
 ### 1. Existing body of work
 
-The owner points to writing or speech that already sounds right:
+The owner points to finished writing that already sounds right:
 
-- **Own best material:** emails, essays, talks, or transcripts the founder or
-  company stands behind.
+- **Own best material:** emails, essays, articles, or prepared talks the
+  founder or company wrote, refined, and stands behind.
 - **External reference work:** named authors, publications, or brands whose
   cadence fits the business (for example, pairing one brand's editorial
   restraint with an essayist's plainspoken directness).
@@ -34,11 +34,14 @@ The owner points to writing or speech that already sounds right:
 Reference works lend craft, pacing, and restraint; the words on the page stay
 the business's own.
 
+What an owner says in conversation or dictation tells the session what is
+true and what the owner wants said. The voice comes from finished writing.
+
 Each kind of sample text has one home:
 
 - **Text the business may keep** — the owner's own material, and writing its
   author gave the business — is recorded in the project's voice brief, quoted
-  as it was said or written.
+  exactly as written.
 - **Reference writers** are recorded by name with where to read them (a
   homepage, an essay, a named advertisement). The authoring session reads them
   at their public source when it drafts, and their text stays at that source.
@@ -73,11 +76,11 @@ the blend's proportions, and writes with that prose in view.
 Every voice brief pairs its anchor with:
 
 - **Three to five sample passages of the wanted voice** in the business's
-  actual domain, taken from text the business may keep: the owner's own
-  sentences, spoken or written, or writing its author gave the business. Each
-  shows the cadence, vocabulary, and restraint a
-  fresh session reproduces. The brief holds wanted prose only
-  (`general/principle/priming`).
+  actual domain, taken from the text the business may keep. Each shows the
+  cadence, vocabulary, and restraint a fresh session reproduces. The brief
+  holds wanted prose only (`general/principle/priming`). A business that
+  holds no finished writing records its reference writers as the whole
+  anchor.
 - **Per-audience modulation:** how the voice shifts cleanly across bound
   audiences (for example, commercial pages carrying the primary blend,
   showcases shifting to lived-in storytelling, and technical evaluator pages
@@ -88,8 +91,8 @@ Every voice brief pairs its anchor with:
 Strategic accuracy and factual honesty alone still yield interchangeable
 business prose unless an authoring session knows how the business sounds.
 A writer reproduces the prose in front of it, so the voice brief puts the
-wanted prose there: the owner's own words, the named writers read at their
-source, and sample passages in the business's own domain
+wanted prose there: the business's own finished writing, the named writers
+read at their source, and sample passages in the business's own domain
 (`general/principle/priming`).
 
 ## See Also
