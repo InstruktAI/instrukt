@@ -8,6 +8,7 @@ instrukt: a hold records why the work must wait; the reason is blank
 error: the argument '--hold' cannot be used with '--icebox'
 ---
 error: the following required arguments were not provided:
+  --needs-human <true|false>
   --reason <REASON>
 ---
 nested-lists · feature · active · on hold: waiting for the renderer binary to roll out · reflection pending

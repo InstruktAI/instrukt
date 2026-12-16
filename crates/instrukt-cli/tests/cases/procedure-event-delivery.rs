@@ -2425,6 +2425,8 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         "--hold",
         "--reason",
         "paused with live claimant",
+        "--needs-human",
+        "true",
     ]);
     let messages_before_hold_tick = read_t3_messages().len();
     project.tick();
