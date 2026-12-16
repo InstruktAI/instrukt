@@ -1496,6 +1496,10 @@ mod tests {
             ),
             Some(CiResult::Success)
         );
+    }
+
+    #[test]
+    fn approving_review_status_does_not_bypass_unsatisfied_requirements() {
         assert_eq!(
             candidate_result(
                 CiState::Green,
