@@ -18,12 +18,10 @@ use instrukt_core::config::{BoardRef, Configuration, REVIEW_ROLE};
 use instrukt_core::git;
 use instrukt_core::github;
 use instrukt_core::ids::SessionRef;
-use instrukt_core::process::ProcessError;
 use instrukt_runner::interfaces::{
     ConfirmedCoreviewWake, ConfirmedMentionHandover, GitHubReach, InboundPull, MentionStandingMap,
     PendingCoreviewWake, ProjectRef, ReflectionReport,
 };
-use instrukt_runtime::RuntimeError;
 use jiff::Timestamp;
 
 use super::_apps::Clock;
@@ -641,8 +639,7 @@ impl<'w> ReflectionSession<'w> {
         };
         self.board_setup_failure = board_error.clone();
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
-        let mut link_cache: HashMap<SessionRef, Result<Option<String>, &'static str>> =
-            HashMap::new();
+        let mut link_cache: HashMap<SessionRef, Option<String>> = HashMap::new();
         for loaded in self.session.store.items()? {
             let id = loaded.record.id.clone();
             let mut reflected = loaded.clone();
@@ -685,9 +682,9 @@ impl<'w> ReflectionSession<'w> {
                     let orchestrator_link = if issue_write_owed
                         && let Some(session) = reflected.record.orchestrator_session()
                     {
-                        self.orchestrator_link_for(&mut link_cache, &reflected.record.slug, session)
+                        self.orchestrator_link_for(&mut link_cache, session)
                     } else {
-                        _reflect::OrchestratorLink::Resolved(None)
+                        None
                     };
                     let flush_opts = _reflect::FlushOptions {
                         board: card.map(|(board, _)| board),
@@ -746,42 +743,18 @@ impl<'w> ReflectionSession<'w> {
 
     fn orchestrator_link_for<'a>(
         &self,
-        cache: &'a mut HashMap<SessionRef, Result<Option<String>, &'static str>>,
-        slug: &instrukt_core::ids::TodoSlug,
+        cache: &'a mut HashMap<SessionRef, Option<String>>,
         session: &SessionRef,
-    ) -> _reflect::OrchestratorLink<'a> {
-        let entry = cache.entry(session.clone()).or_insert_with(|| {
-            let work = self.session.work;
-            let adapter = match work
-                .runtimes()
-                .adapter(session.runtime.as_str(), work.env())
-            {
-                Ok(adapter) => adapter,
-                Err(RuntimeError::UnknownRuntime(_)) => return Ok(None),
-                Err(err) => return Err(link_lookup_failure_category(&err)),
-            };
-            match adapter.publishable_thread_link(session) {
-                Ok(link) => Ok(link),
-                Err(err) if err.is_gone() || matches!(err, RuntimeError::UnknownRuntime(_)) => {
-                    Ok(None)
-                }
-                Err(err) => Err(link_lookup_failure_category(&err)),
-            }
-        });
-        match entry {
-            Ok(link) => _reflect::OrchestratorLink::Resolved(link.as_deref()),
-            Err(category) => {
-                tracing::warn!(
-                    event = "work_orchestrator_link_deferred",
-                    project = %self.session.project.slug,
-                    todo = %slug,
-                    runtime = %session.runtime,
-                    category,
-                    "orchestrator conversation link lookup failed; deferring issue update"
-                );
-                _reflect::OrchestratorLink::Unavailable(category)
-            }
-        }
+    ) -> Option<&'a str> {
+        cache
+            .entry(session.clone())
+            .or_insert_with(|| {
+                let work = self.session.work;
+                work.runtimes()
+                    .adapter_if_registered(session.runtime.as_str(), work.env())
+                    .and_then(|adapter| adapter.publishable_thread_link(session))
+            })
+            .as_deref()
     }
 
     /// Whether a todo's card shows `Needs you`: true when an active hold waits
@@ -1003,21 +976,6 @@ fn reason_of(err: &GitHubError) -> PendingReason {
         GitHubError::RateLimited { until } => PendingReason::RateLimited { until: *until },
         GitHubError::Unauthorized { .. } => PendingReason::Unauthorized,
         other => PendingReason::Failed(other.to_string()),
-    }
-}
-
-fn link_lookup_failure_category(error: &RuntimeError) -> &'static str {
-    match error {
-        RuntimeError::Process(ProcessError::Timeout { .. }) => "timed_out",
-        RuntimeError::Process(ProcessError::Spawn { .. }) => "spawn_failed",
-        RuntimeError::Process(ProcessError::Io { .. }) => "process_io",
-        RuntimeError::InvalidResponse { .. } => "invalid_response",
-        RuntimeError::Unavailable { .. } => "unavailable",
-        RuntimeError::Observation(_) => "observation_failed",
-        RuntimeError::Refused(_) => "refused",
-        RuntimeError::Unsupported(_) | RuntimeError::MissingCapability { .. } => "unsupported",
-        RuntimeError::Failed { .. } => "runtime_failed",
-        _ => "lookup_failed",
     }
 }
 
