@@ -26,8 +26,14 @@ jobs:
         run: scripts/check-release-version.sh "$GITHUB_REF_NAME"
 
   # The checks main requires, on the tagged revision: a release is built only
-  # from a revision that passed them, wherever the tag was pushed.
+  # from a revision that passed them, wherever the tag was pushed. Grant
+  # actions: read alongside contents: read so ci.yml's changes job does not
+  # fail reusable-workflow permission elevation; other ci.yml jobs stay at
+  # contents: read.
   checks:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
 
   # The full macOS suite, which no pull request runs, on the tagged revision:
