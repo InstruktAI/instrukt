@@ -97,9 +97,10 @@ than improvised per page.
      authors, publications, or brands whose cadence fits);
    - choose one starter flavor or a weighted blend when no reference work is
      ready; or
-   - combine both, then lock the voice with three to five concrete
-     `"Not this → This"` calibration pairs written in the project's domain plus
-     how the voice modulates across bound audiences.
+   - combine both, then lock the voice with three to five sample passages of
+     the wanted voice in the project's domain (the owner's own sentences or
+     copy the owner approved) plus how the voice modulates across bound
+     audiences.
 
 7. **Bind every surface and multi-job section, then extract settled answers.**
    Map each page, showcase, or public channel — and each distinct section on a
@@ -129,8 +130,8 @@ than improvised per page.
 - A settled, grounded strategic specification ready to extract into
   `project/<slug>/concept/marketing-strategy` (top-down commercial essence,
   bound audience profiles, grounded alternative analysis, ranked lead
-  differentiator and examples, evidence inventory, voice brief with calibration
-  pairs, and per-surface / per-section binding table with verification modes
+  differentiator and examples, evidence inventory, voice brief with sample
+  passages, and per-surface / per-section binding table with verification modes
   and governing sources).
 - Any unresolved business, market, or voice calls surfaced clearly to the human
   owner.
@@ -146,8 +147,8 @@ than improvised per page.
   respected alternative, and choose the one organizing advantage and strongest
   example that make the desired change imaginable.
 - **Voice description collapses into vague adjectives:** return to Step 6 and
-  replace abstract labels with a concrete body-of-work reference, a starter
-  flavor blend, and domain-specific `"Not this → This"` calibration pairs.
+  replace abstract labels with the owner's own recorded words, named reference
+  writers to read at their source, and sample passages of the wanted voice.
 - **Two surfaces or sections compete for the same job:** tighten the Step 7
   binding table until each owns one distinct positive job, awareness stage, and
   verification mode.

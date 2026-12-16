@@ -38,8 +38,9 @@ world, desired change, positive section jobs, and declared voice
    - primary awareness stage for the surface and each distinct section;
    - positive job owned by each section, plus the top-down commercial essence,
      ranked lead differentiator, and strongest credible example;
-   - declared voice brief (voice anchor, per-audience modulation, and
-     `"Not this → This"` calibration pairs);
+   - declared voice brief (voice anchor, per-audience modulation, and sample
+     passages), read together with a current page or essay from each reference
+     writer the brief names;
    - each section's assigned verification mode (defined in
      `marketing/concept/positioning-and-awareness`) and governing truth sources;
    - awareness-matched next step and settled wording or structural choices that
@@ -92,8 +93,8 @@ world, desired change, positive section jobs, and declared voice
   voice brief, and establish it via
   `marketing/procedure/positioning-and-strategy` first.
 - **Draft reads stiff or loses reader pull:** restart Step 2 from the top-down
-  commercial essence, each section's positive job, and the voice calibration
-  pairs, then let `marketing/procedure/critique-copy` inspect the complete
+  commercial essence, each section's positive job, and the voice brief's sample
+  passages, then let `marketing/procedure/critique-copy` inspect the complete
   draft.
 - **Two pages or sections pull toward the same material:** stop revising copy
   and tighten the surface/section binding table via
