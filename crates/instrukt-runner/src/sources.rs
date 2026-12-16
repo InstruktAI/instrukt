@@ -223,6 +223,9 @@ pub fn upstream_changes(
 /// What local git says about a project's main and its candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainObservation {
+    /// The canonical branch resolved for `CANONICAL_REMOTE` (including names
+    /// with slashes).
+    pub canonical_branch: String,
     pub remote_main: Option<CommitSha>,
     /// The active integrate candidate.
     pub candidate: Option<CommitSha>,
@@ -248,6 +251,7 @@ pub fn observe_main(root: &Path) -> Result<MainObservation, SourceError> {
         (None, _) => None,
     };
     Ok(MainObservation {
+        canonical_branch: branch,
         remote_main,
         candidate,
     })

@@ -472,6 +472,7 @@ fn checkout_diverged_observation_reports_unique_commits_and_marks_failed_inspect
         &slug,
         &local,
         &MainObservation {
+            canonical_branch: "main".to_owned(),
             remote_main: None,
             candidate: None,
         },
