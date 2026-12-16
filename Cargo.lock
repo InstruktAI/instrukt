@@ -2301,6 +2301,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "instrukt-connector-teams"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "hex",
+ "http",
+ "insta",
+ "instrukt-connector",
+ "instrukt-outside",
+ "jiff 0.2.39",
+ "jsonwebtoken 9.3.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "teams-protocol",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "instrukt-core"
 version = "0.1.0"
 dependencies = [

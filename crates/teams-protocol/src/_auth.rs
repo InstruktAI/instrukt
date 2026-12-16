@@ -588,11 +588,29 @@ struct ClientAssertionClaims<'a> {
 }
 
 /// Outbound OAuth2 token provider partitioned by resource, tenant, app, and
-/// credential generation. Never holds the cache lock across network calls.
+/// credential generation. Coalesces concurrent refreshes for the same key and
+/// never holds a lock across network calls.
 pub struct TokenProvider {
     transport: Arc<dyn HttpTransport>,
     clock: Clock,
     cache: Mutex<HashMap<TokenCacheKey, CachedAccessToken>>,
+    in_flight: std::sync::Mutex<HashMap<TokenCacheKey, Arc<Notify>>>,
+}
+
+struct TokenFlightGuard<'a> {
+    map: &'a std::sync::Mutex<HashMap<TokenCacheKey, Arc<Notify>>>,
+    key: TokenCacheKey,
+    notify: Arc<Notify>,
+}
+
+impl Drop for TokenFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+        self.notify.notify_waiters();
+    }
 }
 
 impl TokenProvider {
@@ -601,6 +619,21 @@ impl TokenProvider {
             transport,
             clock,
             cache: Mutex::new(HashMap::new()),
+            in_flight: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn claim_flight(&self, cache_key: &TokenCacheKey) -> Result<Arc<Notify>, Arc<Notify>> {
+        let mut flights = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = flights.get(cache_key) {
+            Err(Arc::clone(existing))
+        } else {
+            let notify = Arc::new(Notify::new());
+            flights.insert(cache_key.clone(), Arc::clone(&notify));
+            Ok(notify)
         }
     }
 
@@ -622,27 +655,32 @@ impl TokenProvider {
             app_id: creds.app_id.clone(),
             generation: creds.generation,
         };
-        if let Some(cached) = self.cached_valid(&cache_key).await {
-            return Ok(cached);
-        }
+        let notify = loop {
+            if let Some(cached) = self.cached_valid(&cache_key).await {
+                return Ok(cached);
+            }
+            match self.claim_flight(&cache_key) {
+                Ok(notify) => break notify,
+                Err(waiter) => waiter.notified().await,
+            }
+        };
+        let _guard = TokenFlightGuard {
+            map: &self.in_flight,
+            key: cache_key.clone(),
+            notify,
+        };
 
         let scope = audience.scope_string()?;
         let kind = audience.request_kind();
         let token_endpoint = tenant_token_endpoint(&creds.tenant_id)?;
-        let token_url = TokenUrl::new(token_endpoint.clone())
-            .map_err(|_| ProtocolError::InvalidConfig("invalid token URL"))?;
-
-        let client = BasicClient::new(ClientId::new(creds.app_id.clone()))
-            .set_client_secret(ClientSecret::new(creds.client_secret.as_str().to_owned()))
-            .set_token_uri(token_url)
-            .set_auth_type(AuthType::RequestBody);
-
         let response = self
             .execute_oauth_exchange(
                 kind,
-                client
-                    .exchange_client_credentials()
-                    .add_scope(Scope::new(scope)),
+                token_endpoint,
+                creds.app_id.clone(),
+                Some(creds.client_secret.as_str().to_owned()),
+                scope,
+                None,
             )
             .await?;
 
@@ -664,32 +702,33 @@ impl TokenProvider {
             app_id: creds.app_id.clone(),
             generation: creds.generation,
         };
-        if let Some(cached) = self.cached_valid(&cache_key).await {
-            return Ok(cached);
-        }
+        let notify = loop {
+            if let Some(cached) = self.cached_valid(&cache_key).await {
+                return Ok(cached);
+            }
+            match self.claim_flight(&cache_key) {
+                Ok(notify) => break notify,
+                Err(waiter) => waiter.notified().await,
+            }
+        };
+        let _guard = TokenFlightGuard {
+            map: &self.in_flight,
+            key: cache_key.clone(),
+            notify,
+        };
 
         let token_endpoint = tenant_token_endpoint(&creds.tenant_id)?;
         let assertion = build_ps256_assertion(creds, &token_endpoint, (self.clock)())?;
-        let token_url = TokenUrl::new(token_endpoint)
-            .map_err(|_| ProtocolError::InvalidConfig("invalid token URL"))?;
-
-        let client = BasicClient::new(ClientId::new(creds.app_id.clone()))
-            .set_token_uri(token_url)
-            .set_auth_type(AuthType::RequestBody);
-
-        let request = client
-            .exchange_client_credentials()
-            .add_scope(Scope::new(scope))
-            .add_extra_param(
-                "client_assertion_type",
-                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-            )
-            .add_extra_param("client_assertion", assertion.as_str());
-
         let response = self
-            .execute_oauth_exchange(RequestKind::TokenSharePoint, request)
+            .execute_oauth_exchange(
+                RequestKind::TokenSharePoint,
+                token_endpoint,
+                creds.app_id.clone(),
+                None,
+                scope,
+                Some(assertion),
+            )
             .await?;
-        drop(assertion);
 
         self.store_token(cache_key, response).await
     }
@@ -735,54 +774,40 @@ impl TokenProvider {
     async fn execute_oauth_exchange(
         &self,
         kind: RequestKind,
-        request: oauth2::ClientCredentialsTokenRequest<
-            '_,
-            oauth2::basic::BasicErrorResponse,
-            oauth2::basic::BasicTokenResponse,
-        >,
+        token_endpoint: String,
+        app_id: String,
+        client_secret: Option<String>,
+        scope: String,
+        assertion: Option<Zeroizing<String>>,
     ) -> Result<oauth2::basic::BasicTokenResponse, ProtocolError> {
-        let transport = Arc::clone(&self.transport);
-        let clock = Arc::clone(&self.clock);
-        let http_adapter = move |req: OAuthHttpRequest| {
-            let transport = Arc::clone(&transport);
-            let clock = Arc::clone(&clock);
-            async move {
-                let url = Url::parse(&req.uri().to_string())
-                    .map_err(|_| ProtocolError::InvalidConfig("token request URL"))?;
-                let method = match *req.method() {
-                    http::Method::GET => HttpMethod::Get,
-                    http::Method::POST => HttpMethod::Post,
-                    _ => return Err(ProtocolError::InvalidInput("unsupported token HTTP method")),
-                };
-                let resp = transport
-                    .send(HttpRequest {
-                        kind,
-                        method,
-                        url,
-                        headers: req.headers().clone(),
-                        body: Some(req.into_body()),
-                        max_response_bytes: MAX_JSON_RESPONSE_BYTES,
-                    })
-                    .await
-                    .map_err(|e| map_transport_error(kind, e))?;
-                if resp.status != 200 {
-                    return Err(map_http_status(kind, resp.status, &resp.headers, clock()));
-                }
-                let mut builder = http::Response::builder().status(resp.status);
-                for (name, value) in &resp.headers {
-                    builder = builder.header(name, value);
-                }
-                builder
-                    .body(resp.body)
-                    .map_err(|_| ProtocolError::Decode {
-                        operation: kind.as_str(),
-                    })
-                    .map(|r: OAuthHttpResponse| r)
-            }
+        let token_url = TokenUrl::new(token_endpoint)
+            .map_err(|_| ProtocolError::InvalidConfig("invalid token URL"))?;
+        let mut client = BasicClient::new(ClientId::new(app_id))
+            .set_token_uri(token_url)
+            .set_auth_type(AuthType::RequestBody);
+        if let Some(secret) = client_secret {
+            client = client.set_client_secret(ClientSecret::new(secret));
+        }
+        let mut request = client
+            .exchange_client_credentials()
+            .add_scope(Scope::new(scope));
+        if let Some(ref jwt) = assertion {
+            request = request
+                .add_extra_param(
+                    "client_assertion_type",
+                    "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                )
+                .add_extra_param("client_assertion", jwt.as_str());
+        }
+
+        let oauth_client = OAuthTransportAdapter {
+            transport: Arc::clone(&self.transport),
+            clock: Arc::clone(&self.clock),
+            kind,
         };
 
-        request
-            .request_async(&http_adapter)
+        let result = request
+            .request_async(&oauth_client)
             .await
             .map_err(|err| match err {
                 oauth2::RequestTokenError::Request(proto) => proto,
@@ -797,7 +822,63 @@ impl TokenProvider {
                     status: None,
                     retry_after: None,
                 },
-            })
+            });
+        drop(assertion);
+        result
+    }
+}
+
+struct OAuthTransportAdapter {
+    transport: Arc<dyn HttpTransport>,
+    clock: Clock,
+    kind: RequestKind,
+}
+
+impl<'c> oauth2::AsyncHttpClient<'c> for OAuthTransportAdapter {
+    type Error = ProtocolError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<OAuthHttpResponse, Self::Error>> + Send + 'c>,
+    >;
+
+    fn call(&'c self, req: OAuthHttpRequest) -> Self::Future {
+        let transport = Arc::clone(&self.transport);
+        let clock = Arc::clone(&self.clock);
+        let kind = self.kind;
+        Box::pin(async move {
+            let url = Url::parse(&req.uri().to_string())
+                .map_err(|_| ProtocolError::InvalidConfig("token request URL"))?;
+            let method = match *req.method() {
+                http::Method::GET => HttpMethod::Get,
+                http::Method::POST => HttpMethod::Post,
+                _ => {
+                    return Err(ProtocolError::InvalidInput("unsupported token HTTP method"));
+                }
+            };
+            let resp = transport
+                .send(HttpRequest {
+                    kind,
+                    method,
+                    url,
+                    headers: req.headers().clone(),
+                    body: Some(req.into_body()),
+                    max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+                })
+                .await
+                .map_err(|e| map_transport_error(kind, e))?;
+            if resp.status != 200 {
+                return Err(map_http_status(kind, resp.status, &resp.headers, clock()));
+            }
+            let mut builder = http::Response::builder().status(resp.status);
+            for (name, value) in &resp.headers {
+                builder = builder.header(name, value);
+            }
+            builder
+                .body(resp.body)
+                .map_err(|_| ProtocolError::Decode {
+                    operation: kind.as_str(),
+                })
+                .map(|r: OAuthHttpResponse| r)
+        })
     }
 }
 
