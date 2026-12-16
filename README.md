@@ -497,7 +497,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 
 ## Install
 
-No stable release has been published yet. Until one is, install from the `edge` channel, which is refreshed from the newest commit on `main` that passes its checks:
+No stable release has been published yet. Until one is, install from the `edge` channel, which is refreshed when verified changes on `main` affect the shipped binary:
 
 ```sh
 curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
@@ -558,7 +558,7 @@ make ratchet        # lower the suppression baseline after removing a suppressio
 make check          # lint, the whole test suite, coverage and the audit by hand
 ```
 
-- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks its changed files reach, while a push to `main` runs all of them.
+- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks and Rust packages its changed files reach, while a push to `main` reuses matching pull-request verification or runs the full checks without it.
 - `make hooks` installs the pinned `ruff` and `mypy` hooks into `~/.cache/pre-commit` and needs network access. A commit made before that, or after a pinned tool changes, installs what it needs itself.
 - Command-line integration tests run the compiled binary against temporary application roots and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). A write fence over your live home fails any test in which instrukt would write there.
 

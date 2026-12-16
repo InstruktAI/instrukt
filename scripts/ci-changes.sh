@@ -8,6 +8,7 @@
 #   scripts/ci-changes.sh                    classify GITHUB_EVENT_NAME
 #   scripts/ci-changes.sh --classify         classify newline-separated stdin
 #   scripts/ci-changes.sh --range BASE HEAD  classify ancestor range BASE..HEAD
+#   scripts/ci-changes.sh --edge             decide edge macOS and build work
 set -eu
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -15,14 +16,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
-shell=false rust=false docs=false deps=false graphify=false t3=false python=false
-ratchet=false binary=false
-rust_mode=none rust_lib_mode=none rust_packages='' rust_lib_packages=''
-force_workspace_rust=false
-fallback_all=false
-reused=false
-pr_proof_eligible=false
-reason=classified
+reset_state() {
+    shell=false rust=false docs=false deps=false graphify=false t3=false python=false
+    ratchet=false binary=false
+    rust_mode=none rust_lib_mode=none rust_packages='' rust_lib_packages=''
+    force_workspace_rust=false
+    fallback_all=false
+    reused=false
+    pr_proof_eligible=false
+    reason=classified
+}
+
+reset_state
 
 everything() {
     shell=true rust=true docs=true deps=true graphify=true t3=true python=true
@@ -245,9 +250,96 @@ unreadable() {
     exit 0
 }
 
+emit_edge() {
+    printf '%s\n' \
+        "run_macos=$1" \
+        "run_build=$2" \
+        "rust_mode=$3" \
+        "rust_lib_mode=$4" \
+        "rust_packages=$5" \
+        "rust_lib_packages=$6" \
+        "reason=$7" \
+        "selection_complete=true"
+}
+
+edge_full() {
+    emit_edge true true workspace workspace '' '' "$1"
+    exit 0
+}
+
+run_edge_mode() {
+    head_sha="${HEAD_SHA:-}"
+    tag_sha="${TAG_SHA:-}"
+    if ! is_sha "$head_sha" || ! git rev-parse --verify "${head_sha}^{commit}" >/dev/null 2>&1; then
+        edge_full invalid-head-sha
+    fi
+    if [ -z "$tag_sha" ]; then
+        edge_full no-published-baseline
+    fi
+    if ! is_sha "$tag_sha" || ! git merge-base --is-ancestor "$tag_sha" "$head_sha" 2>/dev/null; then
+        edge_full unusable-tag-baseline
+    fi
+    tag_short=$(printf '%s' "$tag_sha" | cut -c1-12)
+    if ! release_state=$("$script_dir/edge-release-state.sh" 2>/dev/null) || [ "$release_state" != "published $tag_short" ]; then
+        edge_full unfinished-publication
+    fi
+    if [ "$tag_sha" = "$head_sha" ]; then
+        emit_edge false false none none '' '' already-published
+        exit 0
+    fi
+    reset_state
+    if ! diff_to_file "$tag_sha..$head_sha" "$tmp/edge_paths"; then
+        edge_full unreadable-published-diff
+    fi
+    classify_file "$tmp/edge_paths"
+    if [ "$fallback_all" = true ]; then
+        edge_full "$reason"
+    fi
+    edge_build=$binary
+    edge_macos=$rust
+    edge_mode=$rust_mode
+    edge_lib_mode=$rust_lib_mode
+    edge_pkgs=$rust_packages
+    edge_lib_pkgs=$rust_lib_packages
+    edge_reason=$reason
+
+    if [ "$edge_macos" = false ]; then
+        emit_edge false "$edge_build" none none '' '' "$edge_reason"
+        exit 0
+    fi
+
+    verified_sha=''
+    if evidence_out=$("$script_dir/ci-evidence.sh" --edge-macos-base "$tag_sha" "$head_sha" 2>/dev/null); then
+        verified_sha=$(printf '%s\n' "$evidence_out" | sed -n 's/^verified_sha=//p' | head -n 1)
+    fi
+    if is_sha "$verified_sha" && [ "$verified_sha" != "$tag_sha" ] && \
+        git merge-base --is-ancestor "$tag_sha" "$verified_sha" 2>/dev/null && \
+        git merge-base --is-ancestor "$verified_sha" "$head_sha" 2>/dev/null; then
+        if [ "$verified_sha" = "$head_sha" ]; then
+            edge_macos=false
+            edge_mode=none
+            edge_lib_mode=none
+            edge_pkgs=''
+            edge_lib_pkgs=''
+            edge_reason=macos-verified-at-head
+        elif diff_to_file "$verified_sha..$head_sha" "$tmp/macos_paths"; then
+            reset_state
+            classify_file "$tmp/macos_paths"
+            edge_macos=$rust
+            edge_mode=$rust_mode
+            edge_lib_mode=$rust_lib_mode
+            edge_pkgs=$rust_packages
+            edge_lib_pkgs=$rust_lib_packages
+            edge_reason=narrowed-from-verified-macos
+        fi
+    fi
+    emit_edge "$edge_macos" "$edge_build" "$edge_mode" "$edge_lib_mode" "$edge_pkgs" "$edge_lib_pkgs" "$edge_reason"
+    exit 0
+}
+
 case "${1:-}" in
 --classify)
-    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD]" >&2; exit 2; }
+    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD | --edge]" >&2; exit 2; }
     cat > "$tmp/paths"
     classify_file "$tmp/paths"
     emit
@@ -269,10 +361,14 @@ case "${1:-}" in
     emit
     exit 0
     ;;
+--edge)
+    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh --edge" >&2; exit 2; }
+    run_edge_mode
+    ;;
 '')
     ;;
 *)
-    echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD]" >&2
+    echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD | --edge]" >&2
     exit 2
     ;;
 esac
