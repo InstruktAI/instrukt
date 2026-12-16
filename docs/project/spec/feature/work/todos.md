@@ -136,6 +136,12 @@ contact GitHub; they show the todos as this computer's record holds them. When
 and what is read from GitHub is the contract in
 `project/instrukt/spec/feature/work/github-record`.
 
+<!-- planned:hold-records-who-it-waits-on -->
+The active listing includes the board sorting tip from
+`project/instrukt/spec/feature/work/github-record` for the selected project
+when this computer has recorded its board.
+<!-- /planned:hold-records-who-it-waits-on -->
+
 `instrukt todo update <slug>` changes supported metadata. A rename preserves
 durable identity and updates references. A kind change reroutes preparation
 and handles incompatible evidence explicitly. Rename and kind changes are

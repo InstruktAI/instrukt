@@ -256,14 +256,24 @@ board, it applies the sorts available in the project's REST field list in
 that order. A missing sort field leaves the other sorts in place. Reflection
 preserves the sort settings of views it reuses.
 
-When GitHub omits `Updated`, `instrukt tick` and `instrukt run` print the
-board and the following steps on standard output for each affected view
-they create, even if setup of another view fails.
+Setup can run unattended. Once this computer has recorded the project's
+board, the default `instrukt todo list` shows one sorting tip after the
+list, even when there are no active todos. It explains what to do if a
+new view lacks the `Updated` sort. The tip remains available after setup
+and makes no claim about the developer's current settings.
 
 - On `Board`, open the sort settings, keep or set `Needs you` ascending
   first, add `Updated` newest first as the second sort and save the view.
 - On `Needs you`, open the sort settings, select `Updated` newest first as
   the only sort and save the view.
+
+Sorting costs under `sdlc/policy/outside-call-cost` apply per project.
+Idle passes, passes that reuse all views and local listings make no
+sort-related GitHub calls. A setup pass that needs to create a view makes
+one charged REST read per field page, shared by both views. The sort keys
+travel in the existing creation request, one charged write per view
+attempted. Costs grow with the sum of field pages and creation attempts
+across the affected projects, independently of card count.
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
 <!-- planned-change:hold-records-who-it-waits-on -->
@@ -742,10 +752,11 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   And the Needs you view uses table layout filtered by needs-you:Yes
   And each Board column puts cards marked Needs you ahead of unmarked cards where that sort is available
   And setup applies Updated newest first within those groups and across the Needs you view where supported
-  And for each view created without Updated the developer sees the board and view in the command output
-  And that output explains how to save Updated newest first, second to Needs you on Board and alone on Needs you
   And each todo appears with its current record status
   And the Needs you field has only the red Yes option with its documented description
+  When the developer lists active work after unattended setup without the Updated sort
+  Then the list explains how to save Updated newest first in each affected GitHub view
+  And it keeps Needs you ascending first on Board and gives Updated as the only sort on Needs you
   When an unheld todo is drafting, being revised or awaiting independent review
   Then its Needs you marker is absent
   When a todo is held for something agents resolve without a person
