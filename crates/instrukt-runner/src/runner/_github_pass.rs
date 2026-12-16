@@ -365,6 +365,55 @@ fn load_cached_checks(
     }
 }
 
+fn load_cached_candidate_checks(
+    state: &RunnerState,
+    project: &instrukt_core::ids::ProjectSlug,
+    api_url: &str,
+    repository: &str,
+    commit: &CommitSha,
+    canonical_branch: &str,
+    reviewer: Option<&instrukt_core::github::Bot>,
+) -> Option<ci::CommitChecks> {
+    match ci::cached_candidate_checks(
+        state,
+        project,
+        api_url,
+        repository,
+        commit,
+        canonical_branch,
+        reviewer,
+    ) {
+        Ok(cached) => cached,
+        Err(error) => {
+            tracing::warn!(
+                event = "ci_cached_checks_unreadable",
+                project = %project,
+                commit = %commit,
+                error = %error
+            );
+            None
+        }
+    }
+}
+
+fn report_ci_error(
+    credentials: &dyn crate::interfaces::GitHubCredentials,
+    repository: &str,
+    project: &instrukt_core::ids::ProjectSlug,
+    err: &ci::CiError,
+) {
+    match err {
+        ci::CiError::Status { status, .. } => {
+            credentials.observe_http_status(repository, github::Operation::Observe, *status, false);
+        }
+        ci::CiError::RateLimited { status, .. } => {
+            credentials.observe_http_status(repository, github::Operation::Observe, *status, true);
+        }
+        _ => {}
+    }
+    tracing::warn!(event = "ci_unreadable", project = %project, error = %err);
+}
+
 /// The CI read of the GitHub pass: canonical, candidate and selected
 /// dependency heads, consuming the pre-built [`CiPlan`]. Returns `true` when
 /// all planned reads completed without deferral or error.
@@ -472,12 +521,13 @@ fn ci_read(
         // change request, owner-gate release, or local needs-work verdict) can
         // change the candidate's completed result against its cached CI state.
         if let Some(cand) = candidate.as_ref()
-            && let Some(cached_cand) = load_cached_checks(
+            && let Some(cached_cand) = load_cached_candidate_checks(
                 state,
                 &project.slug,
                 api_url,
                 repository,
                 cand,
+                &observed.canonical_branch,
                 reviewer_bot.as_ref(),
             )
         {
@@ -582,18 +632,33 @@ fn ci_read(
     if let Some(reviewer) = reviewer_bot.clone() {
         client = client.with_reviewer(reviewer);
     }
+    if let Some(cand) = candidate.as_ref()
+        && wanted.contains(cand)
+    {
+        client = client.with_candidate(cand.clone(), observed.canonical_branch.clone());
+    }
 
     let ordered_commits: Vec<CommitSha> = wanted.iter().cloned().collect();
     let commit_refs: Vec<&CommitSha> = ordered_commits.iter().collect();
     match client.read(&commit_refs, now) {
-        Ok(CiRead::States(states)) => {
+        Ok(CiRead::States {
+            commits: states,
+            candidate_policy_error,
+        }) => {
             let results: BTreeMap<CommitSha, ci::CommitChecks> =
                 ordered_commits.into_iter().zip(states).collect();
+            let policy_failed = candidate_policy_error.is_some();
+            if let Some(err) = &candidate_policy_error {
+                report_ci_error(credentials.as_ref(), repository, &project.slug, err);
+            }
 
             // Persist durable `read_heads` strictly off the network after the
             // read completed, skipping rows whose recorded head already matches.
+            // A candidate whose policy could not be established stays owed and
+            // does not advance its `read_heads` row.
             let mut to_record: Vec<(ReadSubjectKind, &str, &CommitSha)> = Vec::new();
-            if let Some(sha) = candidate.as_ref()
+            if !policy_failed
+                && let Some(sha) = candidate.as_ref()
                 && results.contains_key(sha)
                 && read_heads.get(&(ReadSubjectKind::Candidate, CANDIDATE_SUBJECT_KEY.to_owned()))
                     != Some(sha)
@@ -621,18 +686,25 @@ fn ci_read(
                 tracing::warn!(event = "read_heads_record_failed", project = %project.slug, error = %error);
             }
             for sha in results.keys() {
+                if policy_failed && candidate.as_ref() == Some(sha) {
+                    continue;
+                }
                 trigger.owed.ci_commits.remove(sha);
+            }
+            if policy_failed && let Some(cand) = candidate.as_ref() {
+                trigger.owed.ci_commits.insert(cand.clone());
             }
 
             let fallback_candidate = if let Some(cand) = candidate.as_ref()
                 && !results.contains_key(cand)
             {
-                load_cached_checks(
+                load_cached_candidate_checks(
                     state,
                     &project.slug,
                     api_url,
                     repository,
                     cand,
+                    &observed.canonical_branch,
                     reviewer_bot.as_ref(),
                 )
             } else {
@@ -696,7 +768,7 @@ fn ci_read(
                     }
                 }
             }
-            true
+            !policy_failed
         }
         Ok(CiRead::Deferred(until)) => {
             trigger.owed.ci_commits.extend(wanted);
@@ -704,27 +776,8 @@ fn ci_read(
             false
         }
         Err(err) => {
-            match err {
-                ci::CiError::Status { status, .. } => {
-                    credentials.observe_http_status(
-                        repository,
-                        github::Operation::Observe,
-                        status,
-                        false,
-                    );
-                }
-                ci::CiError::RateLimited { status, .. } => {
-                    credentials.observe_http_status(
-                        repository,
-                        github::Operation::Observe,
-                        status,
-                        true,
-                    );
-                }
-                _ => {}
-            }
+            report_ci_error(credentials.as_ref(), repository, &project.slug, &err);
             trigger.owed.ci_commits.extend(wanted);
-            tracing::warn!(event = "ci_unreadable", project = %project.slug, error = %err);
             false
         }
     }
