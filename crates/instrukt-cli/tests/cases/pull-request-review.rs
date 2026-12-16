@@ -1091,7 +1091,8 @@ fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, St
                     "pull_requests": "read",
                     "issues": "write",
                     "checks": "read",
-                    "statuses": "read"
+                    "statuses": "read",
+                    "metadata": "read"
                 }),
             )
             .unwrap();

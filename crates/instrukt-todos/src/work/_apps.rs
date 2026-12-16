@@ -140,10 +140,8 @@ impl GitHubAccess {
         &self,
     ) -> Result<instrukt_runner::interfaces::ReviewIdentities, AppError> {
         let identity = self.load_identity()?;
-        let reviewer = identity
-            .selected(Some(instrukt_core::config::REVIEW_ROLE))
-            .bot
-            .clone();
+        let reviewer_app = identity.selected(Some(instrukt_core::config::REVIEW_ROLE));
+        let reviewer = reviewer_app.bot.clone();
         Ok(instrukt_runner::interfaces::ReviewIdentities {
             trusted_bots: identity
                 .apps
@@ -152,6 +150,7 @@ impl GitHubAccess {
                 .filter(|bot| bot != &reviewer)
                 .collect(),
             reviewer,
+            reviewer_app_id: reviewer_app.app_id,
         })
     }
     pub(super) fn configured_bots(&self) -> Result<Vec<Bot>, AppError> {
@@ -401,6 +400,7 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
             ("checks", "read"),
             ("statuses", "read"),
             ("contents", "read"),
+            ("metadata", "read"),
         ],
         Operation::ReviewObserve => &[
             ("pull_requests", "read"),

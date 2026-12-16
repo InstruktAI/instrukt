@@ -1383,20 +1383,6 @@ impl FakeOAuthMcp {
         })
         .unwrap()
     }
-
-    /// Issue a valid `(access_token, refresh_token)` pair for `email` directly
-    /// in the fake AS, simulating an already-completed browser sign-in without
-    /// requiring NATS/ingress.
-    pub fn issue_session_tokens(&self, email: &str) -> (String, String) {
-        let mut s = self.state.lock().unwrap();
-        s.next_token_id += 1;
-        let id = s.next_token_id;
-        let access = format!("fake-access-{id}-{}", email.replace('@', "_"));
-        let refresh = format!("fake-refresh-{id}-{}", email.replace('@', "_"));
-        s.tokens.insert(access.clone(), email.to_owned());
-        s.refresh_tokens.insert(refresh.clone(), email.to_owned());
-        (access, refresh)
-    }
 }
 
 impl Drop for FakeOAuthMcp {

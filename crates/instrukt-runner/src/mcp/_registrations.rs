@@ -843,59 +843,6 @@ pub(super) fn ensure_dynamic_registration(
     .map_err(McpError::State)
 }
 
-/// Read-only lookup for an active (unretired) dynamic client registration
-/// matching `(company, server, return_id, issuer)`. Never performs DCR and
-/// never requires `ingress.url`, used by `SignInMode::ExistingOnly` token refresh.
-pub(crate) fn find_active_dynamic_registration(
-    home: &Home,
-    company: &ProjectSlug,
-    server: &ProjectSlug,
-    return_id: &str,
-    issuer: &str,
-) -> Result<Option<Registration>, McpError> {
-    let row = {
-        let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))? else {
-            return Ok(None);
-        };
-        read.conn()
-            .query_row(
-                "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
-                 FROM mcp_registrations
-                 WHERE company = ?1 AND server = ?2 AND return_id = ?3
-                   AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
-                   AND issuer = ?4
-                 LIMIT 1",
-                params![company.as_str(), server.as_str(), return_id, issuer],
-                |r| {
-                    let sr: Option<i64> = r.get(5)?;
-                    Ok(Registration {
-                        return_id: r.get(0)?,
-                        issuer: r.get(1)?,
-                        client_id: r.get(2)?,
-                        client_secret: r.get(3)?,
-                        return_address: r.get(4)?,
-                        signed_return: sr.map(|v| v != 0),
-                    })
-                },
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(read.path()))?
-    };
-    let Some(mut reg) = row else {
-        return Ok(None);
-    };
-    if let Some(raw_secret) = reg.client_secret {
-        let key = StateCredentialKey::load(home)?;
-        reg.client_secret = Some(key.decrypt(
-            CredentialAad::McpRegistrationClientSecret {
-                return_id: &reg.return_id,
-            },
-            &raw_secret,
-        )?);
-    }
-    Ok(Some(reg))
-}
-
 /// A shared host registration outlives every referencing login and retained sign-in,
 /// including those belonging to a company.
 pub(super) fn prune_retired_host_clients(

@@ -53,26 +53,27 @@ reactions) and emits
 the candidate commit and check outcome. Promotion applies to
 exactly the verified commit; a different commit does not inherit that result.
 
-A candidate's CI result is read from the commit's combined status and its
-check runs:
+The candidate's own statuses and check runs are judged against the checks
+GitHub requires on the canonical branch. A required result belongs to that
+exact candidate and, where GitHub specifies a source, to that source.
+A check on the canonical head cannot satisfy a candidate requirement.
 
-- **Green:** the combined status is `success`, or there are no statuses, and
-  every check run has completed as `success`, `neutral` or `skipped`; at least
-  one status or check run exists.
-- **Red:** any status or check run has failed.
-- **Pending:** anything is still running, or nothing has reported yet.
-- **`no_ci`:** nothing has reported for the candidate and the canonical
-  head carries no status and no check run; the project has no CI.
+- **Red** follows any failed status or check run, even while another result
+  is missing.
+- **Green** requires at least one CI result, successful statuses and all
+  check runs completed with success, neutral or skipped conclusions. Every
+  required CI check needs a successful status or a successful or neutral
+  run. A skipped run supplies no evidence that a required check ran.
+- **Pending** covers unfinished checks, missing required results and
+  requirements that cannot be established. None of these completes CI.
+- **`no_ci`** applies only under Project without CI below.
 
-On a project that opted in to automatic review, the reviewer bot's review
-status is not a CI result (`project/instrukt/spec/feature/work/github-apps`).
-Classification leaves it out, and a project whose commits carry nothing else
-has no CI. There a
-candidate's result is complete only once its review is, read from work's
-answer on the candidate commit
+On projects with automatic review, the reviewer bot's review status belongs
+to the review gate even when the canonical branch requires it. That status
+alone leaves the project eligible for `no_ci`. The candidate still waits
+for review. The first applicable row decides its result from work's answer
 (`project/instrukt/spec/feature/work/github-apps`, Admission of review
-evidence) and from the review status the commit carries. The first row that
-applies decides.
+evidence) and the review status on that commit.
 
 | Work's answer on the candidate commit, and its review status | The candidate's result |
 | --- | --- |
@@ -252,10 +253,9 @@ uses graph freshness as an integration check.
 
 ### Project without CI
 
-Whether a project has CI is decided from the canonical branch's head commit,
-never from a candidate: a canonical head carrying no status and no check run
-means the project has no CI. A just-pushed candidate with nothing reported yet
-is pending, not evidence of a project without CI.
+A candidate with nothing reported qualifies for `no_ci` only when the
+canonical branch requires no CI checks and its head carries no CI status or
+check run. Otherwise the candidate waits for its own results.
 
 A `no_ci` result identifies the exact candidate and the absence of CI
 evidence. Local verification outcomes apply to the commit tested.
@@ -427,13 +427,22 @@ But when a later head that contains the commit is approved after the revision
 Then a candidate containing that head is judged by its coverage as before
 ```
 
+### UC-IG9: A developer's integrator waits for missing required checks
+
+```gherkin
+Given a developer's canonical branch requires CI checks
+And only unrelated checks have run on the integration candidate
+When all those checks pass
+Then the developer's integrator receives no CI completion for that candidate
+```
+
 ## Known caveats
 
-- A candidate that introduces CI into a project whose canonical head has none
-  is judged `no_ci` when a tick reads it before its CI reports, and is then
-  verified locally. Once its CI reports on the canonical branch, a red result
-  is reported as a failing canonical branch (`runner.main_failing`), and CI
-  governs from then on.
+- When the canonical branch requires no CI checks and its head has none,
+  a candidate introducing CI can be judged `no_ci` before its checks report.
+  Local verification applies in that case. Once CI reports on the canonical
+  branch, a red result is reported as a failing canonical branch
+  (`runner.main_failing`).
 
 ## See Also
 

@@ -26,7 +26,7 @@ pub(super) const REVIEW_BODY_LIMIT: usize = 65_536;
 /// What an installation of each App may do on a repository unless a test set
 /// otherwise.
 fn default_installation_permissions() -> Value {
-    json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","organization_projects":"write"})
+    json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","metadata":"read","organization_projects":"write"})
 }
 
 pub(super) struct Canned {
