@@ -163,7 +163,8 @@ Two cases determine where the PRD's basis comes from:
   On first entry decide a mismatch as above. For a confirmed feature,
   elicit only the missing product decisions. If the human is unavailable,
   name the gap against `@input`, place a hold through `instrukt todo update`
-  whose reason states the open product question, and stop before drafting.
+  whose reason states the open product question and which waits on a person
+  (`sdlc/policy/todo-creation-discipline`), and stop before drafting.
   Continue the
   feature route when elicitation or refinement has settled those decisions.
   The answers are the basis for the PRD and its approval.
@@ -493,7 +494,7 @@ architecture, planning, or build once approved.
 - **No human answers an elicitation question.** Treat the `input` artifact as
   the only authorized basis. Write no PRD content the input cannot support;
   record the gap as an Open question, place a hold through `instrukt todo
-  update` whose reason states it, and stop.
+  update` whose reason states it and which waits on a person, and stop.
 - **A related todo's session is down or flaky (step 1.6).** Do not block intake
   on the best-effort message. The recorded `after` edge is the backbone; the
   message is an enhancement. Record the edge and proceed.

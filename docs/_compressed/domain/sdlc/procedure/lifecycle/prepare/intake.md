@@ -1,5 +1,5 @@
 ---
-source_sha256: 1e3cdfb2825374a1611373501bf75b20d2de5c1d1befd33e1575dbdea86987dc
+source_sha256: a0e52ac88032b9a9427ed33a78c1a5d659a3681368d102641569a26baec58573
 model: claude-fable-5-2
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
@@ -22,7 +22,7 @@ model: claude-fable-5-2
 <!-- @config: runtime.message_peer -->
 ### 1. Establish mode and orient
 - MUST apply artifact discovery per `sdlc/policy/preparation-artifact-quality` first: `instrukt todo artifacts list {slug}`; walk governing contracts/existing specs before PRD or feature-spec draft; ground existing behavioral contracts/use cases; re-entry read relevant existing artifacts incl `architecture`, `implementation-plan`, `log`.
-- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); first entry mismatch -> decide as above; confirmed feature -> elicit only missing product decisions, human absent -> no draft, name gap against `@input`, hold via `instrukt todo update` with reason stating open product question, stop; settlement through elicitation/refinement -> continue feature PRD + approval from answers.
+- `input` exists -> MUST read fully before anything else; human dump/agent handoff behavioral scope basis; ground factual claims/named mechanisms vs current substrate/principles (`general/policy/human-contract`, `sdlc/policy/preparation-artifact-quality`); first entry mismatch -> decide as above; confirmed feature -> elicit only missing product decisions, human absent -> no draft, name gap against `@input`, hold via `instrukt todo update` with reason stating open product question and waiting on person (`sdlc/policy/todo-creation-discipline`), stop; settlement through elicitation/refinement -> continue feature PRD + approval from answers.
 - no `input`, human present -> elicit PO directly; no slug -> create before writing artifacts.
 ### 1.5 Confirm behavioral feature intent (hard gate before authoring)
 - MUST before PRD/feature spec ground observer and changed observable outcome from input/current contract; silence not classification; genuinely intent-owned residue -> one focused question.
@@ -85,5 +85,5 @@ model: claude-fable-5-2
 - human returns to draft without them -> draft/review findings visible in session, human stamps `prd_approved` | refines.
 - sparse/contradictory input -> BA specific gaps, targeted human questions, no invention; unresolvable gaps Open questions in PRD.
 - PO contradicts standing wishes -> BA names contradiction in conversation and captures in PRD Constraints section.
-- no human answers elicitation -> `input` only authorized basis, no unsupported PRD content, record gap Open question, hold via `instrukt todo update` with reason stating it, stop.
+- no human answers elicitation -> `input` only authorized basis, no unsupported PRD content, record gap Open question, hold via `instrukt todo update` with reason stating it and waiting on person, stop.
 - related session down/flaky (1.6) -> never block on best-effort message, record `after` edge and proceed.
