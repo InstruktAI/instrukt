@@ -81,6 +81,7 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   pins when it enables the hook, or by the first commit or every-file run
   that needs it. That installation and the tool's first run after it are not
   counted in the ten seconds. No commit is refused because a tool is missing.
+<!-- planned-change:ci-runs-only-what-changed-inputs-reach -->
 - GitHub CI runs every check in `.pre-commit-config.yaml` over every file
   without running colocated unit tests more than once per selected platform
   or repeating OS-independent checks across platforms:
@@ -139,6 +140,44 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   and on which the macOS suite then passed, refreshes the `edge` release
   binaries for the same targets (`project/instrukt/spec/domain/distribution`).
   No release binary is built from a revision that did not pass those checks.
+<!-- change:ci-runs-only-what-changed-inputs-reach -->
+- Linux checks the inputs a pull request changes. Each required check
+  reports on every pull request, including when its steps have no work.
+  The result distinguishes a deliberate skip, reused verification and a
+  check that ran. A selected check needs successful completion evidence.
+  Linux runs platform-independent checks once and builds the selected
+  test binaries once for parallel shards. Every selected partition must pass.
+- A push to `main` still produces a `ci` result for that commit. It reuses
+  successful pull-request verification only for the same commit, repository,
+  integration base and check scope. Without that evidence it runs the checks
+  itself. A tagged release runs all Linux and macOS checks on the tag.
+- `scripts/ci-changes.sh` selects checks from the union of changed inputs,
+  counting both paths of a move and the old path of a deletion. A change to
+  the pipeline, its selector or its tool pins runs everything. Unreadable
+  changes, unknown paths, unresolved ownership and failed classification
+  also run everything. CI discards partial output from a failed classifier.
+- Linux and macOS select the same Rust packages for the same change.
+  Each changed crate and each crate that reads a changed input brings its
+  transitive dependents, including test dependents. The checks cover clippy
+  across targets, the package tests and applicable doctests. Scripts, fixtures,
+  shipped configuration and documents read by tests count even when the binary
+  omits them. Workspace-wide build inputs reach the whole workspace.
+- On Linux, commit checks run over all files for the checks reached, with
+  shell, Python, formatting and the size and suppression ratchet selected
+  by their inputs. Dependency and pinned contract checks follow their own
+  inputs. A change confined to documents or configuration that Rust does
+  not read, including root `instrukt.yaml`, runs validation with the built
+  CLI, including document, configuration, coverage, entrypoint, compressed
+  unit and budget checks, without a test archive or shards.
+  For a pull request from a pre-fold todo branch `<slug>/work` with a valid
+  todo slug, units and budget evaluate that todo as delivered. All other
+  runs evaluate the current contract.
+- On `main`, only the edge refresh calls macOS, and only for changes reaching
+  its checks since the last verified revision. A newer head inherits any
+  unverified changes. A failed or cancelled check supplies no verification.
+  Pull requests stay independent of hosted macOS capacity. Release eligibility
+  and ordering belong to `project/instrukt/spec/domain/distribution`.
+<!-- /planned-change:ci-runs-only-what-changed-inputs-reach -->
 - Code is synchronous by default; a crate that needs concurrent network I/O
   keeps it behind its own interface. Clippy runs with `-D warnings`, denying
   `dbg_macro` and `print_stdout` outside the command output writer.
@@ -204,6 +243,7 @@ A missing tool is installed, not asked for: installing it is idempotent, and
 a refusal would only make a developer run the command the check could have
 run itself.
 
+<!-- planned-change:ci-runs-only-what-changed-inputs-reach -->
 Running OS-independent checks once on Linux and compiling the Linux test
 archive once for parallel shards keeps pull-request feedback fast. Linux is
 the platform no author runs locally, so pull requests are gated there. The
@@ -224,6 +264,17 @@ check its files do not reach. A document a test reads is that test's input:
 sparing its change the suite would let a pull request pass that then turns
 `main` red. An unnamed, unreadable or unclassified change runs everything, so a
 gap in the classification costs time, never a missed check.
+<!-- change:ci-runs-only-what-changed-inputs-reach -->
+The integration candidate can reach main unchanged. Running Linux checks
+again would answer the same question twice. Reusing verification and selecting packages
+by their readers keeps unrelated edits off the test runners. A document
+compiled into a test matters as much as the test source.
+
+Hosted macOS capacity limits how quickly edge can advance. Comparing with
+verified work keeps a burst of pushes from losing coverage when a newer head
+overtakes an earlier one. Uncertain selection costs extra work because a
+missed input could otherwise reach a release unchecked.
+<!-- /planned-change:ci-runs-only-what-changed-inputs-reach -->
 
 ## Scope
 
