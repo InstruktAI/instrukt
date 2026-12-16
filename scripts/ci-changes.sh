@@ -46,7 +46,7 @@ is_pipeline_override() {
     case "$1" in
     .github/workflows/* | \
         scripts/ci-changes.sh | scripts/rust-crates.py | scripts/ci-packages.sh | \
-        scripts/ci-evidence.sh | scripts/test-tools.env | \
+        scripts/ci-evidence.sh | scripts/ci-evidence.py | scripts/test-tools.env | \
         scripts/ci-ubuntu-build.sh | scripts/ci-ubuntu-shard.sh | \
         scripts/ci-verify-jobs.sh | scripts/ci-macos.sh | \
         scripts/install-nats-server.sh | scripts/commit-checks.sh | \
