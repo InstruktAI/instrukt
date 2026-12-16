@@ -17,8 +17,9 @@ discussion. The answer stays with that audience.
 
 The Teams setup available through
 `project/instrukt/spec/feature/configuration/configuration-editing` identifies
-the Entra registration, Azure Bot and Teams channel, public messaging address,
-Teams app package and installation steps. It names each credential and its
+how to register the company’s Azure-managed bot and its Entra application,
+enable Teams, route the public HTTPS endpoint, and package and install the
+Teams app with personal file support. It names each credential and its
 company secret. Setup and diagnostics never display credential values.
 
 Only authenticated Teams deliveries for the configured tenant and bot can
@@ -37,13 +38,25 @@ The bot’s own posts and service notices never start turns.
 
 The connector preserves the sender, message, time, conversation and any
 channel thread. It distinguishes the addressing mention from the member’s
-words and supplies current provider evidence of membership and administrator
-standing. A display name or a role claimed in a message establishes neither.
-It supplies available earlier messages from the same discussion, which can
-be empty, without requiring permission to read unrelated discussions.
+words. It checks for current full membership in the configured tenant.
+Guest access or participation in a chat alone does not establish membership.
+The connector identifies no speaker as a company administrator, including
+team owners and tenant administrators (`sdlc/policy/security-awareness`).
+
+Only addressed messages reach the company. The connector supplies no
+earlier discussion with a question. Members include any needed background
+in the message that mentions the bot.
 Admission, context selection and explicit replies follow
-`project/instrukt/spec/feature/company/conversations`. Files carried by the
-message follow `project/instrukt/spec/feature/company/message-attachments`.
+`project/instrukt/spec/feature/company/conversations`.
+
+### Files
+
+The connector names and fetches files Teams delivers with an addressed
+message under `project/instrukt/spec/feature/company/message-attachments`.
+Members send documents in personal chat. In group chats and channels the
+bot receives no document attachment, so the agent receives neither the
+document nor a missing-file notice for it. The mention text still reaches
+the agent subject to admission.
 
 ## Use cases
 
