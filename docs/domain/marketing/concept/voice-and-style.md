@@ -23,16 +23,19 @@ cadence, rhythm, sentence length, and verb choice reliably:
 
 ### 1. Existing body of work
 
-The owner points to writing or speech that already sounds right:
+The owner points to finished writing that already sounds right:
 
-- **Own best material:** emails, essays, talks, or transcripts the founder or
-  company stands behind.
+- **Own best material:** emails, essays, articles, or prepared talks the
+  founder or company wrote, refined, and stands behind.
 - **External reference work:** named authors, publications, or brands whose
   cadence fits the business (for example, pairing one brand's editorial
   restraint with an essayist's plainspoken directness).
 
 Reference works lend craft, pacing, and restraint; the words on the page stay
 the business's own.
+
+What an owner says in conversation or dictation tells the session what is
+true and what the owner wants said. The voice comes from finished writing.
 
 Each kind of sample text has one home:
 
@@ -73,9 +76,8 @@ the blend's proportions, and writes with that prose in view.
 Every voice brief pairs its anchor with:
 
 - **Three to five sample passages of the wanted voice** in the business's
-  actual domain, taken from text the business may keep: the owner's own
-  sentences, spoken or written, or writing its author gave the business. Each
-  shows the cadence, vocabulary, and restraint a
+  actual domain, taken from finished writing the business may keep: the
+  owner's own, or writing its author gave the business. Each shows the cadence, vocabulary, and restraint a
   fresh session reproduces. The brief holds wanted prose only
   (`general/principle/priming`).
 - **Per-audience modulation:** how the voice shifts cleanly across bound

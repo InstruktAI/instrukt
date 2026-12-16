@@ -93,12 +93,12 @@ than improvised per page.
 6. **Establish the voice brief with the owner.** Present the concrete
    voice-anchoring options from `marketing/concept/voice-and-style` so the
    human owner can choose how the business sounds:
-   - point to an existing body of work (their own writing/speech or external
+   - point to an existing body of work (their own finished writing or external
      authors, publications, or brands whose cadence fits);
    - choose one starter flavor or a weighted blend when no reference work is
      ready; or
    - combine both, then lock the voice with three to five sample passages of
-     the wanted voice in the project's domain (the owner's own sentences or
+     the wanted voice in the project's domain (the owner's own finished writing or
      writing its author gave the business) plus how the voice modulates
      across bound audiences, and record each reference writer by name with
      where to read them.
