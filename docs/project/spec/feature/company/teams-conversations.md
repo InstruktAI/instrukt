@@ -1,7 +1,7 @@
 ---
-description: A company member asks the agent privately in Microsoft Teams or mentions it in a shared conversation and gets the answer where they asked.
+description: Members bring their company’s agent into a Teams discussion with its context and files, and designated Entra administrators can act for the company.
 delivered_by: [teams-connector]
-binding_reservations: {UC-TM1: teams-connector, UC-TM2: teams-connector}
+binding_reservations: {UC-TM1: teams-connector, UC-TM2: teams-connector, UC-TM3: teams-connector, UC-TM4: teams-connector}
 ---
 # Microsoft Teams Conversations — Spec
 
@@ -19,8 +19,17 @@ The Teams setup available through
 `project/instrukt/spec/feature/configuration/configuration-editing` identifies
 how to register the company’s Azure-managed bot and its Entra application,
 enable Teams, route the public HTTPS endpoint, and package and install the
-Teams app with personal file support. It names each credential and its
-company secret. Setup and diagnostics never display credential values.
+Teams app. It names each credential and its company secret. Setup and
+diagnostics never display credential values.
+
+The setup lists each required permission, its purpose, reach and approver.
+The tenant administrator authorizes Microsoft Graph reads for files,
+tenant membership and the configured Entra administrator mapping. The app
+requests resource-specific consent for channel messages in the installed
+team (`ChannelMessage.Read.Group`) and group chat messages in the installed
+chat (`ChatMessage.Read.Chat`). Setup identifies the corresponding owner’s
+installation consent and makes clear that this includes unmentioned messages.
+Missing grants are identified before setup is reported complete.
 
 Only authenticated Teams deliveries for the configured tenant and bot can
 reach the declaring company. A request that cannot be verified or matched
@@ -40,23 +49,32 @@ The connector preserves the sender, message, time, conversation and any
 channel thread. It distinguishes the addressing mention from the member’s
 words. It checks for current full membership in the configured tenant.
 Guest access or participation in a chat alone does not establish membership.
-The connector identifies no speaker as a company administrator, including
-team owners and tenant administrators (`sdlc/policy/security-awareness`).
+For each addressed message the connector checks the speaker’s Entra identity
+against the directory roles or security groups the company designates in
+that tenant. Only a full member with a current active assignment to a
+designated role or current membership in a designated group qualifies as
+an administrator. Team ownership and installation consent confer no such
+authority. An unavailable check leaves standing unresolved
+(`sdlc/policy/security-awareness`).
 
-Only addressed messages reach the company. The connector supplies no
-earlier discussion with a question. Members include any needed background
-in the message that mentions the bot.
+The connector supplies earlier discussion from the consented group chat or
+channel thread, including messages without a mention. It preserves speakers,
+addressing and authorship evidence and supplies the context limit. Reading
+a message for context never starts a turn or authorizes its writer to act.
+No other chat or thread, private platform message or service notice enters
+that discussion. A failed required read is distinct from an empty discussion.
 Admission, context selection and explicit replies follow
 `project/instrukt/spec/feature/company/conversations`.
 
 ### Files
 
-The connector names and fetches files Teams delivers with an addressed
-message under `project/instrukt/spec/feature/company/message-attachments`.
-Members send documents in personal chat. In group chats and channels the
-bot receives no document attachment, so the agent receives neither the
-document nor a missing-file notice for it. The mention text still reaches
-the agent subject to admission.
+The connector identifies files attached to the addressed Teams message in
+personal chats, group chats and channels, including stored documents absent
+from the bot notification. It uses consented Microsoft Graph access only
+for files verified as shared with that audience on that message. A pasted
+URL or an attachment on a context message does not authorize retrieval.
+It fetches content only after admission and reports inaccessible files
+under `project/instrukt/spec/feature/company/message-attachments`.
 
 ## Use cases
 
@@ -73,8 +91,27 @@ And the agent’s answer appears only in that personal chat
 
 ```gherkin
 Given a company member is discussing a question in a Teams channel thread
+And the team has granted access to the discussion
 And a message in that thread names the bot in plain text
 When the member mentions the bot in a follow-up question
 Then only the follow-up addresses the agent
+And the connector supplies the earlier discussion in that thread as context
 And the agent’s answer appears as a reply in that thread
+```
+
+### UC-TM3: Share a document with the agent in a group chat
+
+```gherkin
+Given a company member can ask the agent for help in a connected Teams group chat
+When the member mentions the bot and attaches a document shared with that chat
+Then the connector makes the attached document available with the question
+```
+
+### UC-TM4: Identify a company administrator in Teams
+
+```gherkin
+Given the company designates an Entra security group for its administrators
+And a full tenant member belongs to that group without owning the team
+When the member addresses the Teams bot
+Then the connector identifies that speaker as a company administrator
 ```
