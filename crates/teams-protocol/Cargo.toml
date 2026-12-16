@@ -1,0 +1,34 @@
+[package]
+name = "teams-protocol"
+description = "Narrow Microsoft Teams Bot Connector, Graph, Directory, Files, and SharePoint REST protocol client over an injected single-attempt HTTP transport."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+hex.workspace = true
+html5gum.workspace = true
+http.workspace = true
+httpdate.workspace = true
+jiff.workspace = true
+jsonwebtoken.workspace = true
+oauth2.workspace = true
+percent-encoding.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1.54", default-features = false, features = ["sync", "time"] }
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+aws-lc-rs.workspace = true
+tokio = { version = "1.54", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,585 @@
+//! Protocol exchange tests for `teams-protocol` using generated ephemeral RSA
+//! signing material and a controlled single-attempt HTTP boundary.
+
+use std::collections::VecDeque;
+use std::error::Error;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::KeyPair as _;
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use http::HeaderMap;
+use http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
+use jiff::{SignedDuration, Timestamp};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use serde::Serialize;
+use serde_json::{Value, json};
+use teams_protocol::{
+    ActivityAttachment, BOT_CONNECTOR_ISSUER, BOT_OPENID_CONFIG_URL, BotCredentials,
+    BotTokenVerifier, Clock, ConnectedGroupClaim, ConnectorClient, ConversationShape, GraphClient,
+    HttpRequest, HttpResponse, HttpTransport, MSTEAMS_ENDORSEMENT, OutboundPayload, ProtocolError,
+    RequestKind, SharePointClient, SiteReaderCredentials, TokenAudience, TokenProvider,
+    TransportError, VerifiedActivity, parse_connected_group_claim, strip_bot_mentions_html,
+    verify_activity,
+};
+use url::Url;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const TENANT_ID: &str = "11111111-2222-3333-4444-555555555555";
+const BOT_APP_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const READER_APP_ID: &str = "99999999-8888-7777-6666-555555555555";
+const SERVICE_URL: &str = "https://smba.trafficmanager.net/emea";
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct EphemeralRsa {
+    pkcs8_pem: String,
+    n_b64: String,
+    e_b64: String,
+}
+
+impl EphemeralRsa {
+    fn generate() -> Result<Self, Box<dyn Error>> {
+        let kp = KeyPair::generate(KeySize::Rsa2048).map_err(|_| "generate ephemeral RSA-2048")?;
+        let der: Pkcs8V1Der<'static> = kp.as_der().map_err(|_| "marshal PKCS#8")?;
+        let b64 = STANDARD.encode(der.as_ref());
+        let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(chunk)?);
+            pem.push('\n');
+        }
+        pem.push_str("-----END PRIVATE KEY-----\n");
+        let pub_key = kp.public_key();
+        let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.modulus().big_endian_without_leading_zero());
+        let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.exponent().big_endian_without_leading_zero());
+        Ok(Self {
+            pkcs8_pem: pem,
+            n_b64,
+            e_b64,
+        })
+    }
+
+    fn encoding_key(&self) -> Result<EncodingKey, Box<dyn Error>> {
+        Ok(EncodingKey::from_rsa_pem(self.pkcs8_pem.as_bytes())?)
+    }
+
+    fn decoding_key(&self) -> Result<DecodingKey, Box<dyn Error>> {
+        Ok(DecodingKey::from_rsa_components(&self.n_b64, &self.e_b64)?)
+    }
+
+    fn jwk(&self, kid: &str, endorsements: &[&str]) -> Value {
+        json!({
+            "kty": "RSA",
+            "use": "sig",
+            "alg": "RS256",
+            "kid": kid,
+            "n": self.n_b64,
+            "e": self.e_b64,
+            "endorsements": endorsements,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct BotJwtClaims<'a> {
+    iss: &'a str,
+    aud: &'a str,
+    exp: i64,
+    nbf: i64,
+    iat: i64,
+    serviceurl: &'a str,
+}
+
+fn sign_bot_jwt(
+    key: &EphemeralRsa,
+    kid: &str,
+    aud: &str,
+    service_url: &str,
+    now: Timestamp,
+) -> Result<String, Box<dyn Error>> {
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(kid.to_owned());
+    let claims = BotJwtClaims {
+        iss: BOT_CONNECTOR_ISSUER,
+        aud,
+        exp: now.as_second() + 3600,
+        nbf: now.as_second() - 60,
+        iat: now.as_second(),
+        serviceurl: service_url,
+    };
+    Ok(encode(&header, &claims, &key.encoding_key()?)?)
+}
+
+struct RecordedRequest {
+    kind: RequestKind,
+    url: String,
+    has_authorization: bool,
+    body: Option<Vec<u8>>,
+}
+
+type Responder = Box<dyn Fn(&HttpRequest) -> Result<HttpResponse, TransportError> + Send + Sync>;
+
+struct ScriptedTransport {
+    recorded: Mutex<Vec<RecordedRequest>>,
+    responses: Mutex<VecDeque<Responder>>,
+}
+
+impl ScriptedTransport {
+    fn new(responders: Vec<Responder>) -> Arc<Self> {
+        Arc::new(Self {
+            recorded: Mutex::new(Vec::new()),
+            responses: Mutex::new(responders.into()),
+        })
+    }
+
+    fn requests(&self) -> Vec<RecordedRequest> {
+        std::mem::take(&mut *lock(&self.recorded))
+    }
+}
+
+#[async_trait]
+impl HttpTransport for ScriptedTransport {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        lock(&self.recorded).push(RecordedRequest {
+            kind: request.kind,
+            url: request.url.as_str().to_owned(),
+            has_authorization: request.headers.contains_key(AUTHORIZATION),
+            body: request.body.clone(),
+        });
+        let Some(next) = lock(&self.responses).pop_front() else {
+            return Err(TransportError::Rejected("unexpected extra HTTP request"));
+        };
+        next(&request)
+    }
+}
+
+fn json_ok(value: Value) -> Responder {
+    Box::new(move |_| {
+        Ok(HttpResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: serde_json::to_vec(&value).unwrap_or_default(),
+        })
+    })
+}
+
+fn openid_response() -> Responder {
+    json_ok(json!({
+        "issuer": BOT_CONNECTOR_ISSUER,
+        "jwks_uri": "https://login.botframework.com/v1/.well-known/keys"
+    }))
+}
+
+fn token_ok(access_token: &'static str, expires_in: u64) -> Responder {
+    Box::new(move |_| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        Ok(HttpResponse {
+            status: 200,
+            headers,
+            body: serde_json::to_vec(&json!({
+                "token_type": "Bearer",
+                "access_token": access_token,
+                "expires_in": expires_in,
+            }))
+            .unwrap_or_default(),
+        })
+    })
+}
+
+fn movable_clock(start: Timestamp) -> (Arc<Mutex<Timestamp>>, Clock) {
+    let cell = Arc::new(Mutex::new(start));
+    let reader = Arc::clone(&cell);
+    let clock: Clock = Arc::new(move || *lock(&reader));
+    (cell, clock)
+}
+
+#[tokio::test]
+async fn bot_verifier_rejects_wrong_audience_missing_endorsement_mismatched_service_url_and_rotates_keys()
+-> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (clock_cell, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let key2 = EphemeralRsa::generate()?;
+    let unendorsed = EphemeralRsa::generate()?;
+
+    let jwks1 = json!({
+        "keys": [
+            key1.jwk("k1", &[MSTEAMS_ENDORSEMENT]),
+            unendorsed.jwk("k-no-teams", &["webchat"]),
+        ]
+    });
+    let jwks2 = json!({
+        "keys": [
+            key2.jwk("k2", &[MSTEAMS_ENDORSEMENT]),
+        ]
+    });
+
+    let transport = ScriptedTransport::new(vec![
+        openid_response(),
+        json_ok(jwks1),
+        openid_response(),
+        json_ok(jwks2),
+    ]);
+    let verifier = BotTokenVerifier::new(transport.clone(), clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
+    // Wrong audience rejected.
+    let wrong_aud = sign_bot_jwt(&key1, "k1", "other-app", SERVICE_URL, start)?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {wrong_aud}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed("audience mismatch"))
+    ));
+
+    // Missing msteams endorsement rejected.
+    let no_endorse = sign_bot_jwt(&unendorsed, "k-no-teams", BOT_APP_ID, SERVICE_URL, start)?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {no_endorse}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed(
+            "signing key lacks msteams endorsement"
+        ))
+    ));
+
+    // Mismatched serviceUrl rejected.
+    let wrong_svc = sign_bot_jwt(
+        &key1,
+        "k1",
+        BOT_APP_ID,
+        "https://smba.trafficmanager.net/amer",
+        start,
+    )?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {wrong_svc}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed("serviceUrl claim mismatch"))
+    ));
+
+    // Valid token with k1 succeeds using warm cache (0 extra requests).
+    let valid_k1 = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, start)?;
+    let verified = verifier
+        .verify_bearer(&format!("Bearer {valid_k1}"), BOT_APP_ID, &expected_url)
+        .await?;
+    assert_eq!(verified.kid, "k1");
+
+    // Advance past 24h JWKS TTL: stale k1 is expired and rotation loads k2.
+    let later = start + SignedDuration::from_hours(25);
+    *lock(&clock_cell) = later;
+    let valid_k2 = sign_bot_jwt(&key2, "k2", BOT_APP_ID, SERVICE_URL, later)?;
+    let verified2 = verifier
+        .verify_bearer(&format!("Bearer {valid_k2}"), BOT_APP_ID, &expected_url)
+        .await?;
+    assert_eq!(verified2.kid, "k2");
+
+    // Old k1 is no longer accepted after rotation replaced JWKS.
+    let stale_k1 = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, later)?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {stale_k1}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed("unknown signing kid"))
+    ));
+
+    let reqs = transport.requests();
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[0].url, BOT_OPENID_CONFIG_URL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sharepoint_ps256_assertion_signs_pinned_thumbprint_and_rejects_bot_credentials()
+-> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let reader_key = EphemeralRsa::generate()?;
+    let expected_thumbprint = "pinnedS256ThumbprintValue0123456789abcdef";
+
+    let transport = ScriptedTransport::new(vec![
+        token_ok("sp-access-token-1", 3600),
+        json_ok(json!({
+            "value": [{
+                "Id": 7,
+                "LoginName": "c:0o.c|federateddirectoryclaimprovider|11111111-2222-3333-4444-555555555555",
+                "PrincipalType": 4,
+                "IsHiddenInUI": false
+            }]
+        })),
+    ]);
+    let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
+    let sp = SharePointClient::new(transport.clone(), Arc::clone(&tokens), clock);
+
+    let bot_creds = BotCredentials::new(
+        TENANT_ID.into(),
+        BOT_APP_ID.into(),
+        "bot-secret-value".into(),
+        1,
+    )?;
+    assert!(matches!(
+        tokens
+            .bot_token(
+                &bot_creds,
+                TokenAudience::SharePointOrigin("contoso.sharepoint.com".into())
+            )
+            .await,
+        Err(ProtocolError::InvalidInput(_))
+    ));
+
+    let reader_creds = SiteReaderCredentials::new(
+        TENANT_ID.into(),
+        READER_APP_ID.into(),
+        expected_thumbprint.into(),
+        reader_key.pkcs8_pem.clone(),
+        1,
+    )?;
+
+    let page = sp
+        .list_site_group_users_page(
+            &reader_creds,
+            "contoso.sharepoint.com",
+            "https://contoso.sharepoint.com/sites/eng",
+            5,
+            None,
+        )
+        .await?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(
+        parse_connected_group_claim(&page.items[0].login_name),
+        Some(ConnectedGroupClaim::Members {
+            aad_group_id: TENANT_ID.to_owned()
+        })
+    );
+    assert_eq!(
+        parse_connected_group_claim(
+            "c:0o.c|federateddirectoryclaimprovider|11111111-2222-3333-4444-555555555555_o"
+        ),
+        Some(ConnectedGroupClaim::Owners {
+            aad_group_id: TENANT_ID.to_owned()
+        })
+    );
+
+    let reqs = transport.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].kind, RequestKind::TokenSharePoint);
+    let form_body = std::str::from_utf8(reqs[0].body.as_deref().unwrap_or(&[]))?;
+    let params: std::collections::HashMap<String, String> =
+        url::form_urlencoded::parse(form_body.as_bytes())
+            .into_owned()
+            .collect();
+    assert_eq!(
+        params.get("scope").map(String::as_str),
+        Some("https://contoso.sharepoint.com/.default")
+    );
+    let assertion = params
+        .get("client_assertion")
+        .ok_or("missing client_assertion")?;
+    let header = jsonwebtoken::decode_header(assertion)?;
+    assert_eq!(header.alg, Algorithm::PS256);
+    assert_eq!(header.x5t_s256.as_deref(), Some(expected_thumbprint));
+
+    let mut validation = Validation::new(Algorithm::PS256);
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
+    validation.set_audience(&[format!(
+        "https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token"
+    )]);
+    validation.set_issuer(&[READER_APP_ID]);
+    let decoded = decode::<Value>(assertion, &reader_key.decoding_key()?, &validation)?;
+    assert_eq!(decoded.claims["sub"], READER_APP_ID);
+    assert!(
+        decoded.claims["jti"]
+            .as_str()
+            .is_some_and(|jti| jti.len() >= 16)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn graph_continuation_escape_redirected_bearer_bounded_stream_and_uncertain_post_are_enforced()
+-> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let creds = BotCredentials::new(
+        TENANT_ID.into(),
+        BOT_APP_ID.into(),
+        "bot-secret-value".into(),
+        1,
+    )?;
+
+    // 1) Graph continuation escape rejected before sending.
+    let transport = ScriptedTransport::new(vec![
+        token_ok("graph-tok", 3600),
+        json_ok(json!({
+            "value": [],
+            "@odata.nextLink": "https://evil.example/v1.0/chats/c1/messages?$skiptoken=x"
+        })),
+    ]);
+    let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
+    let graph = GraphClient::new(transport.clone(), Arc::clone(&tokens), clock.clone());
+    assert!(matches!(
+        graph.list_chat_messages_page(&creds, "c1", 20, None).await,
+        Err(ProtocolError::UntrustedOrigin(_))
+    ));
+
+    // 2) Redirect strips Authorization on tenant storage fetch and enforces byte cap.
+    let redirect_resp: Responder = Box::new(|_| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            LOCATION,
+            http::HeaderValue::from_static(
+                "https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc&tempauth=secret",
+            ),
+        );
+        Ok(HttpResponse {
+            status: 302,
+            headers,
+            body: Vec::new(),
+        })
+    });
+    let storage_ok: Responder = Box::new(|req| {
+        if req.headers.contains_key(AUTHORIZATION) {
+            return Err(TransportError::Rejected("bearer leaked to redirect"));
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: b"hello-bytes".to_vec(),
+        })
+    });
+    let storage_too_large: Responder =
+        Box::new(|_| Err(TransportError::BodyTooLarge { max_bytes: 4 }));
+    let transport2 = ScriptedTransport::new(vec![
+        token_ok("graph-tok", 3600),
+        redirect_resp,
+        storage_ok,
+        Box::new(|_| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                LOCATION,
+                http::HeaderValue::from_static("https://contoso.sharepoint.com/download?t=1"),
+            );
+            Ok(HttpResponse {
+                status: 302,
+                headers,
+                body: Vec::new(),
+            })
+        }),
+        storage_too_large,
+    ]);
+    let tokens2 = Arc::new(TokenProvider::new(transport2.clone(), clock.clone()));
+    let graph2 = GraphClient::new(transport2.clone(), Arc::clone(&tokens2), clock.clone());
+    let allowed = vec!["contoso.sharepoint.com".to_owned()];
+    let media = graph2
+        .download_drive_item_content(&creds, "d1", "i1", &allowed, 1024)
+        .await?;
+    assert_eq!(media.bytes, b"hello-bytes");
+    assert!(matches!(
+        graph2
+            .download_drive_item_content(&creds, "d1", "i1", &allowed, 4)
+            .await,
+        Err(ProtocolError::TooLarge { max_bytes: 4 })
+    ));
+    let reqs2 = transport2.requests();
+    assert!(reqs2[1].has_authorization);
+    assert!(!reqs2[2].has_authorization);
+
+    // 3) Uncertain POST fails without retry.
+    let transport3 = ScriptedTransport::new(vec![
+        token_ok("bot-tok", 3600),
+        Box::new(|_| Err(TransportError::Uncertain)),
+    ]);
+    let tokens3 = Arc::new(TokenProvider::new(transport3.clone(), clock.clone()));
+    let connector = ConnectorClient::new(transport3.clone(), tokens3, clock);
+    let svc = Url::parse(SERVICE_URL)?;
+    let err = connector
+        .send_chat_message(
+            &creds,
+            &svc,
+            "19:chat@thread.v2",
+            &OutboundPayload::PersonalText {
+                text: "Answer".into(),
+                channel_data: None,
+            },
+        )
+        .await;
+    assert!(matches!(err, Err(ProtocolError::UncertainWrite { .. })));
+    assert_eq!(transport3.requests().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn activity_verification_strips_html5_bot_mention_preserves_lookalikes_and_discards_download_url()
+-> TestResult {
+    let now: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let svc = Url::parse(SERVICE_URL)?;
+    let token = teams_protocol::VerifiedBotToken {
+        audience: BOT_APP_ID.into(),
+        service_url: svc,
+        kid: "k1".into(),
+        issued_at: Some(now),
+        expires_at: now + SignedDuration::from_hours(1),
+    };
+
+    // Personal chat with file download info discards downloadUrl and retains uniqueId.
+    let personal_body = serde_json::to_vec(&json!({
+        "type": "message",
+        "id": "m-personal-1",
+        "timestamp": "2026-12-16T11:59:30Z",
+        "channelId": "msteams",
+        "serviceUrl": SERVICE_URL,
+        "from": { "id": "29:user", "name": "Alice", "aadObjectId": "user-oid-1" },
+        "recipient": { "id": format!("28:{BOT_APP_ID}"), "name": "Office" },
+        "conversation": { "id": "19:personal-chat", "conversationType": "personal", "tenantId": TENANT_ID },
+        "text": "Please check &amp; summarize",
+        "attachments": [{
+            "contentType": "application/vnd.microsoft.teams.file.download.info",
+            "name": "budget.pdf",
+            "contentUrl": "https://contoso-my.sharepoint.com/personal/alice/Documents/budget.pdf",
+            "content": {
+                "downloadUrl": "https://contoso-my.sharepoint.com/download?tempauth=MUST_NOT_BE_KEPT",
+                "uniqueId": "11111111-1111-1111-1111-111111111111",
+                "fileType": "pdf"
+            }
+        }]
+    }))?;
+
+    let verified = verify_activity(&personal_body, &token, TENANT_ID, BOT_APP_ID, now)?;
+    let VerifiedActivity::Message(msg) = verified else {
+        return Err("expected message activity".into());
+    };
+    assert_eq!(msg.text, "Please check & summarize");
+    assert!(!msg.bot_mentioned);
+    assert_eq!(
+        msg.conversation,
+        ConversationShape::Personal {
+            chat_id: "19:personal-chat".into()
+        }
+    );
+    assert_eq!(msg.attachments.len(), 1);
+    let ActivityAttachment::PersonalFile(file) = &msg.attachments[0] else {
+        return Err("expected personal file attachment".into());
+    };
+    assert_eq!(file.name, "budget.pdf");
+    assert_eq!(file.unique_id, "11111111-1111-1111-1111-111111111111");
+    assert!(file.content_url.is_some());
+
+    // HTML5 mention stripping removes only the bot <at> span, never plain-text lookalike.
+    let stripped = strip_bot_mentions_html(
+        "<p><at>Office</at> ask Office about <at>Bob</at> &amp; Q4</p>",
+        &["<at>Office</at>".into()],
+    );
+    assert_eq!(stripped, "ask Office about Bob & Q4");
+    Ok(())
+}
