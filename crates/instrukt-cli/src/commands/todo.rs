@@ -641,6 +641,24 @@ impl Session<'_> {
                 for entry in &listing.entries {
                     ctx.out.line(&list_line(entry))?;
                 }
+                // Setup often runs unattended in a background tick, so the
+                // active listing shows this conditional reference whenever this
+                // computer records a board for the project without inferring
+                // current GitHub view settings or adding another command.
+                if matches!(selection, Selection::Active) && listing.has_board {
+                    ctx.out.line("")?;
+                    ctx.out.line(
+                        "GitHub Projects — sorting reference for new views missing the “Updated” sort",
+                    )?;
+                    ctx.out.line(
+                        "“Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).",
+                    )?;
+                    ctx.out
+                        .line("“Needs you” table — “Updated” descending (newest first) only.")?;
+                    ctx.out.line(
+                        "The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.",
+                    )?;
+                }
                 Ok(ExitCode::SUCCESS)
             }
             TodoCommand::Show(args) => {

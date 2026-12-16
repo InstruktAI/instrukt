@@ -18,6 +18,12 @@ pub(super) struct Project {
     title: String,
     /// Whether the project is public; GitHub creates projects private.
     public: bool,
+    /// Whether REST `GET /orgs/{owner}/projectsV2/{number}/fields` advertises
+    /// built-in `Updated` (GitHub omits it from REST fields today while still
+    /// returning its ID in GraphQL).
+    pub(super) rest_updated_field: bool,
+    /// Optional project-scoped page-size cap for REST `fields` pagination.
+    pub(super) rest_fields_page_size: Option<usize>,
     pub(super) fields: Vec<ProjectField>,
     items: Vec<ProjectItem>,
     views: Vec<Value>,
@@ -34,6 +40,8 @@ impl Project {
             number,
             title,
             public: false,
+            rest_updated_field: false,
+            rest_fields_page_size: None,
             fields: Vec::new(),
             items: Vec::new(),
             views: Vec::new(),
@@ -44,6 +52,36 @@ impl Project {
     /// The built-in Updated field exists before custom fields are created.
     pub(super) fn updated_field_id(&self) -> u64 {
         self.database_id
+    }
+
+    /// The numeric field IDs currently advertised by GitHub's ProjectsV2 REST
+    /// fields endpoint (`GET /orgs/{owner}/projectsV2/{number}/fields`).
+    pub(super) fn rest_fields(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self
+            .fields
+            .iter()
+            .map(|f| {
+                json!({
+                    "id": f.database_id,
+                    "node_id": f.id,
+                    "name": f.name,
+                    "data_type": if f.single_select { "single_select" } else { "text" },
+                })
+            })
+            .collect();
+        if self.rest_updated_field {
+            out.push(json!({
+                "id": self.updated_field_id(),
+                "name": "Updated",
+                "data_type": "updated",
+            }));
+        }
+        out
+    }
+
+    pub(super) fn has_rest_field_id(&self, id: u64) -> bool {
+        self.fields.iter().any(|f| f.database_id == id)
+            || (self.rest_updated_field && self.updated_field_id() == id)
     }
 
     fn field_details(&self) -> Vec<Value> {
@@ -179,6 +217,41 @@ impl FakeGitHub {
     /// organization that reserves them for its owners does.
     pub fn set_project_visibility_refused(&self, refused: bool) -> Result<()> {
         self.lock()?.project_visibility_refused = refused;
+        Ok(())
+    }
+
+    /// Controls whether REST `GET /orgs/{owner}/projectsV2/{number}/fields`
+    /// advertises (and `POST .../views` accepts) the built-in `Updated` field.
+    pub fn set_project_rest_updated_field(
+        &self,
+        owner: &str,
+        number: u64,
+        enabled: bool,
+    ) -> Result<()> {
+        self.lock()?
+            .projects
+            .iter_mut()
+            .find(|p| p.owner == owner && p.number == number)
+            .ok_or(FixtureError::Invalid("missing project"))?
+            .rest_updated_field = enabled;
+        Ok(())
+    }
+
+    /// Caps the page size of REST `GET /orgs/{owner}/projectsV2/{number}/fields`
+    /// for one project so multi-page `Link` traversal can be tested without
+    /// altering the GraphQL field set.
+    pub fn set_project_rest_fields_page_size(
+        &self,
+        owner: &str,
+        number: u64,
+        per_page: Option<usize>,
+    ) -> Result<()> {
+        self.lock()?
+            .projects
+            .iter_mut()
+            .find(|p| p.owner == owner && p.number == number)
+            .ok_or(FixtureError::Invalid("missing project"))?
+            .rest_fields_page_size = per_page;
         Ok(())
     }
 

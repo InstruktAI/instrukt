@@ -2700,6 +2700,17 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap(),
         config
     );
+    let listed_after_setup = project.ok(["list"]);
+    insta::assert_snapshot!(listed_after_setup, @r"
+    person-wait · feature · active
+
+    GitHub Projects — sorting reference for new views missing the “Updated” sort
+    “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
+    “Needs you” table — “Updated” descending (newest first) only.
+    The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
+    ");
+    project.tick();
+    assert_eq!(project.ok(["list"]), listed_after_setup);
     insta::assert_snapshot!(record_status_on_board(&project.github, "acme", 2, &issue_node(&project, 1)), @"active");
     let github = &project.github;
     assert_eq!(original_projects, vec![1]);
@@ -2751,6 +2762,16 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "--needs-human",
         "true",
     ]);
+    project.tick();
+    assert!(marked_needs_you(&project, 2, 1));
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
+    // Flipping the active hold between condition and person wait in place
+    // preserves `Record status: held` while clearing and restoring `Needs you`.
+    project.ok(["update", "person-wait", "--needs-human", "false"]);
+    project.tick();
+    assert!(!marked_needs_you(&project, 2, 1));
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
+    project.ok(["update", "person-wait", "--needs-human", "true"]);
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
     insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
@@ -2821,15 +2842,20 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     ]);
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
+    // A condition hold placed while an approval gate is open still retains
+    // `Needs you` until the gate clears, then clears `Needs you` while staying held.
     project.ok([
         "update",
         "person-wait",
         "--hold",
         "--reason",
-        "Another person still needs to answer.",
+        "Waiting on an external condition.",
         "--needs-human",
-        "true",
+        "false",
     ]);
+    project.tick();
+    assert!(marked_needs_you(&project, 2, 1));
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
     project.ok([
         "stamp",
         "person-wait",
@@ -2839,6 +2865,10 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "--session",
         "thread-host:person-1",
     ]);
+    project.tick();
+    assert!(!marked_needs_you(&project, 2, 1));
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
+    project.ok(["update", "person-wait", "--needs-human", "true"]);
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
     project.ok(["update", "person-wait", "--release"]);
@@ -2876,16 +2906,19 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     ]);
     project.tick();
     assert!(marked_needs_you(&project, 2, 2));
-    // The next card update repairs owned resources while retaining user resources.
+    // The next card update repairs owned resources while retaining user resources
+    // and preserving custom saved sorts on retained views.
     github
         .drift_project_options("acme", 2, "Needs you", "No")
         .unwrap();
-    github.edit_project_view(
-        "acme",
-        2,
-        "Board",
-        &serde_json::json!({"layout":"table","filter":"label:drift", "vertical_group_by":[user_field["databaseId"]]}),
-    ).unwrap();
+    github
+        .edit_project_view(
+            "acme",
+            2,
+            "Board",
+            &serde_json::json!({"layout":"table","filter":"label:drift","vertical_group_by":[user_field["databaseId"]]}),
+        )
+        .unwrap();
     github
         .seed_project_view("acme", 2, "Board", "table", "is:closed", &[])
         .unwrap();
@@ -2894,7 +2927,11 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
             "acme",
             2,
             "Needs you",
-            &serde_json::json!({"layout":"board","filter":"is:closed"}),
+            &serde_json::json!({
+                "layout": "board",
+                "filter": "is:closed",
+                "sort_by": [[user_field["databaseId"], "asc"]],
+            }),
         )
         .unwrap();
     project.ok([
@@ -2907,7 +2944,43 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "true",
     ]);
     project.tick();
-    assert_eq!(cockpit_views(&project, 2), views);
+    insta::assert_json_snapshot!(cockpit_views(&project, 2), @r#"
+    [
+      {
+        "name": "Board",
+        "layout": "board",
+        "filter": "",
+        "columns": [
+          "Record status"
+        ],
+        "sort_by": [
+          [
+            "Needs you",
+            "asc"
+          ]
+        ]
+      },
+      {
+        "name": "My view",
+        "layout": "table",
+        "filter": "label:mine",
+        "columns": [],
+        "sort_by": []
+      },
+      {
+        "name": "Needs you",
+        "layout": "table",
+        "filter": "needs-you:Yes",
+        "columns": [],
+        "sort_by": [
+          [
+            "User field",
+            "asc"
+          ]
+        ]
+      }
+    ]
+    "#);
     assert_eq!(
         github
             .project_field_details("acme", 2)
@@ -2918,6 +2991,11 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         field
     );
     // Missing fields and views are recreated and all items regain their values.
+    // When REST also advertises Updated, newly created views receive both full
+    // default sort orders.
+    github
+        .set_project_rest_updated_field("acme", 2, true)
+        .unwrap();
     github.remove_project_view("acme", 2, "Needs you").unwrap();
     github
         .remove_project_field("acme", 2, "Record status")
@@ -2926,7 +3004,47 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     github.clear_project_items("acme", 2).unwrap();
     project.ok(["update", "person-wait", "--release"]);
     project.tick();
-    assert_eq!(cockpit_views(&project, 2), views);
+    insta::assert_json_snapshot!(cockpit_views(&project, 2), @r#"
+    [
+      {
+        "name": "Board",
+        "layout": "board",
+        "filter": "",
+        "columns": [
+          "Record status"
+        ],
+        "sort_by": [
+          [
+            "Needs you",
+            "asc"
+          ],
+          [
+            "Updated",
+            "desc"
+          ]
+        ]
+      },
+      {
+        "name": "My view",
+        "layout": "table",
+        "filter": "label:mine",
+        "columns": [],
+        "sort_by": []
+      },
+      {
+        "name": "Needs you",
+        "layout": "table",
+        "filter": "needs-you:Yes",
+        "columns": [],
+        "sort_by": [
+          [
+            "Updated",
+            "desc"
+          ]
+        ]
+      }
+    ]
+    "#);
     let recreated = github
         .project_field_details("acme", 2)
         .unwrap()
@@ -2994,6 +3112,284 @@ fn cockpit_setup_failure_keeps_issue_reflection_and_retries_without_duplicate_vi
     assert_eq!(views.len(), 2);
     project.tick();
     assert_eq!(project.github.project_views("acme", 1).unwrap(), views);
+}
+
+#[test]
+fn cockpit_refused_fields_lookup_keeps_issue_reflection_and_recovers_without_duplicates() {
+    let project = Project::new();
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/orgs/acme/projectsV2/1/fields",
+            CannedResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Forbidden"}),
+            },
+        )
+        .unwrap();
+    project.create("retry-fields", "bug", "Keep fields lookup retryable.");
+    project.tick();
+    assert_eq!(project.github.issues(REPOSITORY).unwrap().len(), 1);
+    assert_eq!(project.github.artifacts(REPOSITORY, 1).unwrap().len(), 1);
+    assert!(project.github.project_views("acme", 1).unwrap().is_empty());
+    assert!(
+        project
+            .github
+            .requests_to("POST", "/orgs/acme/projectsV2/1/views")
+            .unwrap()
+            .is_empty(),
+        "a refused fields lookup must not blindly post views"
+    );
+    project.tick();
+    let views = project.github.project_views("acme", 1).unwrap();
+    assert_eq!(views.len(), 2);
+    insta::assert_json_snapshot!(cockpit_views(&project, 1), @r#"
+    [
+      {
+        "name": "Board",
+        "layout": "board",
+        "filter": "",
+        "columns": [
+          "Record status"
+        ],
+        "sort_by": [
+          [
+            "Needs you",
+            "asc"
+          ]
+        ]
+      },
+      {
+        "name": "Needs you",
+        "layout": "table",
+        "filter": "needs-you:Yes",
+        "columns": [],
+        "sort_by": []
+      }
+    ]
+    "#);
+    project.tick();
+    assert_eq!(project.github.project_views("acme", 1).unwrap(), views);
+}
+
+#[test]
+fn cockpit_view_creation_meets_wire_budget_across_idle_repair_and_paginated_fields() {
+    let project = Project::new();
+    let fields_path = "/orgs/acme/projectsV2/1/fields";
+    let views_path = "/orgs/acme/projectsV2/1/views";
+    let counts = |project: &Project| {
+        (
+            project
+                .github
+                .requests_to("GET", fields_path)
+                .unwrap()
+                .len(),
+            project
+                .github
+                .requests_to("POST", views_path)
+                .unwrap()
+                .len(),
+        )
+    };
+
+    // 1. First creation of both views from one field page: 1 GET, 2 POST.
+    let before = counts(&project);
+    project.create("budget-one", "change", "First card.");
+    project.tick();
+    let after_create = counts(&project);
+    assert_eq!(
+        (after_create.0 - before.0, after_create.1 - before.1),
+        (1, 2)
+    );
+    assert_eq!(project.github.project_views("acme", 1).unwrap().len(), 2);
+
+    // 2. Idle pass after setup: 0 GET, 0 POST.
+    project.tick();
+    assert_eq!(counts(&project), after_create);
+
+    // 3. Local active list makes zero GitHub requests and works via `--project`.
+    let total_before_list = project.github.requests().unwrap().len();
+    let listed = project.ok(["list", "--project", "demo"]);
+    assert_eq!(project.github.requests().unwrap().len(), total_before_list);
+    insta::assert_snapshot!(listed, @r"
+    budget-one · change · active
+
+    GitHub Projects — sorting reference for new views missing the “Updated” sort
+    “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
+    “Needs you” table — “Updated” descending (newest first) only.
+    The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
+    ");
+
+    // 4. Card-only change reusing both views: 0 GET, 0 POST.
+    project.create("budget-two", "change", "Second card.");
+    project.tick();
+    assert_eq!(counts(&project), after_create);
+    assert_eq!(project.github.project_items("acme", 1).unwrap().len(), 2);
+
+    // 5. One missing view on the next owed pass with one field page: 1 GET, 1 POST.
+    project
+        .github
+        .remove_project_view("acme", 1, "Needs you")
+        .unwrap();
+    project.ok([
+        "update",
+        "budget-one",
+        "--hold",
+        "--reason",
+        "wait",
+        "--needs-human",
+        "true",
+    ]);
+    let before_one_missing = counts(&project);
+    project.tick();
+    let after_one_missing = counts(&project);
+    assert_eq!(
+        (
+            after_one_missing.0 - before_one_missing.0,
+            after_one_missing.1 - before_one_missing.1,
+        ),
+        (1, 1)
+    );
+    assert_eq!(project.github.project_views("acme", 1).unwrap().len(), 2);
+
+    // 6. Both views missing with two REST pages (Needs you on page 2) and multiple
+    //    owed cards: 2 GET (same-origin Link next), 2 POST, no per-card lookup.
+    project
+        .github
+        .remove_project_view("acme", 1, "Board")
+        .unwrap();
+    project
+        .github
+        .remove_project_view("acme", 1, "Needs you")
+        .unwrap();
+    project
+        .github
+        .set_project_rest_fields_page_size("acme", 1, Some(1))
+        .unwrap();
+    project.ok(["update", "budget-one", "--needs-human", "false"]);
+    project.ok([
+        "update",
+        "budget-two",
+        "--hold",
+        "--reason",
+        "two",
+        "--needs-human",
+        "true",
+    ]);
+    let before_paged = counts(&project);
+    project.tick();
+    let after_paged = counts(&project);
+    assert_eq!(
+        (
+            after_paged.0 - before_paged.0,
+            after_paged.1 - before_paged.1,
+        ),
+        (2, 2)
+    );
+    let board_view = cockpit_views(&project, 1)
+        .into_iter()
+        .find(|v| v["name"] == "Board")
+        .unwrap();
+    assert_eq!(
+        board_view["sort_by"],
+        serde_json::json!([["Needs you", "asc"]])
+    );
+    assert!(!marked_needs_you(&project, 1, 1));
+    assert!(marked_needs_you(&project, 1, 2));
+
+    // Empty active list still includes the sorting reference when a board is
+    // recorded, while non-active selections (`--iceboxed`) omit it.
+    project.ok(["freeze", "budget-one"]);
+    project.ok(["freeze", "budget-two"]);
+    insta::assert_snapshot!(project.ok(["list"]), @r"
+    no todos
+
+    GitHub Projects — sorting reference for new views missing the “Updated” sort
+    “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
+    “Needs you” table — “Updated” descending (newest first) only.
+    The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
+    ");
+    insta::assert_snapshot!(project.ok(["list", "--iceboxed"]), @"
+    budget-one · change · iceboxed · on hold: wait · reflection pending
+    budget-two · change · iceboxed · on hold: two · reflection pending
+    ");
+}
+
+#[test]
+fn cockpit_fields_pagination_accounts_for_each_page_under_work_board_caller() {
+    const NOW: &str = "2030-01-10T12:00:00Z";
+    let status_github = |project: &Project| -> Value {
+        let out = project
+            .env
+            .run(project.repo.path(), ["status", "--json"])
+            .success();
+        let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        flavor::outside_service(&report, "github")
+            .unwrap_or_else(|| panic!("missing github service in status: {report}"))
+            .clone()
+    };
+    let run_setup = |page_size: Option<usize>| {
+        let mut project = Project::new();
+        project.env.set_env("INSTRUKT_NOW", NOW);
+        project
+            .github
+            .set_project_rest_fields_page_size("acme", 1, page_size)
+            .unwrap();
+        project.create("meter-item", "change", "Meter each REST fields page.");
+        project.tick();
+        project
+    };
+
+    let single_page = run_setup(None);
+    let two_pages = run_setup(Some(1));
+    assert_eq!(cockpit_views(&single_page, 1), cockpit_views(&two_pages, 1));
+    assert_eq!(
+        single_page.github.project_items("acme", 1).unwrap().len(),
+        1
+    );
+    assert_eq!(two_pages.github.project_items("acme", 1).unwrap().len(), 1);
+
+    let gh_single = status_github(&single_page);
+    let gh_two = status_github(&two_pages);
+    let (single_board_charged, single_board_uncharged) =
+        flavor::outside_caller_counts(&gh_single, "work.board");
+    let (two_board_charged, two_board_uncharged) =
+        flavor::outside_caller_counts(&gh_two, "work.board");
+    assert!(
+        single_board_charged > 0,
+        "work.board must be recorded: {gh_single}"
+    );
+    assert_eq!(two_board_charged, single_board_charged + 1);
+    assert_eq!(single_board_uncharged, 0);
+    assert_eq!(two_board_uncharged, 0);
+
+    for (project, gh) in [(&single_page, &gh_single), (&two_pages, &gh_two)] {
+        let reqs = project.github.requests().unwrap();
+        let expected_charged =
+            u64::try_from(reqs.iter().filter(|r| r.status != 304).count()).unwrap();
+        let expected_uncharged =
+            u64::try_from(reqs.iter().filter(|r| r.status == 304).count()).unwrap();
+        assert_eq!(gh["last_hour_charged"].as_u64(), Some(expected_charged));
+        assert_eq!(gh["last_hour_uncharged"].as_u64(), Some(expected_uncharged));
+    }
+
+    // Idle tick and local listing add zero board charges and listing makes zero requests.
+    two_pages.tick();
+    let gh_after_idle = status_github(&two_pages);
+    assert_eq!(
+        flavor::outside_caller_counts(&gh_after_idle, "work.board"),
+        (two_board_charged, 0)
+    );
+    let reqs_before_list = two_pages.github.requests().unwrap().len();
+    let _ = two_pages.ok(["list"]);
+    assert_eq!(two_pages.github.requests().unwrap().len(), reqs_before_list);
+    let gh_after_list = status_github(&two_pages);
+    assert_eq!(
+        flavor::outside_caller_counts(&gh_after_list, "work.board"),
+        (two_board_charged, 0)
+    );
 }
 
 #[test]
@@ -3118,7 +3514,7 @@ fn cockpit_repair_failure_stays_pending_for_an_already_reflected_item() {
         reflection: reflected to GitHub
         issue: #1
         claim: not held
-        hold: waiting (manual, by Test Developer, <time>)
+        hold: waiting (manual, waits on person, by Test Developer, <time>)
         artifacts:
           input (1 version)
             <digest 1> by Test Developer at <time>

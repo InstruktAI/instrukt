@@ -151,6 +151,10 @@ pub struct RecordedWork {
 #[derive(Debug, Clone)]
 pub struct Listing {
     pub entries: Vec<ListEntry>,
+    /// Whether this computer records a GitHub project board for the listed
+    /// project (presence only, never the board address). Populated for active
+    /// listings so CLI rendering can include the conditional sorting reference.
+    pub has_board: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -323,7 +327,12 @@ impl Work {
         // writer lock (`state-database`, "Writing"). Withdrawn work past its
         // recovery window is left out; a writing command purges it.
         let store = self.local_store_checked(project)?;
-        let items = store.items()?;
+        let (items, has_board) = match selection {
+            Selection::Active => store.list_snapshot()?,
+            Selection::Iceboxed | Selection::Removed | Selection::Delivered => {
+                (store.items()?, false)
+            }
+        };
         let now = self.now();
         let items: Vec<LocalItem> = items
             .into_iter()
@@ -362,6 +371,7 @@ impl Work {
         }
         Ok(Listing {
             entries: order(entries),
+            has_board,
         })
     }
 

@@ -605,6 +605,17 @@ impl Store {
         self.read(Vec::new(), load_items)
     }
 
+    /// Every local item of the project and whether this computer records a
+    /// GitHub project board for it, read together in one lock-free snapshot.
+    pub fn list_snapshot(&self) -> Result<(Vec<LocalItem>, bool), WorkError> {
+        self.read((Vec::new(), false), |conn, path, project| {
+            Ok((
+                load_items(conn, path, project)?,
+                load_recorded_board(conn, path, project)?.is_some(),
+            ))
+        })
+    }
+
     /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
     /// records `worktree` (compared canonically) in its session bindings.
     /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
@@ -716,16 +727,7 @@ impl Store {
     /// The board reflection last set up or found for the project, recorded
     /// on this computer; `None` before the first.
     pub fn recorded_board(&self) -> Result<Option<String>, WorkError> {
-        self.read(None, |conn, path, project| {
-            conn.query_row(
-                "SELECT board FROM project_boards WHERE project=?1",
-                params![project.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(path))
-            .map_err(Into::into)
-        })
+        self.read(None, load_recorded_board)
     }
 
     /// Records `board` (`<owner>/<number>`) as the project's board.
@@ -1827,6 +1829,21 @@ fn save_artifacts(tx: &Connection, path: &Path, r: &TodoRecord) -> Result<(), Wo
         }
     }
     Ok(())
+}
+
+fn load_recorded_board(
+    conn: &Connection,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<Option<String>, WorkError> {
+    conn.query_row(
+        "SELECT board FROM project_boards WHERE project=?1",
+        params![project.as_str()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(StateDbError::sqlite(path))
+    .map_err(Into::into)
 }
 
 fn load_items(
