@@ -1195,6 +1195,7 @@ mod turn_file_flow {
                 fallback_label: None,
                 text: t.into(),
                 selected_newest_first: Vec::new(),
+                attachments: None,
             })
         }
         async fn answer(
@@ -1549,6 +1550,7 @@ mod turn_file_flow {
                 fallback_label: Some("Slack thread".into()),
                 text: incoming.text.clone(),
                 accompanying: Default::default(),
+                attachments: None,
             };
             let framed =
                 frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
@@ -1677,6 +1679,7 @@ mod turn_file_flow {
             fallback_label: Some("Slack thread".into()),
             text: f.incoming.text.clone(),
             accompanying: Default::default(),
+            attachments: None,
         };
         let _ =
             frame_delivery(&f.state, &f.binding, &f.incoming, &f.sender, &enriched, &[]).unwrap();

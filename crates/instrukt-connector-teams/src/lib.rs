@@ -6,6 +6,7 @@
 //!   `check_permissions`.
 //! - Metered single-attempt HTTP over `instrukt-outside` (`_outside`).
 
+mod _context;
 mod _declaration;
 mod _intake;
 mod _outside;
@@ -23,11 +24,12 @@ use instrukt_connector::{
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
 use teams_protocol::{
-    BotCredentials, GraphClient, SiteReaderCredentials, TokenProvider, is_guid,
+    BotCredentials, ConnectorClient, GraphClient, SiteReaderCredentials, TokenProvider, is_guid,
     validate_sharepoint_site_url,
 };
 use tokio::sync::watch;
 
+pub use _context::{decode_post_origin_id, encode_post_origin_id};
 pub use _declaration::{
     DEFAULT_ADMIN_ROLE_SCOPE, DEFAULT_CONTEXT_MESSAGES, TEAMS, TEAMS_DECLARATION,
     TEAMS_MESSAGE_LIMIT, TEAMS_REGISTRATION_FIELDS,
@@ -51,6 +53,7 @@ struct GenerationCache {
     transport: Arc<OutsideTransport>,
     tokens: Arc<TokenProvider>,
     graph: Arc<GraphClient>,
+    connector: Arc<ConnectorClient>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,12 +123,18 @@ impl TeamsKind {
         let graph = Arc::new(GraphClient::new(
             Arc::clone(&transport) as _,
             Arc::clone(&tokens),
+            Arc::clone(&clock),
+        ));
+        let connector = Arc::new(ConnectorClient::new(
+            Arc::clone(&transport) as _,
+            Arc::clone(&tokens),
             clock,
         ));
         let created = GenerationCache {
             transport,
             tokens,
             graph,
+            connector,
         };
         let mut guard = self.caches.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(guard.entry(key).or_insert(created).clone())
@@ -414,24 +423,22 @@ impl Connector for TeamsConnector {
     async fn capture(
         &self,
         conversation: &str,
-        _message: &str,
+        message: &str,
         text: &str,
         context: RequestContext<'_>,
-        _selector: &mut dyn ContextSelector,
+        selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
-        let _ = _intake::parse_verified_destination(
-            &self.registration,
-            &self.standing.tenant_id,
-            &self.app_id,
-            conversation,
-            context,
-        )?;
-        Ok(CapturedSource {
-            display: None,
-            fallback_label: Some("Teams conversation".to_owned()),
-            text: text.to_owned(),
-            selected_newest_first: Vec::new(),
-        })
+        let inputs = _context::CaptureInputs {
+            registration: &self.registration,
+            tenant_id: &self.standing.tenant_id,
+            bot_app_id: &self.app_id,
+            creds: &self.standing.bot_credentials,
+            context_messages: self.context_messages,
+            graph: &self.cache.graph,
+            connector: &self.cache.connector,
+            transport: &self.cache.transport,
+        };
+        _context::capture_discussion(&inputs, conversation, message, text, context, selector).await
     }
 
     async fn answer(

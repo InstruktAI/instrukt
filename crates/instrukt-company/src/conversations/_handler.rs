@@ -25,7 +25,7 @@ use super::_binding::{
     ValidatedIncoming, current_push_registration, provider_conversation, storage_conversation,
     validate_incoming_context,
 };
-use super::_context::{CaptureScope, Captured, capture as capture_context};
+use super::_context::{CaptureScope, Captured, capture as capture_context, effective_attachments};
 use super::_delivery::{
     DeliveryContext, DispatchStep, ReplaySend, diagnostic_for, dispatch_once_blocking,
     execute_succeed, frame_delivery, is_rejected_send, replay_dispatched_send,
@@ -275,6 +275,7 @@ impl ConversationHandler {
 
     async fn capture_cached(
         &self,
+        admitted_gen: &Arc<Admitted>,
         k: &TurnKey<'_>,
         incoming: &Incoming,
         receiving_session: Option<&SessionRef>,
@@ -282,6 +283,7 @@ impl ConversationHandler {
         shutdown: &mut watch::Receiver<bool>,
     ) -> CaptureOutcome {
         if let Some(entry) = cached.as_ref()
+            && Arc::ptr_eq(&entry.admitted, admitted_gen)
             && entry.receiver.as_ref() == receiving_session
         {
             return CaptureOutcome::Captured(entry.captured.clone());
@@ -291,12 +293,12 @@ impl ConversationHandler {
             if *shutdown.borrow() {
                 return CaptureOutcome::Interrupted;
             }
-            let admitted_gen = self.current.get();
-            let validated = match self.validate_incoming(&admitted_gen, k.company, incoming) {
+            let current_gen = self.current.get();
+            let validated = match self.validate_incoming(&current_gen, k.company, incoming) {
                 Ok(validated) => validated,
                 Err(error) => return CaptureOutcome::Invalid(error.to_string()),
             };
-            let result = match self.connectors.open(&admitted_gen, k.company, k.connector) {
+            let result = match self.connectors.open(&current_gen, k.company, k.connector) {
                 Ok(connector) => {
                     capture_context(
                         connector.as_ref(),
@@ -317,6 +319,7 @@ impl ConversationHandler {
             match result {
                 Ok(captured) => {
                     *cached = Some(CachedCapture {
+                        admitted: current_gen,
                         receiver: receiving_session.cloned(),
                         captured: captured.clone(),
                     });
@@ -380,7 +383,7 @@ impl ConversationHandler {
     ) -> DispatchLoopOutcome {
         let state = RunnerState::new(&self.home);
         let mut cached_capture: Option<CachedCapture> = None;
-        let mut cached_attachments: Option<Arc<[PreparedAttachment]>> = None;
+        let mut cached_attachments: Option<CachedAttachments> = None;
 
         loop {
             if *shutdown.borrow() {
@@ -490,6 +493,7 @@ impl ConversationHandler {
 
             let captured = match self
                 .capture_cached(
+                    &admitted_gen,
                     k,
                     incoming,
                     binding.session.as_ref(),
@@ -505,13 +509,17 @@ impl ConversationHandler {
                 }
                 CaptureOutcome::Interrupted => return DispatchLoopOutcome::Interrupted,
             };
+            let effective = effective_attachments(&captured, incoming);
             let attachments = match self
                 .prepare_attachments_cached(
-                    delivery,
-                    &admitted_gen,
-                    &binding,
-                    k,
-                    incoming,
+                    _observe::AttachmentPrepRequest {
+                        delivery,
+                        admitted_gen: &admitted_gen,
+                        binding: &binding,
+                        k,
+                        incoming,
+                        effective,
+                    },
                     &mut cached_attachments,
                 )
                 .await
@@ -631,7 +639,7 @@ impl ConversationHandler {
         &self,
         args: ReattachArgs<'_>,
         cached_capture: &mut Option<CachedCapture>,
-        cached_attachments: &mut Option<Arc<[PreparedAttachment]>>,
+        cached_attachments: &mut Option<CachedAttachments>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> ReattachDecision {
         let ReattachArgs {
@@ -670,8 +678,12 @@ impl ConversationHandler {
             };
         if thread.presence() != Presence::Present {
             if matches!(thread.presence(), Presence::Archived | Presence::Absent) {
-                self.trigger_succession(admitted_gen.clone(), Arc::clone(adapter), binding.clone())
-                    .await;
+                self.trigger_succession(
+                    (**admitted_gen).clone(),
+                    Arc::clone(adapter),
+                    binding.clone(),
+                )
+                .await;
                 let _ = clear_rejected_dispatch(
                     state,
                     k,
@@ -703,6 +715,7 @@ impl ConversationHandler {
         };
         let captured = match self
             .capture_cached(
+                admitted_gen,
                 k,
                 incoming,
                 binding.session.as_ref(),
@@ -718,13 +731,17 @@ impl ConversationHandler {
             }
             CaptureOutcome::Interrupted => return ReattachDecision::Interrupted,
         };
+        let effective = effective_attachments(&captured, incoming);
         let attachments = match self
             .prepare_attachments_cached(
-                delivery,
-                admitted_gen,
-                binding,
-                k,
-                incoming,
+                _observe::AttachmentPrepRequest {
+                    delivery,
+                    admitted_gen,
+                    binding,
+                    k,
+                    incoming,
+                    effective,
+                },
                 cached_attachments,
             )
             .await
@@ -1088,8 +1105,15 @@ impl KeyedHandler for ConversationHandler {
 }
 
 struct CachedCapture {
+    admitted: Arc<Admitted>,
     receiver: Option<SessionRef>,
     captured: Captured,
+}
+
+pub(super) struct CachedAttachments {
+    admitted: Arc<Admitted>,
+    effective: Vec<instrukt_connector::Attachment>,
+    prepared: Arc<[PreparedAttachment]>,
 }
 
 enum AdmitOutcome {
@@ -1108,7 +1132,7 @@ enum CaptureOutcome {
 struct ReattachArgs<'a> {
     delivery: &'a KeyedDelivery,
     state: &'a RunnerState,
-    admitted_gen: &'a Admitted,
+    admitted_gen: &'a Arc<Admitted>,
     adapter: &'a Arc<dyn RuntimeAdapter>,
     binding: &'a Conversation,
     turn: &'a TurnRecord,

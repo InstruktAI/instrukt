@@ -625,6 +625,7 @@ mod tests {
                 fallback_label: None,
                 text: text.to_owned(),
                 selected_newest_first: Vec::new(),
+                attachments: None,
             })
         }
         async fn answer(

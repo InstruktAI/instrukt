@@ -1227,6 +1227,7 @@ fn render_context(
         fallback_label: Some(FALLBACK_CONVERSATION_LABEL.to_owned()),
         text,
         selected_newest_first,
+        attachments: None,
     }
 }
 

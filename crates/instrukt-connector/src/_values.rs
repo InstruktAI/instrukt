@@ -491,6 +491,11 @@ pub struct CapturedSource {
     /// Selected earlier messages, newest first, matching every
     /// [`ContextDecision::Take`] returned during capture.
     pub selected_newest_first: Vec<Earlier>,
+    /// Optional authoritative ordered attachment references from the addressed
+    /// provider record. `None` preserves `Incoming.attachments`; `Some(list)`
+    /// replaces it authoritatively (including `Some(vec![])` distinct from a
+    /// failed capture).
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 /// What a connector declares about its channel.

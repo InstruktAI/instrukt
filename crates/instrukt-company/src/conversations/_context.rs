@@ -6,8 +6,9 @@
 use std::collections::HashSet;
 
 use instrukt_connector::{
-    Accompanying, Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector,
-    ConversationDisplay, EarlierFact, OriginEvidence, OriginMalformed, RequestContext,
+    Accompanying, Attachment, Connector, ConnectorError, ContextDecision, ContextScope,
+    ContextSelector, ConversationDisplay, EarlierFact, Incoming, OriginEvidence, OriginMalformed,
+    RequestContext,
 };
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 
@@ -24,6 +25,21 @@ pub(super) struct Captured {
     /// The addressed text, mentions written as names.
     pub text: String,
     pub accompanying: Accompanying,
+    /// Optional authoritative ordered attachment references from the addressed
+    /// record (`None` preserves `Incoming.attachments`; `Some(list)` replaces it).
+    pub attachments: Option<Vec<Attachment>>,
+}
+
+/// Effective ordered attachments for an addressed turn: `captured.attachments`
+/// when supplied authoritatively (`Some`), otherwise `incoming.attachments`.
+pub(super) fn effective_attachments<'a>(
+    captured: &'a Captured,
+    incoming: &'a Incoming,
+) -> &'a [Attachment] {
+    captured
+        .attachments
+        .as_deref()
+        .unwrap_or(&incoming.attachments)
 }
 
 /// Scope of one capture operation: company, named connector, actual provider
@@ -184,6 +200,7 @@ pub(super) async fn capture(
             limit: selector.limit(),
             left_out: selector.left_out(),
         },
+        attachments: source.attachments,
     })
 }
 
@@ -258,6 +275,7 @@ mod tests {
                 fallback_label: None,
                 text: text.to_owned(),
                 selected_newest_first,
+                attachments: None,
             })
         }
         async fn answer(
@@ -808,5 +826,73 @@ mod tests {
         .unwrap();
         assert_eq!(ids(&captured), vec![Some("c2"), Some("c3"), Some("c5")]);
         assert!(captured.accompanying.left_out);
+    }
+
+    #[test]
+    fn effective_attachments_preserves_none_and_replaces_authoritatively_on_some() {
+        use super::{Captured, effective_attachments};
+        use instrukt_connector::{Attachment, Incoming};
+
+        let notif_att = Attachment {
+            id: "n1".into(),
+            name: "notif.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: Some(10),
+            locator: None,
+        };
+        let graph_att = Attachment {
+            id: "g1".into(),
+            name: "shared.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: None,
+            locator: None,
+        };
+        let mut incoming = Incoming {
+            connector: "teams".into(),
+            conversation: "c1".into(),
+            message: "m1".into(),
+            sender: "u1".into(),
+            written_at: t(1),
+            text: String::new(),
+            is_direct: false,
+            thread: None,
+            attachments: vec![],
+            registration: None,
+            reply_reference: None,
+        };
+        // Opening file-only message where notification omitted attachments: Some(vec![graph_att]) supplies it.
+        let captured_with_graph = Captured {
+            display: None,
+            fallback_label: None,
+            text: String::new(),
+            accompanying: Default::default(),
+            attachments: Some(vec![graph_att.clone()]),
+        };
+        assert_eq!(
+            effective_attachments(&captured_with_graph, &incoming),
+            std::slice::from_ref(&graph_att)
+        );
+        // None preserves notification attachments (Slack).
+        incoming.attachments = vec![notif_att.clone()];
+        let captured_none = Captured {
+            display: None,
+            fallback_label: None,
+            text: String::new(),
+            accompanying: Default::default(),
+            attachments: None,
+        };
+        assert_eq!(
+            effective_attachments(&captured_none, &incoming),
+            std::slice::from_ref(&notif_att)
+        );
+        // Complete empty capture Some(vec![]) replaces notification attachments authoritatively.
+        let captured_empty = Captured {
+            display: None,
+            fallback_label: None,
+            text: String::new(),
+            accompanying: Default::default(),
+            attachments: Some(vec![]),
+        };
+        assert!(effective_attachments(&captured_empty, &incoming).is_empty());
     }
 }

@@ -20,7 +20,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::_attachments::PreparedAttachment;
 use super::_binding::provider_conversation;
 use super::_cold_history::packet_for;
-use super::_context::Captured;
+use super::_context::{Captured, effective_attachments};
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
 use super::_intake::conversation_title;
@@ -174,12 +174,13 @@ pub(super) fn frame_delivery(
         ConversationDisplay::Direct(name) => format!("DM with {name}"),
     });
     let fallback = captured.fallback_label.as_deref();
+    let effective = effective_attachments(captured, incoming);
     let title = conversation_title(
         c.company.as_str(),
         captured.display.as_ref(),
         fallback,
         &captured.text,
-        &incoming.attachments,
+        effective,
     );
     let default_title = conversation_title(c.company.as_str(), None, fallback, "", &[]);
     let company_title = format!("{} · {}", c.company, c.connector);

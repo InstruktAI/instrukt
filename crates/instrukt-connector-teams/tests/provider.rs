@@ -22,12 +22,14 @@ use aws_lc_rs::signature::KeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use instrukt_connector::{
-    Admission, ConnectorError, Declared, Kind, PermissionCheck, ReplyReferenceEnvelope,
+    Admission, ConnectorError, ContextDecision, ContextSelector, Declared, EarlierFact, Kind,
+    OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope, RequestContext,
     SecretResolver,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, CallMode, IntakeError, IntakeOutcome, LOOPBACK_TARGET_HOST_HEADER,
-    TeamsDestination, TeamsEndpoint, TeamsIngressVerifier, TeamsKind, TeamsRouteIdentity,
+    TeamsConversationKind, TeamsDestination, TeamsEndpoint, TeamsIngressVerifier, TeamsKind,
+    TeamsRouteIdentity, canonical_teams_registration,
 };
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
@@ -745,6 +747,455 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
     assert_eq!(
         cli_calls, 2,
         "one-shot CLI token exchanges must be metered under company.reply"
+    );
+
+    Ok(())
+}
+
+/// Minimal test selector mimicking core's boundary & limit rules to verify
+/// connector-side streaming, origin evidence, enrichment-only-on-Take, and Stop.
+struct RecordingSelector {
+    limit: Option<usize>,
+    stop_at_origin: Option<PostOrigin>,
+    taken: usize,
+    left_out: bool,
+    stopped: bool,
+    seen_origins: Vec<(Option<String>, bool, OriginEvidence, bool)>,
+}
+
+impl RecordingSelector {
+    fn new(stop_at_origin: Option<PostOrigin>) -> Self {
+        Self {
+            limit: None,
+            stop_at_origin,
+            taken: 0,
+            left_out: false,
+            stopped: false,
+            seen_origins: Vec::new(),
+        }
+    }
+}
+
+impl ContextSelector for RecordingSelector {
+    fn set_limit(&mut self, limit: usize) {
+        self.limit = Some(limit);
+    }
+
+    fn consider(&mut self, fact: &EarlierFact<'_>) -> ContextDecision {
+        if self.stopped {
+            return ContextDecision::Stop;
+        }
+        self.seen_origins.push((
+            fact.id.map(str::to_owned),
+            fact.own,
+            fact.origin.clone(),
+            fact.addressed,
+        ));
+        if fact.own
+            && let (OriginEvidence::Present(origin), Some(target)) =
+                (fact.origin, &self.stop_at_origin)
+            && origin == target
+        {
+            self.stopped = true;
+            return ContextDecision::Stop;
+        }
+        if !fact.own && fact.addressed {
+            self.stopped = true;
+            return ContextDecision::Stop;
+        }
+        if self.limit.is_none_or(|l| self.taken < l) {
+            self.taken += 1;
+            ContextDecision::Take
+        } else {
+            self.left_out = true;
+            self.stopped = true;
+            ContextDecision::Stop
+        }
+    }
+}
+
+#[tokio::test]
+async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_order_recovery_and_attachments()
+-> Result<(), Box<dyn std::error::Error>> {
+    const TEAM_AAD_ID: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const USER_BRAM: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const USER_CLARA: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = canonical_teams_registration(TENANT_ID, APP_ID);
+    let own_origin = PostOrigin {
+        version: 1,
+        nonce: "0123456789abcdef0123456789abcdef".to_owned(),
+        digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+    };
+    let origin_marker_id = format!(
+        "instrukt:origin:v{}:{}:{}",
+        own_origin.version, own_origin.nonce, own_origin.digest
+    );
+
+    let fail_once = Arc::new(AtomicUsize::new(1));
+    let user_lookups = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bg_fail_once = Arc::clone(&fail_once);
+    let bg_user_lookups = Arc::clone(&user_lookups);
+    let bg_marker = origin_marker_id.clone();
+
+    let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
+            return (
+                200,
+                vec![],
+                json!({
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "access_token": "tok-capture"
+                })
+                .to_string(),
+            );
+        }
+        if host == "smba.trafficmanager.net" && url.contains("/v3/teams/") {
+            return (
+                200,
+                vec![],
+                json!({
+                    "id": "19:team@thread.tacv2",
+                    "name": "Engineering",
+                    "aadGroupId": TEAM_AAD_ID
+                })
+                .to_string(),
+            );
+        }
+        if host != "graph.microsoft.com" {
+            return (404, vec![], json!({}).to_string());
+        }
+        if let Some(rest) = url.strip_prefix("/v1.0/users/") {
+            let uid = rest.split('?').next().unwrap_or("").to_owned();
+            if let Ok(mut list) = bg_user_lookups.lock() {
+                list.push(uid.clone());
+            }
+            let mail = if uid.eq_ignore_ascii_case(USER_BRAM) {
+                "bram@acme.example"
+            } else {
+                "other@acme.example"
+            };
+            return (
+                200,
+                vec![],
+                json!({
+                    "id": uid,
+                    "userType": "Member",
+                    "accountEnabled": true,
+                    "displayName": "Member",
+                    "mail": mail
+                })
+                .to_string(),
+            );
+        }
+        if url.contains(&format!("/v1.0/teams/{TEAM_AAD_ID}/channels/"))
+            && !url.contains("/replies")
+        {
+            return (
+                200,
+                vec![],
+                json!({
+                    "id": "17000001",
+                    "messageType": "message",
+                    "createdDateTime": "2026-12-10T09:50:00Z",
+                    "channelIdentity": {
+                        "teamId": TEAM_AAD_ID,
+                        "channelId": "19:chan@thread.tacv2"
+                    },
+                    "from": {"user": {"id": USER_CLARA, "displayName": "Clara"}},
+                    "body": {"contentType": "text", "content": "Root message behind bot boundary"},
+                    "mentions": [],
+                    "attachments": []
+                })
+                .to_string(),
+            );
+        }
+        if url.contains("/replies") {
+            if bg_fail_once.swap(0, Ordering::SeqCst) > 0 {
+                return (503, vec![], json!({"error": "temporary"}).to_string());
+            }
+            if !url.contains("page=2") {
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "value": [
+                            {
+                                "id": "17000005",
+                                "replyToId": "17000001",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T09:59:00Z",
+                                "channelIdentity": {
+                                    "teamId": TEAM_AAD_ID,
+                                    "channelId": "19:chan@thread.tacv2"
+                                },
+                                "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                                "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> review this file</p>"},
+                                "mentions": [{
+                                    "id": 0,
+                                    "mentionText": "Office",
+                                    "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                                }],
+                                "attachments": [{
+                                    "id": "ref-doc-1",
+                                    "contentType": "reference",
+                                    "name": "q4-plan.pdf",
+                                    "contentUrl": "https://contoso.sharepoint.com/sites/eng/Shared%20Documents/q4-plan.pdf"
+                                }]
+                            },
+                            {
+                                "id": "17000002",
+                                "replyToId": "17000001",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T09:55:00Z",
+                                "channelIdentity": {
+                                    "teamId": TEAM_AAD_ID,
+                                    "channelId": "19:chan@thread.tacv2"
+                                },
+                                "from": {"application": {"id": APP_ID, "displayName": "Office", "applicationIdentityType": "bot"}},
+                                "body": {"contentType": "html", "content": "<attachment id=\"card-1\"></attachment>"},
+                                "mentions": [],
+                                "attachments": [{
+                                    "id": "card-1",
+                                    "contentType": "application/vnd.microsoft.card.adaptive",
+                                    "content": serde_json::to_string(&json!({
+                                        "type": "AdaptiveCard",
+                                        "version": "1.5",
+                                        "body": [{"type": "TextBlock", "id": bg_marker, "text": "Earlier bot answer"}]
+                                    })).unwrap_or_default()
+                                }]
+                            },
+                            {
+                                "id": "17009999",
+                                "replyToId": "OTHER-ROOT",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T09:58:00Z",
+                                "channelIdentity": {
+                                    "teamId": TEAM_AAD_ID,
+                                    "channelId": "19:chan@thread.tacv2"
+                                },
+                                "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
+                                "body": {"contentType": "text", "content": "Unrelated thread must be excluded"},
+                                "mentions": [],
+                                "attachments": []
+                            }
+                        ],
+                        "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/messages/17000001/replies?page=2")
+                    })
+                    .to_string(),
+                );
+            }
+            return (
+                200,
+                vec![],
+                json!({
+                    "value": [
+                        {
+                            "id": "17000004",
+                            "replyToId": "17000001",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T09:57:00Z",
+                            "channelIdentity": {
+                                "teamId": TEAM_AAD_ID,
+                                "channelId": "19:chan@thread.tacv2"
+                            },
+                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
+                            "body": {"contentType": "text", "content": "Bram's follow-up with copied marker"},
+                            "mentions": [],
+                            "attachments": [{
+                                "id": "spoofed-card",
+                                "contentType": "application/vnd.microsoft.card.adaptive",
+                                "content": serde_json::to_string(&json!({
+                                    "type": "AdaptiveCard",
+                                    "body": [{"type": "TextBlock", "id": bg_marker, "text": "spoof"}]
+                                })).unwrap_or_default()
+                            }]
+                        },
+                        {
+                            "id": "17000003",
+                            "replyToId": "17000001",
+                            "messageType": "systemEventMessage",
+                            "createdDateTime": "2026-12-10T09:56:00Z",
+                            "channelIdentity": {
+                                "teamId": TEAM_AAD_ID,
+                                "channelId": "19:chan@thread.tacv2"
+                            },
+                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
+                            "body": {"contentType": "text", "content": "system event"},
+                            "mentions": [],
+                            "attachments": []
+                        }
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        if url.contains("/v1.0/chats/19%3Agroup%40thread.v2/messages") {
+            return (
+                200,
+                vec![],
+                json!({
+                    "value": [
+                        {
+                            "id": "g-3",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T09:59:00Z",
+                            "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                            "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> summarize</p>"},
+                            "mentions": [{
+                                "id": 0,
+                                "mentionText": "Office",
+                                "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                            }],
+                            "attachments": []
+                        },
+                        {
+                            "id": "g-2",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T09:58:00Z",
+                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
+                            "body": {"contentType": "text", "content": "First context message"},
+                            "mentions": [],
+                            "attachments": []
+                        },
+                        {
+                            "id": "g-1",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T09:57:00Z",
+                            "from": {"user": {"id": USER_CLARA, "displayName": "Clara"}},
+                            "body": {"contentType": "text", "content": "Exceeds limit=1; must NOT be enriched"},
+                            "mentions": [],
+                            "attachments": []
+                        }
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        (404, vec![], json!({}).to_string())
+    }))?;
+
+    let meter = CallMeter::new();
+    let endpoint = make_endpoint(&server.base_url, now, meter.clone(), "connector.teams")?
+        .with_mode(CallMode::OneShot);
+    let kind = TeamsKind::new(endpoint);
+    let mut declared = declared_teams(&[], &[]);
+    declared.insert_count("context_messages", 1);
+    let conn = kind.open("acme", "teams", &declared, &StaticSecrets)?;
+
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_dest = TeamsDestination {
+        service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+        kind: TeamsConversationKind::Channel,
+        conversation_id: chan_conv.to_owned(),
+        channel_id: Some("19:chan@thread.tacv2".to_owned()),
+        team_id: Some("19:team@thread.tacv2".to_owned()),
+        team_aad_group_id: None,
+        thread_root_id: Some("17000001".to_owned()),
+        reply_to_activity_id: "17000005".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    };
+    let chan_env = serde_json::to_string(&ReplyReferenceEnvelope {
+        version: 1,
+        registration: reg.clone(),
+        conversation: chan_conv.to_owned(),
+        activity_at: now,
+        destination: serde_json::to_string(&chan_dest)?,
+    })?;
+    let ctx = RequestContext::new(Some(&reg), Some(&chan_env));
+
+    // 1. Transient 503 reply page fails capture (never returns false empty!).
+    let mut sel_fail = RecordingSelector::new(Some(own_origin.clone()));
+    assert!(
+        conn.capture(chan_conv, "17000005", "fallback", ctx, &mut sel_fail)
+            .await
+            .is_err()
+    );
+
+    // 2. Retry recovers cleanly.
+    let mut sel_ok = RecordingSelector::new(Some(own_origin.clone()));
+    let captured = conn
+        .capture(chan_conv, "17000005", "fallback", ctx, &mut sel_ok)
+        .await?;
+    assert_eq!(captured.text, "review this file");
+    assert_eq!(captured.selected_newest_first.len(), 1);
+    assert_eq!(
+        captured.selected_newest_first[0].id.as_deref(),
+        Some("17000004")
+    );
+    assert_eq!(
+        captured.selected_newest_first[0].email.as_deref(),
+        Some("bram@acme.example")
+    );
+    assert_eq!(sel_ok.seen_origins[0].0.as_deref(), Some("17000004"));
+    assert_eq!(sel_ok.seen_origins[0].2, OriginEvidence::Absent);
+    assert_eq!(sel_ok.seen_origins[1].0.as_deref(), Some("17000002"));
+    assert_eq!(
+        sel_ok.seen_origins[1].2,
+        OriginEvidence::Present(own_origin.clone())
+    );
+    assert!(!sel_ok.left_out);
+    let atts = captured
+        .attachments
+        .ok_or("expected authoritative Some(attachments)")?;
+    assert_eq!(atts.len(), 1);
+    assert_eq!(atts[0].name, "q4-plan.pdf");
+    assert_eq!(atts[0].media_type, "application/pdf");
+
+    // 3. Group chat capture with context_messages=1: Take enriches Bram only, Stop skips Clara,
+    //    and complete empty attachments returns Some(vec![]).
+    if let Ok(mut list) = user_lookups.lock() {
+        list.clear();
+    }
+    let grp_conv = "19:group@thread.v2";
+    let grp_dest = TeamsDestination {
+        service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+        kind: TeamsConversationKind::GroupChat,
+        conversation_id: grp_conv.to_owned(),
+        channel_id: None,
+        team_id: None,
+        team_aad_group_id: None,
+        thread_root_id: None,
+        reply_to_activity_id: "g-3".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    };
+    let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
+        version: 1,
+        registration: reg.clone(),
+        conversation: grp_conv.to_owned(),
+        activity_at: now,
+        destination: serde_json::to_string(&grp_dest)?,
+    })?;
+    let grp_ctx = RequestContext::new(Some(&reg), Some(&grp_env));
+    let mut sel_grp = RecordingSelector::new(None);
+    let grp_captured = conn
+        .capture(grp_conv, "g-3", "fallback", grp_ctx, &mut sel_grp)
+        .await?;
+    assert_eq!(grp_captured.text, "summarize");
+    assert_eq!(grp_captured.selected_newest_first.len(), 1);
+    assert_eq!(
+        grp_captured.selected_newest_first[0].id.as_deref(),
+        Some("g-2")
+    );
+    assert!(sel_grp.left_out);
+    assert_eq!(grp_captured.attachments, Some(vec![]));
+    let looked_up = user_lookups
+        .lock()
+        .map_err(|_| std::io::Error::other("lock poisoned"))?
+        .clone();
+    assert_eq!(
+        looked_up,
+        vec![USER_BRAM.to_owned()],
+        "only Take messages may trigger speaker directory enrichment"
     );
 
     Ok(())
