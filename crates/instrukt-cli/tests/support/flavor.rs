@@ -181,6 +181,9 @@ impl Tracked {
         let origin = env.bare_remote("demo-origin");
         repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
         repo.git(["push", "--quiet", "-u", "origin", "main"]);
+        if integrator {
+            github.set_branch(REPOSITORY, "main", &repo.head()).unwrap();
+        }
 
         Self {
             env,

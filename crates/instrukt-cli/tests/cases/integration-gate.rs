@@ -1237,3 +1237,138 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     assert_eq!(events_of(Event::CANDIDATE_HELD).len(), 1);
     assert_eq!(project.rt.sent_count(INTEGRATOR), sends_after_release);
 }
+
+// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG9
+#[test]
+fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    let main_head = project.repo.head();
+    push_candidate(&project, &candidate);
+
+    for unrelated in ["CodeQL", "Analyze (rust)"] {
+        project
+            .github
+            .set_check_run(
+                REPOSITORY,
+                &candidate,
+                unrelated,
+                CheckRun::Completed(Conclusion::Success),
+            )
+            .unwrap();
+    }
+    let branch_policy = || common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!({
+            "name": "main",
+            "commit": {"sha": main_head},
+            "protected": true,
+            "protection": {
+                "enabled": true,
+                "required_status_checks": {
+                    "enforcement_level": "everyone",
+                    "contexts": ["ci/required-test", "ci/required-lint"],
+                    "checks": [
+                        {"context": "ci/required-test", "app_id": null},
+                        {"context": "ci/required-lint", "app_id": null},
+                    ],
+                }
+            }
+        }),
+        headers: Vec::new(),
+    };
+
+    project
+        .github
+        .respond_once("GET", "/branches/main", branch_policy())
+        .unwrap();
+    project.github.clear_requests().unwrap();
+
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "unrelated passing checks must not wake the integrator while required checks are missing"
+    );
+    let initial_requests = project.github.requests().unwrap();
+    assert!(
+        initial_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/branches/main")
+                && req.status == 200
+        }),
+        "candidate observation must read canonical branch protection: {initial_requests:?}"
+    );
+    assert!(
+        initial_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/rules/branches/main")
+                && req.status == 200
+        }),
+        "candidate observation must read canonical branch rules: {initial_requests:?}"
+    );
+
+    // Idle cached reevaluation makes no GitHub calls and still withholds completion.
+    project.github.clear_requests().unwrap();
+    let t2 = t1 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t2.to_string()).success();
+    assert!(
+        project.github.requests().unwrap().is_empty(),
+        "idle cached reevaluation must issue zero GitHub requests"
+    );
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "idle cached reevaluation must not complete a candidate missing required checks"
+    );
+
+    // Positive liveness control: once the missing required checks pass under the
+    // same repeated policy, conditional reuse succeeds and wakes the integrator once.
+    for required in ["ci/required-test", "ci/required-lint"] {
+        project
+            .github
+            .set_check_run(
+                REPOSITORY,
+                &candidate,
+                required,
+                CheckRun::Completed(Conclusion::Success),
+            )
+            .unwrap();
+    }
+    project
+        .github
+        .respond_once("GET", "/branches/main", branch_policy())
+        .unwrap();
+    project.github.clear_requests().unwrap();
+
+    let t3 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t3.to_string()).success();
+    let sweep_requests = project.github.requests().unwrap();
+    assert!(
+        sweep_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/branches/main")
+                && req.status == 304
+        }),
+        "repeated identical branch policy must revalidate conditionally with 304: {sweep_requests:?}"
+    );
+    assert!(
+        sweep_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/rules/branches/main")
+                && req.status == 304
+        }),
+        "unchanged branch rules must revalidate conditionally with 304: {sweep_requests:?}"
+    );
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "integrator must wake once all required checks pass on the same candidate"
+    );
+    let delivery = project.rt.sent(INTEGRATOR, 1);
+    assert!(
+        delivery.contains(&candidate) && delivery.contains("\"success\""),
+        "integrator wake must carry exact candidate success: {delivery}"
+    );
+}
