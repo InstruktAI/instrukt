@@ -137,9 +137,9 @@ and what is read from GitHub is the contract in
 `project/instrukt/spec/feature/work/github-record`.
 
 <!-- planned:hold-records-who-it-waits-on -->
-The active listing includes the board sorting tip from
-`project/instrukt/spec/feature/work/github-record` for the selected project
-when this computer has recorded its board.
+The active listing separates the selected project's GitHub sorting
+reference (`project/instrukt/spec/feature/work/github-record`) from its
+work entries.
 <!-- /planned:hold-records-who-it-waits-on -->
 
 `instrukt todo update <slug>` changes supported metadata. A rename preserves

@@ -257,15 +257,18 @@ that order. A missing sort field leaves the other sorts in place. Reflection
 preserves the sort settings of views it reuses.
 
 Setup can run unattended. Once this computer has recorded the project's
-board, the default `instrukt todo list` shows one sorting tip after the
-list, even when there are no active todos. It explains what to do if a
-new view lacks the `Updated` sort. The tip remains available after setup
-and makes no claim about the developer's current settings.
+board, `instrukt todo list` includes a separate GitHub sorting reference
+below the active work entries, even when the list is empty. This applies
+to both the current project and one selected with `--project`. The
+reference describes the two orders above for new views missing the
+`Updated` sort. It reports no pending work or current view settings.
 
-- On `Board`, open the sort settings, keep or set `Needs you` ascending
-  first, add `Updated` newest first as the second sort and save the view.
-- On `Needs you`, open the sort settings, select `Updated` newest first as
-  the only sort and save the view.
+The reference identifies GitHub's `View` menu beside the search bar.
+`Sort` holds the fields and directions for the
+[board](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/customizing-the-board-layout#sorting-by-field-values)
+or [table](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/customizing-the-table-layout#sorting-by-field-values).
+[`Save changes`](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/managing-your-views#saving-changes-to-a-view)
+in that menu saves the order for that view.
 
 Sorting costs under `sdlc/policy/outside-call-cost` apply per project.
 Idle passes, passes that reuse all views and local listings make no
@@ -755,8 +758,9 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   And each todo appears with its current record status
   And the Needs you field has only the red Yes option with its documented description
   When the developer lists active work after unattended setup without the Updated sort
-  Then the list explains how to save Updated newest first in each affected GitHub view
-  And it keeps Needs you ascending first on Board and gives Updated as the only sort on Needs you
+  Then a reference below the work entries identifies Sort and Save changes in GitHub's View menu
+  And it shows the Board order as Needs you ascending (Yes first), then Updated descending (newest first)
+  And it shows only Updated descending (newest first) for the Needs you table
   When an unheld todo is drafting, being revised or awaiting independent review
   Then its Needs you marker is absent
   When a todo is held for something agents resolve without a person
