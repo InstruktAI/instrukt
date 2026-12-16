@@ -315,20 +315,13 @@ struct Me {
 /// the conversation.
 const NEWLY_WRITTEN: [&str; 3] = ["file_share", "me_message", "thread_broadcast"];
 
-/// Whether `event`'s subtype is absent or one of [`NEWLY_WRITTEN`].
-fn has_newly_written_subtype(event: &Value) -> bool {
-    event
-        .get("subtype")
-        .and_then(Value::as_str)
-        .is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype))
-}
-
 /// Whether `event` is a message a person newly wrote, which can start a turn:
 /// no subtype or one of [`NEWLY_WRITTEN`], and not marked as an edit of an
 /// earlier message. An edit, a deletion and every other record start nothing.
 /// What accompanies an addressed message is not filtered by this.
 fn newly_written(event: &Value) -> bool {
-    has_newly_written_subtype(event) && event.get("edited").is_none()
+    let subtype = event.get("subtype").and_then(Value::as_str);
+    subtype.is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype)) && event.get("edited").is_none()
 }
 
 /// Nonempty human sender of `message`, excluding self and bot posts.
@@ -344,6 +337,40 @@ fn mentions_agent(message: &Value, me: &Me) -> bool {
     message["text"]
         .as_str()
         .is_some_and(|text| text.contains(&format!("<@{}>", me.user)))
+}
+
+/// How a Slack record was observed, determining how it addresses this app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressEvidence {
+    /// Live Events API `app_mention` event.
+    LiveAppMention,
+    /// Live Events API `message` event in a direct-message (`channel_type == "im"`) channel.
+    LiveDirectMessage,
+    /// History record in a direct-message conversation.
+    HistoryDirectMessage,
+    /// History record in a channel or thread where an explicit `<@user>` tag addresses the app.
+    HistoryChannelOrThread,
+}
+
+/// The nonempty human sender of `record` when it newly addresses `me` under
+/// `evidence`; `None` for self, bots, edits, non-newly-written subtypes, or
+/// unaddressed channel history records.
+pub(crate) fn addressed_sender<'a>(
+    record: &'a Value,
+    me: &Me,
+    evidence: AddressEvidence,
+) -> Option<&'a str> {
+    if !newly_written(record) {
+        return None;
+    }
+    let sender = human_sender(record, me)?;
+    let addressed = match evidence {
+        AddressEvidence::LiveAppMention
+        | AddressEvidence::LiveDirectMessage
+        | AddressEvidence::HistoryDirectMessage => true,
+        AddressEvidence::HistoryChannelOrThread => mentions_agent(record, me),
+    };
+    addressed.then_some(sender)
 }
 
 /// Whether `message` is one of Slack's own notices about a conversation.
@@ -949,13 +976,14 @@ fn is_prior_addressed(message: &Value, cut: ContextCut, me: Option<&Me>) -> bool
     let Some(me) = me else {
         return false;
     };
-    if human_sender(message, me).is_none() {
-        return false;
-    }
     match cut {
         ContextCut::ChannelHistory => false,
-        ContextCut::DirectMessage => has_newly_written_subtype(message),
-        ContextCut::ThreadReply => newly_written(message) && mentions_agent(message, me),
+        ContextCut::DirectMessage => {
+            addressed_sender(message, me, AddressEvidence::HistoryDirectMessage).is_some()
+        }
+        ContextCut::ThreadReply => {
+            addressed_sender(message, me, AddressEvidence::HistoryChannelOrThread).is_some()
+        }
     }
 }
 
@@ -1385,5 +1413,33 @@ mod tests {
         assert!(!left_out);
         let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
         assert_eq!(ts, vec!["1.1", "1.2", "1.3", "1.4", "1.6"]);
+    }
+
+    #[test]
+    fn edited_direct_message_does_not_close_history_window() {
+        use super::{ContextCut, is_prior_addressed};
+        let me = me();
+        let edited_dm = json!({
+            "ts": "1.2",
+            "user": "U1",
+            "text": "updated question",
+            "edited": {"user": "U1", "ts": "1.25"}
+        });
+        assert!(!is_prior_addressed(
+            &edited_dm,
+            ContextCut::DirectMessage,
+            Some(&me)
+        ));
+        let fresh_dm = json!({
+            "ts": "1.3",
+            "user": "U1",
+            "subtype": "file_share",
+            "text": ""
+        });
+        assert!(is_prior_addressed(
+            &fresh_dm,
+            ContextCut::DirectMessage,
+            Some(&me)
+        ));
     }
 }

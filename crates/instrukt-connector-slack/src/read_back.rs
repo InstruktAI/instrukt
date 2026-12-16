@@ -1,8 +1,7 @@
 //! Slack history traversal for reconnect watermark read-back
 //! (`project/instrukt/spec/feature/company/slack-connector`).
 use super::{
-    Incoming, Me, Slack, SlackError, human_sender, mentions_agent, newly_written, ts_micros,
-    ts_time,
+    AddressEvidence, Incoming, Me, Slack, SlackError, addressed_sender, ts_micros, ts_time,
 };
 use instrukt_connector::{ReadBackError, ReadBackPage};
 use jiff::Timestamp;
@@ -241,16 +240,15 @@ fn recover(
     message: &Value,
     from: Timestamp,
 ) -> Result<Option<(Incoming, String)>, ReadBackError> {
-    if !newly_written(message) {
-        return Ok(None);
-    }
-    let Some(sender) = human_sender(message, me) else {
+    let evidence = if direct {
+        AddressEvidence::HistoryDirectMessage
+    } else {
+        AddressEvidence::HistoryChannelOrThread
+    };
+    let Some(sender) = addressed_sender(message, me, evidence) else {
         return Ok(None);
     };
     let text = message["text"].as_str().unwrap_or_default();
-    if !direct && !mentions_agent(message, me) {
-        return Ok(None);
-    }
     let ts = field(message, "ts")?;
     let written_at =
         ts_time(ts).ok_or_else(|| failed("Slack read-back found an invalid message time"))?;
@@ -282,7 +280,17 @@ fn recover(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn me() -> Me {
+        Me {
+            user: "UAGENT".into(),
+            bot: Some("BAGENT".into()),
+            team: "T1".into(),
+        }
+    }
 
     #[test]
     fn channel_not_found_maps_to_visible_read_back_error() {
@@ -292,5 +300,67 @@ mod tests {
         });
         assert!(err.wait.is_none());
         assert!(!err.cause.is_empty());
+    }
+
+    #[test]
+    fn recover_canonicalizes_broadcast_threads_and_rejects_edits_and_bots() {
+        let me = me();
+        let from = ts_time("1700000000.000000").unwrap();
+        let broadcast = json!({
+            "ts": "1700000005.000100",
+            "thread_ts": "1700000001.000100",
+            "subtype": "thread_broadcast",
+            "user": "U1",
+            "text": "<@UAGENT> broadcast follow-up"
+        });
+        let (incoming, _) = recover("slack", &me, "C1", None, false, &broadcast, from)
+            .unwrap()
+            .unwrap();
+        assert_eq!(incoming.conversation, "C1/1700000001.000100");
+        assert_eq!(incoming.thread.as_deref(), Some("1700000001.000100"));
+        assert!(!incoming.is_direct);
+
+        let file_only_dm = json!({
+            "ts": "1700000006.000100",
+            "subtype": "file_share",
+            "user": "U1",
+            "text": ""
+        });
+        let (dm, _) = recover("slack", &me, "D1", None, true, &file_only_dm, from)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dm.conversation, "D1");
+        assert!(dm.is_direct);
+        assert_eq!(dm.thread, None);
+
+        for (direct, rejected) in [
+            (
+                true,
+                json!({"ts": "1700000007.000100", "user": "U1", "text": "edited", "edited": {"ts": "1700000008.000100"}}),
+            ),
+            (
+                false,
+                json!({"ts": "1700000007.000200", "user": "U1", "text": "<@UAGENT> edited", "edited": {"ts": "1700000008.000200"}}),
+            ),
+            (
+                false,
+                json!({"ts": "1700000007.000300", "user": "U1", "text": "untagged"}),
+            ),
+            (
+                true,
+                json!({"ts": "1700000007.000400", "user": "U1", "bot_id": "BOT1", "text": "bot"}),
+            ),
+            (
+                true,
+                json!({"ts": "1700000007.000500", "user": "UAGENT", "text": "self"}),
+            ),
+        ] {
+            assert!(
+                recover("slack", &me, "C1", None, direct, &rejected, from)
+                    .unwrap()
+                    .is_none(),
+                "expected rejected record: {rejected}"
+            );
+        }
     }
 }
