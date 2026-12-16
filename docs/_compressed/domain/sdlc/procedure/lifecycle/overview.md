@@ -1,6 +1,6 @@
 ---
-source_sha256: 262b7953c9845ab2a250ab82fdd10dc01ebf3fd9c0c3b560a2073437595e80a3
-model: gemini-4-neon
+source_sha256: 9976afe15ef608e6dfd37a624a5a25d952989907f7a0c7254f00a01d947c0032
+model: gpt-6.3-astra
 ---
 - goal = end-to-end single `todo-orchestrator`, one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; intelligence routes composable primitives by scope/blast radius/risk, not rigid transition table.
 - code enforces facts and three hard integrity invariants:
@@ -87,7 +87,7 @@ model: gemini-4-neon
 - existing substrate in-scope update (CI workflow exists | local): code-only stack/seeder within approved plan/Layer1 no Layer1/2 doc delta -> reserve/bind `builder` (`--role builder --procedure sdlc/procedure/lifecycle/work/build`), update per `sdlc/procedure/verification-bootstrap` if applicable, commit worktree/release `--build-complete`, static review/live verification.
 - Layer1/2 pending contract or plan revision within intent -> reserve/bind planner (`--role planner --procedure sdlc/procedure/lifecycle/prepare/plan-draft`), update fills/`implementation-plan` release `--role-complete`, independent plan-reviewer approval (`sdlc/procedure/lifecycle/prepare/review-plan`), only then builder implementation delta (`sdlc/procedure/lifecycle/work/build`, `--build-complete`), review/verify.
 - beyond frozen scope -> tracked prerequisite substrate todo preserve `--after`, `--unclaim`, no hold.
-- external host tooling | missing private raw-evidence storage for public-repo workflow edit/bootstrap | brand-new external paid/legal third-party credential -> explicit `instrukt todo update {slug} --hold --reason "..."` naming prerequisite/credential-pool request.
+- external host tooling | missing private raw-evidence storage for public-repo workflow edit/bootstrap | brand-new external paid/legal third-party credential -> explicit hold via `instrukt todo update` naming prerequisite/credential-pool request and stating whether hold waits on person (`sdlc/policy/todo-creation-discipline`).
 
 ### 5. Finalize and hand off
 

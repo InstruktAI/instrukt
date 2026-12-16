@@ -247,11 +247,18 @@ Newly created cockpit views default to sorting by GitHub's built-in `Updated`
 field, newest first, when the field is available. Reflection does not enforce
 sorting on existing views; developers can change it in GitHub's view settings.
 <!-- change:hold-records-who-it-waits-on -->
-A newly created `Board` view sorts by `Needs you`, cards that carry the marker
-first, and then by GitHub's built-in `Updated` field, newest first. A newly
-created `Needs you` view sorts by `Updated`, newest first. A sort field GitHub
-does not offer is left out of the new view. Reflection does not enforce
-sorting on existing views; developers can change it in GitHub's view settings.
+In each `Board` column, cards marked `Needs you` come first (`Yes` before
+empty). Within each group, GitHub's built-in `Updated` field puts the newest
+cards first. The `Needs you` view uses `Updated` alone, newest first.
+
+When creating either view, instrukt checks the project's REST field list
+and applies the supported sorts in that order. If the list omits a sort
+field, setup still creates the view with the remaining sorts. When
+`Updated` is unavailable, setup names each affected view and tells the
+developer how to finish in GitHub. Open the view's sort settings, add
+`Updated` newest first and save the view. On `Board`, keep `Needs you`
+ascending first and add `Updated` as the second sort. Reflection leaves
+existing views' sort settings alone.
 <!-- /planned-change:hold-records-who-it-waits-on -->
 
 <!-- planned-change:hold-records-who-it-waits-on -->
@@ -728,6 +735,9 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   Then instrukt sets up the project board and its views automatically
   And the Board view uses board layout with columns by Record status and no filter
   And the Needs you view uses table layout filtered by needs-you:Yes
+  And each Board column puts cards marked Needs you ahead of unmarked cards
+  And setup applies Updated newest first within those groups and across the Needs you view where supported
+  And where Updated needs manual setup the developer learns how to save that order in each affected view
   And each todo appears with its current record status
   And the Needs you field has only the red Yes option with its documented description
   When an unheld todo is drafting, being revised or awaiting independent review
@@ -740,6 +750,7 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   Then the marker is cleared unless another human wait remains
   When an owned cockpit field or view is missing or its options, layout, filter or column field drift
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
+  And views kept through repair retain the developer's chosen sort
   And unrelated user fields, views and built-in project workflows are preserved
 ```
 <!-- /planned-change:hold-records-who-it-waits-on -->
