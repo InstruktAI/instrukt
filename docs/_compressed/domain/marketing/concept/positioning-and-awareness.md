@@ -1,5 +1,5 @@
 ---
-source_sha256: f5f4927f721d31de3eecac6aa8724093c4b790536aef3ffac06777f6a431f142
+source_sha256: 19ab4820e386c7f1cf5ea9b762f3086ed6288c40f468981b1436e6ceee28e0be
 model: gemini-4-neon
 ---
 - marketing domain = strategic model and questions; each project = concrete answers.

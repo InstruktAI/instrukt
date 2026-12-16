@@ -78,10 +78,10 @@ project's strategy to four fixed attributes:
 ## Why
 
 Copy drifts and repeats when strategy stays implicit. Defining positioning,
-buying roles, awareness stages, and surface bindings gives every channel —
-websites today, and later campaigns, content, or launch work — one shared
-strategic vocabulary while leaving each project free to supply its own real
-market answers.
+buying roles, awareness stages, and surface bindings gives every public
+channel — websites, campaigns, content, and launch work — one shared strategic
+vocabulary while leaving each project free to supply its own real market
+answers.
 
 ## See Also
 
