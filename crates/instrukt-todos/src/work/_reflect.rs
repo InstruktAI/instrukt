@@ -418,41 +418,29 @@ fn clear_artifact_remote(artifact: &mut super::_model::Artifact) {
 
 /// Verifies every recorded artifact address on `item` against `existing` (the
 /// artifacts currently on `issue`), clearing any recorded address that does
-/// not exist on `issue` or names a different artifact there (and, when
-/// `issue_newly_bound`, any stale remote version bindings left without an
-/// address). Returns `true` when any artifact's remote bindings were cleared.
-fn reconcile_recorded_addresses(
-    item: &mut LocalItem,
-    issue: IssueRef,
-    existing: &[Value],
-    issue_newly_bound: bool,
-) -> bool {
+/// not exist on `issue` or names a different artifact there. Returns `true`
+/// when any artifact's remote bindings were cleared.
+fn reconcile_recorded_addresses(item: &mut LocalItem, issue: IssueRef, existing: &[Value]) -> bool {
     let mut cleared = false;
     for artifact in &mut item.record.artifacts {
-        match artifact.address {
-            Some(stale_address) => {
-                let matches = existing.iter().any(|a| {
-                    a["number"].as_u64() == Some(stale_address)
-                        && a["name"].as_str() == Some(artifact.name.as_str())
-                });
-                if !matches {
-                    tracing::warn!(
-                        event = "work_artifact_reconcile",
-                        todo = %item.record.slug,
-                        issue = issue.number,
-                        artifact = %artifact.name,
-                        stale_address,
-                        "recorded artifact address does not match issue; clearing bindings to reconcile"
-                    );
-                    clear_artifact_remote(artifact);
-                    cleared = true;
-                }
-            }
-            None if issue_newly_bound && artifact.versions.iter().any(|v| v.remote.is_some()) => {
-                clear_artifact_remote(artifact);
-                cleared = true;
-            }
-            None => {}
+        let Some(stale_address) = artifact.address else {
+            continue;
+        };
+        let matches = existing.iter().any(|a| {
+            a["number"].as_u64() == Some(stale_address)
+                && a["name"].as_str() == Some(artifact.name.as_str())
+        });
+        if !matches {
+            tracing::warn!(
+                event = "work_artifact_reconcile",
+                todo = %item.record.slug,
+                issue = issue.number,
+                artifact = %artifact.name,
+                stale_address,
+                "recorded artifact address does not match issue; clearing bindings to reconcile"
+            );
+            clear_artifact_remote(artifact);
+            cleared = true;
         }
     }
     cleared
@@ -479,15 +467,9 @@ fn upload_artifacts(
     let mut listed: Option<Vec<Value>> = None;
     let mut reconciled = false;
 
-    if issue_newly_bound
-        && item
-            .record
-            .artifacts
-            .iter()
-            .any(|a| a.address.is_some() || a.versions.iter().any(|v| v.remote.is_some()))
-    {
+    if issue_newly_bound && item.record.artifacts.iter().any(|a| a.address.is_some()) {
         let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
-        reconcile_recorded_addresses(item, issue, &existing, true);
+        reconcile_recorded_addresses(item, issue, &existing);
         listed = Some(existing);
         reconciled = true;
     }
@@ -503,7 +485,7 @@ fn upload_artifacts(
             }
             if item.record.artifacts[idx].address.is_none() && !reconciled {
                 let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
-                let cleared = reconcile_recorded_addresses(item, issue, &existing, false);
+                let cleared = reconcile_recorded_addresses(item, issue, &existing);
                 listed = Some(existing);
                 reconciled = true;
                 if cleared {
@@ -523,7 +505,7 @@ fn upload_artifacts(
                 Err(UploadError::MissingAddress) => {
                     let existing = gh.list(&format!("/issues/{number}/artifacts"))?;
                     let stale_address = item.record.artifacts[idx].address;
-                    let cleared = reconcile_recorded_addresses(item, issue, &existing, false);
+                    let cleared = reconcile_recorded_addresses(item, issue, &existing);
                     if !cleared && let Some(stale_address) = stale_address {
                         tracing::warn!(
                             event = "work_artifact_reconcile",
