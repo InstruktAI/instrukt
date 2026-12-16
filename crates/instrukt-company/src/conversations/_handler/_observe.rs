@@ -427,7 +427,7 @@ impl ConversationHandler {
                 let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
                 let mut err = None;
                 for part in &parts {
-                    if let Err(e) = connector.answer(k.conversation, part).await {
+                    if let Err(e) = connector.answer(k.conversation, part, None).await {
                         err = Some(ConversationError::Refused(e.cause));
                         break;
                     }

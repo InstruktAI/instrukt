@@ -923,7 +923,7 @@ impl KeyedHandler for ConversationHandler {
             .map_err(ConversationError::from)
             .and_then(|connector| {
                 let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
-                post_direct_pieces(connector.as_ref(), k.conversation, &parts, now)
+                post_direct_pieces(connector.as_ref(), k.conversation, &parts, None, now)
             })
             .err();
         let _ = self

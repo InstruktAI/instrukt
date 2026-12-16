@@ -614,6 +614,7 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: Option<&instrukt_connector::PostOrigin>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(Default::default())
         }

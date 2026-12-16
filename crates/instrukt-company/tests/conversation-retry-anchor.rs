@@ -100,7 +100,12 @@ impl Connector for StubConnector {
         Err(ConnectorError::new("unused in reattached retry test"))
     }
 
-    async fn answer(&self, _conversation: &str, _part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        _conversation: &str,
+        _part: &str,
+        _origin: Option<&instrukt_connector::PostOrigin>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         Err(AnswerError {
             cause: "unused in reattached retry test".into(),
         })

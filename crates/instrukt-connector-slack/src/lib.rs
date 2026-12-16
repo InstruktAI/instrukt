@@ -13,8 +13,8 @@ use std::time::Duration;
 use instrukt_connector::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError,
     Declaration, Declared, DirectMessageError, DirectMessageReceipt, Earlier, Field, Inbox,
-    Incoming, Kind, Place, ReachableChannel, ReachableMember, RefusalReason, ResolvedTarget, Rule,
-    SecretResolver, Sender, Status, TargetError, TargetSpec,
+    Incoming, Kind, Place, PostOrigin, ReachableChannel, ReachableMember, RefusalReason,
+    ResolvedTarget, Rule, SecretResolver, Sender, Status, TargetError, TargetSpec,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -292,6 +292,10 @@ fn message_ts(m: &Value) -> Option<i64> {
     m.get("ts").and_then(Value::as_str).and_then(ts_micros)
 }
 
+/// Slack metadata event type carried on ordinary session posts (explicit replies
+/// and direct outreach), distinct from `instrukt_private`.
+pub(crate) const SESSION_POST_METADATA_EVENT: &str = "instrukt_session_post";
+
 /// Whether `message` carries Slack metadata `event_type: "instrukt_private"`,
 /// marking a private platform DM that must never accompany any turn to the agent.
 fn is_instrukt_private(message: &Value) -> bool {
@@ -299,6 +303,59 @@ fn is_instrukt_private(message: &Value) -> bool {
         .pointer("/metadata/event_type")
         .and_then(Value::as_str)
         == Some("instrukt_private")
+}
+
+#[cfg(test)]
+fn is_bounded_lower_hex(text: &str, max_len: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max_len
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Decode a recognized session-post authorship marker from Slack message
+/// metadata. Ordinary unmarked posts and unrelated metadata types return
+/// [`OriginEvidence::Absent`].
+#[cfg(test)]
+fn decode_post_origin(message: &Value) -> instrukt_connector::OriginEvidence {
+    use instrukt_connector::{OriginEvidence, OriginMalformed};
+
+    let Some(metadata) = message.get("metadata") else {
+        return OriginEvidence::Absent;
+    };
+    if metadata.get("event_type").and_then(Value::as_str) != Some(SESSION_POST_METADATA_EVENT) {
+        return OriginEvidence::Absent;
+    }
+    let Some(payload) = metadata.get("event_payload").and_then(Value::as_object) else {
+        return OriginEvidence::Malformed(OriginMalformed::MissingPayload);
+    };
+    let Some(version) = payload
+        .get("v")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<u8>().ok())
+    else {
+        return OriginEvidence::Malformed(OriginMalformed::InvalidVersion);
+    };
+    let Some(nonce) = payload
+        .get("n")
+        .and_then(Value::as_str)
+        .filter(|n| is_bounded_lower_hex(n, 64))
+    else {
+        return OriginEvidence::Malformed(OriginMalformed::InvalidNonce);
+    };
+    let Some(digest) = payload
+        .get("d")
+        .and_then(Value::as_str)
+        .filter(|d| is_bounded_lower_hex(d, 128))
+    else {
+        return OriginEvidence::Malformed(OriginMalformed::InvalidDigest);
+    };
+    OriginEvidence::Present(PostOrigin {
+        version,
+        nonce: nonce.to_owned(),
+        digest: digest.to_owned(),
+    })
 }
 
 /// The connector's own identity in its workspace.
@@ -876,9 +933,14 @@ impl Connector for Slack {
         Ok(captured)
     }
 
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        origin: Option<&PostOrigin>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         self.api
-            .answer(conversation, part)
+            .answer(conversation, part, origin)
             .await
             .map_err(|error| AnswerError {
                 cause: error.to_string(),
@@ -1441,5 +1503,78 @@ mod tests {
             ContextCut::DirectMessage,
             Some(&me)
         ));
+    }
+
+    #[test]
+    fn decode_post_origin_distinguishes_absent_valid_and_malformed_markers() {
+        use super::{SESSION_POST_METADATA_EVENT, decode_post_origin};
+        use instrukt_connector::{OriginEvidence, OriginMalformed, PostOrigin};
+
+        assert_eq!(
+            decode_post_origin(&json!({"ts": "1.1", "text": "ordinary"})),
+            OriginEvidence::Absent
+        );
+        assert_eq!(
+            decode_post_origin(&json!({
+                "ts": "1.2",
+                "metadata": {"event_type": "other_app_event", "event_payload": {}}
+            })),
+            OriginEvidence::Absent
+        );
+        assert_eq!(
+            decode_post_origin(&json!({
+                "ts": "1.3",
+                "metadata": {"event_type": SESSION_POST_METADATA_EVENT}
+            })),
+            OriginEvidence::Malformed(OriginMalformed::MissingPayload)
+        );
+        assert_eq!(
+            decode_post_origin(&json!({
+                "ts": "1.4",
+                "metadata": {
+                    "event_type": SESSION_POST_METADATA_EVENT,
+                    "event_payload": {"v": "abc", "n": "abcd", "d": "abcd"}
+                }
+            })),
+            OriginEvidence::Malformed(OriginMalformed::InvalidVersion)
+        );
+        assert_eq!(
+            decode_post_origin(&json!({
+                "ts": "1.5",
+                "metadata": {
+                    "event_type": SESSION_POST_METADATA_EVENT,
+                    "event_payload": {"v": "1", "n": "NOT_HEX", "d": "abcd"}
+                }
+            })),
+            OriginEvidence::Malformed(OriginMalformed::InvalidNonce)
+        );
+        assert_eq!(
+            decode_post_origin(&json!({
+                "ts": "1.6",
+                "metadata": {
+                    "event_type": SESSION_POST_METADATA_EVENT,
+                    "event_payload": {"v": "1", "n": "0123456789abcdef0123456789abcdef", "d": ""}
+                }
+            })),
+            OriginEvidence::Malformed(OriginMalformed::InvalidDigest)
+        );
+        assert_eq!(
+            decode_post_origin(&json!({
+                "ts": "1.7",
+                "metadata": {
+                    "event_type": SESSION_POST_METADATA_EVENT,
+                    "event_payload": {
+                        "v": "1",
+                        "n": "0123456789abcdef0123456789abcdef",
+                        "d": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    }
+                }
+            })),
+            OriginEvidence::Present(PostOrigin {
+                version: 1,
+                nonce: "0123456789abcdef0123456789abcdef".into(),
+                digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            })
+        );
     }
 }

@@ -10,8 +10,8 @@ use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, Captured,
     ConnectorError, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Incoming, Limits,
-    PermissionCheck, Place, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
-    RefusalReason, ResolvedTarget, Status, TargetError, TargetSpec,
+    PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember, ReadBackError,
+    ReadBackPage, RefusalReason, ResolvedTarget, Status, TargetError, TargetSpec,
 };
 
 /// The host's side of [`Connector::listen`].
@@ -72,8 +72,14 @@ pub trait Connector: Send + Sync {
         message: &str,
         text: &str,
     ) -> Result<Captured, ConnectorError>;
-    /// Post one answer piece, returning the provider's optional id and posting time.
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError>;
+    /// Post one answer piece, optionally attaching opaque per-piece session
+    /// authorship evidence, returning the provider's optional id and posting time.
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        origin: Option<&PostOrigin>,
+    ) -> Result<AnswerReceipt, AnswerError>;
     /// Post the connector's fixed reply to someone who is not answered.
     async fn turn_away(
         &self,

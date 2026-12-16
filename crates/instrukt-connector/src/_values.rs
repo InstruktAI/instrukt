@@ -6,6 +6,61 @@ use instrukt_outside::Wait;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+/// Opaque, per-piece authorship evidence attached to an explicit reply or
+/// outreach post so the conversation core can distinguish the receiving
+/// session's own posts from other sessions sharing the same provider account.
+/// Carries only a fresh random nonce and a scoped comparison digest — never a
+/// stable session tag, raw session id, content, personal data or secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PostOrigin {
+    pub version: u8,
+    pub nonce: String,
+    pub digest: String,
+}
+
+impl std::fmt::Debug for PostOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostOrigin")
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a recognized provider authorship marker on an account post could not be
+/// used to identify the writing session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginMalformed {
+    MissingPayload,
+    InvalidVersion,
+    UnsupportedVersion,
+    InvalidNonce,
+    InvalidDigest,
+}
+
+impl OriginMalformed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingPayload => "missing_payload",
+            Self::InvalidVersion => "invalid_version",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::InvalidNonce => "invalid_nonce",
+            Self::InvalidDigest => "invalid_digest",
+        }
+    }
+}
+
+/// Authorship evidence extracted from a provider's earlier-message metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OriginEvidence {
+    /// Ordinary post carrying no authorship marker.
+    #[default]
+    Absent,
+    /// Recognized marker with syntactically valid bounded fields.
+    Present(PostOrigin),
+    /// Recognized marker whose fields were malformed or incomplete.
+    Malformed(OriginMalformed),
+}
+
 /// One earlier message of a conversation, kept with the addressed message
 /// it accompanies until that message is delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

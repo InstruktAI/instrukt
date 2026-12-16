@@ -1,5 +1,16 @@
-//! Stable addressed-input identities shared by delivery and retained membership.
+//! Stable addressed-input identities and per-piece session authorship markers
+//! shared by outbound posting, delivery, context selection, and retained
+//! membership.
+use instrukt_connector::{OriginMalformed, PostOrigin};
+use instrukt_core::ids::SessionRef;
 use sha2::{Digest, Sha256};
+
+use super::ConversationError;
+
+const POST_ORIGIN_VERSION: u8 = 1;
+const POST_ORIGIN_DOMAIN: &str = "instrukt-company-post-origin-v1";
+const NONCE_HEX_LEN: usize = 32;
+const DIGEST_HEX_LEN: usize = 64;
 
 pub(super) fn addressed_input_id(
     key: &str,
@@ -16,4 +27,184 @@ pub(super) fn addressed_input_id(
             boundary
         ))?))
     ))
+}
+
+fn is_lower_hex(text: &str, expected_len: usize) -> bool {
+    text.len() == expected_len
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn post_origin_digest(
+    nonce: &str,
+    company: &str,
+    connector: &str,
+    session: &SessionRef,
+) -> Result<String, serde_json::Error> {
+    let payload = serde_json::to_vec(&(
+        POST_ORIGIN_DOMAIN,
+        POST_ORIGIN_VERSION,
+        nonce,
+        company,
+        connector,
+        session.runtime.as_str(),
+        session.id.as_str(),
+    ))?;
+    Ok(hex::encode(Sha256::digest(payload)))
+}
+
+/// Mint one fresh per-piece authorship marker scoped to `(company, connector, session)`.
+pub(super) fn create_post_origin(
+    company: &str,
+    connector: &str,
+    session: &SessionRef,
+) -> Result<PostOrigin, ConversationError> {
+    let nonce = instrukt_runner::keyed::request_id()?;
+    let digest = post_origin_digest(&nonce, company, connector, session)?;
+    let origin = PostOrigin {
+        version: POST_ORIGIN_VERSION,
+        nonce,
+        digest,
+    };
+    validate_post_origin(&origin).map_err(|reason| {
+        ConversationError::Refused(format!("invalid post origin: {}", reason.as_str()))
+    })?;
+    Ok(origin)
+}
+
+/// Validate the structural shape and version of a decoded [`PostOrigin`].
+pub(super) fn validate_post_origin(origin: &PostOrigin) -> Result<(), OriginMalformed> {
+    if origin.version != POST_ORIGIN_VERSION {
+        return Err(OriginMalformed::UnsupportedVersion);
+    }
+    if !is_lower_hex(&origin.nonce, NONCE_HEX_LEN) {
+        return Err(OriginMalformed::InvalidNonce);
+    }
+    if !is_lower_hex(&origin.digest, DIGEST_HEX_LEN) {
+        return Err(OriginMalformed::InvalidDigest);
+    }
+    Ok(())
+}
+
+/// Compare a decoded marker against `(company, connector, session)`.
+#[cfg(test)]
+pub(super) fn matches_post_origin(
+    origin: &PostOrigin,
+    company: &str,
+    connector: &str,
+    session: &SessionRef,
+) -> Result<bool, OriginMalformed> {
+    validate_post_origin(origin)?;
+    let Ok(expected) = post_origin_digest(&origin.nonce, company, connector, session) else {
+        return Ok(false);
+    };
+    Ok(constant_time_eq(
+        origin.digest.as_bytes(),
+        expected.as_bytes(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use instrukt_connector::{OriginMalformed, PostOrigin};
+    use instrukt_core::ids::SessionRef;
+
+    use super::{create_post_origin, matches_post_origin};
+
+    #[test]
+    fn post_origin_matches_only_exact_company_connector_and_session() {
+        let session: SessionRef = "t3:session-a".parse().unwrap();
+        let other_session: SessionRef = "t3:session-b".parse().unwrap();
+        let other_runtime: SessionRef = "codex:session-a".parse().unwrap();
+
+        let first = create_post_origin("acme", "slack", &session).unwrap();
+        let second = create_post_origin("acme", "slack", &session).unwrap();
+        assert_ne!(first.nonce, second.nonce);
+        assert_ne!(first.digest, second.digest);
+
+        assert_eq!(
+            matches_post_origin(&first, "acme", "slack", &session),
+            Ok(true)
+        );
+        assert_eq!(
+            matches_post_origin(&second, "acme", "slack", &session),
+            Ok(true)
+        );
+        assert_eq!(
+            matches_post_origin(&first, "acme", "slack", &other_session),
+            Ok(false)
+        );
+        assert_eq!(
+            matches_post_origin(&first, "acme", "slack", &other_runtime),
+            Ok(false)
+        );
+        assert_eq!(
+            matches_post_origin(&first, "bravo", "slack", &session),
+            Ok(false)
+        );
+        assert_eq!(
+            matches_post_origin(&first, "acme", "second", &session),
+            Ok(false)
+        );
+
+        let debug = format!("{first:?}");
+        assert!(!debug.contains(&first.nonce));
+        assert!(!debug.contains(&first.digest));
+    }
+
+    #[test]
+    fn post_origin_rejects_unsupported_version_and_malformed_shapes() {
+        let session: SessionRef = "t3:session-a".parse().unwrap();
+        let valid = create_post_origin("acme", "slack", &session).unwrap();
+
+        assert_eq!(
+            matches_post_origin(
+                &PostOrigin {
+                    version: 9,
+                    ..valid.clone()
+                },
+                "acme",
+                "slack",
+                &session,
+            ),
+            Err(OriginMalformed::UnsupportedVersion)
+        );
+        assert_eq!(
+            matches_post_origin(
+                &PostOrigin {
+                    nonce: "short".into(),
+                    ..valid.clone()
+                },
+                "acme",
+                "slack",
+                &session,
+            ),
+            Err(OriginMalformed::InvalidNonce)
+        );
+        assert_eq!(
+            matches_post_origin(
+                &PostOrigin {
+                    digest: "not-hex".into(),
+                    ..valid
+                },
+                "acme",
+                "slack",
+                &session,
+            ),
+            Err(OriginMalformed::InvalidDigest)
+        );
+    }
 }

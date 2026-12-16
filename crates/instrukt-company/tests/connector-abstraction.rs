@@ -118,7 +118,12 @@ impl Connector for RecordingTeamsConnector {
         })
     }
 
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        _origin: Option<&instrukt_connector::PostOrigin>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         lock(&RECORDED_ANSWERS).push((conversation.to_owned(), part.to_owned()));
         Ok(AnswerReceipt::default())
     }

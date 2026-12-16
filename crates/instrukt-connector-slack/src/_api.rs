@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
-use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck};
+use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck, PostOrigin};
 use instrukt_outside::http::{ClientConfig, build_client, send_metered};
 use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
 use serde::Deserialize;
@@ -25,8 +25,8 @@ use crate::_outside::{
     ScopeCheckError, admission_answer, admission_transport, sdk_answer, token_key,
 };
 use crate::{
-    Me, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError, WEB_API_TIMEOUT, split_conversation,
-    ts_time,
+    Me, SESSION_POST_METADATA_EVENT, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError,
+    WEB_API_TIMEOUT, split_conversation, ts_time,
 };
 
 /// Maximum per-request HTTP timeout for downloading a private Slack file.
@@ -412,14 +412,25 @@ impl SlackApi {
         .await
     }
 
-    /// Post Slack-rendered Markdown to a channel thread or direct conversation.
+    /// Post Slack-rendered Markdown to a channel thread or direct conversation,
+    /// optionally carrying opaque per-piece session authorship metadata.
     pub async fn answer(
         &self,
         conversation: &str,
         markdown: &str,
+        origin: Option<&PostOrigin>,
     ) -> Result<AnswerReceipt, SlackError> {
         let (channel, thread) = split_conversation(conversation);
-        let content = SlackMessageContent::new().with_markdown_text(markdown.into());
+        let mut content = SlackMessageContent::new().with_markdown_text(markdown.into());
+        if let Some(origin) = origin {
+            let mut payload = std::collections::HashMap::with_capacity(3);
+            payload.insert("v".to_owned(), origin.version.to_string());
+            payload.insert("n".to_owned(), origin.nonce.clone());
+            payload.insert("d".to_owned(), origin.digest.clone());
+            let metadata = SlackMessageMetadata::new(SESSION_POST_METADATA_EVENT.into())
+                .with_event_payload(payload);
+            content = content.with_metadata(metadata);
+        }
         let post = self
             .post_content(channel.into(), thread.map(Into::into), content)
             .await?;

@@ -20,7 +20,7 @@ pub use _declaration::{Declaration, Declared, Field, Rule};
 pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
     Captured, Clock, ConnectorError, ConversationDisplay, DirectMessageError, DirectMessageReceipt,
-    Earlier, FetchedAttachment, Incoming, Limits, PermissionCheck, Place, ReachableChannel,
-    ReachableMember, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget, Sender, Status,
-    TargetError, TargetKind, TargetSpec,
+    Earlier, FetchedAttachment, Incoming, Limits, OriginEvidence, OriginMalformed, PermissionCheck,
+    Place, PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
+    RefusalReason, ResolvedTarget, Sender, Status, TargetError, TargetKind, TargetSpec,
 };
