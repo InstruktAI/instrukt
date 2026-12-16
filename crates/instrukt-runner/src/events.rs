@@ -146,6 +146,7 @@ acquisition_events! {
 
 impl Event {
     pub const CI_COMPLETED: &'static str = "runner.ci_completed";
+    pub const MAIN_FAILING: &'static str = "runner.main_failing";
     pub const CANDIDATE_HELD: &'static str = "runner.candidate_held";
     pub const REVIEW_DECISION_NEEDED: &'static str = "runner.review_decision_needed";
     pub const REVIEW_INPUT_RECEIVED: &'static str = "runner.review_input_received";

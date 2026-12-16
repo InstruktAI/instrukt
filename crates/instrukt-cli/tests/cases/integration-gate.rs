@@ -1238,9 +1238,19 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     assert_eq!(project.rt.sent_count(INTEGRATOR), sends_after_release);
 }
 
+fn delivered_events(message: &str) -> Vec<serde_json::Value> {
+    message
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG9
 #[test]
 fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
+    use instrukt_runner::events::{CiResult, Event};
+
     let mut project = finalized(true);
     let candidate = work_head(&project);
     let main_head = project.repo.head();
@@ -1378,15 +1388,23 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
         1,
         "integrator must wake once all required checks pass on the same candidate"
     );
-    let delivery = project.rt.sent(INTEGRATOR, 1);
-    assert!(
-        delivery.contains(&candidate) && delivery.contains("\"success\""),
-        "integrator wake must carry exact candidate success: {delivery}"
+    let events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], Event::CI_COMPLETED);
+    assert_eq!(
+        events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "candidate": candidate,
+            "result": CiResult::Success.as_str(),
+        })
     );
 }
 
 #[test]
 fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_policy_failure() {
+    use instrukt_runner::events::{CiResult, Event};
+
     let mut project = finalized(true);
     let candidate = work_head(&project);
     let main_head = project.repo.head();
@@ -1451,10 +1469,15 @@ fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_polic
         1,
         "red canonical head must still wake the integrator when candidate policy fails"
     );
-    let red_delivery = project.rt.sent(INTEGRATOR, 1);
-    assert!(
-        red_delivery.contains("runner.main_failing") && red_delivery.contains(&main_head),
-        "expected main_failing delivery: {red_delivery}"
+    let red_events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
+    assert_eq!(red_events.len(), 1);
+    assert_eq!(red_events[0]["type"], Event::MAIN_FAILING);
+    assert_eq!(
+        red_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "head": main_head,
+        })
     );
     project.rt.set_status(INTEGRATOR, "ended ok");
 
@@ -1483,18 +1506,23 @@ fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_polic
         2,
         "matching pinned Bot status must complete the candidate without a check run"
     );
-    let ok_delivery = project.rt.sent(INTEGRATOR, 2);
-    assert!(
-        ok_delivery.contains("runner.ci_completed")
-            && ok_delivery.contains(&candidate)
-            && ok_delivery.contains("\"success\""),
-        "expected candidate success delivery: {ok_delivery}"
+    let ok_events = delivered_events(&project.rt.sent(INTEGRATOR, 2));
+    assert_eq!(ok_events.len(), 1);
+    assert_eq!(ok_events[0]["type"], Event::CI_COMPLETED);
+    assert_eq!(
+        ok_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "candidate": candidate,
+            "result": CiResult::Success.as_str(),
+        })
     );
 }
 
 #[test]
 fn admitted_reviewer_delegates_review_requirement_while_preserving_review_gate() {
     use crate::fixtures::reviewed::{REPOSITORY as REVIEW_REPO, REVIEWER_APP, Reviewed};
+    use instrukt_runner::events::Event;
 
     let project = Reviewed::opted_in();
     let candidate = project.push("integrate", "reviewed.txt");
@@ -1530,7 +1558,7 @@ fn admitted_reviewer_delegates_review_requirement_while_preserving_review_gate()
         .unwrap();
     project.tick();
     assert_eq!(
-        logged(&project, "runner.ci_completed", &candidate),
+        logged(&project, Event::CI_COMPLETED, &candidate),
         0,
         "admitted reviewer path must keep candidate pending until review approves"
     );
@@ -1575,7 +1603,7 @@ fn admitted_reviewer_delegates_review_requirement_while_preserving_review_gate()
         .assert()
         .success();
     assert_eq!(
-        logged(&project, "runner.ci_completed", &candidate),
+        logged(&project, Event::CI_COMPLETED, &candidate),
         1,
         "approved candidate with delegated review requirement and green CI must complete"
     );
