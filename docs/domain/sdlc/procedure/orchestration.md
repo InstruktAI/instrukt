@@ -112,7 +112,7 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   orchestrator with native result delivery back to this orchestrator (not bound
   to a former claim holder), and the round is one of
   (`general/principle/session-lifecycle`):
-  - A follow-up round of a producer (`intaker`, `architect`, `planner`,
+  - A follow-up round of a producer (`architect`, `planner`,
     `builder`, `deferrer`, `finalizer`).
   - A finding-closure re-check of a reviewer (`prd-reviewer`,
     `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) where **all**

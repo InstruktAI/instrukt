@@ -253,7 +253,7 @@ flowchart LR
 
 | Station | Roles | Feature | Larger change | Small fix |
 |---|---|---|---|---|
-| PRD, approved by a person | intaker, prd-reviewer | yes | | |
+| PRD, approved by a person | todo-orchestrator, prd-reviewer | yes | | |
 | Architecture | architect, architecture-reviewer | when needed | | |
 | Plan | planner, plan-reviewer | yes | yes | |
 | Build | builder | yes | yes | yes |

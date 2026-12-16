@@ -1,13 +1,13 @@
 ---
-source_sha256: 7ae40ac9d95e42e0ee75d2eae0cd6039ee687b4bdb3c753c0d1d570d881508dc
-model: gpt-6.2-sol
+source_sha256: da8bcea649c74aedcc1462cbd5b5393a07af3fd9db9949b58af551ee36459739
+model: claude-fable-5-2
 ---
 - work = realize prepare artifacts in iterative build-review-fix loops.
 - inputs = `prd`, optional `architecture`, in-scope feature-spec scenarios, `implementation-plan`, computed supporting context/evidence where automation can provide.
 - outputs = implemented change, review findings, approved change ready for integration.
 - MUST consume full prepare chain, not single artifact; review local correctness and upstream fidelity; fixes = new work requiring re-review.
 - automation = evidence/check support, NEVER replaces build/review/fix judgment; iterative by default, not one pass.
-- MUST `builder` consume prepare artifacts in build/remediation, NEVER rewrite them to pass finding; resolve in code | kick back wrong intent/plan to `todo-orchestrator`, which routes prepare edits to `intaker` | `planner` on same `<slug>/work` worktree.
+- MUST `builder` consume prepare artifacts in build/remediation, NEVER rewrite them to pass finding; resolve in code | kick back wrong intent/plan to `todo-orchestrator`, which makes PRD edits itself and routes plan edits to `planner` on same `<slug>/work` worktree.
 ## Build
 - `B` leads implementation, `A` supports preserving intended outcome/user value.
 - MUST constrain execution by `prd + optional architecture + feature-spec scenarios + implementation-plan`.
