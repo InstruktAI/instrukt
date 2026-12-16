@@ -37,7 +37,7 @@ truth at each section's declared altitude (`general/principle/priming`).
    `project/<slug>/concept/marketing-strategy`: bound audience profile
    (existing tools, assumptions, concerns), awareness stages, top-down
    commercial essence, ranked differentiator and strongest credible example,
-   voice brief (anchor, per-audience modulation, and calibration pairs),
+   voice brief (anchor, per-audience modulation, and sample passages),
    per-section positive jobs, declared verification modes with governing truth
    sources, awareness-matched next steps, and settled choices.
 
@@ -74,7 +74,7 @@ truth at each section's declared altitude (`general/principle/priming`).
        tools or advertising everyday defaults (ordinary language, routine login
        scoping) as opening hooks.
      - *Voice fidelity:* whether each section holds the project's declared
-       voice anchor, per-audience modulation, and `"Not this → This"` cadence
+       voice anchor, per-audience modulation, and sample-passage cadence
        without sliding into generic business prose or slogan parody.
      - *Pacing, show-over-tell, and continuity:* whether scanning headings
        conveys the arc, each beat carries one sharp idea, purchase-ready or

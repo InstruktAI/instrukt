@@ -1,5 +1,5 @@
 ---
-description: 'Concrete voice-anchoring options — existing body of work, curated starter flavors and blends, and calibration pairs — recorded per project rather than hardcoded globally.'
+description: 'Concrete voice-anchoring options — the owner’s own words, named reference writers read at their source, and sample passages of the wanted voice — recorded per project rather than hardcoded globally.'
 visibility: internal
 ---
 
@@ -31,8 +31,17 @@ The owner points to writing or speech that already sounds right:
   cadence fits the business (for example, pairing one brand's editorial
   restraint with an essayist's plainspoken directness).
 
-Reference works anchor craft, pacing, and restraint — never slogans,
-proprietary phrasing, or parody imitation.
+Reference works lend craft, pacing, and restraint; the words on the page stay
+the business's own.
+
+Each kind of sample text has one home:
+
+- **Text the business may keep** — the owner's own material, and writing its
+  author gave the business — is recorded in the project's voice brief, quoted
+  as it was said or written.
+- **Reference writers** are recorded by name with where to read them (a
+  homepage, an essay, a named advertisement). The authoring session reads them
+  at their public source when it drafts, and their text stays at that source.
 
 ### 2. Curated starter flavors (solo or weighted blend)
 
@@ -55,13 +64,20 @@ weighted mix (such as 60/40 or 50/30/20) from five distinct commercial voices:
   high-craft agency copy)*: curiosity-sparking headlines and concrete specifics
   shaped to earn the next scroll and a clear action.
 
-### 3. Calibration pairs and per-audience modulation
+The names in a flavor are its reading list. Before drafting, the authoring
+session reads a current page or essay from each named source in the blend, in
+the blend's proportions, and writes with that prose in view.
+
+### 3. Sample passages and per-audience modulation
 
 Every voice brief pairs its anchor with:
 
-- **Three to five `"Not this → This"` calibration lines** written in the
-  business's actual domain, showing the exact cadence, vocabulary, and
-  restraint wanted beside the generic phrasing to avoid.
+- **Three to five sample passages of the wanted voice** in the business's
+  actual domain, taken from text the business may keep: the owner's own
+  sentences, spoken or written, or writing its author gave the business. Each
+  shows the cadence, vocabulary, and restraint a
+  fresh session reproduces. The brief holds wanted prose only
+  (`general/principle/priming`).
 - **Per-audience modulation:** how the voice shifts cleanly across bound
   audiences (for example, commercial pages carrying the primary blend,
   showcases shifting to lived-in storytelling, and technical evaluator pages
@@ -71,9 +87,10 @@ Every voice brief pairs its anchor with:
 
 Strategic accuracy and factual honesty alone still yield interchangeable
 business prose unless an authoring session knows how the business sounds.
-Concrete cadence anchors and domain-specific calibration pairs activate vivid,
-consistent writing across fresh sessions without relying on rigid style
-prohibitions (`general/principle/priming`).
+A writer reproduces the prose in front of it, so the voice brief puts the
+wanted prose there: the owner's own words, the named writers read at their
+source, and sample passages in the business's own domain
+(`general/principle/priming`).
 
 ## See Also
 

@@ -25,7 +25,7 @@ visibility: internal
   refining expression from changing settled positioning, page structure, or
   approved copy recorded in project strategy or the active conversation.
 - **Hold the project's declared voice brief.** Follow the voice anchor,
-  per-audience modulation, and `"Not this → This"` calibration pairs recorded
+  per-audience modulation, and sample passages recorded
   in `project/<slug>/concept/marketing-strategy`
   (`marketing/concept/voice-and-style`), borrowing craft and cadence rather
   than imitating slogans or sliding into generic business prose.
