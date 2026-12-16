@@ -4623,3 +4623,98 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         redact_delivered_mention(&latest_delivered_mention())
     );
 }
+
+fn encode_hosted_segment(id: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn normalize_gr19_body(body: &str, native_id: &str) -> String {
+    let mut out = redact(body);
+    if let Some(hex) = native_id
+        .rsplit(':')
+        .next()
+        .filter(|part| part.len() == 64 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        out = out.replace(hex, "<launch-id>");
+    }
+    out
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR19
+#[test]
+fn released_orchestrator_conversation_is_linked_once_from_the_issue_description() {
+    use crate::fixtures::flavor::{REPOSITORY as FLAVOR_REPO, Tracked, change};
+    let project = Tracked::new(true);
+    change(&project, "nested-lists");
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1);
+    let native_s1 = project.rt.native_id("s1");
+    let worktree = project.rt.worktree("s1").expect("orchestrator worktree");
+    let issue_num = project.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        project
+            .github
+            .comments(FLAVOR_REPO, issue_num)
+            .unwrap()
+            .is_empty()
+    );
+
+    let hosted_link = format!(
+        "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/{}",
+        encode_hosted_segment(&native_s1)
+    );
+    project.rt.fake().change("s1", "link", hosted_link.into());
+
+    let config = std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap();
+    project.repo.write(
+        "instrukt.yaml",
+        &config.replace("autostart: {enabled: true}", "autostart: {enabled: false}"),
+    );
+    project
+        .env
+        .instrukt(&worktree)
+        .env("T3CODE_THREAD_ID", &native_s1)
+        .args(["todo", "update", "nested-lists", "--unclaim"])
+        .assert()
+        .success();
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1);
+
+    let issues = project.github.issues(FLAVOR_REPO).unwrap();
+    let body = issues
+        .iter()
+        .find(|i| i["number"].as_u64() == Some(issue_num))
+        .unwrap()["body"]
+        .as_str()
+        .unwrap();
+    assert!(
+        project
+            .github
+            .comments(FLAVOR_REPO, issue_num)
+            .unwrap()
+            .is_empty()
+    );
+    insta::assert_snapshot!(
+        normalize_gr19_body(body, &native_s1),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Orchestrator:** [Open conversation](https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/instrukt%3Alaunch%3A<launch-id>)
+
+        ## Intent
+
+        Improve the parser.
+        "
+    );
+}
