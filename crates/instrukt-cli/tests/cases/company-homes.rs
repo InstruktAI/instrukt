@@ -329,7 +329,7 @@ fn company_computer() -> (TestEnv, common::github::FakeGitHub, std::path::PathBu
     github
         .set_installation_permissions(
             1,
-            serde_json::json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","organization_projects":"write","administration":"write"}),
+            serde_json::json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","metadata":"read","organization_projects":"write","administration":"write"}),
         ).unwrap()
         .install_on_org("homes").unwrap()
         .set_account("homes", "Organization").unwrap()

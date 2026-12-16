@@ -1701,12 +1701,16 @@ impl std::fmt::Debug for RunnerWiring {
 }
 
 /// The configured identities automatic review reads: the App bots trusted
-/// as pull-request authors and the reviewer identity's bot.
+/// as pull-request authors, the reviewer identity's bot, and the selected
+/// reviewer App's numeric ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewIdentities {
     /// Every configured App's bot other than the reviewer's.
     pub trusted_bots: Vec<instrukt_core::github::Bot>,
     pub reviewer: instrukt_core::github::Bot,
+    /// Numeric GitHub App ID of the selected reviewer App (distinct from
+    /// `reviewer.id`, which is the bot user ID).
+    pub reviewer_app_id: u64,
 }
 
 /// What triggered verdict publication, candidate status verification, and

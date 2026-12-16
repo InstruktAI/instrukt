@@ -28,8 +28,11 @@ pub(super) fn route(
             json!({"id":id,"slug":app_login(id).trim_end_matches("[bot]")}),
         ));
     }
-    if let Some(slug) = path.strip_prefix("/apps/") {
-        let id = match slug {
+    if method == "GET"
+        && let Some(slug) = path.strip_prefix("/apps/")
+    {
+        let slug = decode(slug);
+        let id = match slug.as_str() {
             "instruktai" => 1,
             "instruktai-author" => 2,
             "instruktai-reviewer" => 3,
@@ -283,7 +286,26 @@ pub(super) fn route(
         ("GET", ["branches", branch @ ..]) => {
             let branch = branch.join("/");
             match state.repo(&full)?.branch_head(&branch) {
-                Some(sha) => Reply::ok(json!({"name": branch, "commit": {"sha": sha}})),
+                Some(sha) => Reply::ok(json!({
+                    "name": branch,
+                    "commit": {"sha": sha},
+                    "protected": false,
+                    "protection": {
+                        "enabled": false,
+                        "required_status_checks": {
+                            "enforcement_level": "off",
+                            "contexts": [],
+                            "checks": []
+                        }
+                    }
+                })),
+                None => Reply::not_found(),
+            }
+        }
+        ("GET", ["rules", "branches", branch @ ..]) => {
+            let branch = branch.join("/");
+            match state.repo(&full)?.branch_head(&branch) {
+                Some(_) => paginate(&base, path, query, Vec::new()),
                 None => Reply::not_found(),
             }
         }

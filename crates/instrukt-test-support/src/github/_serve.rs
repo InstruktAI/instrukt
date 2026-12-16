@@ -157,7 +157,7 @@ pub(super) fn serve(
         || path.ends_with("/installation");
     // An App's record, an account's record, and public releases/assets are
     // answered without a credential.
-    let public_app = path.starts_with("/apps/");
+    let public_app = method == "GET" && path.starts_with("/apps/");
     let public_account = method == "GET" && path.starts_with("/users/");
     let public_release = method == "GET"
         && (path.starts_with("/downloads/")
@@ -191,7 +191,7 @@ pub(super) fn serve(
         || (!jwt_endpoint && !public_app && !public_account && !public_release && token.is_none())
     {
         Reply::json(401, json!({"message":"Bad credentials"}))
-    } else if public_app && jwt.is_none() {
+    } else if public_app && jwt.is_none() && token.is_none() {
         Reply::not_found()
     } else {
         match canned {
