@@ -298,18 +298,51 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
             slug: meta.project.clone(),
             root: meta.checkout.clone(),
         };
-        let workflow_state = self
-            .workflow
-            .assignment(&project, &meta.todo)
-            .ok()
-            .flatten()
-            .map(|a| a.state)
-            .unwrap_or_else(|| meta.workflow_state.clone());
-        let config = Configuration::load(self.home, Some(&meta.checkout))
-            .or_else(|_| Configuration::load_global(self.home));
+        // Retaining the wake's recorded workflow_state when live workflow state
+        // cannot be read ensures the durable obstruction attention event is
+        // still recorded rather than lost behind a secondary read failure.
+        let workflow_state = match self.workflow.assignment(&project, &meta.todo) {
+            Ok(Some(assignment)) => assignment.state,
+            Ok(None) => meta.workflow_state.clone(),
+            Err(error) => {
+                tracing::warn!(
+                    event = "obstructed_task_state_unreadable",
+                    project = %meta.project,
+                    todo = %meta.todo,
+                    error = %error
+                );
+                meta.workflow_state.clone()
+            }
+        };
+        // Fall back to global configuration for operator notification settings
+        // when the project configuration is unreadable, and still record the
+        // durable attention event even if neither configuration loads.
+        let config = match Configuration::load(self.home, Some(&meta.checkout)) {
+            Ok(config) => Some(config),
+            Err(project_err) => {
+                tracing::warn!(
+                    event = "obstructed_task_config_unreadable",
+                    project = %meta.project,
+                    todo = %meta.todo,
+                    error = %project_err
+                );
+                match Configuration::load_global(self.home) {
+                    Ok(config) => Some(config),
+                    Err(global_err) => {
+                        tracing::warn!(
+                            event = "obstructed_task_global_config_unreadable",
+                            project = %meta.project,
+                            todo = %meta.todo,
+                            error = %global_err
+                        );
+                        None
+                    }
+                }
+            }
+        };
         raise_task_stalled(&TaskStall {
             home: self.home,
-            config: config.ok().as_ref(),
+            config: config.as_ref(),
             env: self.env,
             state: self.state,
             company: self.company,
@@ -342,8 +375,8 @@ struct TaskStall<'a> {
 }
 
 /// Raises a deduplicated `runner.attention.execution_stalled` event for a task
-/// obstruction (even when no claim holder exists) and notifies only when the
-/// condition is newly appended.
+/// obstruction (even when no claim holder exists), logging a WARN and notifying
+/// only when the condition is newly appended.
 fn raise_task_stalled(stall: &TaskStall<'_>) {
     let TaskStall {
         home,
@@ -360,14 +393,6 @@ fn raise_task_stalled(stall: &TaskStall<'_>) {
         reason,
         now,
     } = stall;
-    tracing::warn!(
-        event = "task_execution_obstructed",
-        project = %project,
-        todo = %todo,
-        session = ?session,
-        cause = ?cause,
-        reason = *reason,
-    );
     let stalled = Event::AttentionExecutionStalled {
         project: (*project).clone(),
         todo: (*todo).clone(),
@@ -387,15 +412,39 @@ fn raise_task_stalled(stall: &TaskStall<'_>) {
     })();
     match appended {
         Ok(AppendOutcome::Appended) => {
+            tracing::warn!(
+                event = "task_execution_obstructed",
+                project = %project,
+                todo = %todo,
+                session = ?session,
+                cause = ?cause,
+                reason = *reason,
+            );
             if let Some(config) = config {
                 let reference = session
                     .as_ref()
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("{project}/{todo}"));
                 anomaly::notify(home, config, env, *company, &reference, None, *now);
+            } else {
+                tracing::warn!(
+                    event = "task_stall_notification_skipped",
+                    project = %project,
+                    todo = %todo,
+                    "task stall attention was recorded without operator notification because configuration was unreadable",
+                );
             }
         }
-        Ok(_) => {}
+        Ok(_) => {
+            tracing::debug!(
+                event = "task_execution_obstructed_unchanged",
+                project = %project,
+                todo = %todo,
+                session = ?session,
+                cause = ?cause,
+                reason = *reason,
+            );
+        }
         Err(err) => {
             tracing::warn!(
                 event = "attention_unrecorded",
@@ -403,6 +452,217 @@ fn raise_task_stalled(stall: &TaskStall<'_>) {
                 todo = %todo,
                 error = %err
             );
+        }
+    }
+}
+
+fn cancel_unsent_or_warn(
+    work: &WorkPorts,
+    project: &ProjectRef,
+    todo: &TodoSlug,
+    key: &str,
+    reason: &str,
+) -> bool {
+    match work
+        .bindings
+        .cancel_unsent_task_run(project, todo, key, reason)
+    {
+        Ok(true) => true,
+        Ok(false) => {
+            tracing::warn!(
+                event = "unstarted_task_reservation_retained",
+                project = %project.slug,
+                todo = %todo,
+                key = %key,
+                reason = "reservation already started or claimed",
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "unstarted_task_reservation_retained",
+                project = %project.slug,
+                todo = %todo,
+                key = %key,
+                error = %error,
+            );
+            false
+        }
+    }
+}
+
+struct TaskWakeToRetain<'a> {
+    target: &'a SessionRef,
+    todo_id: &'a TodoId,
+    todo: &'a TodoSlug,
+    key: &'a str,
+    occurrence: Timestamp,
+    role: &'a RoleName,
+    plan: &'a crate::interfaces::AuthorizedTaskPlan,
+    workflow_state: &'a str,
+}
+
+enum RetainOutcome {
+    Retained,
+    Refused(String),
+    Uncertain,
+}
+
+fn retain_task_wake(
+    cx: &DispatchContext<'_>,
+    project: &ProjectRef,
+    procedure: &instrukt_core::index::IndexEntry,
+    wake: &TaskWakeToRetain<'_>,
+) -> RetainOutcome {
+    let brief = task_assignment_brief(
+        wake.todo_id,
+        &wake.plan.digest,
+        wake.plan.sequence,
+        wake.occurrence,
+    );
+    let message =
+        match launch::compose_assignment(procedure, Some(wake.todo.as_str()), Some(&brief)) {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(
+                    event = "task_assignment_refused",
+                    project = %project.slug,
+                    todo = %wake.todo,
+                    error = %err
+                );
+                return RetainOutcome::Refused(err.to_string());
+            }
+        };
+    let meta = TaskInputMetadata {
+        project: project.slug.clone(),
+        checkout: project.root.clone(),
+        todo_id: wake.todo_id.clone(),
+        todo: wake.todo.clone(),
+        key: wake.key.to_owned(),
+        occurrence: wake.occurrence,
+        role: wake.role.clone(),
+        plan_digest: wake.plan.digest.clone(),
+        plan_sequence: wake.plan.sequence,
+        workflow_state: wake.workflow_state.to_owned(),
+    };
+    let meta_json = match serde_json::to_string(&meta) {
+        Ok(json) => json,
+        Err(err) => {
+            tracing::warn!(
+                event = "task_meta_serialize_failed",
+                project = %project.slug,
+                todo = %wake.todo,
+                error = %err
+            );
+            return RetainOutcome::Uncertain;
+        }
+    };
+    let occ_str = wake.occurrence.to_string();
+    if let Err(err) = cx.state.write::<_, StateError>(|tx| {
+        crate::inputs::retain_task(
+            tx,
+            wake.target,
+            &crate::inputs::Entry {
+                id: wake.key,
+                kind: InputKind::Task,
+                assignment: Some(&meta_json),
+                source_at: Some(&occ_str),
+                arrived_at: cx.now,
+                intent: Intent::Entry,
+                content: &message,
+            },
+        )
+    }) {
+        tracing::warn!(
+            event = "task_input_retain_failed",
+            project = %project.slug,
+            todo = %wake.todo,
+            error = %err
+        );
+        return RetainOutcome::Uncertain;
+    }
+    RetainOutcome::Retained
+}
+
+struct TaskPumpTarget<'a> {
+    project: &'a ProjectSlug,
+    todo: &'a TodoSlug,
+    session: &'a SessionRef,
+    key: &'a str,
+    occurrence: Timestamp,
+    reconciling: bool,
+}
+
+fn pump_and_classify_task_wake(
+    cx: &DispatchContext<'_>,
+    adapter: &dyn crate::runtime::RuntimeAdapter,
+    work: &WorkPorts,
+    task_gate: &RunnerTaskGate<'_>,
+    target: &TaskPumpTarget<'_>,
+) -> Option<Dispatched> {
+    let TaskPumpTarget {
+        project,
+        todo,
+        session,
+        key,
+        occurrence,
+        reconciling,
+    } = *target;
+    let pump_res = crate::inputs::pump(
+        cx.invocation,
+        adapter,
+        Some(work.bindings.as_ref()),
+        PumpGates {
+            mention: None,
+            task: Some(task_gate),
+        },
+        session,
+        cx.now,
+    );
+    match crate::inputs::outcome(cx.state, session, key) {
+        Ok(InputOutcome::Accepted | InputOutcome::Entered) => {
+            if !reconciling {
+                tracing::info!(
+                    event = "todo_dispatched",
+                    project = %project,
+                    todo = %todo,
+                    session = %session,
+                    occurrence = %occurrence,
+                );
+            }
+            Some(Dispatched::Started { todo: todo.clone() })
+        }
+        Ok(InputOutcome::Failed) => None,
+        Ok(InputOutcome::Pending) if pump_res.is_ok() => None,
+        Ok(InputOutcome::Pending | InputOutcome::Unconfirmed | InputOutcome::SetAside) => {
+            if let Err(error) = pump_res {
+                let event = if reconciling {
+                    "task_reconcile_pending"
+                } else {
+                    "task_delivery_pending"
+                };
+                tracing::warn!(event = event, project = %project, todo = %todo, key = %key, error = %error);
+            }
+            Some(Dispatched::StartUncertain { todo: todo.clone() })
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "task_outcome_unreadable",
+                project = %project,
+                todo = %todo,
+                key = %key,
+                error = %error
+            );
+            if let Err(pump_err) = pump_res {
+                tracing::warn!(
+                    event = "task_delivery_pending",
+                    project = %project,
+                    todo = %todo,
+                    key = %key,
+                    error = %pump_err
+                );
+            }
+            Some(Dispatched::StartUncertain { todo: todo.clone() })
         }
     }
 }
@@ -512,23 +772,31 @@ pub(crate) fn dispatch_task(
             );
             return Some(Dispatched::StartUncertain { todo: todo.clone() });
         };
-        let has_retained = cx
-            .state
-            .read(|conn, path| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND input_id=?3 AND kind='task')",
-                    params![
-                        target.runtime.as_str(),
-                        target.id.as_str(),
-                        &outstanding.semantic_key,
-                    ],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(state::sql(path))
-            })
-            .ok()
-            .flatten()
-            .unwrap_or(false);
+        let has_retained = match cx.state.read(|conn, path| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND input_id=?3 AND kind='task')",
+                params![
+                    target.runtime.as_str(),
+                    target.id.as_str(),
+                    &outstanding.semantic_key,
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        }) {
+            Ok(Some(exists)) => exists,
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(
+                    event = "task_input_read_failed",
+                    project = %project.slug,
+                    todo = %todo,
+                    key = %outstanding.semantic_key,
+                    error = %error
+                );
+                return Some(Dispatched::StartUncertain { todo: todo.clone() });
+            }
+        };
         if !has_retained {
             let matches_current = matches!(
                 &outstanding.authorization,
@@ -538,13 +806,17 @@ pub(crate) fn dispatch_task(
                 TaskPreparerStatus::Resolved { session, .. } if session == target
             );
             if !matches_current {
-                let _ = work.bindings.cancel_unsent_task_run(
+                return if cancel_unsent_or_warn(
+                    work,
                     project,
                     todo,
                     &outstanding.semantic_key,
                     "superseded before wake retention",
-                );
-                return None;
+                ) {
+                    None
+                } else {
+                    Some(Dispatched::StartUncertain { todo: todo.clone() })
+                };
             }
             let prep_role = RoleName::parse(TASK_PREPARER_ROLE).ok()?;
             let Some(procedure) = procedure_for_role(index, config, &prep_role) else {
@@ -555,80 +827,42 @@ pub(crate) fn dispatch_task(
                 );
                 return None;
             };
-            let brief = task_assignment_brief(
-                &timing.todo_id,
-                &plan.digest,
-                plan.sequence,
-                outstanding.occurrence,
-            );
-            let message = match launch::compose_assignment(
+            match retain_task_wake(
+                cx,
+                project,
                 procedure,
-                Some(todo.as_str()),
-                Some(&brief),
-            ) {
-                Ok(message) => message,
-                Err(err) => {
-                    tracing::warn!(event = "task_assignment_refused", todo = %todo, error = %err);
-                    return None;
-                }
-            };
-            let meta = TaskInputMetadata {
-                project: project.slug.clone(),
-                checkout: project.root.clone(),
-                todo_id: timing.todo_id.clone(),
-                todo: todo.clone(),
-                key: outstanding.semantic_key.clone(),
-                occurrence: outstanding.occurrence,
-                role: outstanding.role.clone(),
-                plan_digest: plan.digest.clone(),
-                plan_sequence: plan.sequence,
-                workflow_state: assignment.state.clone(),
-            };
-            let meta_json = serde_json::to_string(&meta).ok()?;
-            let occ_str = outstanding.occurrence.to_string();
-            if let Err(err) = cx.state.write::<_, StateError>(|tx| {
-                crate::inputs::retain_task(
-                    tx,
+                &TaskWakeToRetain {
                     target,
-                    &crate::inputs::Entry {
-                        id: &outstanding.semantic_key,
-                        kind: InputKind::Task,
-                        assignment: Some(&meta_json),
-                        source_at: Some(&occ_str),
-                        arrived_at: cx.now,
-                        intent: Intent::Entry,
-                        content: &message,
-                    },
-                )
-            }) {
-                tracing::warn!(event = "task_input_retain_failed", todo = %todo, error = %err);
-                return Some(Dispatched::StartUncertain { todo: todo.clone() });
+                    todo_id: &timing.todo_id,
+                    todo,
+                    key: &outstanding.semantic_key,
+                    occurrence: outstanding.occurrence,
+                    role: &outstanding.role,
+                    plan,
+                    workflow_state: &assignment.state,
+                },
+            ) {
+                RetainOutcome::Retained => {}
+                RetainOutcome::Refused(_) => return None,
+                RetainOutcome::Uncertain => {
+                    return Some(Dispatched::StartUncertain { todo: todo.clone() });
+                }
             }
         }
-        let pump_res = crate::inputs::pump(
-            cx.invocation,
+        return pump_and_classify_task_wake(
+            cx,
             adapter.as_ref(),
-            Some(work.bindings.as_ref()),
-            PumpGates {
-                mention: None,
-                task: Some(&task_gate),
+            work,
+            &task_gate,
+            &TaskPumpTarget {
+                project: &project.slug,
+                todo,
+                session: target,
+                key: &outstanding.semantic_key,
+                occurrence: outstanding.occurrence,
+                reconciling: true,
             },
-            target,
-            cx.now,
         );
-        return match crate::inputs::outcome(cx.state, target, &outstanding.semantic_key) {
-            Ok(InputOutcome::Accepted | InputOutcome::Entered) => {
-                Some(Dispatched::Started { todo: todo.clone() })
-            }
-            Ok(InputOutcome::Failed) => None,
-            Ok(InputOutcome::Pending) if pump_res.is_ok() => None,
-            _ => {
-                if let Err(error) = pump_res {
-                    tracing::warn!(event = "task_reconcile_pending", todo = %todo, error = %error);
-                }
-                Some(Dispatched::StartUncertain { todo: todo.clone() })
-            }
-        };
     }
 
     // Verify unambiguous preparing session identity.
@@ -707,93 +941,52 @@ pub(crate) fn dispatch_task(
         }
     };
 
-    let brief = task_assignment_brief(
-        &reserved.todo_id,
-        &plan.digest,
-        plan.sequence,
-        reserved.occurrence,
-    );
-    let message = match launch::compose_assignment(procedure, Some(todo.as_str()), Some(&brief)) {
-        Ok(message) => message,
-        Err(err) => {
-            tracing::warn!(event = "task_assignment_refused", project = %project.slug, todo = %todo, error = %err);
-            let _ = work.bindings.cancel_unsent_task_run(
+    match retain_task_wake(
+        cx,
+        project,
+        procedure,
+        &TaskWakeToRetain {
+            target: &writer,
+            todo_id: &reserved.todo_id,
+            todo,
+            key: &reserved.key,
+            occurrence: reserved.occurrence,
+            role: &reserved.role,
+            plan,
+            workflow_state: &assignment.state,
+        },
+    ) {
+        RetainOutcome::Retained => {}
+        RetainOutcome::Refused(reason) => {
+            return if cancel_unsent_or_warn(
+                work,
                 project,
                 todo,
                 &reserved.key,
-                &format!("assignment composition refused: {err}"),
-            );
-            return None;
+                &format!("assignment composition refused: {reason}"),
+            ) {
+                None
+            } else {
+                Some(Dispatched::StartUncertain { todo: todo.clone() })
+            };
         }
-    };
-
-    let meta = TaskInputMetadata {
-        project: project.slug.clone(),
-        checkout: project.root.clone(),
-        todo_id: reserved.todo_id.clone(),
-        todo: todo.clone(),
-        key: reserved.key.clone(),
-        occurrence: reserved.occurrence,
-        role: reserved.role.clone(),
-        plan_digest: plan.digest.clone(),
-        plan_sequence: plan.sequence,
-        workflow_state: assignment.state.clone(),
-    };
-    let meta_json = match serde_json::to_string(&meta) {
-        Ok(json) => json,
-        Err(err) => {
-            tracing::warn!(event = "task_meta_serialize_failed", todo = %todo, error = %err);
+        RetainOutcome::Uncertain => {
             return Some(Dispatched::StartUncertain { todo: todo.clone() });
         }
-    };
-    let occ_str = reserved.occurrence.to_string();
-    if let Err(err) = cx.state.write::<_, StateError>(|tx| {
-        crate::inputs::retain_task(
-            tx,
-            &writer,
-            &crate::inputs::Entry {
-                id: &reserved.key,
-                kind: InputKind::Task,
-                assignment: Some(&meta_json),
-                source_at: Some(&occ_str),
-                arrived_at: cx.now,
-                intent: Intent::Entry,
-                content: &message,
-            },
-        )
-    }) {
-        tracing::warn!(event = "task_input_retain_failed", todo = %todo, error = %err);
-        return Some(Dispatched::StartUncertain { todo: todo.clone() });
     }
 
-    let pump_res = crate::inputs::pump(
-        cx.invocation,
+    pump_and_classify_task_wake(
+        cx,
         adapter.as_ref(),
-        Some(work.bindings.as_ref()),
-        PumpGates {
-            mention: None,
-            task: Some(&task_gate),
+        work,
+        &task_gate,
+        &TaskPumpTarget {
+            project: &project.slug,
+            todo,
+            session: &writer,
+            key: &reserved.key,
+            occurrence: reserved.occurrence,
+            reconciling: false,
         },
-        &writer,
-        cx.now,
-    );
-    match crate::inputs::outcome(cx.state, &writer, &reserved.key) {
-        Ok(InputOutcome::Accepted | InputOutcome::Entered) => {
-            tracing::info!(
-                event = "todo_dispatched",
-                project = %project.slug,
-                todo = %todo,
-                session = %writer,
-                occurrence = %reserved.occurrence,
-            );
-            Some(Dispatched::Started { todo: todo.clone() })
-        }
-        Ok(InputOutcome::Pending) if pump_res.is_ok() => None,
-        _ => {
-            if let Err(error) = pump_res {
-                tracing::warn!(event = "task_delivery_pending", project = %project.slug, todo = %todo, error = %error);
-            }
-            Some(Dispatched::StartUncertain { todo: todo.clone() })
-        }
-    }
+    )
 }
