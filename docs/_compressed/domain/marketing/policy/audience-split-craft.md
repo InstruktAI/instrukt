@@ -1,9 +1,9 @@
 ---
-source_sha256: de4a1d04ffe104088a58c80b61fc545d5b534a0136546fa1cb98de7a699ff5d3
+source_sha256: 9499601483c81b631f8c9364ee2d3cd4827dfae3763ee72d9673e8c3d7840928
 model: gemini-4-neon
 ---
 ## Surface binding and continuity
-- MUST read bound audience, primary awareness stage, single job and conversion next step from `project/<slug>/concept/marketing-strategy` before drafting or editing any public surface, staying inside that single job rather than duplicating sibling pages -- blending incompatible reader questions dilutes every audience.
+- MUST read bound audience, primary awareness stage, positive job, verification mode and conversion next step for the surface (and each distinct section on multi-job pages) from `project/<slug>/concept/marketing-strategy` before drafting or editing any public surface, staying inside each single job rather than duplicating sibling pages or sections -- blending incompatible reader questions dilutes every audience.
 - MUST distinguish refining expression from changing settled positioning, page structure or approved copy recorded in project strategy or active conversation; preserve settled choices unless asked to reopen them.
 - MUST hold the voice anchor, per-audience modulation and "Not this -> This" calibration pairs recorded in `project/<slug>/concept/marketing-strategy` (`marketing/concept/voice-and-style`), borrowing craft and cadence rather than imitating slogans or sliding into generic business prose.
 ## Commercial decision-maker surfaces
@@ -23,7 +23,7 @@ model: gemini-4-neon
 - PREFER concrete scenes, live previews, diagrams or visual reveals over abstract prose claims where the medium supports them.
 - MUST match calls to action to awareness: exploratory next step while orienting, direct low-friction conversation or sign-up once proof and control are established.
 ## Grounding and operational plausibility
-- MUST confirm business facts, capabilities and limits against authoritative project/company sources before publication (`general/principle/grounding`), resolving unsupported claims with the owner; commercial and narrative sections MAY draft top-down from verified buyer outcomes and credible examples in `project/<slug>/concept/marketing-strategy`, verifying any newly introduced or implied capability before presentation or publication; technical, legal and competitive-comparison surfaces MUST verify against governing sources ahead of drafting.
+- MUST confirm business facts, capabilities and limits against authoritative project/company sources before presentation or publication (`general/principle/grounding`), resolving unsupported claims with the owner; follow `marketing/procedure/author-copy` for when to load governing sources by verification mode.
 - MUST state what the system actually triggers, detects or performs so every claimed capability holds up to a skeptical reader on first read; replace any compressed shorthand implying an unsupported automated trigger or capability with the real mechanism.
 - PREFER specific observable outcomes and natural human prose over generic booster adjectives, vague abstractions or formulaic pitch phrasing.
 - scope = all public-facing marketing copy, landing pages, showcases, technical evaluator pages, legal disclosures and structured content under `marketing`; enforcement = authors in `marketing/procedure/author-copy`, skeptical-reader judges and independent reviewers in `marketing/procedure/critique-copy` against `project/<slug>/concept/marketing-strategy` and authoritative sources; exceptions = none.

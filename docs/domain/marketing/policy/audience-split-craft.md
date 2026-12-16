@@ -15,11 +15,12 @@ visibility: internal
 
 ### Surface binding and continuity
 
-- **Bind every surface before authoring.** Read the surface's bound audience,
-  primary awareness stage, single job, and conversion next step from
+- **Bind every surface and section before authoring.** Read the bound audience,
+  primary awareness stage, positive job, verification mode, and conversion next
+  step for the surface — and each distinct section on multi-job pages — from
   `project/<slug>/concept/marketing-strategy` before drafting or editing any
-  public surface, and stay inside that single job rather than duplicating
-  sibling pages.
+  public surface, staying inside each single job rather than duplicating sibling
+  pages or sections.
 - **Preserve settled choices unless asked to reopen them.** Distinguish
   refining expression from changing settled positioning, page structure, or
   approved copy recorded in project strategy or the active conversation.
@@ -96,13 +97,9 @@ visibility: internal
 
 - **Ground every claim in verified sources.** Confirm business facts, product
   capabilities, and limits against authoritative project and company sources
-  before publication (`general/principle/grounding`), resolving unsupported
-  claims with the owner. Commercial and narrative sections may draft top-down
-  from the verified buyer outcomes and credible examples recorded in
-  `project/<slug>/concept/marketing-strategy`, verifying any newly introduced
-  or implied capability before presentation or publication; technical, legal,
-  and competitive-comparison surfaces verify against their governing sources
-  ahead of drafting.
+  before presentation or publication (`general/principle/grounding`), resolving
+  unsupported claims with the owner. Follow `marketing/procedure/author-copy`
+  for when to load governing sources by verification mode.
 - **Pass the operational plausibility read.** State what the system actually
   triggers, detects, or performs so every claimed capability holds up to a
   skeptical reader on first read; replace any compressed shorthand that implies

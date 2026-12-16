@@ -40,8 +40,8 @@ world, desired change, positive section jobs, and declared voice
      ranked lead differentiator, and strongest credible example;
    - declared voice brief (voice anchor, per-audience modulation, and
      `"Not this → This"` calibration pairs);
-   - each section's verification mode and governing truth sources from
-     `marketing/concept/positioning-and-awareness`;
+   - each section's assigned verification mode (defined in
+     `marketing/concept/positioning-and-awareness`) and governing truth sources;
    - awareness-matched next step and settled wording or structural choices that
      remain unchanged.
 

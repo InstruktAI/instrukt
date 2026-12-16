@@ -30,10 +30,9 @@ every production default ships silently from the applicable baseline.
    **Pre-build positioning for public-facing projects.** When the custom build
    faces an external audience (a website, landing surface, or public-facing
    product) and lacks settled positioning, audience bindings, or voice, run
-   positioning and strategy first through the `marketing` domain (iterating in
-   a living workspace under `general/procedure/living-workspace`) and carry
-   those settled decisions into the brief before scaffolding. Internal tools,
-   backend services, and process-only apps skip directly to Step 1.
+   positioning and strategy through the `marketing` domain before scaffolding
+   and carry those settled decisions into the brief. Internal tools, backend
+   services, and process-only apps skip directly to Step 1.
 
 1. **Harvest before asking.** Read any settled marketing strategy
    (`project/<slug>/concept/marketing-strategy`), non-authoritative living
@@ -57,10 +56,16 @@ every production default ships silently from the applicable baseline.
    questions.
 
    **Identity & content**
-   - ☐ Product identity & users: what it is, who uses it, core purpose _(for
-     public-facing projects, harvest positioning, audience bindings, and voice
-     from settled `marketing-strategy` or living-workspace decisions; establish
-     via the `marketing` domain first when absent)_
+   - ☐ Product identity & users: what it is, who uses it, core purpose,
+     emotional register _(for public-facing projects, harvest positioning,
+     audience bindings, and voice from settled `marketing-strategy` or
+     living-workspace decisions; establish via the `marketing` domain first
+     when absent)_
+   - ☐ Voice law, copy vetoes, and tone rules: who speaks first person on which
+     surfaces, system voice elsewhere, and client-specific copy vetoes and tone
+     rules _(harvest from `marketing-strategy` when the project passed through
+     `marketing`; ask here for internal tools and process-only apps that skip
+     `marketing`)_
    - ☐ Content sourcing: who supplies copy, translations, photography
    - ☐ Legal pages needed? → localized slugs, formal-instrument voice, footer links
 
@@ -119,12 +124,10 @@ every production default ships silently from the applicable baseline.
 
    Whatever the flavor, end by documenting the project's own quality commands
    in its project documentation so procedures can run those checks. When
-   pre-build positioning settled in a living workspace for a public-facing
-   project, extract those settled decisions into
-   `docs/project/concept/marketing-strategy.md` (listed in
-   `docs/project/index.yaml`) via `general/procedure/doc-snippet-authoring`
-   once `instrukt init` creates the project, retaining the living workspace as
-   the evolving research record.
+   pre-build positioning for a public-facing project settled in a living
+   workspace, extract those settled decisions into the new project once
+   `instrukt init` creates it, following `general/procedure/living-workspace`
+   extraction and the `marketing` domain's positioning procedure.
 
 ## Outputs
 
