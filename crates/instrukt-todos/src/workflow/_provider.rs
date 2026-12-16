@@ -302,6 +302,8 @@ pub struct TodoLedger {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold_needs_human: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_commit: Option<CommitSha>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub irreversibility: Option<IrreversibilityFact>,
@@ -339,7 +341,12 @@ impl TodoLedger {
             (false, _) => "claim: unclaimed".to_owned(),
         });
         if let Some(reason) = &self.hold_reason {
-            lines.push(format!("hold: {reason}"));
+            let waits = match self.hold_needs_human {
+                Some(true) => " (waits on person)",
+                Some(false) => " (waits on condition)",
+                None => "",
+            };
+            lines.push(format!("hold: {reason}{waits}"));
         }
         if let Some(commit) = &self.delivery_commit {
             lines.push(format!("delivered: {commit}"));
@@ -1563,6 +1570,7 @@ pub(crate) fn derive_ledger(
         claimed: evidence.claim.is_some(),
         claim_session: evidence.claim.as_ref().and_then(|c| c.session.clone()),
         hold_reason: evidence.hold.as_ref().map(|h| h.reason.clone()),
+        hold_needs_human: evidence.hold.as_ref().map(|h| h.needs_human),
         delivery_commit: evidence.delivery.clone(),
         irreversibility,
         workspace,

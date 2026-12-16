@@ -46,7 +46,7 @@ intent:
 reflection: reflected to GitHub
 issue: #3
 claim: not held
-hold: waiting (manual, by Test Developer, <time>)
+hold: waiting (manual, waits on person, by Test Developer, <time>)
 artifacts:
   input (1 version)
     <digest 1> by Test Developer at <time>
@@ -63,7 +63,7 @@ intent:
 reflection: reflected to GitHub
 issue: #1
 claim: not held
-hold: waiting (manual, by Test Developer, <time>)
+hold: waiting (manual, waits on person, by Test Developer, <time>)
 artifacts:
   input (1 version)
     <digest 1> by Test Developer at <time>

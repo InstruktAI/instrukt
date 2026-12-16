@@ -40,21 +40,6 @@ authority, coordinator act, intervention stop, and settlement evidence match.
 An event opens a reading, not a verdict: the current record decides which case
 applies, and a condition that has cleared opens none.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-| What woke the coordinator | Cases it can open |
-| --- | --- |
-| `runner.attention.execution_stalled` | `NC-37`, `NC-38`, `NC-05` |
-| `runner.attention.input_waiting` | `NC-39`, `NC-29`, `NC-34` |
-| `runner.attention.hold_placed`, `runner.attention.hold_released` | `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51` |
-| `runner.attention.fleet_quiet` | `NC-50` |
-| `runner.attention.main_advanced` | `NC-51` |
-| `runner.attention.attempts_failing` | `NC-40`, `NC-08` |
-| `runner.attention.raised` | `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47` |
-| An origin's message about a return | `NC-48` |
-| A technical coordinator's question | `NC-49` |
-| A person's message in the coordinator's thread | `NC-30`, `NC-32`, `NC-33`, `NC-35` |
-| A message that a held todo's stated condition is met | `NC-51` |
-<!-- change:hold-records-who-it-waits-on -->
 | What woke the coordinator | Cases it can open |
 | --- | --- |
 | `runner.attention.execution_stalled` | `NC-37`, `NC-38`, `NC-05` |
@@ -68,17 +53,11 @@ applies, and a condition that has cleared opens none.
 | A technical coordinator's question | `NC-49` |
 | A person's message in the coordinator's thread | `NC-30`, `NC-32`, `NC-33`, `NC-35` |
 | A message that a held todo's stated condition is met | `NC-51` |
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-Every wake, whatever opened it, also reads the project's holds that wait on a
-stated condition outside its todos under `NC-51` before the coordinator rests.
-<!-- change:hold-records-who-it-waits-on -->
 Every wake, whatever opened it, also reads the project's holds before the
 coordinator rests: those that wait on a stated condition outside its todos
 under `NC-51`, and each hold's statement of whether it waits on a person under
 `NC-52`.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ---
 
@@ -379,14 +358,9 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Evidence available:** held state, free-text note, hold audit/history, and absence
   of both a governed gate/owner discriminator and a stated condition outside the
   project's todos with evidence the Coordinator can read (`NC-51`).
-<!-- planned-change:hold-records-who-it-waits-on -->
-- **Ownership:** judgment and execution are unresolved; only the todo mechanism may
-  mutate the hold, and the Coordinator changes no such hold it did not place.
-<!-- change:hold-records-who-it-waits-on -->
 - **Ownership:** judgment and execution are unresolved; only the todo mechanism may
   mutate the hold, and the Coordinator changes no such hold it did not place, its
   statement of whether it waits on a person included.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 - **Coordinator:** leave the individual hold unchanged, assess the shared
   observability failure under `NC-24`, and never infer expiry from age or validity
   from the note. This case produces no separate per-hold report or log line.
@@ -696,13 +670,6 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Ownership:** the hold's source owns it; the Coordinator owns the holds it
   placed for a settlement, and releases a manual hold whose stated condition
   outside the project's todos is met (`sdlc/policy/todo-creation-discipline`).
-<!-- planned-change:hold-records-who-it-waits-on -->
-- **Coordinator:** a release of a hold you placed is read under `NC-48`. A hold
-  with a governed gate is `NC-15-a`, a manual hold whose reason names a
-  condition outside the project's todos and the evidence that releases it
-  `NC-51`, and one with no discernible owner `NC-15-b`. A hold that leaves no
-  unheld todo in the project is the coordinator procedure's rest condition.
-<!-- change:hold-records-who-it-waits-on -->
 - **Coordinator:** a release of a hold you placed is read under `NC-48`. A hold
   with a governed gate is `NC-15-a`, a manual hold whose reason names a
   condition outside the project's todos and the evidence that releases it
@@ -710,7 +677,6 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   placed hold states correctly that it waits on a person is read under
   `NC-52`. A hold that leaves no
   unheld todo in the project is the coordinator procedure's rest condition.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 - **Stop and settlement:** settles on reading; nothing is owed for a valid hold.
 
 ##### NC-42 — Stale thread of delivered or withdrawn work
@@ -761,7 +727,6 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Stop and settlement:** settle on the release, or on reading the condition
   unmet; the next wake reads it again.
 
-<!-- planned:hold-records-who-it-waits-on -->
 ##### NC-52 — A hold states wrongly whether it waits on a person
 
 - **Evidence available:** the hold's reason, source, and recorded statement of
@@ -780,7 +745,6 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   `NC-46`; a reason that names no readable evidence is `NC-15-b`.
 - **Stop and settlement:** settles on the corrected statement, or on reading
   that it matches; the next wake reads it again.
-<!-- /planned:hold-records-who-it-waits-on -->
 
 #### Responsibility 7 — Converging work and origin routing
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 0da4b2dc8e03c4498febcbd5f7732548a2668d9f1aedec03548533ca64e337de
+source_sha256: 4d2fcbb3c785fc19532f937f726acb941a4192dd92b9ad3a1835b16bad3081a1
 model: gemini-4-neon
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.
@@ -15,13 +15,13 @@ model: gemini-4-neon
 - event = opens reading not verdict; current record decides, cleared condition opens none.
 - `runner.attention.execution_stalled` -> `NC-37`, `NC-38`, `NC-05`.
 - `runner.attention.input_waiting` -> `NC-39`, `NC-29`, `NC-34`.
-- `runner.attention.hold_placed`, `runner.attention.hold_released` -> `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51`.
+- `runner.attention.hold_placed`, `runner.attention.hold_released` -> `NC-41`, `NC-15-a`, `NC-15-b`, `NC-48`, `NC-51`, `NC-52`.
 - `runner.attention.fleet_quiet` -> `NC-50`.
 - `runner.attention.main_advanced` -> `NC-51`.
 - `runner.attention.attempts_failing` -> `NC-40`, `NC-08`.
 - `runner.attention.raised` -> `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47`.
 - origin message about return -> `NC-48`; technical coordinator question -> `NC-49`; person's message in coordinator thread -> `NC-30`, `NC-32`, `NC-33`, `NC-35`; message stated hold condition met -> `NC-51`.
-- MUST every wake also read external-condition holds per `NC-51` before rest.
+- MUST every wake before rest read external-condition holds per `NC-51` and each hold's statement of whether it waits on a person per `NC-52`.
 
 ## Responsibility 1 -- Alignment with authorised scope, policy, and mandate
 
@@ -113,7 +113,7 @@ model: gemini-4-neon
 - MUST leave valid standing decision; newly live gate reaching nobody -> once origin; age no finding; stop leave/deliver human gate; reassess only gate verdict/governed state change.
 
 ### NC-15-b Untyped hold
-- evidence = hold state, free text, audit/history, neither governed gate/owner nor external condition with readable evidence (`NC-51`); judgment/execution unresolved; state = only todo mechanism, Coordinator changes no such hold it did not place.
+- evidence = hold state, free text, audit/history, neither governed gate/owner nor external condition with readable evidence (`NC-51`); judgment/execution unresolved; state = only todo mechanism, Coordinator changes no such hold it did not place, including its person-wait statement.
 - MUST leave hold unchanged, shared observability under `NC-24`, never infer expiry from age/validity from note; no per-hold report/log; stop leave/if needed uncovered defect report NC-24; reassess only grounded owner/gate appears or authorized hold change.
 
 ### NC-16 Ready work without movement
@@ -209,7 +209,7 @@ model: gemini-4-neon
 
 ### NC-41 Hold placed/released
 - evidence = event, hold source/reason, todo record/open returns; judgment = source owns hold; coordinator owns settlement holds and releases met stated external conditions per `sdlc/policy/todo-creation-discipline`.
-- MUST own hold release `NC-48`; governed gate `NC-15-a`; manual external condition/readable evidence `NC-51`; no discernible owner `NC-15-b`; no unheld todo = rest condition; settles on read, valid hold nothing owed.
+- MUST own hold release `NC-48`; governed gate `NC-15-a`; manual external condition/readable evidence `NC-51`; no discernible owner `NC-15-b`; check whether placed hold waits on person per `NC-52`; no unheld todo = rest condition; settles on read, valid hold nothing owed.
 
 ### NC-42 Stale terminal thread
 - evidence = terminal todo, recorded orchestrator still active, open obligations; execution = terminal finishing owed per `sdlc/policy/todo-creation-discipline`, coordinator if owner omitted.
@@ -222,6 +222,10 @@ model: gemini-4-neon
 ### NC-51 Hold external condition
 - evidence = manual reason/time/recording session (`instrukt todo show <slug>`), named evidence record (branch canonical merge, published release, external gate state, recorded person decision); judgment = mechanically determined by named record; satisfier = reason-named owner; execution = Coordinator releases expressly per `sdlc/policy/todo-creation-discipline`; state = todo mechanism.
 - MUST read on placement event, `runner.attention.main_advanced`, met-condition message, every later wake before rest; record met -> `instrukt todo update <slug> --release` inspect, other workflow gates apply; unmet leave; message alone/age/condition allegedly irrelevant no release; another todo delivery = misplaced prerequisite -> point recording session to placement rule `sdlc/policy/todo-creation-discipline`; no readable evidence `NC-15-b`; own settlement hold `NC-48`; settle release or unmet reading, next wake reread.
+
+### NC-52 Hold states wrongly whether it waits on a person
+- evidence = reason, source, person-wait statement (`instrukt todo show <slug>`), record at address reason names; judgment = mechanically determined by hold rule in `sdlc/policy/todo-creation-discipline`; execution = Coordinator whoever placed hold; state = todo mechanism.
+- MUST on placement event and every later wake before rest read statement against release condition under hold rule, correct wrong statement in place via `instrukt todo update` and inspect outcome; person decision no conversation of work can ask -> `NC-46`; no readable evidence -> `NC-15-b`; settle corrected or matching statement, reread next wake.
 
 ## Responsibility 7 -- Converging work and origin routing
 

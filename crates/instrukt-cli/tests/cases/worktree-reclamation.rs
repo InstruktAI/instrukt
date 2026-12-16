@@ -182,6 +182,8 @@ fn the_runner_reclaims_declared_output_from_an_idle_worktree_only() {
         "--hold",
         "--reason",
         "waiting on a decision",
+        "--needs-human",
+        "true",
     ]);
 
     let before = git_state(&crew, &handed);

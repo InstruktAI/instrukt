@@ -218,7 +218,15 @@ fn filing_changing_preparing_and_working_on_a_todo_name_the_switch_while_trackin
             "feature",
             "--approved",
         ],
-        vec!["update", "nested-lists", "--hold", "--reason", "waiting"],
+        vec![
+            "update",
+            "nested-lists",
+            "--hold",
+            "--reason",
+            "waiting",
+            "--needs-human",
+            "true",
+        ],
         vec!["work", "nested-lists"],
     ]
     .into_iter()
