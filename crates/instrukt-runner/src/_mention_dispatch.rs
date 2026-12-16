@@ -367,7 +367,6 @@ fn wake_approval_wait_orchestrator(
         env.project,
         todo,
         env.orchestrator_role,
-        None,
         &Lane::Work,
     ) {
         Ok(res) => res,
@@ -494,7 +493,6 @@ fn wake_approval_wait_orchestrator(
             role: bind_role.clone(),
             key: started.key,
             binding,
-            occurrence: None,
         },
     ) {
         tracing::warn!(

@@ -18,8 +18,8 @@ use super::_attempts;
 use super::_diff::{DiffLine, diff_lines};
 use super::_error::WorkError;
 use super::_model::{
-    Artifact, Claim, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef,
-    Version, digest_of, valid_artifact_name,
+    Artifact, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef, Version,
+    digest_of, valid_artifact_name,
 };
 use super::_session::{ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of};
 use super::_stamps::{self, StampInputs, StampRequest};
@@ -823,22 +823,21 @@ impl Work {
                 }
             }
         }
-        let mut task_start_override: Option<super::_attempts::ValidatedTaskStart> = None;
-        if let StampRequest::TaskFiringStarted { occurrence } = request {
-            super::_attempts::require_task_approval(&record)?;
+        let task_start = if let StampRequest::TaskFiringStarted { occurrence } = request {
             let caller = session.as_ref().ok_or_else(|| {
                 WorkError::refused(
                     "recording a task firing start requires the preparing agent session",
                 )
             })?;
-            task_start_override = Some(super::_attempts::validate_task_run_start(
+            Some(super::_tasks::validate_task_run_start(
                 &s,
                 index,
                 caller,
                 *occurrence,
-                None,
-            )?);
-        }
+            )?)
+        } else {
+            None
+        };
         let base = s.base.clone();
         // A hotfix deferral's follow-up resolves among the project's open
         // todos, which only the work session sees; resolution judges it.
@@ -849,33 +848,20 @@ impl Work {
             } => s.live_ref(slug).map(|todo| todo.reference()),
             _ => None,
         };
-        let resolved = if let Some(validated) = &task_start_override {
-            _stamps::Resolved {
-                fact: StampFact::TaskFiringStarted {
-                    occurrence: validated.occurrence,
-                },
-                branch: None,
-                actor: None,
-                already_recorded: validated.already_recorded,
-                releases_claim: false,
-                delivers_task: false,
-            }
-        } else {
-            _stamps::resolve(
-                request,
-                &record,
-                &StampInputs {
-                    cwd,
-                    project_root: &project.root,
-                    base_branch: &base,
-                    session: session.as_ref(),
-                    now: s.now,
-                    follow_up: follow_up.as_ref(),
-                    completion: completion.map(|index| &record.bindings[index]),
-                    workspace_head,
-                },
-            )?
-        };
+        let resolved = _stamps::resolve(
+            request,
+            &record,
+            &StampInputs {
+                cwd,
+                project_root: &project.root,
+                base_branch: &base,
+                session: session.as_ref(),
+                follow_up: follow_up.as_ref(),
+                completion: completion.map(|index| &record.bindings[index]),
+                workspace_head,
+                task_start: task_start.as_ref(),
+            },
+        )?;
         let actor = match resolved.actor {
             Some(actor) => actor,
             None => s.actor()?,
@@ -1026,7 +1012,7 @@ impl Work {
             source_comment_key: None,
             fact,
             at: s.now,
-            role: task_start_override
+            role: task_start
                 .as_ref()
                 .and_then(|v| v.role.clone())
                 .or_else(|| completion.map(|index| record.bindings[index].role.clone()))
@@ -1159,19 +1145,7 @@ impl Work {
             if matches!(stamp.fact, StampFact::TaskFiringStarted { .. })
                 && let Some(caller) = session.as_ref()
             {
-                match &mut record.claim {
-                    Some(claim) if claim.machine == machine && claim.session.is_none() => {
-                        claim.session = Some(caller.clone());
-                    }
-                    None => {
-                        record.claim = Some(Claim {
-                            machine: machine.clone(),
-                            session: Some(caller.clone()),
-                            at: now,
-                        });
-                    }
-                    _ => {}
-                }
+                super::_tasks::assign_task_start_claim(record, &machine, caller, now);
             }
             // Ruling H: a claim covers one occurrence's run; that run's
             // outcome (success or error) releases it, so the task returns
@@ -3468,7 +3442,7 @@ mod tests {
         use crate::work::_ports;
         use instrukt_core::ids::SessionRef;
         use instrukt_runner::interfaces::{
-            Claims, SessionBindings, TaskFirings, TaskRunReservationRequest,
+            Claims, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
         };
 
         let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
@@ -3525,7 +3499,7 @@ mod tests {
             writer: writer.clone(),
             role: role.clone(),
             plan: plan1,
-            timing_basis: "unscheduled".into(),
+            timing_basis: TaskTimingBasis::Unscheduled,
         };
         let res1 = work.reserve_task_run(&project, &slug, &req1).unwrap();
         let res1_dup = work.reserve_task_run(&project, &slug, &req1).unwrap();
@@ -3579,7 +3553,7 @@ mod tests {
                     writer: writer.clone(),
                     role,
                     plan: plan2,
-                    timing_basis: "unscheduled".into(),
+                    timing_basis: TaskTimingBasis::Unscheduled,
                 },
             )
             .unwrap();
@@ -3647,7 +3621,7 @@ mod tests {
         use crate::work::_ports;
         use instrukt_core::ids::SessionRef;
         use instrukt_runner::interfaces::{
-            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest,
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
         };
 
         let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
@@ -3706,7 +3680,7 @@ mod tests {
                     writer: writer.clone(),
                     role: role.clone(),
                     plan: plan.clone(),
-                    timing_basis: "cron".into(),
+                    timing_basis: TaskTimingBasis::Cron,
                 },
             )
             .unwrap();
@@ -3762,7 +3736,7 @@ mod tests {
                     writer: writer.clone(),
                     role,
                     plan,
-                    timing_basis: "cron".into(),
+                    timing_basis: TaskTimingBasis::Cron,
                 },
             )
             .unwrap();

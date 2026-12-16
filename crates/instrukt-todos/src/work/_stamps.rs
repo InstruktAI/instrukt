@@ -100,7 +100,6 @@ pub(crate) struct StampInputs<'a> {
     pub base_branch: &'a str,
     /// The acting session, when the caller runs in one.
     pub session: Option<&'a SessionRef>,
-    pub now: Timestamp,
     pub completion: Option<&'a Binding>,
     /// A head already validated for attempt release or finalize readiness.
     pub workspace_head: Option<&'a CommitSha>,
@@ -109,6 +108,8 @@ pub(crate) struct StampInputs<'a> {
     /// the slug names no todo of the project that is neither delivered nor
     /// withdrawn.
     pub follow_up: Option<&'a TodoRef>,
+    /// Validated task-firing start from `work::_tasks::validate_task_run_start`.
+    pub task_start: Option<&'a super::_tasks::ValidatedTaskStart>,
 }
 
 /// What a stamp form resolved to: the fact, and the effects that come with
@@ -426,35 +427,17 @@ pub(crate) fn resolve(
                 follow_up,
             })
         }
-        StampRequest::TaskFiringStarted { occurrence } => {
-            task_only(record)?;
-            let occurrence = occurrence.unwrap_or(inputs.now);
-            // A replayed start never displaces the current occurrence: one
-            // older than the latest start, or one whose outcome is recorded,
-            // is stale.
-            let stale = |why: &str| {
-                WorkError::refused(format!(
-                    "this firing start is stale: {why}; a start is recorded for the current occurrence only"
-                ))
-            };
-            if has_outcome(record, occurrence) {
-                return Err(stale("that occurrence already has its outcome"));
-            }
-            if firings(record).iter().any(|f| f.occurrence > occurrence) {
-                return Err(stale("a later occurrence has started since"));
-            }
-            // The runner stamped this start for the caller's run already.
-            let already_recorded = match (firings(record).last(), inputs.session) {
-                (Some(latest), Some(caller)) => {
-                    latest.occurrence == occurrence
-                        && latest.actor == &Actor::Session(caller.clone())
-                        && !has_outcome(record, occurrence)
-                }
-                _ => false,
-            };
+        StampRequest::TaskFiringStarted { .. } => {
+            let validated = inputs.task_start.ok_or_else(|| {
+                WorkError::refused(
+                    "recording a task firing start requires the preparing agent session",
+                )
+            })?;
             Resolved {
-                already_recorded,
-                ..plain(StampFact::TaskFiringStarted { occurrence })
+                already_recorded: validated.already_recorded,
+                ..plain(StampFact::TaskFiringStarted {
+                    occurrence: validated.occurrence,
+                })
             }
         }
         StampRequest::TaskOutcome {
@@ -711,13 +694,13 @@ fn review_of(gate: ApprovalGate) -> PreparationReview {
 }
 
 /// One recorded task firing: its occurrence and who started it.
-struct FiringStart<'r> {
-    occurrence: Timestamp,
-    actor: &'r Actor,
+pub(super) struct FiringStart<'r> {
+    pub(super) occurrence: Timestamp,
+    pub(super) actor: &'r Actor,
 }
 
 /// The task's firings, oldest first.
-fn firings(record: &TodoRecord) -> Vec<FiringStart<'_>> {
+pub(super) fn firings(record: &TodoRecord) -> Vec<FiringStart<'_>> {
     record
         .stamps
         .iter()
@@ -732,7 +715,7 @@ fn firings(record: &TodoRecord) -> Vec<FiringStart<'_>> {
 }
 
 /// Whether an outcome is recorded for `occurrence`.
-fn has_outcome(record: &TodoRecord, occurrence: Timestamp) -> bool {
+pub(super) fn has_outcome(record: &TodoRecord, occurrence: Timestamp) -> bool {
     record.stamps.iter().any(
         |s| matches!(&s.fact, StampFact::TaskOutcome { occurrence: o, .. } if *o == occurrence),
     )
@@ -879,10 +862,10 @@ mod tests {
             project_root: cwd,
             base_branch: "main",
             session: None,
-            now: Timestamp::from_second(9).unwrap(),
             follow_up: found,
             completion: None,
             workspace_head: None,
+            task_start: None,
         };
         resolve(&request, record, &inputs).map(|resolved| resolved.fact)
     }
@@ -1005,10 +988,10 @@ mod tests {
                 project_root: Path::new("."),
                 base_branch: "main",
                 session: None,
-                now: Timestamp::from_second(9).unwrap(),
                 follow_up: None,
                 completion: None,
                 workspace_head: None,
+                task_start: None,
             };
             resolve(&request, &record, &inputs).map(|resolved| resolved.fact)
         };
@@ -1143,10 +1126,10 @@ mod tests {
             project_root: Path::new(NOWHERE),
             base_branch: "main",
             session: None,
-            now: Timestamp::from_second(9).unwrap(),
             follow_up: None,
             completion: None,
             workspace_head: None,
+            task_start: None,
         };
         let resolved = resolve(
             &StampRequest::IntentChecked { conversation: None },
@@ -1186,10 +1169,10 @@ mod tests {
             project_root: Path::new(NOWHERE),
             base_branch: "main",
             session: None,
-            now: Timestamp::from_second(9).unwrap(),
             follow_up: None,
             completion: None,
             workspace_head: None,
+            task_start: None,
         };
 
         let run = |req: &StampRequest, rec: &TodoRecord| resolve(req, rec, &inputs).map(|r| r.fact);

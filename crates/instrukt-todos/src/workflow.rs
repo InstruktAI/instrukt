@@ -28,6 +28,7 @@ pub use _flavor::{Flavor, FlavorError, WORKFLOW_FILE};
 pub use _held::held;
 pub use _observe::ObservationError;
 pub(crate) use _observe::{check_handoff_evidence, require_independent};
+pub(crate) use _provider::standings;
 pub use _provider::{
     ApprovalStatus, ArtifactFact, AttemptFact, BuildReviewBinding, BuildReviewFact, DriftStatus,
     GatesFact, IntegrateGateStatus, IrreversibilityFact, PrerequisiteFact, PrerequisiteStanding,

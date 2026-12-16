@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 57);
+    assert_eq!(current, 58);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -409,7 +409,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        57
+        58
     );
     assert_eq!(
         db.query_row(
@@ -586,7 +586,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        57
+        58
     );
     for retired in [
         "conversation_messages",
@@ -1298,7 +1298,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 57; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 58; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
@@ -1336,7 +1336,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         live_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        57
+        58
     );
     let retained_count: i64 = live_conn
         .query_row(
@@ -1548,7 +1548,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         restored_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        57
+        58
     );
     let (restored_access, restored_refresh): (String, String) = restored_conn
         .query_row(

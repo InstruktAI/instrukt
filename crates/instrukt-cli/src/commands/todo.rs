@@ -1409,12 +1409,12 @@ fn render_view(
             if let Some(occurrence) = a.occurrence {
                 out.push(format!("    occurrence: {}", time(occurrence)));
             }
-            if let Some(digest) = &a.authorized_plan_digest {
-                let seq = a
-                    .authorized_plan_sequence
-                    .map(|s| format!(" (#{s})"))
-                    .unwrap_or_default();
-                out.push(format!("    plan: {digest}{seq}"));
+            if let Some(instrukt_runner::interfaces::TaskRunAuthorization::Authorized {
+                plan,
+                ..
+            }) = &a.task_run
+            {
+                out.push(format!("    plan: {} (#{})", plan.digest, plan.sequence));
             }
             if let Some(branch) = &a.branch {
                 out.push(format!(

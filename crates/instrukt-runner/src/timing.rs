@@ -512,9 +512,13 @@ mod tests {
             semantic_key: "instrukt:task:demo/id:2026-01-05T14%3A30%3A15Z".into(),
             session: None,
             role: RoleName::parse("task-preparer").unwrap(),
-            plan_digest: None,
-            plan_sequence: None,
-            legacy_launch: false,
+            authorization: crate::interfaces::TaskRunAuthorization::Authorized {
+                plan: crate::interfaces::AuthorizedTaskPlan {
+                    digest: "sha256:plan".into(),
+                    sequence: 1,
+                },
+                timing_basis: crate::interfaces::TaskTimingBasis::Unscheduled,
+            },
         });
         assert_eq!(
             decide(&timing, None, ts("2026-01-05T15:00:00Z"), &utc()),

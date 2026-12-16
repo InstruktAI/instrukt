@@ -435,64 +435,47 @@ impl<'a> Executions<'a> {
         let mut executions = self.load()?;
         // Reconstruct any missing watch for an active task run whose binding and
         // claim are already held (e.g., crash between acceptance and execution write).
-        let active_tasks = self
-            .state
-            .read(|conn, path| {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT t.slug, sb.role, sb.session
-                         FROM session_bindings sb
-                         JOIN todos t ON t.id = sb.todo_id
-                         WHERE t.project = ?1
-                           AND t.status = 'active'
-                           AND sb.released_at IS NULL
-                           AND sb.session IS NOT NULL
-                           AND t.claim_session = sb.session
-                           AND (json_extract(sb.evidence, '$.attempt.assignment') = 'task'
-                                OR sb.semantic_key LIKE 'instrukt:task:%')
-                         ORDER BY sb.rowid DESC",
-                    )
-                    .map_err(state::sql(path))?;
-                stmt.query_map([project.slug.as_str()], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(state::sql(path))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(state::sql(path))
-            })?
-            .unwrap_or_default();
-        for (slug_str, role_str, session_str) in active_tasks {
-            let Ok(todo) = TodoSlug::parse(&slug_str) else {
-                continue;
-            };
+        let active_tasks = match bindings.active_task_bindings(project) {
+            Ok(active) => active,
+            Err(err) => {
+                tracing::warn!(
+                    event = "active_task_bindings_unreadable",
+                    project = %project.slug,
+                    error = %err
+                );
+                Vec::new()
+            }
+        };
+        for active in active_tasks {
             if executions
                 .iter()
-                .any(|e| e.project == project.slug && e.todo == todo)
-                || offered.iter().any(|c| c.todo == todo)
+                .any(|e| e.project == project.slug && e.todo == active.todo)
+                || offered.iter().any(|c| c.todo == active.todo)
             {
                 continue;
             }
-            let (Ok(role), Ok(session)) =
-                (RoleName::parse(&role_str), SessionRef::parse(&session_str))
-            else {
-                continue;
-            };
-            if let Ok(Some(assignment)) = workflow.assignment(project, &todo)
-                && assignment.holder.as_ref() == Some(&session)
-            {
-                executions.push(Execution {
-                    project: project.slug.clone(),
-                    todo,
-                    role,
-                    session,
-                    state: assignment.state,
-                    recovery_sent: false,
-                    anomaly_raised: false,
-                });
+            match workflow.assignment(project, &active.todo) {
+                Ok(Some(assignment)) if assignment.holder.as_ref() == Some(&active.session) => {
+                    executions.push(Execution {
+                        project: project.slug.clone(),
+                        todo: active.todo,
+                        role: active.role,
+                        session: active.session,
+                        state: assignment.state,
+                        recovery_sent: false,
+                        anomaly_raised: false,
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        event = "task_watch_unreconstructable",
+                        project = %project.slug,
+                        todo = %active.todo,
+                        session = %active.session,
+                        error = %err
+                    );
+                }
             }
         }
         let env = cx.env;
@@ -536,32 +519,26 @@ impl<'a> Executions<'a> {
                     .alive(&execution.session)
                     .unwrap_or_else(|err| Observation::Unobservable(err.to_string()))
             };
-            let (key, binding_assignment) = self
-                .state
-                .read(|conn, path| {
-                    use instrukt_core::state_db::rusqlite::OptionalExtension;
-                    conn.query_row(
-                        "SELECT sb.semantic_key, json_extract(sb.evidence, '$.attempt.assignment')
-                         FROM session_bindings sb
-                         JOIN todos t ON t.id = sb.todo_id
-                         WHERE t.project = ?1 AND t.slug = ?2 AND sb.session = ?3 AND sb.released_at IS NULL
-                         ORDER BY sb.rowid DESC LIMIT 1",
-                        params![
-                            execution.project.as_str(),
-                            execution.todo.as_str(),
-                            execution.session.to_string(),
-                        ],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-                    )
-                    .optional()
-                    .map_err(state::sql(path))
-                })?
-                .flatten()
-                .map_or((None, None), |(k, a)| (Some(k), a));
-            let is_task_execution = binding_assignment.as_deref() == Some("task")
-                || key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with("instrukt:task:"));
+            let active_binding =
+                match bindings.active_session_binding(project, &execution.todo, &execution.session)
+                {
+                    Ok(binding) => binding,
+                    Err(err) => {
+                        tracing::warn!(
+                            event = "execution_binding_unreadable",
+                            project = %execution.project,
+                            todo = %execution.todo,
+                            session = %execution.session,
+                            error = %err
+                        );
+                        kept.push(execution);
+                        continue;
+                    }
+                };
+            let is_task_execution = active_binding
+                .as_ref()
+                .is_some_and(|b| b.assignment == crate::interfaces::AssignmentKind::Task);
+            let key = active_binding.map(|b| b.semantic_key);
             if is_task_execution && observed == Observation::State(SessionState::Gone) {
                 let reported = execution.anomaly_raised;
                 execution.recovery_sent = true;

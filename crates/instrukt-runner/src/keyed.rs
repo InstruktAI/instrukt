@@ -46,9 +46,12 @@ pub fn todo_key(project: &str, slug: &str, role: &str, attempt: u64) -> String {
         encode(role)
     )
 }
+/// Prefix of every task-occurrence semantic key owned by [`task_key`].
+pub const TASK_KEY_PREFIX: &str = "instrukt:task:";
+
 pub fn task_key(project: &str, slug: &str, occurrence: Timestamp) -> String {
     format!(
-        "instrukt:task:{}/{}:{}",
+        "{TASK_KEY_PREFIX}{}/{}:{}",
         encode(project),
         encode(slug),
         encode(&occurrence.to_string())
@@ -695,7 +698,7 @@ pub fn succeed(
 ) -> Result<Launch, SessionsError> {
     let invocation = assignment.invocation;
     let key = &assignment.request.key;
-    if key.starts_with("instrukt:task:") {
+    if key.starts_with(TASK_KEY_PREFIX) {
         return Err(SessionsError::Refused(
             "task executions stay with their preparing session and cannot be succeeded".into(),
         ));
@@ -1565,7 +1568,7 @@ pub fn pending_task(
     let Some(id) = id else {
         return Ok(None);
     };
-    let prefix = format!("instrukt:task:{}/{}:", encode(project), encode(&id));
+    let prefix = format!("{TASK_KEY_PREFIX}{}/{}:", encode(project), encode(&id));
     let keys = RunnerState::new(home)
         .read(|conn, path| {
             let mut q = conn

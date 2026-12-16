@@ -5,11 +5,11 @@
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{InterfaceError, TodoExistence};
 use instrukt_runner::interfaces::{
-    ActiveTodoSummary, AssignmentKind, AutomaticHolds, ClaimOutcome, Claimant, Claims,
-    ConfirmedMentionHandover, Firing, FleetRecord, HoldCause, MentionStandingMap, OpenWorkSessions,
-    OutstandingTaskRun, Pickup, PickupCandidate, ProjectRef, Reflection, ReflectionPass,
-    ReflectionReport, RefreshedMention, RetentionPurge, SessionBinding, SessionBindings,
-    SessionOwner, TaskFirings, TaskOutcome, TaskPreparerStatus, TaskTiming, TodoKind,
+    ActiveSessionBinding, ActiveTaskBinding, ActiveTodoSummary, AssignmentKind, AutomaticHolds,
+    ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover, FleetRecord, HoldCause,
+    MentionStandingMap, OpenWorkSessions, Pickup, PickupCandidate, ProjectRef, Reflection,
+    ReflectionPass, ReflectionReport, RefreshedMention, RetentionPurge, SessionBinding,
+    SessionBindings, SessionOwner, TaskFirings, TaskOccurrenceStanding, TodoKind,
     WorkInterfaceError,
 };
 use jiff::Timestamp;
@@ -23,7 +23,7 @@ use super::_store;
 use super::Work;
 use crate::evidence::{
     Actor, ArtifactHistory, ArtifactVersion, ClaimRecord, HoldRecord, HoldSource, Prerequisite,
-    RoleBinding, StampFact, StampRecord, TaskResult, TodoEvidence, TodoStatus, WorkEvidence,
+    RoleBinding, TodoEvidence, TodoStatus, WorkEvidence,
 };
 
 /// The actor automatic holds and runner claims are attributed to: the
@@ -80,7 +80,7 @@ impl Pickup for Work {
             .into_iter()
             .map(|record| PickupCandidate {
                 claimed_here: pending_here.contains(&record.id),
-                timing: timing(&record, selected_runtime.as_ref()),
+                timing: super::_tasks::timing(&record, selected_runtime.as_ref()),
                 kind: record.kind,
                 todo: record.slug,
             })
@@ -132,7 +132,7 @@ impl Claims for Work {
             && record.kind == TodoKind::Task
             && crate::workflow::task_approval_satisfied(&to_evidence(record.clone(), Vec::new()))
         {
-            require_task_preparer(record, None, caller)?;
+            super::_tasks::require_task_preparer(record, None, caller)?;
         }
         if let Some(claim) = &record.claim {
             if claim.machine != machine {
@@ -252,7 +252,10 @@ fn checked_replacement(
         })?;
     let old = &record.bindings[index];
     if old.attempt.assignment == AssignmentKind::Task
-        || old.attempt.semantic_key.starts_with("instrukt:task:")
+        || old
+            .attempt
+            .semantic_key
+            .starts_with(instrukt_runner::keyed::TASK_KEY_PREFIX)
     {
         return Err(WorkError::refused(
             "task executions stay with their preparing session and cannot be replaced",
@@ -306,7 +309,7 @@ fn checked_replacement(
 /// whatever its reflection. The session's own copy is never the evidence:
 /// another command can have replaced the row since the commit. Why it does
 /// not, otherwise.
-fn admitted(
+pub(super) fn admitted(
     s: &Session<'_>,
     index: usize,
     machine: &instrukt_core::machine::MachineId,
@@ -422,7 +425,6 @@ impl SessionBindings for Work {
         project: &ProjectRef,
         todo: &TodoSlug,
         role: &RoleName,
-        occurrence: Option<Timestamp>,
         lane: &instrukt_runner::interfaces::Lane,
     ) -> Result<instrukt_runner::interfaces::DispatchReservation, WorkInterfaceError> {
         use instrukt_runner::interfaces::{AssignmentKind, DispatchReservation};
@@ -445,20 +447,19 @@ impl SessionBindings for Work {
             )
             .into());
         }
-        if occurrence.is_none()
-            && let Some(retained) = record
-                .bindings
-                .iter()
-                .rev()
-                .find(|b| {
-                    matches_driver_role(&b.role, role)
-                        && b.attempt.assignment == AssignmentKind::Driver
-                        && b.attempt.lane == Some(*lane)
-                        && b.session.is_some()
-                        && b.worktree.as_ref().is_some_and(|tree| tree.is_dir())
-                        && b.attempt.failed_at.is_none()
-                })
-                .cloned()
+        if let Some(retained) = record
+            .bindings
+            .iter()
+            .rev()
+            .find(|b| {
+                matches_driver_role(&b.role, role)
+                    && b.attempt.assignment == AssignmentKind::Driver
+                    && b.attempt.lane == Some(*lane)
+                    && b.session.is_some()
+                    && b.worktree.as_ref().is_some_and(|tree| tree.is_dir())
+                    && b.attempt.failed_at.is_none()
+            })
+            .cloned()
         {
             let selected_runtime = instrukt_core::ids::RuntimeName::parse(
                 s.config.runner_runtime().map_err(WorkError::from)?.name(),
@@ -568,9 +569,6 @@ impl SessionBindings for Work {
         }) {
             return Err(WorkError::refused("retained dispatch belongs to another runtime; reconcile that assignment before retrying").into());
         }
-        let task_key = occurrence.map(|at| {
-            instrukt_runner::keyed::task_key(project.slug.as_str(), record.id.as_str(), at)
-        });
         let is_legacy_driver_pending = |b: &Binding| -> bool {
             role.as_str() == "todo-orchestrator"
                 && matches!(
@@ -582,7 +580,7 @@ impl SessionBindings for Work {
         if let Some(pending) = record.bindings.iter().find(|b| {
             b.attempt.released_at.is_none() && b.session.is_none() && !is_legacy_driver_pending(b)
         }) {
-            if &pending.role != role || pending.attempt.occurrence != occurrence {
+            if &pending.role != role || pending.attempt.occurrence.is_some() {
                 return Err(WorkError::refused(format!(
                     "unresolved assignment `{}` must be reconciled first",
                     pending.attempt.semantic_key
@@ -594,11 +592,12 @@ impl SessionBindings for Work {
                 worktree: placement,
             });
         }
-        if let Some(active) = record.bindings.iter().rev().find(|b| {
-            &b.role == role
-                && b.attempt.released_at.is_none()
-                && (occurrence.is_none() || Some(&b.attempt.semantic_key) == task_key.as_ref())
-        }) && let Some(session) = &active.session
+        if let Some(active) = record
+            .bindings
+            .iter()
+            .rev()
+            .find(|b| &b.role == role && b.attempt.released_at.is_none())
+            && let Some(session) = &active.session
         {
             return Ok(DispatchReservation::Existing(SessionBinding {
                 title: active
@@ -620,14 +619,12 @@ impl SessionBindings for Work {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| WorkError::refused("role attempt counter is exhausted"))?;
-        let key = task_key.unwrap_or_else(|| {
-            instrukt_runner::keyed::todo_key(
-                project.slug.as_str(),
-                record.id.as_str(),
-                role.as_str(),
-                number,
-            )
-        });
+        let key = instrukt_runner::keyed::todo_key(
+            project.slug.as_str(),
+            record.id.as_str(),
+            role.as_str(),
+            number,
+        );
         let binding = Binding {
             role: role.clone(),
             session: None,
@@ -635,7 +632,7 @@ impl SessionBindings for Work {
             attempt: super::_model::Attempt {
                 number,
                 semantic_key: key.clone(),
-                occurrence,
+                occurrence: None,
                 runtime: Some(selected_runtime),
                 lane: Some(*lane),
                 branch: placement.as_ref().map(|p| p.branch.clone()),
@@ -647,11 +644,7 @@ impl SessionBindings for Work {
                     })
                     .transpose()?,
                 start_from: placement.as_ref().map(|p| p.from.clone()),
-                assignment: if occurrence.is_some() {
-                    AssignmentKind::Task
-                } else {
-                    AssignmentKind::Driver
-                },
+                assignment: AssignmentKind::Driver,
                 ..Default::default()
             },
         };
@@ -846,57 +839,6 @@ impl SessionBindings for Work {
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
-        let actor = Actor::Session(dispatch.binding.session.clone());
-        let (model, model_provenance) = s.model_of(&actor);
-        let now = s.now;
-        let fingerprint = instrukt_core::publication::EvalFingerprint::current(self.home())
-            .map_err(WorkError::from)?
-            .map(|f| f.fingerprint);
-        if let Some(occurrence) = dispatch.occurrence {
-            let validated = super::_attempts::validate_task_run_start(
-                &s,
-                index,
-                &dispatch.binding.session,
-                Some(occurrence),
-                Some(&dispatch.key),
-            )?;
-            s.commit("task dispatch accepted", |s| {
-                let record = &mut s.items[index].record;
-                let claim = record.claim.as_mut().ok_or_else(|| {
-                    WorkError::refused("the execution claim was released during dispatch")
-                })?;
-                if claim.machine != machine
-                    || claim
-                        .session
-                        .as_ref()
-                        .is_some_and(|id| id != &dispatch.binding.session)
-                {
-                    return Err(WorkError::refused(
-                        "claimed elsewhere during runtime acceptance",
-                    ));
-                }
-                claim.session = Some(dispatch.binding.session.clone());
-                if !validated.already_recorded {
-                    let sequence = record.next_sequence();
-                    record.stamps.push(StampRecord {
-                        source_comment_key: None,
-                        fact: StampFact::TaskFiringStarted {
-                            occurrence: validated.occurrence,
-                        },
-                        at: now,
-                        actor,
-                        role: validated.role.or_else(|| Some(dispatch.role.clone())),
-                        model,
-                        model_provenance,
-                        eval_fingerprint: fingerprint,
-                        human_involved: None,
-                        sequence,
-                    });
-                }
-                Ok(())
-            })?;
-            return Ok(());
-        }
         s.commit("dispatch accepted", |s| {
             let record = &mut s.items[index].record;
             let binding = record
@@ -912,7 +854,7 @@ impl SessionBindings for Work {
                 .as_ref()
                 .is_some_and(|runtime| runtime != &dispatch.binding.session.runtime)
                 || !matches_driver_role(&binding.role, &dispatch.role)
-                || binding.attempt.occurrence != dispatch.occurrence
+                || binding.attempt.occurrence.is_some()
                 || binding.attempt.released_at.is_some()
                 || binding
                     .session
@@ -950,176 +892,7 @@ impl SessionBindings for Work {
         todo: &TodoSlug,
         request: &instrukt_runner::interfaces::TaskRunReservationRequest,
     ) -> Result<instrukt_runner::interfaces::ReservedTaskRun, WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
-        let index = s.enter(todo)?;
-        s.refuse_withdrawing(index)?;
-        let machine = s.machine()?;
-        let selected_runtime = instrukt_core::ids::RuntimeName::parse(
-            s.config.runner_runtime().map_err(WorkError::from)?.name(),
-        )
-        .map_err(|e| WorkError::refused(e.to_string()))?;
-        let record = &s.items[index].record;
-        if record.kind != TodoKind::Task {
-            return Err(WorkError::refused(format!("`{todo}` is not a task")).into());
-        }
-        if record.status != TodoStatus::Active || record.hold.is_some() {
-            return Err(WorkError::refused(format!(
-                "`{todo}` is not active and unheld; cannot reserve task occurrence"
-            ))
-            .into());
-        }
-        super::_attempts::require_prerequisites_delivered(&s, record)?;
-        let approved =
-            crate::workflow::authorized_task_plan(&to_evidence(record.clone(), Vec::new()))
-                .ok_or_else(|| {
-                    WorkError::refused(format!(
-                        "`{todo}` has no current human approval for its `task-plan`"
-                    ))
-                })?;
-        if approved != request.plan {
-            return Err(WorkError::refused(format!(
-                "`{todo}` authorized `task-plan` changed before reservation"
-            ))
-            .into());
-        }
-        require_task_preparer(record, Some(&selected_runtime), &request.writer)?;
-        if let Some(claim) = &record.claim
-            && (claim.machine != machine || claim.session.is_some())
-        {
-            return Err(WorkError::refused(format!(
-                "`{todo}` is claimed elsewhere; cannot reserve task occurrence"
-            ))
-            .into());
-        }
-        // Check for existing unreleased Task binding.
-        if let Some(existing) = record.bindings.iter().rev().find(|b| {
-            b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
-        }) {
-            if existing.attempt.occurrence == Some(request.occurrence)
-                && existing.session.as_ref() == Some(&request.writer)
-                && existing.attempt.authorized_plan_digest.as_deref()
-                    == Some(request.plan.digest.as_str())
-                && existing.attempt.authorized_plan_sequence == Some(request.plan.sequence)
-            {
-                return Ok(instrukt_runner::interfaces::ReservedTaskRun {
-                    todo_id: record.id.clone(),
-                    key: existing.attempt.semantic_key.clone(),
-                    occurrence: request.occurrence,
-                    writer: request.writer.clone(),
-                    role: existing.role.clone(),
-                    plan: request.plan.clone(),
-                    timing_basis: existing
-                        .attempt
-                        .timing_basis
-                        .clone()
-                        .unwrap_or_else(|| request.timing_basis.clone()),
-                });
-            }
-            return Err(WorkError::refused(format!(
-                "unresolved task assignment `{}` must be reconciled first",
-                existing.attempt.semantic_key
-            ))
-            .into());
-        }
-        // Reject if any prior firing has no outcome yet.
-        let latest_unresolved = record
-            .stamps
-            .iter()
-            .rev()
-            .find_map(|st| match &st.fact {
-                StampFact::TaskFiringStarted { occurrence } => Some(*occurrence),
-                _ => None,
-            })
-            .is_some_and(|occ| {
-                !record.stamps.iter().any(|st| {
-                    matches!(
-                        &st.fact,
-                        StampFact::TaskOutcome { occurrence: o, .. } if *o == occ
-                    )
-                })
-            });
-        if latest_unresolved {
-            return Err(WorkError::refused(format!(
-                "`{todo}` has an unresolved firing; cannot reserve a new occurrence"
-            ))
-            .into());
-        }
-        let todo_id = record.id.clone();
-        let key = instrukt_runner::keyed::task_key(
-            project.slug.as_str(),
-            todo_id.as_str(),
-            request.occurrence,
-        );
-        if record
-            .bindings
-            .iter()
-            .any(|b| b.attempt.semantic_key == key && b.attempt.no_start_reason.is_none())
-        {
-            return Err(WorkError::refused(format!(
-                "occurrence `{}` was already reserved for `{todo}`",
-                request.occurrence
-            ))
-            .into());
-        }
-        let number = record
-            .bindings
-            .iter()
-            .filter(|b| b.role == request.role)
-            .map(|b| b.attempt.number)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| WorkError::refused("role attempt counter is exhausted"))?;
-        let binding = Binding {
-            role: request.role.clone(),
-            session: Some(request.writer.clone()),
-            worktree: None,
-            attempt: super::_model::Attempt {
-                number,
-                semantic_key: key.clone(),
-                occurrence: Some(request.occurrence),
-                runtime: Some(selected_runtime),
-                lane: Some(instrukt_runner::interfaces::Lane::TaskRun),
-                assignment: AssignmentKind::Task,
-                authorized_plan_digest: Some(request.plan.digest.clone()),
-                authorized_plan_sequence: Some(request.plan.sequence),
-                timing_basis: Some(request.timing_basis.clone()),
-                ..Default::default()
-            },
-        };
-        let now = s.now;
-        s.commit("task occurrence reserved", |s| {
-            let record = &mut s.items[index].record;
-            if record.claim.is_none() {
-                record.claim = Some(Claim {
-                    machine: machine.clone(),
-                    session: None,
-                    at: now,
-                });
-            }
-            record.bindings.push(binding);
-            Ok(())
-        })?;
-        admitted(&s, index, &machine, |b| {
-            b.attempt.semantic_key == key
-                && b.attempt.assignment == AssignmentKind::Task
-                && b.attempt.released_at.is_none()
-                && b.session.as_ref() == Some(&request.writer)
-        })
-        .map_err(|why| {
-            WorkError::refused(format!(
-                "the task occurrence reservation {why}; no runtime wake was attempted"
-            ))
-        })?;
-        Ok(instrukt_runner::interfaces::ReservedTaskRun {
-            todo_id,
-            key,
-            occurrence: request.occurrence,
-            writer: request.writer.clone(),
-            role: request.role.clone(),
-            plan: request.plan.clone(),
-            timing_basis: request.timing_basis.clone(),
-        })
+        super::_tasks::reserve_task_run(self, project, todo, request)
     }
 
     fn cancel_unsent_task_run(
@@ -1129,65 +902,23 @@ impl SessionBindings for Work {
         key: &str,
         reason: &str,
     ) -> Result<bool, WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
-        let index = s.enter(todo)?;
-        let machine = s.machine()?;
-        let record = &s.items[index].record;
-        let Some(binding) = record.bindings.iter().find(|b| {
-            b.attempt.semantic_key == key
-                && b.attempt.assignment == AssignmentKind::Task
-                && b.attempt.released_at.is_none()
-        }) else {
-            return Ok(false);
-        };
-        let Some(occurrence) = binding.attempt.occurrence else {
-            return Ok(false);
-        };
-        // Never retire a reservation that already recorded a start or moved its
-        // claim to a session.
-        if record.stamps.iter().any(|st| {
-            matches!(
-                &st.fact,
-                StampFact::TaskFiringStarted { occurrence: o } if *o == occurrence
-            )
-        }) {
-            return Ok(false);
-        }
-        if record
-            .claim
-            .as_ref()
-            .is_some_and(|c| c.machine != machine || c.session.is_some())
-        {
-            return Ok(false);
-        }
-        let now = s.now;
-        let reason_text = reason.to_owned();
-        s.commit("unsent task occurrence retired", |s| {
-            let record = &mut s.items[index].record;
-            if let Some(binding) = record.bindings.iter_mut().find(|b| {
-                b.attempt.semantic_key == key
-                    && b.attempt.assignment == AssignmentKind::Task
-                    && b.attempt.released_at.is_none()
-            }) {
-                // Detach session/runtime from the retired unsent reservation so
-                // SQLite's UNIQUE(runtime, semantic_key) does not block a later
-                // newly approved plan for the same occurrence while keeping
-                // this released binding's audit evidence intact.
-                binding.session = None;
-                binding.attempt.runtime = None;
-                binding.attempt.released_at = Some(now);
-                binding.attempt.no_start_reason = Some(reason_text);
-            }
-            if record
-                .claim
-                .as_ref()
-                .is_some_and(|c| c.machine == machine && c.session.is_none())
-            {
-                record.claim = None;
-            }
-            Ok(())
-        })?;
-        Ok(true)
+        super::_tasks::cancel_unsent_task_run(self, project, todo, key, reason)
+    }
+
+    fn active_task_bindings(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTaskBinding>, WorkInterfaceError> {
+        super::_tasks::active_task_bindings(self, project)
+    }
+
+    fn active_session_binding(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        session: &SessionRef,
+    ) -> Result<Option<ActiveSessionBinding>, WorkInterfaceError> {
+        super::_tasks::active_session_binding(self, project, todo, session)
     }
 }
 
@@ -1254,52 +985,16 @@ impl TaskFirings for Work {
         occurrence: Timestamp,
         session: &SessionRef,
     ) -> Result<(), WorkInterfaceError> {
-        let mut s = Session::open(self, project)?;
-        let index = s.enter(todo)?;
-        let machine = s.machine()?;
-        let validated =
-            super::_attempts::validate_task_run_start(&s, index, session, Some(occurrence), None)?;
-        let now = s.now;
-        let actor = Actor::Session(session.clone());
-        let fingerprint = instrukt_core::publication::EvalFingerprint::current(self.home())
-            .map_err(WorkError::from)?
-            .map(|f| f.fingerprint);
-        let (model, model_provenance) = s.model_of(&actor);
-        s.commit("task firing started", |s| {
-            let record = &mut s.items[index].record;
-            match &mut record.claim {
-                Some(claim) if claim.machine == machine && claim.session.is_none() => {
-                    claim.session = Some(session.clone());
-                }
-                None => {
-                    record.claim = Some(Claim {
-                        machine,
-                        session: Some(session.clone()),
-                        at: now,
-                    });
-                }
-                _ => {}
-            }
-            if !validated.already_recorded {
-                let sequence = record.next_sequence();
-                record.stamps.push(StampRecord {
-                    source_comment_key: None,
-                    fact: StampFact::TaskFiringStarted {
-                        occurrence: validated.occurrence,
-                    },
-                    at: now,
-                    actor,
-                    model,
-                    eval_fingerprint: fingerprint,
-                    role: validated.role,
-                    human_involved: None,
-                    sequence,
-                    model_provenance,
-                });
-            }
-            Ok(())
-        })?;
-        Ok(())
+        super::_tasks::record_firing_started(self, project, todo, occurrence, session)
+    }
+
+    fn task_occurrence_standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        occurrence: Timestamp,
+    ) -> Result<TaskOccurrenceStanding, WorkInterfaceError> {
+        super::_tasks::task_occurrence_standing(self, project, todo, occurrence)
     }
 }
 
@@ -1607,7 +1302,7 @@ pub(crate) fn to_evidence_with_gate(
 ) -> TodoEvidence {
     TodoEvidence {
         branch: record.branch.clone(),
-        timing: timing(&record, None),
+        timing: super::_tasks::timing(&record, None),
         id: record.id,
         project: record.project,
         slug: record.slug,
@@ -1659,239 +1354,6 @@ pub(crate) fn to_evidence_with_gate(
         delivery: record.delivery.map(|d| d.commit),
         owner_gate,
     }
-}
-
-/// Verifies that `record` resolves unambiguously to `caller` (optionally on
-/// `selected_runtime`) and returns the resolved role evidence if any.
-pub(super) fn require_task_preparer(
-    record: &TodoRecord,
-    selected_runtime: Option<&instrukt_core::ids::RuntimeName>,
-    caller: &SessionRef,
-) -> Result<Option<RoleName>, WorkError> {
-    match resolve_task_preparer(record, selected_runtime) {
-        TaskPreparerStatus::Resolved { session, role } if &session == caller => Ok(role),
-        TaskPreparerStatus::Resolved { session, .. } => Err(WorkError::refused(format!(
-            "task `{}` belongs to preparing session `{session}`, not `{caller}`",
-            record.slug
-        ))),
-        TaskPreparerStatus::StillOpen { role, attempt, .. } => Err(WorkError::refused(format!(
-            "preparation attempt {role}/{attempt} is still open"
-        ))),
-        TaskPreparerStatus::Missing { reason } | TaskPreparerStatus::Conflicting { reason } => {
-            Err(WorkError::refused(reason))
-        }
-        TaskPreparerStatus::WrongRuntime {
-            session,
-            expected_runtime,
-        } => Err(WorkError::refused(format!(
-            "preparer `{session}` does not match runtime `{expected_runtime}`"
-        ))),
-    }
-}
-
-/// Resolves the preparing session that owns `record`'s current `task-plan`
-/// version from retained evidence without normalizing native IDs or inferring
-/// ownership from creator, approver, parent, or most recent role.
-pub(super) fn resolve_task_preparer(
-    record: &TodoRecord,
-    selected_runtime: Option<&instrukt_core::ids::RuntimeName>,
-) -> TaskPreparerStatus {
-    if let Some(open) = record.bindings.iter().find(|b| b.is_open_role_attempt()) {
-        return TaskPreparerStatus::StillOpen {
-            role: open.role.clone(),
-            attempt: open.attempt.number,
-            session: open.session.clone(),
-        };
-    }
-    let Some(version) = record
-        .artifact(crate::evidence::artifact_names::TASK_PLAN)
-        .and_then(|artifact| artifact.versions.last())
-    else {
-        return TaskPreparerStatus::Missing {
-            reason: "task has no `task-plan` artifact".into(),
-        };
-    };
-    let Actor::Session(writer) = &version.writer else {
-        return TaskPreparerStatus::Missing {
-            reason: "current `task-plan` version has no recorded session writer".into(),
-        };
-    };
-    if let Some(expected) = selected_runtime
-        && &writer.runtime != expected
-    {
-        return TaskPreparerStatus::WrongRuntime {
-            session: writer.clone(),
-            expected_runtime: expected.as_str().to_owned(),
-        };
-    }
-    // Verify against any completed/retained delegated child preparation attempt
-    // covering this `task-plan` version (exact SessionRef equality only).
-    let covering_child = record.bindings.iter().rev().find(|b| {
-        b.attempt.assignment == AssignmentKind::Child
-            && b.attempt.failed_at.is_none()
-            && b.attempt.no_start_reason.is_none()
-            && b.attempt
-                .completion_sequence
-                .is_none_or(|seq| seq >= version.sequence)
-    });
-    if let Some(child) = covering_child {
-        match &child.session {
-            Some(bound) if bound == writer => {
-                if child
-                    .attempt
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|rt| rt != &writer.runtime)
-                {
-                    return TaskPreparerStatus::Conflicting {
-                        reason: format!(
-                            "retained preparation binding {}/{} runtime conflicts with writer `{writer}`",
-                            child.role, child.attempt.number
-                        ),
-                    };
-                }
-                return TaskPreparerStatus::Resolved {
-                    session: writer.clone(),
-                    role: Some(child.role.clone()),
-                };
-            }
-            Some(bound) => {
-                return TaskPreparerStatus::Conflicting {
-                    reason: format!(
-                        "retained delegated preparation binding {}/{} names `{bound}` but current `task-plan` writer is `{writer}`",
-                        child.role, child.attempt.number
-                    ),
-                };
-            }
-            None => {
-                return TaskPreparerStatus::Conflicting {
-                    reason: format!(
-                        "retained delegated preparation binding {}/{} has no recorded session",
-                        child.role, child.attempt.number
-                    ),
-                };
-            }
-        }
-    }
-    // Verify against a matching retained non-task binding (released driver or
-    // earlier child) when present.
-    if let Some(matching) = record.bindings.iter().rev().find(|b| {
-        b.attempt.assignment != AssignmentKind::Task
-            && b.attempt.failed_at.is_none()
-            && b.attempt.no_start_reason.is_none()
-            && b.session.as_ref() == Some(writer)
-    }) {
-        if matching
-            .attempt
-            .runtime
-            .as_ref()
-            .is_some_and(|rt| rt != &writer.runtime)
-        {
-            return TaskPreparerStatus::Conflicting {
-                reason: format!(
-                    "retained binding {}/{} runtime conflicts with writer `{writer}`",
-                    matching.role, matching.attempt.number
-                ),
-            };
-        }
-        return TaskPreparerStatus::Resolved {
-            session: writer.clone(),
-            role: Some(matching.role.clone()),
-        };
-    }
-    // If an unreleased driver binding exists for a different session, treat as
-    // conflicting evidence rather than silently choosing one.
-    if let Some(driver) = record.bindings.iter().rev().find(|b| {
-        b.attempt.assignment == AssignmentKind::Driver
-            && b.attempt.released_at.is_none()
-            && b.attempt.failed_at.is_none()
-            && b.session.as_ref().is_some_and(|s| s != writer)
-    }) {
-        return TaskPreparerStatus::Conflicting {
-            reason: format!(
-                "active driver binding {}/{} names `{}` but current `task-plan` writer is `{writer}`",
-                driver.role,
-                driver.attempt.number,
-                driver
-                    .session
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default()
-            ),
-        };
-    }
-    // Direct preparation with no separate preparation attempt binding.
-    TaskPreparerStatus::Resolved {
-        session: writer.clone(),
-        role: None,
-    }
-}
-
-/// The unreleased `AssignmentKind::Task` binding on `record`, if any.
-pub(super) fn outstanding_task_run(record: &TodoRecord) -> Option<OutstandingTaskRun> {
-    let binding = record.bindings.iter().rev().find(|b| {
-        b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
-    })?;
-    let occurrence = binding.attempt.occurrence?;
-    let legacy_launch =
-        binding.attempt.authorized_plan_digest.is_none() && binding.role.as_str() == "task-runner";
-    Some(OutstandingTaskRun {
-        occurrence,
-        semantic_key: binding.attempt.semantic_key.clone(),
-        session: binding.session.clone(),
-        role: binding.role.clone(),
-        plan_digest: binding.attempt.authorized_plan_digest.clone(),
-        plan_sequence: binding.attempt.authorized_plan_sequence,
-        legacy_launch,
-    })
-}
-
-/// A task's optional schedule, last firing, outstanding run, and resolved
-/// preparer identity. Returned for every `TodoKind::Task` and `None` for other
-/// kinds.
-fn timing(
-    record: &TodoRecord,
-    selected_runtime: Option<&instrukt_core::ids::RuntimeName>,
-) -> Option<TaskTiming> {
-    if record.kind != TodoKind::Task {
-        return None;
-    }
-    let last_fired = record
-        .stamps
-        .iter()
-        .rev()
-        .find_map(|stamp| match &stamp.fact {
-            StampFact::TaskFiringStarted { occurrence } => Some(Firing {
-                occurrence: *occurrence,
-                started: stamp.at,
-                session: match &stamp.actor {
-                    Actor::Session(s) => Some(s.clone()),
-                    _ => None,
-                },
-                outcome: record.stamps.iter().rev().find_map(|s| match &s.fact {
-                    StampFact::TaskOutcome {
-                        occurrence: o,
-                        result,
-                        reason,
-                    } if o == occurrence => Some(match result {
-                        TaskResult::Success => TaskOutcome::Success,
-                        TaskResult::Error => TaskOutcome::Error {
-                            reason: reason.clone(),
-                        },
-                    }),
-                    _ => None,
-                }),
-            }),
-            _ => None,
-        });
-    Some(TaskTiming {
-        todo_id: record.id.clone(),
-        schedule: record.schedule.clone(),
-        catch_up: record.catch_up,
-        last_fired,
-        outstanding: outstanding_task_run(record),
-        preparer: resolve_task_preparer(record, selected_runtime),
-    })
 }
 
 #[cfg(test)]
@@ -1951,7 +1413,7 @@ mod tests {
 
     #[test]
     fn resolve_task_preparer_distinguishes_direct_delegated_conflict_wrong_runtime_and_open() {
-        use super::{resolve_task_preparer, timing};
+        use super::super::_tasks::{resolve_task_preparer, timing};
         use crate::work::_model::{Artifact, Attempt, Binding, TodoId, TodoRecord, Version};
         use instrukt_core::ids::{ProjectSlug, RoleName, RuntimeName, SessionRef, TodoSlug};
         use instrukt_runner::interfaces::{AssignmentKind, CatchUp, TaskPreparerStatus};

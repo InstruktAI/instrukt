@@ -6,7 +6,7 @@
 use instrukt_core::config::{AutostartPhase, Configuration, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
-use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+use instrukt_core::state_db::rusqlite::params;
 use jiff::Timestamp;
 
 use crate::anomaly;
@@ -22,8 +22,9 @@ use crate::inputs::{
     TaskInputMetadata,
 };
 use crate::interfaces::{
-    Assignment, FleetRecord, Lane, PickupCandidate, ProjectRef, TaskPreparerStatus,
-    TaskRunReservationRequest, TaskSchedule, TodoKind, WorkPorts, WorkflowAssignments,
+    Assignment, FleetRecord, Lane, PickupCandidate, ProjectRef, TaskOccurrenceStanding,
+    TaskPreparerStatus, TaskRunAuthorization, TaskRunReservationRequest, TaskTimingBasis, TodoKind,
+    WorkPorts, WorkflowAssignments,
 };
 use crate::launch;
 use crate::sessions::{Sessions, SessionsError};
@@ -40,39 +41,6 @@ pub(crate) struct RunnerTaskGate<'a> {
     pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
     pub work: &'a WorkPorts,
     pub workflow: &'a dyn WorkflowAssignments,
-}
-
-impl RunnerTaskGate<'_> {
-    fn occurrence_has_outcome(&self, todo_id: &str, occurrence: Timestamp) -> bool {
-        self.state
-            .read(|conn, path| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM stamps WHERE todo_id=?1 AND json_extract(fact,'$.fact')='task_outcome' AND json_extract(fact,'$.occurrence')=?2)",
-                    params![todo_id, occurrence.to_string()],
-                    |r| r.get::<_, bool>(0),
-                )
-                .map_err(state::sql(path))
-            })
-            .ok()
-            .flatten()
-            .unwrap_or(false)
-    }
-
-    fn todo_status_and_claim(&self, todo_id: &str) -> Option<(String, Option<String>)> {
-        self.state
-            .read(|conn, path| {
-                conn.query_row(
-                    "SELECT status, claim_session FROM todos WHERE id=?1",
-                    params![todo_id],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-                )
-                .optional()
-                .map_err(state::sql(path))
-            })
-            .ok()
-            .flatten()
-            .flatten()
-    }
 }
 
 impl TaskDeliveryGate for RunnerTaskGate<'_> {
@@ -102,7 +70,27 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
                 reason: "task autostart is disabled".into(),
             };
         }
-        if self.occurrence_has_outcome(meta.todo_id.as_str(), meta.occurrence) {
+        let standing =
+            match self
+                .work
+                .firings
+                .task_occurrence_standing(&project, &meta.todo, meta.occurrence)
+            {
+                Ok(standing) => standing,
+                Err(err) => {
+                    tracing::warn!(
+                        event = "task_standing_unreadable",
+                        project = %meta.project,
+                        todo = %meta.todo,
+                        key = %meta.key,
+                        error = %err
+                    );
+                    return TaskGateOutcome::Defer {
+                        reason: format!("task standing unreadable: {err}"),
+                    };
+                }
+            };
+        if standing == TaskOccurrenceStanding::OutcomeRecorded {
             return TaskGateOutcome::Obsolete {
                 reason: "task occurrence already has a recorded outcome".into(),
             };
@@ -168,16 +156,14 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
                     reason: "task occurrence reservation is no longer active".into(),
                 };
             };
-            if outstanding.legacy_launch
+            let auth_matches = matches!(
+                &outstanding.authorization,
+                TaskRunAuthorization::Authorized { plan: reserved, .. }
+                    if reserved.digest == meta.plan_digest && reserved.sequence == meta.plan_sequence
+            );
+            if !auth_matches
                 || outstanding.semantic_key != meta.key
                 || outstanding.occurrence != meta.occurrence
-                || outstanding
-                    .plan_digest
-                    .as_deref()
-                    .is_some_and(|d| d != meta.plan_digest)
-                || outstanding
-                    .plan_sequence
-                    .is_some_and(|s| s != meta.plan_sequence)
             {
                 return TaskGateOutcome::Obsolete {
                     reason: "outstanding task reservation no longer matches this wake".into(),
@@ -197,14 +183,17 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
                 },
             }
         } else {
-            match self.todo_status_and_claim(meta.todo_id.as_str()) {
-                Some((status, _)) if status != "active" => TaskGateOutcome::Obsolete {
+            match standing {
+                TaskOccurrenceStanding::OutcomeRecorded => TaskGateOutcome::Obsolete {
+                    reason: "task occurrence already has a recorded outcome".into(),
+                },
+                TaskOccurrenceStanding::Inactive { status } => TaskGateOutcome::Obsolete {
                     reason: format!("task status is `{status}`"),
                 },
-                Some((_, Some(_))) => TaskGateOutcome::Defer {
+                TaskOccurrenceStanding::ClaimedBySession => TaskGateOutcome::Defer {
                     reason: "task is currently claimed".into(),
                 },
-                _ => TaskGateOutcome::Defer {
+                TaskOccurrenceStanding::Active => TaskGateOutcome::Defer {
                     reason: "task prerequisites or hold defer pickup".into(),
                 },
             }
@@ -236,10 +225,24 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
                 .firings
                 .record_firing_started(&project, &meta.todo, meta.occurrence, target)
         {
-            if self.occurrence_has_outcome(meta.todo_id.as_str(), meta.occurrence) {
-                return Ok(());
+            match self
+                .work
+                .firings
+                .task_occurrence_standing(&project, &meta.todo, meta.occurrence)
+            {
+                Ok(TaskOccurrenceStanding::OutcomeRecorded) => return Ok(()),
+                Ok(_) => return Err(SessionsError::Refused(err.to_string())),
+                Err(read_err) => {
+                    tracing::warn!(
+                        event = "task_standing_unreadable",
+                        project = %meta.project,
+                        todo = %meta.todo,
+                        key = %meta.key,
+                        error = %read_err
+                    );
+                    return Err(SessionsError::Refused(err.to_string()));
+                }
             }
-            return Err(SessionsError::Refused(err.to_string()));
         }
         let observed_state = match self.workflow.assignment(&project, &meta.todo) {
             Ok(Some(current)) => current.state,
@@ -415,14 +418,6 @@ fn task_assignment_brief(
     )
 }
 
-fn timing_basis_label(schedule: Option<&TaskSchedule>) -> &'static str {
-    match schedule {
-        None => "unscheduled",
-        Some(TaskSchedule::At(_)) => "at",
-        Some(TaskSchedule::Cron(_)) => "cron",
-    }
-}
-
 /// Wakes an authorized task's preparing session in place via addressed delivery
 /// (`runtime_inputs` `kind = 'task'`) without role discovery, model selection,
 /// claim redirection, native launch, or succession.
@@ -475,7 +470,12 @@ pub(crate) fn dispatch_task(
             return Some(Dispatched::StartUncertain { todo: todo.clone() });
         }
     };
-    if legacy_pending || timing.outstanding.as_ref().is_some_and(|o| o.legacy_launch) {
+    if legacy_pending
+        || timing
+            .outstanding
+            .as_ref()
+            .is_some_and(|o| o.authorization == TaskRunAuthorization::PriorExecutor)
+    {
         let legacy_session = timing.outstanding.as_ref().and_then(|o| o.session.clone());
         stall(
             legacy_session,
@@ -530,15 +530,13 @@ pub(crate) fn dispatch_task(
             .flatten()
             .unwrap_or(false);
         if !has_retained {
-            let matches_current = outstanding
-                .plan_digest
-                .as_deref()
-                .is_none_or(|d| d == plan.digest)
-                && outstanding.plan_sequence.is_none_or(|s| s == plan.sequence)
-                && matches!(
-                    &timing.preparer,
-                    TaskPreparerStatus::Resolved { session, .. } if session == target
-                );
+            let matches_current = matches!(
+                &outstanding.authorization,
+                TaskRunAuthorization::Authorized { plan: reserved, .. } if reserved == plan
+            ) && matches!(
+                &timing.preparer,
+                TaskPreparerStatus::Resolved { session, .. } if session == target
+            );
             if !matches_current {
                 let _ = work.bindings.cancel_unsent_task_run(
                     project,
@@ -699,7 +697,7 @@ pub(crate) fn dispatch_task(
             writer: writer.clone(),
             role: bind_role.clone(),
             plan: plan.clone(),
-            timing_basis: timing_basis_label(timing.schedule.as_ref()).into(),
+            timing_basis: TaskTimingBasis::from_schedule(timing.schedule.as_ref()),
         },
     ) {
         Ok(reserved) => reserved,
