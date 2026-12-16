@@ -1297,8 +1297,8 @@ pub(crate) fn admission(live: &LocalItem, base: &LocalItem) -> Admission {
 }
 
 /// The carrying step: `mine`'s record with the `live` row's reflection
-/// state, and the live artifact address, remote version and content
-/// wherever `mine` holds none.
+/// state, the live row's authoritative artifact addresses and matching
+/// remote version numbers, and `content` filled wherever `mine` holds none.
 pub(crate) fn carry(live: &LocalItem, mine: &LocalItem) -> LocalItem {
     let mut record = mine.record.clone();
     learn(&mut record, None, &live.record);
