@@ -1,5 +1,5 @@
 ---
-source_sha256: 544472dc634e9bc7790063b68d9b68a8f08905cd75847112e5feb19dd2f82184
+source_sha256: 4e25ce911b79b7558db0d35d877cf2690ea1ff999f19ed682ba85319f0afe2c1
 model: gemini-4-hydrogen
 ---
 - MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
@@ -65,7 +65,7 @@ model: gemini-4-hydrogen
 - MUST 3. classify candidate-caused/exposed change-surface defects as blocking, `Verdict: FAIL` with actionable records compatible with `sdlc/procedure/lifecycle/fix-review-findings`; separate pre-existing unrelated observations with sanitized repro for `deferrer` / `bug` intake.
 
 ### 6. Tear down, record findings and disposition
-- MUST 1. local: end every spawned process group (declared container teardown) and managed temp holder per Layer 1; confirm slot/raw evidence removed, zero orphans and empty `git status --porcelain` in `<slug>/work`.
+- MUST 1. local: end every spawned process group (declared container teardown) and managed temp holder per Layer 1; confirm slot/raw evidence removed, the processes the run started have ended and empty `git status --porcelain` in `<slug>/work`.
 - MUST 2. enforce `sdlc/policy/live-verification` and `sdlc/policy/security-awareness` publication boundary; strip local absolute paths, raw boot/environment dumps, unredacted payloads/headers and sandbox credentials from all written artifacts and public CI uploads; findings identify authorized home of retained CI evidence.
 - MUST 3. write sanitized publishable Tier 1/2 `verification-plan` and all-tier `verification-findings` via `instrukt todo artifacts write {slug} verification-plan '<content>'` and `instrukt todo artifacts write {slug} verification-findings '<content>'`. Findings bind exact SHA in text, list missing fills, fired triggers, evidence references/summaries, Driver honesty, blocking defects on FAIL and pre-existing observations.
 - MUST 4. from clean `<slug>/work` at captured HEAD match report's `Verdict:` via `instrukt todo stamp {slug} --verification pass|fail|blocked|tier_0_skip`; one disposition binds HEAD and just-written findings version and releases attempt. On refusal restore named missing condition (clean tree, captured HEAD, report) and retry; if outside ownership report refusal to orchestrator to resolve attempt.

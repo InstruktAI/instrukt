@@ -425,7 +425,7 @@ intent, and any firing Layer 2 triggers:
 1. For local runs, end each slot as Layer 1's recipe names: stop every process
    group the run spawned (for a container stack, its declared teardown) and the
    process holding the slot's managed temporary location, which removes the
-   slot and its raw evidence with it. Confirm zero orphaned processes remain
+   slot and its raw evidence with it. Confirm the processes the run started have ended
    and that `git status --porcelain` in `<slug>/work` prints nothing.
 2. Enforce the publication boundary (`sdlc/policy/live-verification`,
    `sdlc/policy/security-awareness`): strip machine-local absolute paths, raw
