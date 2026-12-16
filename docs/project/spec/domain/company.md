@@ -413,6 +413,32 @@ knowledge and never published.
   marks each file delivered or not delivered with its cause, and bounded
   JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
   transient attachment fetch, runtime upload or transcription unavailability.
+<!-- planned:conversation-context-in-core -->
+- **Conversation context.** The company core owns selection, omission and
+  fixed member-facing text (`project/instrukt/spec/feature/company/conversations`).
+  Connectors supply ordered earlier records with speaker, optional canonical
+  email, time, text, authorship, addressing and whether the record belongs to
+  the conversation or its surrounding discussion. Connectors identify their
+  own posts using provider identity. They exclude provider notices and
+  private platform messages before offering records. The core tells the
+  connector when it has enough. Reconnect deduplication uses the connector's
+  opaque conversation and message identities.
+- **Sources of earlier records.** Where the provider supports history it
+  remains authoritative. Otherwise the source is the conversation traffic
+  available to that connector, including earlier records supplied with the
+  incoming message and evidence of the agent's own posts. The core considers
+  only the continuous range it can establish for that company, connector and
+  provider conversation, even in a shared session. A gap ends the available
+  range. Before an addressed request, a bounded tail of observed discussion
+  lives in company process memory. It holds at most the context limit and
+  one extra eligible record to detect truncation, and ends on loss of
+  continuity, including restart. When the provider cannot repeat the range,
+  the available evidence travels with the addressed input so redelivery
+  uses the same evidence. The selection itself is transient. The runner
+  owns retention and retry of the addressed input
+  (`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`).
+<!-- /planned:conversation-context-in-core -->
+
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime
