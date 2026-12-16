@@ -43,9 +43,7 @@ adapter supplies an address only when it can establish that the address satisfie
 `system/policy/public-surface-privacy`. A missing conversation, an unsafe or
 unsupported link, or temporary unavailability yields `None`. A private
 notification link alone never qualifies. A contract violation fails the
-lookup immediately and visibly at the adapter boundary. The outside gate
-owns temporary unavailability in long-running loops
-(`project/instrukt/design/architecture/outside-gate`).
+lookup immediately and visibly at the adapter boundary.
 <!-- /planned:orchestrator-thread-link-on-issue -->
 
 A turn file is a name, a media type and its bytes, held in memory by the
