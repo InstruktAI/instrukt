@@ -1,5 +1,5 @@
 ---
-source_sha256: 51ff32e2a981c9d315f14e489bb6664b0055abf5d269fce3c9fa713cb79f1941
+source_sha256: de4a1d04ffe104088a58c80b61fc545d5b534a0136546fa1cb98de7a699ff5d3
 model: gemini-4-neon
 ---
 ## Surface binding and continuity
@@ -23,7 +23,7 @@ model: gemini-4-neon
 - PREFER concrete scenes, live previews, diagrams or visual reveals over abstract prose claims where the medium supports them.
 - MUST match calls to action to awareness: exploratory next step while orienting, direct low-friction conversation or sign-up once proof and control are established.
 ## Grounding and operational plausibility
-- MUST verify business facts, capabilities and limits against authoritative project/company sources before stating them (`general/principle/grounding`), resolving unsupported claims with the owner before publication.
+- MUST confirm business facts, capabilities and limits against authoritative project/company sources before publication (`general/principle/grounding`), resolving unsupported claims with the owner; commercial and narrative sections MAY draft top-down from verified buyer outcomes and credible examples in `project/<slug>/concept/marketing-strategy`, verifying any newly introduced or implied capability before presentation or publication; technical, legal and competitive-comparison surfaces MUST verify against governing sources ahead of drafting.
 - MUST state what the system actually triggers, detects or performs so every claimed capability holds up to a skeptical reader on first read; replace any compressed shorthand implying an unsupported automated trigger or capability with the real mechanism.
 - PREFER specific observable outcomes and natural human prose over generic booster adjectives, vague abstractions or formulaic pitch phrasing.
 - scope = all public-facing marketing copy, landing pages, showcases, technical evaluator pages, legal disclosures and structured content under `marketing`; enforcement = authors in `marketing/procedure/author-copy`, skeptical-reader judges and independent reviewers in `marketing/procedure/critique-copy` against `project/<slug>/concept/marketing-strategy` and authoritative sources; exceptions = none.

@@ -1,5 +1,5 @@
 ---
-description: 'Positioning, buying roles, awareness stages, and surface-to-audience binding — the strategic model public writing rests on.'
+description: 'Positioning, buying roles, awareness stages, top-down commercial essence, and surface/section binding with verification modes — the strategic model public writing rests on.'
 visibility: internal
 ---
 
@@ -7,9 +7,9 @@ visibility: internal
 
 ## What
 
-Public communication rests on four linked strategic dimensions. The marketing
-domain defines the model and questions; each project records its own concrete
-answers.
+Public communication rests on linked strategic dimensions. The marketing domain
+defines the model and questions; each project records its own concrete answers
+in `project/<slug>/concept/marketing-strategy`.
 
 ### Positioning
 
@@ -26,6 +26,14 @@ already do today:
   economics, capability, or peace of mind.
 - **Best-fit audience:** the specific people or organizations who feel that
   value most sharply now.
+
+### Top-down commercial essence
+
+At the top of project strategy, a project distills its offer into one to five
+plain, action-first buyer outcomes (one sharp promise for a focused offer, or
+several where distinct value streams matter) — what the customer actually gets
+and feels. Placing this commercial essence first orients commercial writing
+top-down from buyer desire.
 
 ### Buying roles
 
@@ -62,26 +70,50 @@ for a different job from a surface:
   boundaries, ownership, technical depth, or exact compliance facts paired with
   a clear, low-friction next step.
 
-### Surface-to-audience binding
+### Surface and section binding
 
-A surface binding links each website page, showcase, or public channel in the
-project's strategy to four fixed attributes:
+A surface binding links each website page, showcase, or public channel — and
+each distinct section on a multi-job page such as a homepage or offer page — to
+the shared positive bar used by both author and reviewer:
 
-- **Bound audience:** the primary role reading this surface.
-- **Primary awareness stage:** where that reader starts when arriving here.
-- **Single job:** the one commercial, illustrative, technical, or verification
-  responsibility this surface owns so sibling surfaces do not repeat each
-  other.
+- **Bound audience and voice register:** the primary role reading this surface
+  or section and the matching slice of the project's voice brief.
+- **Primary awareness stage:** where that reader stands when entering this
+  surface or section.
+- **Positive job:** the single commercial, contrastive, illustrative,
+  trust-building, technical, or verification responsibility this surface or
+  section exists to accomplish.
+- **Verification mode and governing sources:** the verification emphasis and
+  remedy altitude for this surface or section, plus any additional truth
+  sources its actual promises depend on (such as terms or security pages for
+  ownership, exit, or support promises):
+  - `commercial-truth-floor` — buyer-facing openings and selling sections:
+    claims stay honest and operationally plausible against company/product
+    truth at buyer altitude; technical or legal depth lives on its owning
+    evaluation page.
+  - `competitor-grounding` — comparison sections: alternative capabilities are
+    verified against current authoritative vendor documentation, while actual
+    buyer experience rests on evidence of the buyer's real setup or workflow.
+  - `narrative-plausibility` — showcases and stories: triggers hold up
+    literally, workplace dialogue sounds real, scenes reach their human payoff,
+    and standalone illustrative framing stays visible.
+  - `spec-fidelity` — technical evaluator pages (`Architecture`, `Security`,
+    deep dives): claims match platform specifications, schemas, and boundaries
+    one-to-one with zero sales pacing.
+  - `legal-compliance` — legal and verification disclosures (`Privacy`,
+    `Terms`, consent disclosures): plain language paired with exact statutory
+    and platform-verification accuracy.
 - **Conversion next step:** the awareness-matched action offered once the
   surface completes its job.
 
 ## Why
 
-Copy drifts and repeats when strategy stays implicit. Defining positioning,
-buying roles, awareness stages, and surface bindings gives every public
-channel — websites, campaigns, content, and launch work — one shared strategic
-vocabulary while leaving each project free to supply its own real market
-answers.
+Copy drifts, repeats across sibling pages, or collapses into bottom-up
+engineering translation when strategy stays implicit or flat. Defining
+top-down commercial essence, buying roles, awareness stages, per-section
+positive jobs, and altitude-matched verification modes gives authors and
+reviewers one shared positive bar across every public channel while leaving
+each project free to supply its own real market answers.
 
 ## See Also
 

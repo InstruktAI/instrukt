@@ -96,8 +96,13 @@ visibility: internal
 
 - **Ground every claim in verified sources.** Confirm business facts, product
   capabilities, and limits against authoritative project and company sources
-  before stating them (`general/principle/grounding`), resolving unsupported
-  claims with the owner before publication.
+  before publication (`general/principle/grounding`), resolving unsupported
+  claims with the owner. Commercial and narrative sections may draft top-down
+  from the verified buyer outcomes and credible examples recorded in
+  `project/<slug>/concept/marketing-strategy`, verifying any newly introduced
+  or implied capability before presentation or publication; technical, legal,
+  and competitive-comparison surfaces verify against their governing sources
+  ahead of drafting.
 - **Pass the operational plausibility read.** State what the system actually
   triggers, detects, or performs so every claimed capability holds up to a
   skeptical reader on first read; replace any compressed shorthand that implies

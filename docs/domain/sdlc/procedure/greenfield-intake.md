@@ -15,21 +15,31 @@ every production default ships silently from the applicable baseline.
 ## Preconditions
 
 - The delivery portfolio and the applicable baseline policies are loaded.
-- Any design handoff (design-spec, art, HTML prototypes) and any named
-  reference repo are available for harvesting.
+- Any settled marketing strategy (`project/<slug>/concept/marketing-strategy`
+  or its living workspace), design handoff (design-spec, art, HTML prototypes),
+  and any named reference repo are available for harvesting.
 
 ## Steps
 
 0. **Adopt before build.** Before harvesting or scaffolding a new repository,
    run the adopt-before-build triage ladder in
    `general/procedure/technical-coordinator` (evaluating existing SaaS/tools
-   over MCP and self-hosted OSS over MCP before custom software); continue to
-   Step 1 only when that ladder selects a custom build
-   (`general/principle/grounding`).
+   over MCP and self-hosted OSS over MCP before custom software); continue only
+   when that ladder selects a custom build (`general/principle/grounding`).
 
-1. **Harvest before asking.** Read the design handoff, reference repo, and any
-   provided content. Everything derivable from those is pre-answered and
-   presented as an assumption to veto — never asked as an open question.
+   **Pre-build positioning for public-facing projects.** When the custom build
+   faces an external audience (a website, landing surface, or public-facing
+   product) and lacks settled positioning, audience bindings, or voice, run
+   positioning and strategy first through the `marketing` domain (iterating in
+   a living workspace under `general/procedure/living-workspace`) and carry
+   those settled decisions into the brief before scaffolding. Internal tools,
+   backend services, and process-only apps skip directly to Step 1.
+
+1. **Harvest before asking.** Read any settled marketing strategy
+   (`project/<slug>/concept/marketing-strategy`), non-authoritative living
+   workspace notes, design handoff, reference repo, and provided content.
+   Everything derivable from those is pre-answered and presented as an
+   assumption to veto — never asked as an open question.
 
 2. **Reference-parity audit** (when a reference repo is named). Enumerate
    _every_ capability of the reference — routes, i18n, SEO plumbing, forms,
@@ -47,9 +57,10 @@ every production default ships silently from the applicable baseline.
    questions.
 
    **Identity & content**
-   - ☐ Product: what it is, for whom, emotional register _(harvest from design spec)_
-   - ☐ Voice law: who speaks first person on which surfaces; system voice elsewhere
-   - ☐ Copy vetoes and tone rules (client-specific)
+   - ☐ Product identity & users: what it is, who uses it, core purpose _(for
+     public-facing projects, harvest positioning, audience bindings, and voice
+     from settled `marketing-strategy` or living-workspace decisions; establish
+     via the `marketing` domain first when absent)_
    - ☐ Content sourcing: who supplies copy, translations, photography
    - ☐ Legal pages needed? → localized slugs, formal-instrument voice, footer links
 
@@ -107,7 +118,13 @@ every production default ships silently from the applicable baseline.
    `sdlc/procedure/verification-bootstrap` (`sdlc/policy/live-verification`).
 
    Whatever the flavor, end by documenting the project's own quality commands
-   in its project documentation so procedures can run those checks.
+   in its project documentation so procedures can run those checks. When
+   pre-build positioning settled in a living workspace for a public-facing
+   project, extract those settled decisions into
+   `docs/project/concept/marketing-strategy.md` (listed in
+   `docs/project/index.yaml`) via `general/procedure/doc-snippet-authoring`
+   once `instrukt init` creates the project, retaining the living workspace as
+   the evolving research record.
 
 ## Outputs
 
