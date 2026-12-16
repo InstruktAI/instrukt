@@ -784,24 +784,35 @@ mod tests {
     }
 
     #[test]
-    fn required_skip_and_newer_skip_do_not_attest_while_optional_skip_remains_benign() {
+    fn required_skipped_check_run_does_not_attest_execution() {
         let reqs = [RequiredCheck {
             context: "ci/test".into(),
             app_id: None,
         }];
-        let empty = CombinedStatus::default();
         let skipped = CheckRuns {
             total_count: 1,
             check_runs: vec![run(10, "ci/test", "skipped", None)],
         };
         assert_eq!(
-            evaluate_requirements(&reqs, &empty, &skipped, CiState::Green, None, |_| {
-                unreachable!("no App lookup expected")
-            })
+            evaluate_requirements(
+                &reqs,
+                &CombinedStatus::default(),
+                &skipped,
+                CiState::Green,
+                None,
+                |_| unreachable!("no App lookup expected"),
+            )
             .unwrap(),
             CandidateRequirements::Unsatisfied
         );
+    }
 
+    #[test]
+    fn newer_skipped_check_run_prevents_older_success_from_attesting_execution() {
+        let reqs = [RequiredCheck {
+            context: "ci/test".into(),
+            app_id: None,
+        }];
         let older_pass_newer_skip = CheckRuns {
             total_count: 2,
             check_runs: vec![
@@ -812,7 +823,7 @@ mod tests {
         assert_eq!(
             evaluate_requirements(
                 &reqs,
-                &empty,
+                &CombinedStatus::default(),
                 &older_pass_newer_skip,
                 CiState::Green,
                 None,
@@ -821,7 +832,14 @@ mod tests {
             .unwrap(),
             CandidateRequirements::Unsatisfied
         );
+    }
 
+    #[test]
+    fn required_neutral_run_satisfies_requirement_while_optional_skip_remains_benign() {
+        let reqs = [RequiredCheck {
+            context: "ci/test".into(),
+            app_id: None,
+        }];
         let required_neutral_optional_skip = CheckRuns {
             total_count: 2,
             check_runs: vec![
@@ -832,7 +850,7 @@ mod tests {
         assert_eq!(
             evaluate_requirements(
                 &reqs,
-                &empty,
+                &CombinedStatus::default(),
                 &required_neutral_optional_skip,
                 CiState::Green,
                 None,
@@ -843,9 +861,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pinned_run_skips_app_lookup_and_pinned_bot_status_deduplicates_or_rejects() {
-        let reqs = [
+    fn pinned_status_fixture() -> (Vec<RequiredCheck>, CombinedStatus, CheckRuns) {
+        let reqs = vec![
             RequiredCheck {
                 context: "run-pinned".into(),
                 app_id: Some(15368),
@@ -870,6 +887,12 @@ mod tests {
             total_count: 1,
             check_runs: vec![run(1, "run-pinned", "success", Some(15368))],
         };
+        (reqs, status, runs)
+    }
+
+    #[test]
+    fn pinned_run_skips_app_lookup_and_pinned_bot_status_deduplicates_lookup() {
+        let (reqs, status, runs) = pinned_status_fixture();
         let mut lookups = 0usize;
         let outcome = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |slug| {
             lookups += 1;
@@ -879,22 +902,31 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, CandidateRequirements::Satisfied);
         assert_eq!(lookups, 1, "two contexts from one Bot share one App lookup");
+    }
 
-        // Mismatched App ID stays unsatisfied.
-        let wrong = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
+    #[test]
+    fn pinned_bot_status_from_mismatched_app_remains_unsatisfied() {
+        let (reqs, status, runs) = pinned_status_fixture();
+        let outcome = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
             Ok(AppResolution::Resolved(99))
         })
         .unwrap();
-        assert_eq!(wrong, CandidateRequirements::Unsatisfied);
+        assert_eq!(outcome, CandidateRequirements::Unsatisfied);
+    }
 
-        // Non-Bot creator cannot satisfy a pinned status and performs zero App lookups.
+    #[test]
+    fn non_bot_status_creator_cannot_satisfy_pinned_requirement_without_lookup() {
+        let reqs = [RequiredCheck {
+            context: "status-a".into(),
+            app_id: Some(42),
+        }];
         let user_status = CombinedStatus {
             state: "success".into(),
             statuses: vec![bot_status("status-a", "success", "ci-bot[bot]", "User")],
         };
         assert_eq!(
             evaluate_requirements(
-                &reqs[1..2],
+                &reqs,
                 &user_status,
                 &CheckRuns::default(),
                 CiState::Green,
@@ -904,8 +936,11 @@ mod tests {
             .unwrap(),
             CandidateRequirements::Unsatisfied
         );
+    }
 
-        // Cache miss on App lookup fails closed as Unavailable.
+    #[test]
+    fn missing_cached_app_record_marks_pinned_status_unavailable() {
+        let (reqs, status, runs) = pinned_status_fixture();
         assert_eq!(
             evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
                 Ok(AppResolution::CacheMiss)
@@ -915,41 +950,62 @@ mod tests {
         );
     }
 
-    #[test]
-    fn review_context_delegates_only_when_admitted_and_unpinned_or_matching_reviewer_app_id() {
-        let reviewer = ReviewerIdentity {
+    fn test_reviewer() -> ReviewerIdentity {
+        ReviewerIdentity {
             bot: instrukt_core::github::Bot {
                 id: 3,
                 node_id: "BOT_3".into(),
                 login: "reviewer[bot]".into(),
             },
             app_id: 30,
-        };
-        let empty = CombinedStatus::default();
-        let no_runs = CheckRuns::default();
-
-        // Admitted automatic review delegates unpinned or matching-App-ID `instrukt/review`,
-        // leaving effective CI requirements empty (`NoneRequired`) so `no_ci` stays eligible.
-        for pin in [None, Some(30)] {
-            let reqs = [RequiredCheck {
-                context: "instrukt/review".into(),
-                app_id: pin,
-            }];
-            assert_eq!(
-                evaluate_requirements(
-                    &reqs,
-                    &empty,
-                    &no_runs,
-                    CiState::NothingReported,
-                    Some(&reviewer),
-                    |_| unreachable!("delegated review needs no lookup"),
-                )
-                .unwrap(),
-                CandidateRequirements::NoneRequired
-            );
         }
+    }
 
-        // Pinned to bot user ID (3) instead of App ID (30) must NOT delegate!
+    #[test]
+    fn admitted_automatic_review_delegates_unpinned_review_requirement() {
+        let reviewer = test_reviewer();
+        let reqs = [RequiredCheck {
+            context: "instrukt/review".into(),
+            app_id: None,
+        }];
+        assert_eq!(
+            evaluate_requirements(
+                &reqs,
+                &CombinedStatus::default(),
+                &CheckRuns::default(),
+                CiState::NothingReported,
+                Some(&reviewer),
+                |_| unreachable!("delegated review needs no lookup"),
+            )
+            .unwrap(),
+            CandidateRequirements::NoneRequired
+        );
+    }
+
+    #[test]
+    fn admitted_automatic_review_delegates_review_requirement_pinned_to_reviewer_app_id() {
+        let reviewer = test_reviewer();
+        let reqs = [RequiredCheck {
+            context: "instrukt/review".into(),
+            app_id: Some(30),
+        }];
+        assert_eq!(
+            evaluate_requirements(
+                &reqs,
+                &CombinedStatus::default(),
+                &CheckRuns::default(),
+                CiState::NothingReported,
+                Some(&reviewer),
+                |_| unreachable!("delegated review needs no lookup"),
+            )
+            .unwrap(),
+            CandidateRequirements::NoneRequired
+        );
+    }
+
+    #[test]
+    fn review_requirement_pinned_to_bot_user_id_is_not_delegated() {
+        let reviewer = test_reviewer();
         let wrong_pin = [RequiredCheck {
             context: "instrukt/review".into(),
             app_id: Some(3),
@@ -957,8 +1013,8 @@ mod tests {
         assert_eq!(
             evaluate_requirements(
                 &wrong_pin,
-                &empty,
-                &no_runs,
+                &CombinedStatus::default(),
+                &CheckRuns::default(),
                 CiState::NothingReported,
                 Some(&reviewer),
                 |_| unreachable!(),
@@ -966,8 +1022,10 @@ mod tests {
             .unwrap(),
             CandidateRequirements::Unsatisfied
         );
+    }
 
-        // Without automatic review admission, `instrukt/review` is an ordinary CI requirement.
+    #[test]
+    fn review_requirement_stays_ordinary_ci_check_without_automatic_review() {
         let unpinned = [RequiredCheck {
             context: "instrukt/review".into(),
             app_id: None,
@@ -975,8 +1033,8 @@ mod tests {
         assert_eq!(
             evaluate_requirements(
                 &unpinned,
-                &empty,
-                &no_runs,
+                &CombinedStatus::default(),
+                &CheckRuns::default(),
                 CiState::NothingReported,
                 None,
                 |_| unreachable!(),

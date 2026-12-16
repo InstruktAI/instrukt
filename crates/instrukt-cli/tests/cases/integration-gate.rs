@@ -1401,24 +1401,18 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
     );
 }
 
-#[test]
-fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_policy_failure() {
-    use instrukt_runner::events::{CiResult, Event};
-
-    let mut project = finalized(true);
-    let candidate = work_head(&project);
-    let main_head = project.repo.head();
-    push_candidate(&project, &candidate);
-
+fn seed_pinned_bot_status(project: &Tracked, candidate: &str, state: StatusState) {
     // Seed a commit status from a non-review Bot App (App ID 2) with no check runs.
     project.github.set_login("instruktai-author[bot]").unwrap();
     project
         .github
-        .set_status(REPOSITORY, &candidate, "ci/bot-gate", StatusState::Success)
+        .set_status(REPOSITORY, candidate, "ci/bot-gate", state)
         .unwrap();
     project.github.set_login("instrukt-test").unwrap();
+}
 
-    let rules_for = |app_id: u64| common::github::CannedResponse {
+fn rules_for_bot_gate(app_id: u64) -> common::github::CannedResponse {
+    common::github::CannedResponse {
         status: 200,
         body: serde_json::json!([{
             "type": "required_status_checks",
@@ -1429,12 +1423,19 @@ fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_polic
             }
         }]),
         headers: Vec::new(),
-    };
+    }
+}
 
-    // 1. Pinned to wrong App ID (99 vs author's 2) -> remains Pending.
+#[test]
+fn pinned_bot_status_remains_pending_for_mismatched_app() {
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
     project
         .github
-        .respond_once("GET", "/rules/branches/main", rules_for(99))
+        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(99))
         .unwrap();
     let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t1.to_string()).success();
@@ -1443,9 +1444,51 @@ fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_polic
         0,
         "mismatched Bot App ID must keep candidate pending"
     );
+}
 
-    // 2. Canonical head turns Red while candidate's rules read fails with 500:
-    //    red canonical head still reaches the integrator, candidate does not complete.
+#[test]
+fn pinned_bot_status_completes_for_matching_app_without_check_run() {
+    use instrukt_runner::events::{CiResult, Event};
+
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(2))
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "matching pinned Bot status must complete the candidate without a check run"
+    );
+    let ok_events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
+    assert_eq!(ok_events.len(), 1);
+    assert_eq!(ok_events[0]["type"], Event::CI_COMPLETED);
+    assert_eq!(
+        ok_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "candidate": candidate,
+            "result": CiResult::Success.as_str(),
+        })
+    );
+}
+
+#[test]
+fn red_canonical_head_still_reaches_integrator_when_candidate_policy_fails() {
+    use instrukt_runner::events::Event;
+
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    let main_head = project.repo.head();
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
     project
         .github
         .set_status(REPOSITORY, &main_head, "ci", StatusState::Failure)
@@ -1462,8 +1505,8 @@ fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_polic
             },
         )
         .unwrap();
-    let t2 = t1 + jiff::SignedDuration::from_mins(31);
-    project.tick_at(&t2.to_string()).success();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t1.to_string()).success();
     assert_eq!(
         project.rt.sent_count(INTEGRATOR),
         1,
@@ -1479,43 +1522,47 @@ fn pinned_bot_status_completes_only_for_matching_app_and_red_head_survives_polic
             "head": main_head,
         })
     );
-    project.rt.set_status(INTEGRATOR, "ended ok");
+}
 
-    // 3. On an idle tick after the 500 policy failure, cached reevaluation must
-    //    not resurrect any earlier policy or complete the candidate.
+#[test]
+fn idle_tick_after_failed_policy_refresh_stays_pending() {
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(99))
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
+
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/rules/branches/main",
+            common::github::CannedResponse {
+                status: 500,
+                body: serde_json::json!({"message": "Internal Server Error"}),
+                headers: Vec::new(),
+            },
+        )
+        .unwrap();
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t2.to_string()).success();
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
+
+    // On an idle tick after the 500 policy failure, cached reevaluation must
+    // not resurrect any earlier policy or complete the candidate.
     let t3 = t2 + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t3.to_string()).success();
     assert_eq!(
         project.rt.sent_count(INTEGRATOR),
-        1,
+        0,
         "idle reevaluation after failed policy refresh must remain pending"
-    );
-
-    // 4. Matching App ID (2) on the next sweep completes the candidate via commit status alone.
-    project
-        .github
-        .respond_once("GET", "/rules/branches/main", rules_for(2))
-        .unwrap();
-    let t4 = t2 + jiff::SignedDuration::from_mins(31);
-    let t4_str = t4.to_string();
-    crate::common::github::sync_auth_clock(project.env.home(), Some(&t4_str));
-    project.tick_at(&t4_str).success();
-    crate::common::github::sync_auth_clock(project.env.home(), None);
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        2,
-        "matching pinned Bot status must complete the candidate without a check run"
-    );
-    let ok_events = delivered_events(&project.rt.sent(INTEGRATOR, 2));
-    assert_eq!(ok_events.len(), 1);
-    assert_eq!(ok_events[0]["type"], Event::CI_COMPLETED);
-    assert_eq!(
-        ok_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "candidate": candidate,
-            "result": CiResult::Success.as_str(),
-        })
     );
 }
 

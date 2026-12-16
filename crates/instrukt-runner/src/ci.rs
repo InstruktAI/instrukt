@@ -1234,20 +1234,12 @@ mod tests {
     }
 
     #[test]
-    fn no_ci_requires_empty_canonical_requirements_and_empty_canonical_head() {
-        use CandidateRequirements::{NoneRequired, Satisfied, Unavailable, Unsatisfied};
+    fn no_ci_is_decided_from_the_canonical_head_never_from_the_candidate() {
+        use CandidateRequirements::NoneRequired;
         use CiState::{Green, NothingReported, Pending, Red};
         assert_eq!(
             candidate_result(NothingReported, Some(NothingReported), None, NoneRequired),
             Some(CiResult::NoCi)
-        );
-        assert_eq!(
-            candidate_result(NothingReported, Some(NothingReported), None, Unsatisfied),
-            None
-        );
-        assert_eq!(
-            candidate_result(NothingReported, Some(NothingReported), None, Unavailable),
-            None
         );
         assert_eq!(
             candidate_result(NothingReported, Some(Green), None, NoneRequired),
@@ -1270,23 +1262,98 @@ mod tests {
             Some(CiResult::Success)
         );
         assert_eq!(
-            candidate_result(Green, Some(Green), None, Satisfied),
-            Some(CiResult::Success)
-        );
-        assert_eq!(
-            candidate_result(Green, Some(Green), None, Unsatisfied),
-            None
-        );
-        assert_eq!(
-            candidate_result(Green, Some(Green), None, Unavailable),
-            None
-        );
-        assert_eq!(
-            candidate_result(Red, Some(Green), None, Unavailable),
+            candidate_result(Red, Some(Green), None, NoneRequired),
             Some(CiResult::Failure)
         );
+    }
+
+    #[test]
+    fn no_ci_is_withheld_when_canonical_requirements_are_unsatisfied() {
         assert_eq!(
-            candidate_result(Red, Some(Green), None, Unsatisfied),
+            candidate_result(
+                CiState::NothingReported,
+                Some(CiState::NothingReported),
+                None,
+                CandidateRequirements::Unsatisfied,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn no_ci_is_withheld_when_canonical_requirements_are_unavailable() {
+        assert_eq!(
+            candidate_result(
+                CiState::NothingReported,
+                Some(CiState::NothingReported),
+                None,
+                CandidateRequirements::Unavailable,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn green_candidate_completes_when_requirements_are_satisfied() {
+        assert_eq!(
+            candidate_result(
+                CiState::Green,
+                Some(CiState::Green),
+                None,
+                CandidateRequirements::Satisfied,
+            ),
+            Some(CiResult::Success)
+        );
+    }
+
+    #[test]
+    fn green_candidate_stays_pending_when_requirements_are_unsatisfied() {
+        assert_eq!(
+            candidate_result(
+                CiState::Green,
+                Some(CiState::Green),
+                None,
+                CandidateRequirements::Unsatisfied,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn green_candidate_stays_pending_when_requirements_are_unavailable() {
+        assert_eq!(
+            candidate_result(
+                CiState::Green,
+                Some(CiState::Green),
+                None,
+                CandidateRequirements::Unavailable,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn red_candidate_fails_even_when_requirements_are_unavailable() {
+        assert_eq!(
+            candidate_result(
+                CiState::Red,
+                Some(CiState::Green),
+                None,
+                CandidateRequirements::Unavailable,
+            ),
+            Some(CiResult::Failure)
+        );
+    }
+
+    #[test]
+    fn red_candidate_fails_even_when_requirements_are_unsatisfied() {
+        assert_eq!(
+            candidate_result(
+                CiState::Red,
+                Some(CiState::Green),
+                None,
+                CandidateRequirements::Unsatisfied,
+            ),
             Some(CiResult::Failure)
         );
     }
