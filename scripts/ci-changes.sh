@@ -1,137 +1,208 @@
 #!/bin/sh
-# Prints, as GitHub step outputs, which of CI's checks the change under test
-# reaches (project/instrukt/policy/testing). A pull request runs the checks its
-# changed files reach; every other event (a push to main, a release calling the
-# pipeline) runs every check. A pull request whose changed files cannot be
-# read, or that changes a file no rule below names, runs every check too. A
-# moved file counts as both the path it left and the path it reached.
-#   scripts/ci-changes.sh               the change of GITHUB_EVENT_NAME, between BASE_SHA and HEAD_SHA
-#   scripts/ci-changes.sh --classify    the outputs for the paths read from standard input, one per line
-# The outputs, each true or false:
-#   shell     shellcheck
-#   rust      fmt, clippy, the doctests and the test suite sharded across
-#             runners (Linux)
-#   docs      document, entrypoint, use-case coverage and configuration checks (Linux)
-#   deps      the dependency audit
-#   graphify  the pinned Graphify contract
-#   t3        the pinned T3 contract
-#   python    the Python lint and type check among the commit checks
-#   validate  the Linux build job builds instrukt and validates (rust, docs,
-#             or a file the size and suppression ratchet reads, whose commit
-#             check runs in that job):
-#             with validate true and rust false it validates and no test runs;
-#             with both false neither the Linux build job, the archive job
-#             nor the shard job starts, while the required jobs still start
-#             and report
-# and precommit_skip, the commit checks (.pre-commit-config.yaml hook ids) this
-# classification leaves out: the Rust ones unless rust, shellcheck unless
-# shell, the Python ones unless python, the ratchet unless a file it reads
-# changed; empty when every check runs. The
-# workflow applies it only when this job succeeded, and adds to it, always,
-# the hooks whose checks run in other steps and jobs (.github/workflows/ci.yml).
+# Prints, as GitHub step outputs, which CI checks and Rust packages a change
+# reaches (project/instrukt/policy/testing). A pull request classifies the
+# merge-base diff; an explicit ancestor-to-head range classifies base..head;
+# unreadable diffs, empty input, unknown paths, unresolved crate ownership, or
+# classifier failures select everything (including release binary impact). A
+# moved file counts as both its old and new paths (`git diff --no-renames`).
+#   scripts/ci-changes.sh                    classify GITHUB_EVENT_NAME
+#   scripts/ci-changes.sh --classify         classify newline-separated stdin
+#   scripts/ci-changes.sh --range BASE HEAD  classify ancestor range BASE..HEAD
 set -eu
 
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
 shell=false rust=false docs=false deps=false graphify=false t3=false python=false
-# Not an output: whether the ratchet's commit check runs, which also starts
-# the Linux build job (validate).
-ratchet=false
+ratchet=false binary=false
+rust_mode=none rust_lib_mode=none rust_packages='' rust_lib_packages=''
+force_workspace_rust=false
+fallback_all=false
+reason=classified
 
 everything() {
     shell=true rust=true docs=true deps=true graphify=true t3=true python=true
-    ratchet=true
+    ratchet=true binary=true
+    rust_mode=workspace rust_lib_mode=workspace
+    rust_packages='' rust_lib_packages=''
+    fallback_all=true
+    reason=$1
 }
 
-# Each rule names the checks that read the paths it matches; a path takes the
-# union of every rule it matches.
-classify() {
-    case $1 in
-    # The pipeline itself, this script, the pinned tool versions (nextest,
-    # cargo-deny, uv and pre-commit), and the scripts the workflow's jobs
-    # delegate to, which are the pipeline's body: each selects every check.
-    # A pipeline script added later selects every check only once it is
-    # named here.
-    .github/workflows/ci.yml | scripts/ci-changes.sh | scripts/test-tools.env | \
+is_sha() {
+    [ "${#1}" -eq 40 ] && case "$1" in *[!0-9a-f]*) false ;; esac
+}
+
+is_pipeline_override() {
+    case "$1" in
+    .github/workflows/* | \
+        scripts/ci-changes.sh | scripts/rust-crates.py | scripts/ci-packages.sh | \
+        scripts/ci-evidence.sh | scripts/test-tools.env | \
         scripts/ci-ubuntu-build.sh | scripts/ci-ubuntu-shard.sh | \
-        scripts/ci-verify-jobs.sh | scripts/install-nats-server.sh)
-        everything; return 0 ;;
+        scripts/ci-verify-jobs.sh | scripts/ci-macos.sh | \
+        scripts/install-nats-server.sh | scripts/commit-checks.sh | \
+        scripts/commit-check.py | scripts/build-check-instrukt.sh | \
+        scripts/check-test-tool.sh | scripts/check-coverage.sh | \
+        scripts/check-committed-config.sh | scripts/check-entrypoints.sh | \
+        scripts/check-docs-units-and-budget.sh | scripts/with-runtime-homes.py | \
+        scripts/check-ratchet.py | scripts/instrukt-for-checks | \
+        scripts/check-rust.sh | \
+        scripts/build-linux-arm64-gnu.sh | scripts/release-linux-arm64-baseline.env | \
+        scripts/package-release.sh | scripts/verify-linux-arm64-gnu-archive.sh | \
+        scripts/release-targets.sh | scripts/workspace-version.sh | \
+        scripts/prepare-edge-release.sh | scripts/publish-edge-release.sh | \
+        scripts/edge-release-state.sh | scripts/publish-release.sh | \
+        scripts/check-release-version.sh)
+        return 0 ;;
+    *) return 1 ;;
     esac
-    known=false
-    case $1 in
-    # The commit checks' definition and the scripts they run; the CLI's
-    # integration tests also read scripts (dev-instrukt, with-build-lock.sh,
-    # install.sh, publish-release.sh).
-    .pre-commit-config.yaml | scripts/*)
-        known=true shell=true rust=true docs=true ;;
+}
+
+is_known_non_rust() {
+    case "$1" in
+    .pre-commit-config.yaml | .githooks/* | ratchet-baseline.json | deny.toml | \
+        scripts/enable-hooks.sh | scripts/lint.sh | scripts/check-contracts.sh | \
+        scripts/t3-nightly.sh | \
+        docs/* | skills/* | *.md | instrukt.yaml | instrukt-coverage-baseline.json)
+        return 0 ;;
+    *) return 1 ;;
     esac
-    case $1 in
-    # What the Python lint and type check read. This rule alone names no
-    # path as known: a Python file outside scripts/ and crates/, or a Python
-    # project file, still runs every check.
-    .pre-commit-config.yaml | *.py | pyproject.toml | uv.lock) python=true ;;
+}
+
+classify_non_rust_checks() {
+    if is_pipeline_override "$1"; then
+        everything pipeline-change
+        return 0
+    fi
+    case "$1" in
+    .pre-commit-config.yaml)
+        shell=true docs=true python=true ratchet=true force_workspace_rust=true ;;
     esac
-    case $1 in
-    .githooks/* | *.sh) known=true shell=true ;;
+    case "$1" in
+    *.py | pyproject.toml | uv.lock) python=true ;;
     esac
-    case $1 in
-    # What the size and suppression ratchet reads. This rule alone names no
-    # path as known, except the baseline, which no other check reads.
-    *.rs | *.py | *.sh | scripts/* | .githooks/* | .pre-commit-config.yaml) ratchet=true ;;
-    ratchet-baseline.json) known=true ratchet=true ;;
+    case "$1" in
+    .githooks/* | *.sh | scripts/dev-instrukt | scripts/instrukt-for-checks)
+        shell=true ;;
     esac
-    case $1 in
-    Cargo.toml | Cargo.lock) known=true rust=true deps=true graphify=true t3=true ;;
-    # A crate's manifest names its dependencies and its licence.
-    crates/*/Cargo.toml) known=true rust=true deps=true ;;
-    # The toolchain, cargo and nextest configuration.
-    rust-toolchain* | .cargo/* | .config/*)
-        known=true rust=true graphify=true t3=true ;;
-    clippy.toml | schemas/*) known=true rust=true ;;
-    deny.toml) known=true deps=true ;;
+    case "$1" in
+    *.rs | *.py | *.sh | scripts/dev-instrukt | scripts/instrukt-for-checks | .githooks/* | ratchet-baseline.json)
+        ratchet=true ;;
     esac
-    case $1 in
-    crates/*) known=true rust=true ;;
+    case "$1" in
+    Cargo.toml | Cargo.lock) deps=true graphify=true t3=true ;;
+    crates/*/Cargo.toml) deps=true ;;
+    rust-toolchain* | .cargo/* | .config/*) graphify=true t3=true ;;
+    deny.toml) deps=true ;;
     esac
-    case $1 in
-    # What the Graphify contract test runs: the CLI and its harness, the
-    # engine and its pin (instrukt-blueprint), module installation and the
-    # generation the runner drives, the runtime facade and T3 adapter, and the
-    # crates those build on.
-    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-blueprint/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/*)
+    case "$1" in
+    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-blueprint/* | \
+        crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | \
+        crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/*)
         graphify=true ;;
     esac
-    case $1 in
-    # What the T3 contract test runs: the CLI and its harness, the runtime
-    # facade and T3 adapter with its pin (instrukt-runtime-t3), the crates it
-    # builds on (instrukt-blueprint among them), and dispatch.
-    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-blueprint/* | crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/* | crates/instrukt-todos/*)
+    case "$1" in
+    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-runner/* | \
+        crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-blueprint/* | \
+        crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/* | \
+        crates/instrukt-todos/*)
         t3=true ;;
     esac
-    case $1 in
-    # Release-authored sources compiled by instrukt-core, with optional assets
-    # admitted by the same compiler inventory, and the authored reading
-    # guidance it embeds.
-    docs/domain/company-base/* | docs/_compressed/domain/company-base/* | docs/_assets/company-home/company.md | docs/_assets/publication/knowledge-reading.md)
-        known=true rust=true docs=true ;;
-    # Shipped documents the workspace tests read: the instrukt-todos unit
-    # tests run against the workflow flavor (docs/domain/sdlc/workflow/), the
-    # CLI's integration tests read every Markdown document under
-    # docs/domain/sdlc/, docs/system/ and docs/domain/general/, and the
-    # instrukt-company unit tests compile
-    # docs/domain/company/procedure/assistance.md and
-    # docs/domain/general/procedure/technical-coordinator.md in. In a case
-    # pattern `*` also matches `/`, so the Markdown patterns reach every depth.
-    docs/domain/sdlc/workflow/* | docs/domain/sdlc/*.md | docs/system/*.md | \
-        docs/domain/general/*.md | docs/domain/company/procedure/assistance.md)
-        known=true rust=true docs=true ;;
-    # Documents no test reads (the index and schema files of those trees
-    # among them), the rendered instruction file and skills, the
-    # committed project layer and the use-case coverage baseline. Root
-    # instrukt.yaml belongs here, not to rust: only the configuration and
-    # instruction-file checks read it; no crate compiles or tests it.
+    case "$1" in
     docs/* | skills/* | *.md | instrukt.yaml | instrukt-coverage-baseline.json)
-        known=true docs=true ;;
+        docs=true ;;
     esac
-    [ "$known" = true ] || everything
+}
+
+apply_rust_result() {
+    r_rust='' r_binary='' r_mode='' r_lib_mode='' r_pkgs='' r_lib_pkgs='' r_unknown=''
+    while IFS= read -r line || [ -n "$line" ]; do
+        key=${line%%=*}
+        val=${line#*=}
+        case "$key" in
+        rust) r_rust=$val ;;
+        binary) r_binary=$val ;;
+        rust_mode) r_mode=$val ;;
+        rust_lib_mode) r_lib_mode=$val ;;
+        rust_packages) r_pkgs=$val ;;
+        rust_lib_packages) r_lib_pkgs=$val ;;
+        unknown_rust) r_unknown=$val ;;
+        *) return 1 ;;
+        esac
+    done < "$1"
+    case "$r_rust:$r_binary:$r_mode:$r_lib_mode:$r_unknown" in
+    true:true:workspace:workspace:false | true:false:workspace:workspace:false | \
+        true:true:workspace:workspace:true | \
+        true:true:selected:selected:false | true:false:selected:selected:false | \
+        true:true:selected:none:false | true:false:selected:none:false | \
+        false:false:none:none:false) ;;
+    *) return 1 ;;
+    esac
+    if [ "$r_mode" = selected ] && [ -z "$r_pkgs" ]; then
+        return 1
+    fi
+    if [ "$r_lib_mode" = selected ] && [ -z "$r_lib_pkgs" ]; then
+        return 1
+    fi
+    if [ "$r_unknown" = true ]; then
+        everything unknown-crate
+        return 0
+    fi
+    rust=$r_rust binary=$r_binary rust_mode=$r_mode rust_lib_mode=$r_lib_mode
+    rust_packages=$r_pkgs rust_lib_packages=$r_lib_pkgs
+    if [ "$force_workspace_rust" = true ]; then
+        rust=true rust_mode=workspace rust_lib_mode=workspace
+        rust_packages='' rust_lib_packages=''
+    fi
+}
+
+classify_file() {
+    paths_file=$1
+    seen=false
+    while IFS= read -r path || [ -n "$path" ]; do
+        [ -n "$path" ] || continue
+        seen=true
+        classify_non_rust_checks "$path"
+        [ "$fallback_all" = false ] || break
+    done < "$paths_file"
+    if [ "$seen" = false ]; then
+        everything empty-input
+        return 0
+    fi
+    [ "$fallback_all" = false ] || return 0
+
+    if ! python3 "$script_dir/rust-crates.py" --ci --unowned-out "$tmp/unowned" < "$paths_file" > "$tmp/rust.out"; then
+        everything metadata-error
+        return 0
+    fi
+    if ! apply_rust_result "$tmp/rust.out"; then
+        everything invalid-rust-selection
+        return 0
+    fi
+    [ "$fallback_all" = false ] || return 0
+
+    while IFS= read -r path || [ -n "$path" ]; do
+        [ -n "$path" ] || continue
+        if ! is_known_non_rust "$path"; then
+            everything unknown-path
+            return 0
+        fi
+    done < "$tmp/unowned"
+}
+
+diff_to_file() {
+    spec=$1 out=$2
+    if ! git diff --no-renames --name-only -z "$spec" > "$tmp/raw"; then
+        return 1
+    fi
+    [ -s "$tmp/raw" ] || return 1
+    # Reject paths containing literal newlines, which line-based rules cannot carry.
+    if [ "$(wc -l < "$tmp/raw" | tr -d ' ')" -ne 0 ]; then
+        return 1
+    fi
+    tr '\000' '\n' < "$tmp/raw" > "$out"
 }
 
 emit() {
@@ -139,50 +210,79 @@ emit() {
     if [ "$rust" = true ] || [ "$docs" = true ] || [ "$ratchet" = true ]; then
         validate=true
     fi
-    skip=
+    skip=''
     [ "$rust" = true ] || skip="$skip,cargo-fmt,cargo-clippy-and-unit-tests"
     [ "$shell" = true ] || skip="$skip,shellcheck"
     [ "$python" = true ] || skip="$skip,ruff-check,mypy"
     [ "$ratchet" = true ] || skip="$skip,ratchet"
-    printf '%s\n' "shell=$shell" "rust=$rust" "docs=$docs" "deps=$deps" \
-        "graphify=$graphify" "t3=$t3" "python=$python" \
-        "validate=$validate" "precommit_skip=${skip#,}"
+    printf '%s\n' \
+        "shell=$shell" \
+        "rust=$rust" \
+        "docs=$docs" \
+        "deps=$deps" \
+        "graphify=$graphify" \
+        "t3=$t3" \
+        "python=$python" \
+        "validate=$validate" \
+        "binary=$binary" \
+        "rust_mode=$rust_mode" \
+        "rust_lib_mode=$rust_lib_mode" \
+        "rust_packages=$rust_packages" \
+        "rust_lib_packages=$rust_lib_packages" \
+        "precommit_skip=${skip#,}" \
+        "reason=$reason" \
+        "selection_complete=true"
 }
 
-classify_lines() {
-    seen=false
-    while IFS= read -r path || [ -n "$path" ]; do
-        [ -n "$path" ] || continue
-        seen=true
-        classify "$path"
-    done
-    # A change without a single path is one this script cannot read.
-    [ "$seen" = true ] || everything
-    emit
-}
-
-# Every check, when the pull request's changed files cannot be read.
 unreadable() {
     echo "::warning::$1; every check runs" >&2
-    everything
+    everything "$2"
     emit
     exit 0
 }
 
-if [ "${1:-}" = "--classify" ]; then
-    classify_lines
+case "${1:-}" in
+--classify)
+    [ "$#" -eq 1 ] || { echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD]" >&2; exit 2; }
+    cat > "$tmp/paths"
+    classify_file "$tmp/paths"
+    emit
     exit 0
-fi
+    ;;
+--range)
+    [ "$#" -eq 3 ] || { echo "usage: scripts/ci-changes.sh --range BASE HEAD" >&2; exit 2; }
+    base=$2 head=$3
+    if ! is_sha "$base" || ! is_sha "$head"; then
+        unreadable "range commits must be 40 lowercase hex characters" invalid-range
+    fi
+    if ! git merge-base --is-ancestor "$base" "$head" 2>/dev/null; then
+        unreadable "range base is not an ancestor of head" invalid-range
+    fi
+    if ! diff_to_file "$base..$head" "$tmp/paths"; then
+        unreadable "range changed files could not be read" unreadable-diff
+    fi
+    classify_file "$tmp/paths"
+    emit
+    exit 0
+    ;;
+'')
+    ;;
+*)
+    echo "usage: scripts/ci-changes.sh [--classify | --range BASE HEAD]" >&2
+    exit 2
+    ;;
+esac
+
 if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
-    everything
+    everything non-pr-event
     emit
     exit 0
 fi
-if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ]; then
-    unreadable "the pull request's base or head commit is not given"
+if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ] || ! is_sha "$BASE_SHA" || ! is_sha "$HEAD_SHA"; then
+    unreadable "the pull request's base or head commit is not a valid 40-character SHA" invalid-pr-sha
 fi
-# Without rename detection a move lists both its old and its new path.
-if ! paths=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA"); then
-    unreadable "the pull request's changed files could not be read"
+if ! diff_to_file "$BASE_SHA...$HEAD_SHA" "$tmp/paths"; then
+    unreadable "the pull request's changed files could not be read" unreadable-diff
 fi
-printf '%s\n' "$paths" | classify_lines
+classify_file "$tmp/paths"
+emit
