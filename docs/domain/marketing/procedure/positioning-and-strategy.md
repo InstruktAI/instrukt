@@ -99,8 +99,9 @@ than improvised per page.
      ready; or
    - combine both, then lock the voice with three to five sample passages of
      the wanted voice in the project's domain (the owner's own sentences or
-     copy the owner approved) plus how the voice modulates across bound
-     audiences.
+     writing by a person the owner points to) plus how the voice modulates
+     across bound audiences, and record each reference writer by name with
+     where to read them.
 
 7. **Bind every surface and multi-job section, then extract settled answers.**
    Map each page, showcase, or public channel — and each distinct section on a

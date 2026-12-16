@@ -72,8 +72,8 @@ the blend's proportions, and writes with that prose in view.
 Every voice brief pairs its anchor with:
 
 - **Three to five sample passages of the wanted voice** in the business's
-  actual domain: the owner's own sentences, spoken or written, or copy the
-  owner has approved. Each shows the cadence, vocabulary, and restraint a
+  actual domain: the owner's own sentences, spoken or written, or writing by
+  a person the owner points to. Each shows the cadence, vocabulary, and restraint a
   fresh session reproduces. The brief holds wanted prose only
   (`general/principle/priming`).
 - **Per-audience modulation:** how the voice shifts cleanly across bound

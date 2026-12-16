@@ -9,6 +9,7 @@ activation_trigger: 'Drafting or rewriting website pages, landing copy, showcase
 ## Required reads
 
 - [marketing/policy/audience-split-craft](../policy/audience-split-craft.md)
+- [marketing/concept/voice-and-style](../concept/voice-and-style.md)
 
 ## Goal
 
@@ -39,8 +40,8 @@ world, desired change, positive section jobs, and declared voice
    - positive job owned by each section, plus the top-down commercial essence,
      ranked lead differentiator, and strongest credible example;
    - declared voice brief (voice anchor, per-audience modulation, and sample
-     passages), read together with a current page or essay from each reference
-     writer the brief names;
+     passages) and its reference writers, read at their source as
+     `marketing/concept/voice-and-style` gives them for the brief's anchor;
    - each section's assigned verification mode (defined in
      `marketing/concept/positioning-and-awareness`) and governing truth sources;
    - awareness-matched next step and settled wording or structural choices that
