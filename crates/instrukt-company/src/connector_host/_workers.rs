@@ -463,7 +463,8 @@ async fn call(
 #[cfg(test)]
 mod test_connector {
     use instrukt_connector::{
-        Admission, Captured, Connector, ConnectorError, Inbox, Limits, Place, Status,
+        Admission, CapturedSource, Connector, ConnectorError, ContextSelector, Inbox, Limits,
+        Place, Status,
     };
 
     pub(super) struct TestConnector {
@@ -486,11 +487,17 @@ mod test_connector {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
                 text: text.to_owned(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
             })
         }
         async fn answer(

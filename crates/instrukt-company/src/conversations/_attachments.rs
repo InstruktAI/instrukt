@@ -527,8 +527,8 @@ mod tests {
 
     use async_trait::async_trait;
     use instrukt_connector::{
-        Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
-        FetchedAttachment, Inbox, Limits, Place, Status,
+        Admission, Attachment, AttachmentFetchError, CapturedSource, Connector, ConnectorError,
+        ContextSelector, FetchedAttachment, Inbox, Limits, Place, Status,
     };
     use instrukt_core::config::{
         LlmAdmission, LlmEndpointConfig, MediaTypeByteLimit, TurnFileLimits,
@@ -603,11 +603,17 @@ mod tests {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
                 text: text.to_owned(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
             })
         }
         async fn answer(

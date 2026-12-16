@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use instrukt_company::RegisteredKind;
 use instrukt_company::conversations::Ports;
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError, Declaration,
-    Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind, Limits, Place, ResolvedTarget,
-    SecretResolver, Status, TargetError, TargetKind, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind,
+    Limits, Place, ResolvedTarget, SecretResolver, Status, TargetError, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConnectorNotify, Current, Env,
@@ -110,11 +110,12 @@ impl Connector for RecordingTeamsConnector {
         _conversation: &str,
         _message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError> {
-        Ok(Captured {
+        _selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
+        Ok(CapturedSource {
             display: None,
             text: text.to_owned(),
-            accompanying: Default::default(),
+            selected_newest_first: Vec::new(),
         })
     }
 

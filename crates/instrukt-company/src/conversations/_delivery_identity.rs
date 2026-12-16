@@ -36,7 +36,6 @@ fn is_lower_hex(text: &str, expected_len: usize) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-#[cfg(test)]
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
@@ -100,7 +99,6 @@ pub(super) fn validate_post_origin(origin: &PostOrigin) -> Result<(), OriginMalf
 }
 
 /// Compare a decoded marker against `(company, connector, session)`.
-#[cfg(test)]
 pub(super) fn matches_post_origin(
     origin: &PostOrigin,
     company: &str,

@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::{Admission, Captured, ConnectorError, Incoming, RefusalReason, Sender};
+use instrukt_connector::{Admission, ConnectorError, Incoming, RefusalReason, Sender};
 use instrukt_core::config::{Admitted, ConnectorAdmit, Current, Env, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use crate::connector_host::Connectors;
 
 use super::_attachments::{PreparedAttachment, turn_files};
+use super::_context::{CaptureScope, Captured, capture as capture_context};
 use super::_delivery::{
     DeliveryContext, DispatchStep, ReplaySend, diagnostic_for, dispatch_once_blocking,
     execute_succeed, frame_delivery, is_rejected_send, replay_dispatched_send,
@@ -240,11 +241,14 @@ impl ConversationHandler {
         &self,
         k: &TurnKey<'_>,
         incoming: &Incoming,
-        cached: &mut Option<Captured>,
+        receiving_session: Option<&SessionRef>,
+        cached: &mut Option<CachedCapture>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Option<Captured> {
-        if let Some(captured) = cached.as_ref() {
-            return Some(captured.clone());
+        if let Some(entry) = cached.as_ref()
+            && entry.receiver.as_ref() == receiving_session
+        {
+            return Some(entry.captured.clone());
         }
         let state = RunnerState::new(&self.home);
         loop {
@@ -254,15 +258,27 @@ impl ConversationHandler {
             let admitted_gen = self.current.get();
             let result = match self.connectors.open(&admitted_gen, k.company, k.connector) {
                 Ok(connector) => {
-                    connector
-                        .capture(k.conversation, k.message, &incoming.text)
-                        .await
+                    capture_context(
+                        connector.as_ref(),
+                        CaptureScope {
+                            company: k.company,
+                            connector: k.connector,
+                            conversation: k.conversation,
+                            message: k.message,
+                            receiving_session,
+                        },
+                        &incoming.text,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
             match result {
                 Ok(captured) => {
-                    *cached = Some(captured.clone());
+                    *cached = Some(CachedCapture {
+                        receiver: receiving_session.cloned(),
+                        captured: captured.clone(),
+                    });
                     return Some(captured);
                 }
                 Err(error) => {
@@ -322,7 +338,7 @@ impl ConversationHandler {
         shutdown: &mut watch::Receiver<bool>,
     ) -> DispatchLoopOutcome {
         let state = RunnerState::new(&self.home);
-        let mut cached_capture: Option<Captured> = None;
+        let mut cached_capture: Option<CachedCapture> = None;
         let mut cached_attachments: Option<Arc<[PreparedAttachment]>> = None;
 
         loop {
@@ -422,7 +438,13 @@ impl ConversationHandler {
             }
 
             let Some(captured) = self
-                .capture_cached(k, incoming, &mut cached_capture, shutdown)
+                .capture_cached(
+                    k,
+                    incoming,
+                    binding.session.as_ref(),
+                    &mut cached_capture,
+                    shutdown,
+                )
                 .await
             else {
                 return DispatchLoopOutcome::Interrupted;
@@ -489,6 +511,7 @@ impl ConversationHandler {
                     self.attach_active(k, &binding.conversation, &session, command_id.as_deref());
                     return DispatchLoopOutcome::Attached(*binding);
                 }
+                Ok(DispatchStep::ReceiverChanged) => continue,
                 Ok(DispatchStep::WaitHealthy) => {
                     if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
                         return DispatchLoopOutcome::Interrupted;
@@ -551,7 +574,7 @@ impl ConversationHandler {
     async fn reattach_dispatched(
         &self,
         args: ReattachArgs<'_>,
-        cached_capture: &mut Option<Captured>,
+        cached_capture: &mut Option<CachedCapture>,
         cached_attachments: &mut Option<Arc<[PreparedAttachment]>>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> ReattachDecision {
@@ -623,7 +646,13 @@ impl ConversationHandler {
             return ReattachDecision::Attached(binding.clone());
         };
         let Some(captured) = self
-            .capture_cached(k, incoming, cached_capture, shutdown)
+            .capture_cached(
+                k,
+                incoming,
+                binding.session.as_ref(),
+                cached_capture,
+                shutdown,
+            )
             .await
         else {
             return ReattachDecision::Interrupted;
@@ -929,6 +958,11 @@ impl KeyedHandler for ConversationHandler {
         let _ = self
             .finish_terminal_settlement(&admitted, &k, &incoming, &reference, failure, post_err);
     }
+}
+
+struct CachedCapture {
+    receiver: Option<SessionRef>,
+    captured: Captured,
 }
 
 struct ReattachArgs<'a> {

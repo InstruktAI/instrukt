@@ -11,6 +11,7 @@
 mod _attachments;
 mod _availability;
 mod _cold_history;
+mod _context;
 mod _delivery;
 mod _delivery_identity;
 mod _envelopes;

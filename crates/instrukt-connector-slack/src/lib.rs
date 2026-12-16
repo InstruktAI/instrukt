@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use instrukt_connector::{
-    Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError,
-    Declaration, Declared, DirectMessageError, DirectMessageReceipt, Earlier, Field, Inbox,
-    Incoming, Kind, Place, PostOrigin, ReachableChannel, ReachableMember, RefusalReason,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
+    DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
+    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RefusalReason,
     ResolvedTarget, Rule, SecretResolver, Sender, Status, TargetError, TargetSpec,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
@@ -305,7 +306,6 @@ fn is_instrukt_private(message: &Value) -> bool {
         == Some("instrukt_private")
 }
 
-#[cfg(test)]
 fn is_bounded_lower_hex(text: &str, max_len: usize) -> bool {
     !text.is_empty()
         && text.len() <= max_len
@@ -317,10 +317,7 @@ fn is_bounded_lower_hex(text: &str, max_len: usize) -> bool {
 /// Decode a recognized session-post authorship marker from Slack message
 /// metadata. Ordinary unmarked posts and unrelated metadata types return
 /// [`OriginEvidence::Absent`].
-#[cfg(test)]
-fn decode_post_origin(message: &Value) -> instrukt_connector::OriginEvidence {
-    use instrukt_connector::{OriginEvidence, OriginMalformed};
-
+fn decode_post_origin(message: &Value) -> OriginEvidence {
     let Some(metadata) = message.get("metadata") else {
         return OriginEvidence::Absent;
     };
@@ -884,21 +881,19 @@ impl Connector for Slack {
         conversation: &str,
         message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError> {
+        selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
         let limit = usize::try_from(self.context_messages).unwrap_or(usize::MAX);
-        let me = match self.cached_identity() {
-            Some(me) => Some(me),
-            None => self.me().await.ok(),
-        };
-        let (messages, left_out) = read_context(self, conversation, message, me.as_ref(), limit)
+        let me = self.me().await.map_err(slack_failed)?;
+        let selected_raw = read_context(self, conversation, message, &me, limit, selector)
             .await
             .map_err(slack_failed)?;
         let mut names = self.names();
-        for user in referenced_users(text, &messages) {
+        for user in referenced_users(text, &selected_raw) {
             let _ = names.of(user).await;
         }
         let mut captured = cached_names(&self.names, |lookup| {
-            render_context(text, &messages, limit, left_out, me.as_ref(), lookup)
+            render_context(text, &selected_raw, &me, lookup)
         });
         let (channel, thread) = split_conversation(conversation);
         let info = self
@@ -1021,73 +1016,40 @@ impl Connector for Slack {
     }
 }
 
-/// History is newest first. Replies are oldest first within a time range,
-/// so visit recent ranges first and split a full range before trusting its
-/// first page to contain the most recent replies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ContextCut {
-    /// First tag in a channel starting a thread: no prior-addressed cutoff.
-    ChannelHistory,
-    /// Follow-up tag inside a channel thread: stop after the prior newly-written tag.
-    ThreadReply,
-    /// Direct message conversation: stop after the prior newly-written member DM.
-    DirectMessage,
-}
-
-fn is_prior_addressed(message: &Value, cut: ContextCut, me: Option<&Me>) -> bool {
-    let Some(me) = me else {
-        return false;
-    };
-    match cut {
-        ContextCut::ChannelHistory => false,
-        ContextCut::DirectMessage => {
-            addressed_sender(message, me, AddressEvidence::HistoryDirectMessage).is_some()
-        }
-        ContextCut::ThreadReply => {
-            addressed_sender(message, me, AddressEvidence::HistoryChannelOrThread).is_some()
-        }
-    }
-}
-
-/// Selects up to `limit` most recent eligible messages (oldest first) from
-/// `earlier` (also oldest first), excluding notices, `instrukt_private` DMs,
-/// and anything at or before the prior addressed message when `cut` applies.
-fn select_context(
-    earlier: Vec<Value>,
-    cut: ContextCut,
-    me: Option<&Me>,
-    limit: usize,
-) -> (Vec<Value>, bool) {
-    let eligible: Vec<Value> = earlier
-        .into_iter()
-        .filter(|m| !notice(m) && !is_instrukt_private(m))
-        .collect();
-    let start_idx = eligible
-        .iter()
-        .rposition(|m| is_prior_addressed(m, cut, me))
-        .map_or(0, |idx| idx + 1);
-    let slice = &eligible[start_idx..];
-    if slice.len() > limit {
-        (slice[slice.len() - limit..].to_vec(), true)
-    } else {
-        (slice.to_vec(), false)
-    }
-}
-
+/// Read earlier messages strictly before `message`, driving `selector`
+/// newest-first over proven contiguous ranges and returning only the raw Slack
+/// records accepted with [`ContextDecision::Take`] (still newest first).
+///
+/// History is newest first. Replies are oldest first within a time range, so
+/// visit recent ranges first and split a full range before trusting its first
+/// page to contain the most recent replies; never offer an incomplete
+/// oldest-first reply page until that range is exhausted (`!more`).
 async fn read_context(
     slack: &Slack,
     conversation: &str,
     message: &str,
-    me: Option<&Me>,
+    me: &Me,
     limit: usize,
-) -> Result<(Vec<Value>, bool), SlackError> {
+    selector: &mut dyn ContextSelector,
+) -> Result<Vec<Value>, SlackError> {
     use std::collections::BTreeMap;
+    use std::ops::Bound;
 
+    selector.set_limit(limit);
     let (channel, raw_thread) = split_conversation(conversation);
-    let cut = match raw_thread {
-        None => ContextCut::DirectMessage,
-        Some(thread) if thread == message => ContextCut::ChannelHistory,
-        Some(_) => ContextCut::ThreadReply,
+    let (scope, address_evidence) = match raw_thread {
+        None => (
+            ContextScope::Conversation,
+            AddressEvidence::HistoryDirectMessage,
+        ),
+        Some(thread) if thread == message => (
+            ContextScope::Surrounding,
+            AddressEvidence::HistoryChannelOrThread,
+        ),
+        Some(_) => (
+            ContextScope::Conversation,
+            AddressEvidence::HistoryChannelOrThread,
+        ),
     };
     let thread = raw_thread.filter(|thread| *thread != message);
     let method = if thread.is_some() {
@@ -1111,7 +1073,8 @@ async fn read_context(
     let mut range = (recent, latest);
     let mut cursor = None::<String>;
     let mut messages = BTreeMap::new();
-    let current_upper = latest;
+    let mut selected = Vec::new();
+    let mut offered_until = latest;
     loop {
         let (lower, upper) = range;
         let latest = slack_timestamp(upper);
@@ -1146,59 +1109,54 @@ async fn read_context(
             .filter(|cursor| !cursor.is_empty());
         let more =
             next_cursor.is_some() || body.get("has_more").and_then(Value::as_bool) == Some(true);
-        for message in page {
+        for item in page {
             let Some(at) =
-                message_ts(message).filter(|at| *at < upper && lower.is_none_or(|low| *at > low))
+                message_ts(item).filter(|at| *at < upper && lower.is_none_or(|low| *at > low))
             else {
                 continue;
             };
-            if notice(message) || is_instrukt_private(message) || messages.contains_key(&at) {
+            if notice(item) || is_instrukt_private(item) || messages.contains_key(&at) {
                 continue;
             }
-            messages.insert(at, message.clone());
+            messages.insert(at, item.clone());
         }
 
         if thread.is_none() || !more {
-            let mut eligible_after_cut = 0usize;
-            let mut hit_cut = false;
-            for (_, m) in messages
-                .range((
-                    std::ops::Bound::Excluded(lower.unwrap_or(i64::MIN)),
-                    std::ops::Bound::Excluded(current_upper),
-                ))
+            let lower_bound = lower.unwrap_or(i64::MIN);
+            let mut lowest_offered = None;
+            for (&at, m) in messages
+                .range((Bound::Excluded(lower_bound), Bound::Excluded(offered_until)))
                 .rev()
             {
-                if is_prior_addressed(m, cut, me) {
-                    hit_cut = true;
-                    break;
-                }
-                eligible_after_cut += 1;
-                if eligible_after_cut > limit {
-                    return Ok(select_context(
-                        messages.into_values().collect(),
-                        cut,
-                        me,
-                        limit,
-                    ));
+                lowest_offered = Some(at);
+                let own = own_message(m, me);
+                let origin = if own {
+                    decode_post_origin(m)
+                } else {
+                    OriginEvidence::Absent
+                };
+                let fact = EarlierFact {
+                    id: m.get("ts").and_then(Value::as_str),
+                    own,
+                    origin: &origin,
+                    addressed: addressed_sender(m, me, address_evidence).is_some(),
+                    scope,
+                };
+                match selector.consider(&fact) {
+                    ContextDecision::Take => selected.push(m.clone()),
+                    ContextDecision::Skip => {}
+                    ContextDecision::Stop => return Ok(selected),
                 }
             }
-            if hit_cut {
-                return Ok(select_context(
-                    messages.into_values().collect(),
-                    cut,
-                    me,
-                    limit,
-                ));
+            if thread.is_some() {
+                offered_until = lower.map_or(i64::MIN, |low| low.saturating_add(1));
+            } else if let Some(lowest) = lowest_offered {
+                offered_until = lowest;
             }
         }
         if !more {
             let Some(next) = earlier.pop() else {
-                return Ok(select_context(
-                    messages.into_values().collect(),
-                    cut,
-                    me,
-                    limit,
-                ));
+                return Ok(selected);
             };
             range = next;
             cursor = None;
@@ -1236,17 +1194,15 @@ fn slack_timestamp(micros: i64) -> String {
 
 fn render_context(
     text: &str,
-    earlier: &[Value],
-    limit: usize,
-    left_out: bool,
-    me: Option<&Me>,
+    selected_newest_first: &[Value],
+    me: &Me,
     lookup: &mut dyn FnMut(&str) -> UserProfile,
-) -> Captured {
+) -> CapturedSource {
     let text = written_mentions(text, |user| lookup(user).name);
-    let messages = earlier
+    let selected_newest_first = selected_newest_first
         .iter()
         .map(|m| {
-            let own = me.is_some_and(|me| own_message(m, me));
+            let own = own_message(m, me);
             let user = m.get("user").and_then(Value::as_str).unwrap_or_default();
             let (speaker, email) = if user.is_empty() {
                 (
@@ -1274,14 +1230,10 @@ fn render_context(
             }
         })
         .collect();
-    Captured {
+    CapturedSource {
         display: None,
         text,
-        accompanying: Accompanying {
-            messages,
-            limit: Some(limit),
-            left_out,
-        },
+        selected_newest_first,
     }
 }
 
@@ -1449,60 +1401,73 @@ mod tests {
     }
 
     #[test]
-    fn select_context_trims_excludes_private_and_stops_at_prior_addressed_message() {
-        use super::{ContextCut, select_context};
-        let me = me();
-        let messages = vec![
-            json!({"ts": "1.1", "user": "U1", "text": "before tag"}),
-            json!({"ts": "1.2", "user": "U1", "text": "<@UAGENT> first tag"}),
-            json!({"ts": "1.3", "user": "UAGENT", "bot_id": "BAGENT", "text": "agent reply"}),
-            json!({"ts": "1.4", "user": "U1", "text": "edited <@UAGENT>", "edited": {"ts": "1.41"}}),
-            json!({"ts": "1.5", "user": "UAGENT", "metadata": {"event_type": "instrukt_private"}, "text": "sign in link"}),
-            json!({"ts": "1.6", "user": "U2", "text": "follow up"}),
-            json!({"ts": "1.7", "subtype": "channel_join", "user": "U3", "text": "joined"}),
-        ];
-        // Thread reply with limit=2 drops `before tag`, `first tag`, `instrukt_private`,
-        // `channel_join`, trims `agent reply` (setting left_out=true), and keeps `edited` + `follow up`.
-        let (selected, left_out) =
-            select_context(messages.clone(), ContextCut::ThreadReply, Some(&me), 2);
-        assert!(left_out);
-        let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
-        assert_eq!(ts, vec!["1.4", "1.6"]);
+    fn slack_protocol_filters_private_notices_and_classifies_edited_history_as_discussion() {
+        use super::{AddressEvidence, addressed_sender, is_instrukt_private};
 
-        // Channel history has no prior-tag cutoff and still excludes instrukt_private + notices.
-        let (selected, left_out) =
-            select_context(messages, ContextCut::ChannelHistory, Some(&me), 10);
-        assert!(!left_out);
-        let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
-        assert_eq!(ts, vec!["1.1", "1.2", "1.3", "1.4", "1.6"]);
-    }
-
-    #[test]
-    fn edited_direct_message_does_not_close_history_window() {
-        use super::{ContextCut, is_prior_addressed};
         let me = me();
+        let private_dm = json!({
+            "ts": "1.1",
+            "user": "UAGENT",
+            "metadata": {"event_type": "instrukt_private"},
+            "text": "sign in link"
+        });
+        assert!(is_instrukt_private(&private_dm));
+        assert!(!is_instrukt_private(&json!({
+            "ts": "1.1",
+            "user": "UAGENT",
+            "metadata": {"event_type": super::SESSION_POST_METADATA_EVENT},
+            "text": "reply"
+        })));
+
+        // Edited DM and edited channel tag remain discussion, never addressed.
         let edited_dm = json!({
             "ts": "1.2",
             "user": "U1",
             "text": "updated question",
             "edited": {"user": "U1", "ts": "1.25"}
         });
-        assert!(!is_prior_addressed(
-            &edited_dm,
-            ContextCut::DirectMessage,
-            Some(&me)
-        ));
-        let fresh_dm = json!({
+        assert_eq!(
+            addressed_sender(&edited_dm, &me, AddressEvidence::HistoryDirectMessage),
+            None
+        );
+        let edited_tag = json!({
             "ts": "1.3",
+            "user": "U1",
+            "text": "edited <@UAGENT>",
+            "edited": {"user": "U1", "ts": "1.35"}
+        });
+        assert_eq!(
+            addressed_sender(&edited_tag, &me, AddressEvidence::HistoryChannelOrThread),
+            None
+        );
+
+        // Fresh DM (including file_share) and fresh channel tag are addressed;
+        // unknown discussion subtypes remain unaddressed non-notice discussion.
+        let fresh_dm = json!({
+            "ts": "1.4",
             "user": "U1",
             "subtype": "file_share",
             "text": ""
         });
-        assert!(is_prior_addressed(
-            &fresh_dm,
-            ContextCut::DirectMessage,
-            Some(&me)
-        ));
+        assert_eq!(
+            addressed_sender(&fresh_dm, &me, AddressEvidence::HistoryDirectMessage),
+            Some("U1")
+        );
+        let unknown_subtype = json!({
+            "ts": "1.5",
+            "user": "U2",
+            "subtype": "huddle_thread",
+            "text": "<@UAGENT> huddle"
+        });
+        assert!(!notice(&unknown_subtype));
+        assert_eq!(
+            addressed_sender(
+                &unknown_subtype,
+                &me,
+                AddressEvidence::HistoryChannelOrThread
+            ),
+            None
+        );
     }
 
     #[test]

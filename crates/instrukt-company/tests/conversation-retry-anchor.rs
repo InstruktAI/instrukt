@@ -11,8 +11,9 @@ use instrukt_company::conversations::{
     AttemptStatus, FAILED_RETRY_DELAY, InboundConversationMessage, Ports, key,
 };
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError, Declaration,
-    Declared, Inbox, Incoming, Kind, Limits, Place, RefusalReason, SecretResolver, Status,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextSelector, Declaration, Declared, Inbox, Incoming, Kind, Limits, Place, RefusalReason,
+    SecretResolver, Status,
 };
 use instrukt_core::config::{
     Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env,
@@ -96,7 +97,8 @@ impl Connector for StubConnector {
         _conversation: &str,
         _message: &str,
         _text: &str,
-    ) -> Result<Captured, ConnectorError> {
+        _selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
         Err(ConnectorError::new("unused in reattached retry test"))
     }
 

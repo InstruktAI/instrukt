@@ -2,7 +2,7 @@
 //! succession helpers for keyed company conversation delivery.
 use std::path::PathBuf;
 
-use instrukt_connector::{Captured, ConversationDisplay, Incoming, Sender};
+use instrukt_connector::{ConversationDisplay, Incoming, Sender};
 use instrukt_core::config::{Admitted, Agents, COMPANY_AGENT_ROLE, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{RoleName, SessionRef, SnippetId};
@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::_attachments::PreparedAttachment;
 use super::_cold_history::packet_for;
+use super::_context::Captured;
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
 use super::_intake::conversation_title;
@@ -748,6 +749,9 @@ pub(super) enum DispatchStep {
         session: SessionRef,
         command_id: Option<String>,
     },
+    /// The effective receiving session changed under the binding lock after
+    /// framing; return to the outer loop to recapture and reframe before sending.
+    ReceiverChanged,
     WaitHealthy,
     Failed(String),
 }
@@ -796,6 +800,9 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
         }
         Ok(None) => {}
         Err(error) => return DispatchStep::Failed(diagnostic_for(adapter, &error)),
+    }
+    if current.session != binding.session {
+        return DispatchStep::ReceiverChanged;
     }
 
     let current_ctx = DeliveryContext {

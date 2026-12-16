@@ -8,11 +8,42 @@ use tokio::sync::watch;
 
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
-    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, Captured,
-    ConnectorError, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Incoming, Limits,
-    PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember, ReadBackError,
-    ReadBackPage, RefusalReason, ResolvedTarget, Status, TargetError, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
+    ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
+    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, Limits, PermissionCheck, Place,
+    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RefusalReason,
+    ResolvedTarget, Status, TargetError, TargetSpec,
 };
+
+/// Core-owned context selection sink driven newest-first by
+/// [`Connector::capture`]. Keeps pagination and lazy enrichment inside the
+/// connector while keeping window boundaries, count, ordering, and omission
+/// exclusively in the conversation core.
+pub trait ContextSelector: Send {
+    /// Declare the connector's maximum number of earlier messages for this capture.
+    fn set_limit(&mut self, limit: usize);
+    /// Offer one earlier message strictly before the addressed trigger, newest first.
+    fn consider(&mut self, fact: &EarlierFact<'_>) -> ContextDecision;
+}
+
+/// Drive `selector` newest-first over a finite sequence of candidates, returning
+/// the accepted [`Earlier`] messages still in newest-first order.
+pub fn select_from_candidates(
+    selector: &mut dyn ContextSelector,
+    limit: usize,
+    candidates_newest_first: impl IntoIterator<Item = EarlierCandidate>,
+) -> Vec<Earlier> {
+    selector.set_limit(limit);
+    let mut selected = Vec::new();
+    for candidate in candidates_newest_first {
+        match selector.consider(&candidate.fact()) {
+            ContextDecision::Take => selected.push(candidate.message),
+            ContextDecision::Skip => {}
+            ContextDecision::Stop => break,
+        }
+    }
+    selected
+}
 
 /// The host's side of [`Connector::listen`].
 pub trait Inbox: Send + Sync {
@@ -64,14 +95,16 @@ pub trait Connector: Send + Sync {
     }
     /// Whether `sender`, a provider identity, is one of the company's own.
     async fn admit(&self, sender: &str) -> Admission;
-    /// The addressed message `message` of `conversation` as the agent reads
-    /// it and the eligible earlier messages in its provider's context range.
+    /// Read `message` of `conversation` as the agent reads it and feed earlier
+    /// non-notice, non-private messages strictly before `message` newest-first
+    /// into `selector`, enriching and returning only the accepted records.
     async fn capture(
         &self,
         conversation: &str,
         message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError>;
+        selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError>;
     /// Post one answer piece, optionally attaching opaque per-piece session
     /// authorship evidence, returning the provider's optional id and posting time.
     async fn answer(
