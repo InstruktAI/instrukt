@@ -590,10 +590,11 @@ owning design snippet or decision record is declared.
   that answer alone, and reads a candidate's result from it together with the
   review status.
 
-- **Runtime → work** — customer-supplier. The runtime bounded context supplies
-  session references through its neutral adapter boundary
-  (`project/instrukt/spec/domain/runtime`); work stores these without
-  translating native runtime mechanics or reading a runtime database.
+- **Runtime → work** — customer-supplier. Work stores session references from
+  `project/instrukt/spec/domain/runtime` without translating native runtime
+  mechanics or reading a runtime database. It asks the neutral adapter for
+  the publishable address of the session it selects for the issue under
+  `project/instrukt/spec/feature/work/github-record`.
 - **GitHub** — anti-corruption-layer. Reflection translates work records one
   way into issues, labels, board items, native artifacts, the published work
   branch, its pull request and reviews; the boundary translates people's
