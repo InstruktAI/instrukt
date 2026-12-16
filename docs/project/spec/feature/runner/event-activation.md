@@ -191,12 +191,19 @@ other than `304 Not Modified`:
 <!-- change:fix-ci-success-without-required-checks -->
 | Source | While nothing changes | Per change | At a sweep, and growth |
 | --- | --- | --- | --- |
-| Candidate CI | no call | the candidate's status and check-run pages, one canonical branch read and every page of active rules for that branch | the same reads for the one active candidate, with branch requirements read once per round |
+| Candidate CI | no call | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
 | Canonical CI | no call | status pages and *p* check-run pages for the canonical head | the same reads for that one commit |
 | Dependency-update CI | no call | status pages and *p* check-run pages for the named dependency-update head | the same reads for each selected dependency-update head; linear in their number |
 | Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
 | Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
 <!-- /planned-change:fix-ci-success-without-required-checks -->
+
+<!-- planned:fix-ci-success-without-required-checks -->
+Reading the canonical branch's rules requires repository metadata read
+access on the CI observation credential. The candidate's status listing
+identifies each reporter. A source restriction that a check run already
+satisfies needs no App lookup. Cached reevaluation makes no outside call.
+<!-- /planned:fix-ci-success-without-required-checks -->
 
 A round that reads also spends one credential issuance when its process
 holds no live credential (`project/instrukt/spec/feature/work/github-apps`,
