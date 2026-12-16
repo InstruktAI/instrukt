@@ -3437,34 +3437,29 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn task_run_reservation_early_start_delivery_and_late_receipt_refusal() {
-        use crate::work::_ports;
-        use instrukt_core::ids::SessionRef;
-        use instrukt_runner::interfaces::{
-            Claims, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
-        };
-
-        let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
-        let slug = TodoSlug::parse("send-invoice").unwrap();
-        let addr = TodoAddress {
-            slug: slug.clone(),
-            identity: None,
-        };
-        let writer = SessionRef::parse("t3:orch-1").unwrap();
-        let foreign = SessionRef::parse("t3:other-session").unwrap();
-        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
-
+    fn approved_task_fixture(
+        slug_str: &str,
+        schedule: Option<TaskSchedule>,
+    ) -> (
+        tempfile::TempDir,
+        Work,
+        ProjectRef,
+        std::path::PathBuf,
+        TodoSlug,
+        instrukt_runner::interfaces::AuthorizedTaskPlan,
+    ) {
+        let (dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
+        let slug = TodoSlug::parse(slug_str).unwrap();
         work.create(
             &project,
             CreateRequest {
                 slug: slug.clone(),
-                content: "Send invoice\n".into(),
+                content: "Task intent\n".into(),
                 kind: TodoKind::Task,
                 icebox: false,
                 after: vec![],
                 group: None,
-                schedule: None,
+                schedule,
                 catch_up: None,
                 human_involved: None,
                 hold: None,
@@ -3485,41 +3480,98 @@ mod tests {
             None,
         )
         .unwrap();
-        let show1 = work.show(&project, &addr).unwrap();
-        let plan1 = crate::workflow::authorized_task_plan(&_ports::to_evidence(
-            show1.record.clone(),
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        let plan = crate::workflow::authorized_task_plan(&crate::work::_ports::to_evidence(
+            work.show(&project, &addr).unwrap().record,
             vec![],
         ))
-        .expect("authorized plan v1");
-        let role = RoleName::parse("task-preparer").unwrap();
+        .expect("authorized plan");
+        (dir, work, project, repo_dir, slug, plan)
+    }
 
-        // Reserve and verify idempotent re-reservation.
-        let req1 = TaskRunReservationRequest {
-            occurrence: occ,
-            writer: writer.clone(),
-            role: role.clone(),
-            plan: plan1,
+    #[test]
+    fn reserve_task_run_is_idempotent_for_matching_occurrence_and_plan() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, _repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let req = TaskRunReservationRequest {
+            occurrence: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+            writer: SessionRef::parse("t3:orch-1").unwrap(),
+            role: RoleName::parse("task-preparer").unwrap(),
+            plan,
             timing_basis: TaskTimingBasis::Unscheduled,
         };
-        let res1 = work.reserve_task_run(&project, &slug, &req1).unwrap();
-        let res1_dup = work.reserve_task_run(&project, &slug, &req1).unwrap();
-        assert_eq!(res1.key, res1_dup.key);
+        let first = work.reserve_task_run(&project, &slug, &req).unwrap();
+        let second = work.reserve_task_run(&project, &slug, &req).unwrap();
+        assert_eq!(first.key, second.key);
+    }
 
-        // Foreign deliberate claim and replacement are refused.
-        assert!(
-            work.record_claim(
+    #[test]
+    fn approved_task_refuses_foreign_claim_and_dispatch_replacement() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            Claimant, Claims, SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, _repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let foreign = SessionRef::parse("t3:other-session").unwrap();
+        let res = work
+            .reserve_task_run(
                 &project,
                 &slug,
-                &instrukt_runner::interfaces::Claimant::Session(foreign),
+                &TaskRunReservationRequest {
+                    occurrence: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
             )
-            .is_err()
-        );
+            .unwrap();
         assert!(
-            work.check_dispatch_replacement(&project, &res1.key, &writer)
+            work.record_claim(&project, &slug, &Claimant::Session(foreign))
                 .is_err()
         );
+        assert!(
+            work.check_dispatch_replacement(&project, &res.key, &writer)
+                .is_err()
+        );
+    }
 
-        // Retire unsent reservation, revise plan, re-approve, and re-reserve same occurrence.
+    #[test]
+    fn cancel_unsent_task_run_allows_re_reserving_same_occurrence_after_reapproval() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir, slug, plan1) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let role = RoleName::parse("task-preparer").unwrap();
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let res1 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer: writer.clone(),
+                    role: role.clone(),
+                    plan: plan1,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
+            )
+            .unwrap();
         assert!(
             work.cancel_unsent_task_run(&project, &slug, &res1.key, "superseded plan")
                 .unwrap()
@@ -3538,9 +3590,12 @@ mod tests {
             None,
         )
         .unwrap();
-        let show2 = work.show(&project, &addr).unwrap();
-        let plan2 = crate::workflow::authorized_task_plan(&_ports::to_evidence(
-            show2.record.clone(),
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        let plan2 = crate::workflow::authorized_task_plan(&crate::work::_ports::to_evidence(
+            work.show(&project, &addr).unwrap().record,
             vec![],
         ))
         .expect("authorized plan v2");
@@ -3550,7 +3605,7 @@ mod tests {
                 &slug,
                 &TaskRunReservationRequest {
                     occurrence: occ,
-                    writer: writer.clone(),
+                    writer,
                     role,
                     plan: plan2,
                     timing_basis: TaskTimingBasis::Unscheduled,
@@ -3558,8 +3613,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(res2.key, res1.key);
+    }
 
-        // Preparer stamps early start; runner's record_firing_started converges idempotently.
+    #[test]
+    fn early_preparer_start_converges_idempotently_with_record_firing_started() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        work.reserve_task_run(
+            &project,
+            &slug,
+            &TaskRunReservationRequest {
+                occurrence: occ,
+                writer: writer.clone(),
+                role: RoleName::parse("task-preparer").unwrap(),
+                plan,
+                timing_basis: TaskTimingBasis::Unscheduled,
+            },
+        )
+        .unwrap();
         work.stamp(
             &project,
             &slug,
@@ -3572,6 +3650,10 @@ mod tests {
         .unwrap();
         work.record_firing_started(&project, &slug, occ, &writer)
             .unwrap();
+        let addr = TodoAddress {
+            slug,
+            identity: None,
+        };
         let started_count = work
             .show(&project, &addr)
             .unwrap()
@@ -3581,8 +3663,34 @@ mod tests {
             .filter(|s| matches!(s.fact, StampFact::TaskFiringStarted { .. }))
             .count();
         assert_eq!(started_count, 1, "converged start must not duplicate stamp");
+    }
 
-        // Outcome success closes binding + claim and delivers unscheduled task without a commit.
+    #[test]
+    fn one_off_task_outcome_delivers_without_commit_and_refuses_late_start() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let res = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
+            )
+            .unwrap();
+        work.record_firing_started(&project, &slug, occ, &writer)
+            .unwrap();
         work.stamp(
             &project,
             &slug,
@@ -3597,7 +3705,7 @@ mod tests {
         .unwrap();
         let delivered_addr = TodoAddress {
             slug: slug.clone(),
-            identity: Some(show2.record.id.as_str().to_owned()),
+            identity: Some(res.todo_id.as_str().to_owned()),
         };
         let done = work.show(&project, &delivered_addr).unwrap().record;
         assert_eq!(done.status, TodoStatus::Delivered);
@@ -3608,8 +3716,6 @@ mod tests {
                 .iter()
                 .all(|b| b.attempt.released_at.is_some())
         );
-
-        // Late start receipt after close is refused.
         assert!(
             work.record_firing_started(&project, &slug, occ, &writer)
                 .is_err()
@@ -3617,59 +3723,55 @@ mod tests {
     }
 
     #[test]
-    fn recurring_task_outcome_releases_and_admits_next_occurrence_while_refusing_stale() {
-        use crate::work::_ports;
+    fn started_task_occurrence_cannot_be_cancelled_as_unsent() {
         use instrukt_core::ids::SessionRef;
         use instrukt_runner::interfaces::{
             CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
         };
 
-        let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
-        let slug = TodoSlug::parse("hourly-check").unwrap();
-        let addr = TodoAddress {
-            slug: slug.clone(),
-            identity: None,
+        let (_dir, work, project, _repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let res1 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ1,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .unwrap();
+        work.record_firing_started(&project, &slug, occ1, &writer)
+            .unwrap();
+        assert!(
+            !work
+                .cancel_unsent_task_run(&project, &slug, &res1.key, "too late")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn recurring_task_outcome_keeps_active_refuses_stale_and_admits_next_occurrence() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
         };
+
+        let (_dir, work, project, repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
         let writer = SessionRef::parse("t3:orch-1").unwrap();
         let role = RoleName::parse("task-preparer").unwrap();
         let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
         let occ2 = jiff::Timestamp::from_second(1_800_003_600).unwrap();
-
-        work.create(
-            &project,
-            CreateRequest {
-                slug: slug.clone(),
-                content: "Hourly check\n".into(),
-                kind: TodoKind::Task,
-                icebox: false,
-                after: vec![],
-                group: None,
-                schedule: Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
-                catch_up: None,
-                human_involved: None,
-                hold: None,
-            },
-        )
-        .unwrap();
-        work.write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Check health\n")
-            .unwrap();
-        work.stamp(
-            &project,
-            &slug,
-            &StampRequest::Approval {
-                gate: crate::evidence::ApprovalGate::Task,
-                session: None,
-                reasoning: None,
-            },
-            &repo_dir,
-            None,
-        )
-        .unwrap();
-        let plan = crate::workflow::authorized_task_plan(&_ports::to_evidence(
-            work.show(&project, &addr).unwrap().record,
-            vec![],
-        ))
-        .expect("authorized plan");
 
         let res1 = work
             .reserve_task_run(
@@ -3686,12 +3788,6 @@ mod tests {
             .unwrap();
         work.record_firing_started(&project, &slug, occ1, &writer)
             .unwrap();
-        // Once started, cancel_unsent_task_run refuses to retire it.
-        assert!(
-            !work
-                .cancel_unsent_task_run(&project, &slug, &res1.key, "too late")
-                .unwrap()
-        );
         work.stamp(
             &project,
             &slug,
@@ -3704,6 +3800,10 @@ mod tests {
             None,
         )
         .unwrap();
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
         let after1 = work.show(&project, &addr).unwrap().record;
         assert_eq!(after1.status, TodoStatus::Active);
         assert!(after1.claim.is_none());
@@ -3714,7 +3814,6 @@ mod tests {
                 .all(|b| b.attempt.released_at.is_some())
         );
 
-        // Stale occurrence 1 start is refused; occurrence 2 reserves and starts cleanly.
         assert!(
             work.stamp(
                 &project,
@@ -3743,5 +3842,20 @@ mod tests {
         assert_ne!(res1.key, res2.key);
         work.record_firing_started(&project, &slug, occ2, &writer)
             .unwrap();
+    }
+
+    #[test]
+    fn open_work_sessions_protects_direct_task_plan_writer_without_binding() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::OpenWorkSessions;
+
+        let (_dir, work, project, _repo_dir, _slug, _plan) =
+            approved_task_fixture("direct-plan", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let protected = work.open_work_sessions(&project).unwrap();
+        assert!(
+            protected.contains(&writer),
+            "direct task-plan writer without a session_bindings row must be protected: {protected:?}"
+        );
     }
 }

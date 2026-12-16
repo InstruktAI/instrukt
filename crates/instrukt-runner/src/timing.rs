@@ -486,10 +486,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_unscheduled_task_fires_once_at_first_eligible_instant_ignoring_previous_wake() {
-        let now = ts("2026-01-05T14:30:15Z");
-        let mut timing = TaskTiming {
+    fn unscheduled_timing() -> TaskTiming {
+        TaskTiming {
             todo_id: todo_id(),
             schedule: None,
             catch_up: CatchUp::Skip,
@@ -498,7 +496,13 @@ mod tests {
             preparer: TaskPreparerStatus::Missing {
                 reason: "unit test".into(),
             },
-        };
+        }
+    }
+
+    #[test]
+    fn an_unscheduled_task_fires_once_at_first_eligible_instant_ignoring_previous_wake() {
+        let now = ts("2026-01-05T14:30:15Z");
+        let timing = unscheduled_timing();
         assert_eq!(
             decide(&timing, Some(ts("2026-01-05T14:29:00Z")), now, &utc()),
             Decision::Fire {
@@ -506,7 +510,12 @@ mod tests {
                 catch_up: false,
             }
         );
-        // Outstanding reservation blocks any new selection.
+    }
+
+    #[test]
+    fn an_outstanding_task_reservation_reports_in_flight() {
+        let now = ts("2026-01-05T14:30:15Z");
+        let mut timing = unscheduled_timing();
         timing.outstanding = Some(OutstandingTaskRun {
             occurrence: now,
             semantic_key: "instrukt:task:demo/id:2026-01-05T14%3A30%3A15Z".into(),
@@ -524,8 +533,12 @@ mod tests {
             decide(&timing, None, ts("2026-01-05T15:00:00Z"), &utc()),
             Decision::InFlight
         );
-        // After completion, no second run is selected.
-        timing.outstanding = None;
+    }
+
+    #[test]
+    fn a_completed_unscheduled_task_reports_not_due() {
+        let now = ts("2026-01-05T14:30:15Z");
+        let mut timing = unscheduled_timing();
         timing.last_fired = Some(Firing {
             occurrence: now,
             started: now,

@@ -843,3 +843,161 @@ pub(super) fn active_session_binding(
             assignment: b.attempt.assignment,
         }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_task_preparer, timing};
+    use crate::evidence::{Actor, ArtifactName, TodoStatus, artifact_names};
+    use crate::work::_model::{Artifact, Attempt, Binding, TodoId, TodoRecord, Version, digest_of};
+    use instrukt_core::ids::{ProjectSlug, RoleName, RuntimeName, SessionRef, TodoSlug};
+    use instrukt_runner::interfaces::{AssignmentKind, CatchUp, TaskPreparerStatus, TodoKind};
+
+    fn ts() -> jiff::Timestamp {
+        "2030-01-06T08:00:00Z".parse().unwrap()
+    }
+
+    fn task_record(writer: Actor, bindings: Vec<Binding>) -> TodoRecord {
+        let at = ts();
+        TodoRecord {
+            schema: 1,
+            id: TodoId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+            project: ProjectSlug::parse("demo").unwrap(),
+            slug: TodoSlug::parse("daily").unwrap(),
+            prior_slugs: Vec::new(),
+            kind: TodoKind::Task,
+            status: TodoStatus::Active,
+            created: at,
+            created_by: Actor::Person { name: "dev".into() },
+            human_involved: None,
+            revision: 1,
+            group: None,
+            after: Vec::new(),
+            schedule: None,
+            catch_up: CatchUp::Once,
+            claim: None,
+            branch: None,
+            bindings,
+            hold: None,
+            hold_history: Vec::new(),
+            label_actions: Vec::new(),
+            artifacts: vec![Artifact {
+                name: ArtifactName::new(artifact_names::TASK_PLAN),
+                address: None,
+                versions: vec![Version {
+                    digest: digest_of("plan"),
+                    writer,
+                    created: at,
+                    content: Some("do it".into()),
+                    derived_from: Vec::new(),
+                    grounding: Default::default(),
+                    remote: None,
+                    sequence: 2,
+                }],
+            }],
+            stamps: Vec::new(),
+            delivery: None,
+            removal: None,
+            sequence: 2,
+        }
+    }
+
+    fn released_child_binding(session: SessionRef) -> Binding {
+        Binding {
+            role: RoleName::parse("task-preparer").unwrap(),
+            session: Some(session),
+            worktree: None,
+            attempt: Attempt {
+                runtime: Some(RuntimeName::parse("t3").unwrap()),
+                assignment: AssignmentKind::Child,
+                number: 1,
+                semantic_key: "instrukt:todo:demo/id:task-preparer:1".into(),
+                completion_sequence: Some(3),
+                released_at: Some(ts()),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn direct_session_writer_resolves_without_binding_and_unscheduled_timing() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let direct = task_record(Actor::Session(prep_sess.clone()), Vec::new());
+        let resolved = timing(&direct, Some(&t3)).expect("unscheduled task must return TaskTiming");
+        assert!(resolved.schedule.is_none());
+        assert_eq!(
+            resolved.preparer,
+            TaskPreparerStatus::Resolved {
+                session: prep_sess,
+                role: None,
+            }
+        );
+    }
+
+    #[test]
+    fn delegated_released_child_writer_resolves_with_role() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let delegated = task_record(
+            Actor::Session(prep_sess.clone()),
+            vec![released_child_binding(prep_sess.clone())],
+        );
+        assert_eq!(
+            resolve_task_preparer(&delegated, Some(&t3)),
+            TaskPreparerStatus::Resolved {
+                session: prep_sess,
+                role: Some(RoleName::parse("task-preparer").unwrap()),
+            }
+        );
+    }
+
+    #[test]
+    fn prefix_divergent_binding_and_writer_conflicts() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let prefixed_sess = SessionRef::parse("t3:thread:prep-1").unwrap();
+        let conflicted = task_record(
+            Actor::Session(prep_sess),
+            vec![released_child_binding(prefixed_sess)],
+        );
+        assert!(matches!(
+            resolve_task_preparer(&conflicted, Some(&t3)),
+            TaskPreparerStatus::Conflicting { .. }
+        ));
+    }
+
+    #[test]
+    fn open_child_attempt_reports_still_open() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let mut open_binding = released_child_binding(prep_sess.clone());
+        open_binding.attempt.released_at = None;
+        open_binding.attempt.completion_sequence = None;
+        let open = task_record(Actor::Session(prep_sess), vec![open_binding]);
+        assert!(matches!(
+            resolve_task_preparer(&open, Some(&t3)),
+            TaskPreparerStatus::StillOpen { .. }
+        ));
+    }
+
+    #[test]
+    fn writer_on_other_runtime_reports_wrong_runtime() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let other_rt = SessionRef::parse("codex:prep-1").unwrap();
+        let wrong_rt = task_record(Actor::Session(other_rt), Vec::new());
+        assert!(matches!(
+            resolve_task_preparer(&wrong_rt, Some(&t3)),
+            TaskPreparerStatus::WrongRuntime { .. }
+        ));
+    }
+
+    #[test]
+    fn non_session_writer_reports_missing() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let non_session = task_record(Actor::Person { name: "dev".into() }, Vec::new());
+        assert!(matches!(
+            resolve_task_preparer(&non_session, Some(&t3)),
+            TaskPreparerStatus::Missing { .. }
+        ));
+    }
+}

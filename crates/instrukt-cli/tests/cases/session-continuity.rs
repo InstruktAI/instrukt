@@ -284,13 +284,15 @@ fn a_deleted_preparer_leaves_its_task_visibly_stalled() {
     assert_eq!(stopped[0]["todo"], "weekly-status");
     assert_eq!(stopped[0]["session"], format!("t3:{native}"));
     let db = state_db(&p);
-    let stalled_events: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE name='runner.attention.execution_stalled' AND payload LIKE '%weekly-status%' AND payload LIKE '%gone%'",
-            [],
-            |r| r.get(0),
-        )
+    let mut stmt = db
+        .prepare("SELECT payload FROM events WHERE name='runner.attention.execution_stalled'")
         .unwrap();
+    let stalled_events: usize = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap())
+        .filter(|payload| payload["todo"] == "weekly-status" && payload["cause"] == "gone")
+        .count();
     assert_eq!(
         stalled_events, 1,
         "deleted preparer must raise stalled attention once without replacement"

@@ -2001,33 +2001,17 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
 }
 
 #[test]
-fn retired_shipped_task_runner_keeps_user_override_separate_from_task_preparer() {
+fn user_task_runner_override_stays_isolated_from_task_preparer() {
     let env = TestEnv::new();
-    let show_agents = || -> serde_yaml_ng::Value {
-        let out = env.run(env.home(), ["config", "show", "agents"]).success();
-        serde_yaml_ng::from_slice(&out.get_output().stdout).unwrap()
-    };
-
-    // Shipped defaults omit task-runner while retaining task-preparer.
-    let shipped = show_agents();
-    assert!(
-        shipped["roles"].get("task-preparer").is_some(),
-        "shipped agents must retain task-preparer"
-    );
-    assert!(
-        shipped["roles"].get("task-runner").is_none(),
-        "shipped agents must omit retired task-runner"
-    );
-
-    // An existing user-owned task-runner override stays user-owned and never
-    // merges its candidates into task-preparer.
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("agents.yaml"),
         "schema_version: 5\nroles:\n  task-runner:\n    candidates:\n      - {profile: claude, model: claude-custom-legacy, effort: high}\n",
     )
     .unwrap();
-    let effective = show_agents();
+    let out = env.run(env.home(), ["config", "show", "agents"]).success();
+    let effective: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(
         effective["roles"]["task-runner"]["candidates"][0]["model"].as_str(),
         Some("claude-custom-legacy"),

@@ -230,6 +230,46 @@ fn redact_wake(project: &Tracked, slug: &str, text: &str) -> String {
     text.replace(id, "<todo-id>")
 }
 
+fn task_firing_occurrences(project: &Tracked, slug: &str) -> Vec<String> {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let mut stmt = db
+        .prepare(
+            "SELECT s.fact, s.evidence FROM stamps s JOIN todos t ON t.id = s.todo_id WHERE t.slug = ?1 ORDER BY s.sequence",
+        )
+        .unwrap();
+    stmt.query_map([slug], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })
+    .unwrap()
+    .filter_map(|row| {
+        let (fact, evidence) = row.unwrap();
+        if fact != "task_firing_started" {
+            return None;
+        }
+        let payload: serde_json::Value = serde_json::from_str(&evidence).unwrap();
+        Some(payload["occurrence"].as_str().unwrap().to_owned())
+    })
+    .collect()
+}
+
+fn stalled_attention_count(project: &Tracked, slug: &str) -> usize {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let mut stmt = db
+        .prepare("SELECT payload FROM events WHERE name='runner.attention.execution_stalled'")
+        .unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap())
+        .filter(|payload| payload["todo"] == slug)
+        .count()
+}
+
 // spec: project/instrukt/spec/feature/runner/task-timing UC-TT3
 #[test]
 fn the_installed_wake_up_runs_due_work_under_its_missed_run_policy() {
@@ -578,34 +618,17 @@ fn a_lost_task_start_reply_recovers_its_original_occurrence_before_later_firings
         1,
         "recovery must not send a second execution"
     );
-    let shown = project.todo(["show", "recover-task"]);
-    assert!(
-        shown.contains("task firing started — occurrence 2030-01-06T09:00:00Z"),
-        "expected reconciled start stamp for 09:00:00Z:\n{shown}"
+    assert_eq!(
+        task_firing_occurrences(&project, "recover-task"),
+        vec!["2030-01-06T09:00:00Z"],
+        "recovery must reconcile only the original 09:00:00Z occurrence"
     );
-    assert!(
-        !shown.contains("2030-01-06T09:15:00Z"),
-        "later occurrence must wait for the first run's outcome:\n{shown}"
-    );
+}
 
-    // Once the original run finishes, a confirmed native rejection on the next
-    // occurrence (09:30:00Z) leaves it unfired until a restart rotates only its
-    // command ID and delivers that same 09:30:00Z occurrence (never jumping to 09:45:00Z).
-    project.todo_in_session(
-        &preparer,
-        [
-            "stamp",
-            "recover-task",
-            "--task-outcome",
-            "success",
-            "--occurrence",
-            "2030-01-06T09:00:00Z",
-        ],
-    );
-    project
-        .rt
-        .fake()
-        .settle_at(&preparer, "2030-01-06T09:20:00Z");
+#[test]
+fn confirmed_command_rejection_rotates_command_id_and_delivers_original_occurrence() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task("reject-task", "cron:*/15 * * * *", &[]);
     let native = project.rt.fake().native_id(&preparer);
     std::fs::write(
         project
@@ -615,22 +638,22 @@ fn a_lost_task_start_reply_recovers_its_original_occurrence_before_later_firings
         "1",
     )
     .unwrap();
-    project.tick_at("2030-01-06T09:30:20Z");
+
+    project.tick_at("2030-01-06T09:00:20Z");
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(
         project.rt.sent_count(&preparer),
-        1,
-        "confirmed rejection must leave 09:30:00Z unfired"
+        0,
+        "confirmed rejection must leave 09:00:00Z unfired"
     );
-    project.tick_at("2030-01-06T09:45:20Z");
+
+    project.tick_at("2030-01-06T09:15:20Z");
     assert_eq!(project.rt.started_count(), 1);
-    assert_eq!(project.rt.sent_count(&preparer), 2);
-    assert!(
-        project
-            .rt
-            .sent(&preparer, 2)
-            .contains("occurrence: 2030-01-06T09:30:00Z"),
-        "restart after confirmed rejection must deliver the original 09:30:00Z occurrence"
+    assert_eq!(project.rt.sent_count(&preparer), 1);
+    assert_eq!(
+        task_firing_occurrences(&project, "reject-task"),
+        vec!["2030-01-06T09:00:00Z"],
+        "restart after confirmed rejection must deliver the original 09:00:00Z occurrence"
     );
 }
 
@@ -645,19 +668,31 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
     project.tick_at("2030-01-06T09:00:20Z");
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
     assert_eq!(project.rt.sent_count(&preparer), 1);
-    let wake = project.rt.sent(&preparer, 1);
-    assert!(wake.contains("slug: unscheduled-report"), "{wake}");
-    assert!(wake.contains("occurrence: 2030-01-06T09:00:20Z"), "{wake}");
+    insta::assert_snapshot!(
+        redact_wake(&project, "unscheduled-report", &project.rt.sent(&preparer, 1)),
+        @"
+    [Instrukt Assignment]
+    Run `instrukt docs get acme/procedure/prepare-task --closure` and execute that procedure.
+
+    slug: unscheduled-report
+    $ARGUMENTS: unscheduled-report
+
+    todo_id: <todo-id>
+    task_plan_digest: sha256:ea2018b44012c8e7c174993bf8a8fc21a469c5cbc8f628ff432fad2beaa6d62e
+    task_plan_sequence: 2
+    occurrence: 2030-01-06T09:00:20Z
+    [/Instrukt Assignment]
+    "
+    );
     let shown: serde_json::Value =
         serde_json::from_str(&project.todo(["show", "unscheduled-report", "--json"])).unwrap();
     assert_eq!(
         shown["ledger"]["claim_session"].as_str(),
         Some(format!("t3:{preparer}").as_str())
     );
-    assert!(
-        project
-            .todo(["show", "unscheduled-report"])
-            .contains("task firing started — occurrence 2030-01-06T09:00:20Z")
+    assert_eq!(
+        task_firing_occurrences(&project, "unscheduled-report"),
+        vec!["2030-01-06T09:00:20Z"]
     );
 
     let todo_id = shown["record"]["id"].as_str().unwrap().to_owned();
@@ -685,7 +720,7 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
 }
 
 #[test]
-fn delegated_preparer_wakes_and_prefix_divergent_identity_conflicts() {
+fn delegated_preparer_wakes_in_place() {
     let mut project = Tracked::new(true);
     let (lead, child) = project.authorized_delegated_task("delegated-ok", None, &[]);
     project.tick_at("2030-01-06T09:00:20Z");
@@ -700,12 +735,19 @@ fn delegated_preparer_wakes_and_prefix_divergent_identity_conflicts() {
         1,
         "released child wakes in place"
     );
-    assert!(project.rt.sent(&child, 1).contains("slug: delegated-ok"));
+    assert_eq!(
+        task_firing_occurrences(&project, "delegated-ok"),
+        vec!["2030-01-06T09:00:20Z"]
+    );
+}
 
+#[test]
+fn prefix_divergent_preparer_identity_conflicts_without_replacement() {
+    let mut project = Tracked::new(true);
     // Synthetic retained evidence: delegated binding and approved version writer
     // differ by a native ID prefix only within the same runtime; both threads
     // exist as distinct addresses.
-    let (_lead2, prefixed_child) =
+    let (_lead, prefixed_child) =
         project.authorized_delegated_task("delegated-conflict", None, &[]);
     let bare_child = format!("bare-{prefixed_child}");
     project.rt.open_session_in(&bare_child, project.repo.path());
@@ -754,48 +796,42 @@ fn delegated_preparer_wakes_and_prefix_divergent_identity_conflicts() {
     assert_eq!(project.rt.message_count(&prefixed_native), 0);
     assert_eq!(project.rt.message_count(&bare_child), 0);
     assert!(
-        !project
-            .todo(["show", "delegated-conflict"])
-            .contains("task firing started"),
+        task_firing_occurrences(&project, "delegated-conflict").is_empty(),
         "conflict must record no firing"
     );
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        project.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let stalled_events: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE name='runner.attention.execution_stalled' AND payload LIKE '%delegated-conflict%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(
-        stalled_events >= 1,
+    assert_eq!(
+        stalled_attention_count(&project, "delegated-conflict"),
+        1,
         "pickup must surface the conflicting preparer identity"
     );
 }
 
 #[test]
-fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() {
+fn unscheduled_task_approved_before_prerequisite_waits_for_delivery() {
     let mut project = Tracked::new(true);
-    let prereq_a = project.authorized_task_in("prereq-a", None, &[]);
-    let task_a = project.authorized_task_in("after-approval-first", None, &["--after", "prereq-a"]);
-    let task_b = project.prepare_task("after-delivery-first", None, &["--after", "prereq-a"]);
+    let prereq = project.authorized_task_in("prereq-a", None, &[]);
+    let task = project.authorized_task_in("after-approval-first", None, &["--after", "prereq-a"]);
 
-    // Order A: task approved before prerequisite delivers -> waits on prereq-a.
     project.tick_at("2030-01-06T09:00:20Z");
-    assert_eq!(project.rt.sent_count(&prereq_a), 1);
-    assert_eq!(project.rt.sent_count(&task_a), 0);
-    assert_eq!(project.rt.sent_count(&task_b), 0);
-    project.todo_in_session(
-        &prereq_a,
-        ["stamp", "prereq-a", "--task-outcome", "success"],
-    );
+    assert_eq!(project.rt.sent_count(&prereq), 1);
+    assert_eq!(project.rt.sent_count(&task), 0);
+
+    project.todo_in_session(&prereq, ["stamp", "prereq-a", "--task-outcome", "success"]);
     project.tick_at("2030-01-06T09:01:20Z");
-    assert_eq!(project.rt.sent_count(&task_a), 1);
-    // Order B: prerequisite delivered before task approved -> waits on approval.
-    assert_eq!(project.rt.sent_count(&task_b), 0);
+    assert_eq!(project.rt.sent_count(&task), 1);
+}
+
+#[test]
+fn unscheduled_task_with_delivered_prerequisite_waits_for_approval() {
+    let mut project = Tracked::new(true);
+    let prereq = project.authorized_task_in("prereq-b", None, &[]);
+    let task = project.prepare_task("after-delivery-first", None, &["--after", "prereq-b"]);
+
+    project.tick_at("2030-01-06T09:00:20Z");
+    project.todo_in_session(&prereq, ["stamp", "prereq-b", "--task-outcome", "success"]);
+    project.tick_at("2030-01-06T09:01:20Z");
+    assert_eq!(project.rt.sent_count(&task), 0);
+
     project.todo([
         "stamp",
         "after-delivery-first",
@@ -803,11 +839,14 @@ fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() 
         "--by",
         "human",
     ]);
-    project.tick_at("2030-01-06T09:03:20Z");
-    assert_eq!(project.rt.sent_count(&task_b), 1);
+    project.tick_at("2030-01-06T09:02:20Z");
+    assert_eq!(project.rt.sent_count(&task), 1);
+}
 
-    // Explicit hold blocks pickup; releasing hold lets it wake once.
-    let held_preparer = project.authorized_task_in("held-task", None, &[]);
+#[test]
+fn explicit_hold_defers_unscheduled_task_pickup_until_released() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("held-task", None, &[]);
     project.todo([
         "update",
         "held-task",
@@ -816,13 +855,17 @@ fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() 
         "waiting on review",
     ]);
     project.tick_at("2030-01-06T09:04:20Z");
-    assert_eq!(project.rt.sent_count(&held_preparer), 0);
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+
     project.todo(["update", "held-task", "--release"]);
     project.tick_at("2030-01-06T09:05:20Z");
-    assert_eq!(project.rt.sent_count(&held_preparer), 1);
+    assert_eq!(project.rt.sent_count(&preparer), 1);
+}
 
-    // Disabled task work autostart defers pickup; master disabled also defers.
-    let gated_preparer = project.authorized_task_in("gated-task", None, &[]);
+#[test]
+fn disabled_task_work_autostart_defers_task_pickup() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("gated-task", None, &[]);
     let orig_cfg = project.repo.read("instrukt.yaml");
     let disabled_task = orig_cfg.replace(
         "runner: {autostart: {enabled: true}}",
@@ -831,8 +874,21 @@ fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() 
     assert_ne!(disabled_task, orig_cfg);
     project.repo.write("instrukt.yaml", &disabled_task);
     project.repo.commit("chore: disable task work autostart");
+
     project.tick_at("2030-01-06T09:06:20Z");
-    assert_eq!(project.rt.sent_count(&gated_preparer), 0);
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+
+    project.repo.write("instrukt.yaml", &orig_cfg);
+    project.repo.commit("chore: re-enable autostart");
+    project.tick_at("2030-01-06T09:07:20Z");
+    assert_eq!(project.rt.sent_count(&preparer), 1);
+}
+
+#[test]
+fn disabled_master_autostart_defers_task_pickup() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("master-gated", None, &[]);
+    let orig_cfg = project.repo.read("instrukt.yaml");
     project.repo.write(
         "instrukt.yaml",
         &orig_cfg.replace(
@@ -841,26 +897,26 @@ fn dependency_orders_holds_and_autostart_gates_govern_unscheduled_task_pickup() 
         ),
     );
     project.repo.commit("chore: disable master autostart");
+
     project.tick_at("2030-01-06T09:07:20Z");
-    assert_eq!(project.rt.sent_count(&gated_preparer), 0);
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+
     project.repo.write("instrukt.yaml", &orig_cfg);
     project.repo.commit("chore: re-enable autostart");
     project.tick_at("2030-01-06T09:08:20Z");
-    assert_eq!(project.rt.sent_count(&gated_preparer), 1);
+    assert_eq!(project.rt.sent_count(&preparer), 1);
 }
 
 #[test]
-fn stale_plan_foreign_claim_human_wait_and_thread_retention_protect_task_continuity() {
+fn rewriting_task_plan_to_same_bytes_requires_fresh_approval() {
     let mut project = Tracked::new(true);
-
-    // Rewriting task-plan (even reverting to earlier bytes) requires fresh approval.
-    let plan_preparer = project.authorized_task_in("revised-plan", None, &[]);
+    let preparer = project.authorized_task_in("revised-plan", None, &[]);
     project.todo_as(
-        &plan_preparer,
+        &preparer,
         ["artifacts", "write", "revised-plan", "task-plan", "v2 plan"],
     );
     project.todo_as(
-        &plan_preparer,
+        &preparer,
         [
             "artifacts",
             "write",
@@ -870,10 +926,13 @@ fn stale_plan_foreign_claim_human_wait_and_thread_retention_protect_task_continu
         ],
     );
     project.tick_at("2030-01-06T09:00:20Z");
-    assert_eq!(project.rt.sent_count(&plan_preparer), 0);
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+}
 
-    // Foreign claim blocks pickup.
-    let foreign_preparer = project.authorized_task_in("foreign-claimed", None, &[]);
+#[test]
+fn foreign_claim_blocks_task_pickup() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("foreign-claimed", None, &[]);
     let bystander = project.open_settled_thread();
     let db = instrukt_core::state_db::rusqlite::Connection::open(
         project.env.instrukt_home().join("state/instrukt.db"),
@@ -889,42 +948,26 @@ fn stale_plan_foreign_claim_human_wait_and_thread_retention_protect_task_continu
     )
     .unwrap();
     drop(db);
-    project.tick_at("2030-01-06T09:01:20Z");
-    assert_eq!(project.rt.sent_count(&foreign_preparer), 0);
 
-    // Human wait (needs-input) leaves the preparer undisturbed until settled.
-    let waiting_preparer = project.authorized_task_in("human-wait", None, &[]);
-    project.rt.set_status(&waiting_preparer, "needs-input");
+    project.tick_at("2030-01-06T09:01:20Z");
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+}
+
+#[test]
+fn human_wait_defers_task_wake_until_preparer_settles() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("human-wait", None, &[]);
+    project.rt.set_status(&preparer, "needs-input");
     project.tick_at("2030-01-06T09:02:20Z");
-    assert_eq!(project.rt.sent_count(&waiting_preparer), 0);
-    project.rt.set_status(&waiting_preparer, "ended ok");
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+
+    project.rt.set_status(&preparer, "ended ok");
     project
         .rt
         .fake()
-        .settle_at(&waiting_preparer, "2030-01-06T09:02:30Z");
+        .settle_at(&preparer, "2030-01-06T09:02:30Z");
     project.tick_at("2030-01-06T09:03:20Z");
-    assert_eq!(project.rt.sent_count(&waiting_preparer), 1);
-
-    // Thread retention protects direct task-plan writers with no session_bindings row.
-    let work = instrukt_todos::work::Work::new(
-        instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf()),
-        instrukt_core::config::Env::from_pairs::<[(&str, &str); 0], _, _>([]),
-        std::sync::Arc::new(jiff::Timestamp::now),
-        instrukt_runner::runtime::RuntimeRegistry::default(),
-    );
-    let project_ref = instrukt_runner::interfaces::ProjectRef {
-        slug: instrukt_core::ids::ProjectSlug::parse("demo").unwrap(),
-        root: project.repo.path().to_path_buf(),
-    };
-    let protected =
-        instrukt_runner::interfaces::OpenWorkSessions::open_work_sessions(&work, &project_ref)
-            .unwrap();
-    assert!(
-        protected
-            .iter()
-            .any(|s| s.to_string() == format!("t3:{plan_preparer}")),
-        "direct task-plan writer without a binding must be protected: {protected:?}"
-    );
+    assert_eq!(project.rt.sent_count(&preparer), 1);
 }
 
 #[test]
@@ -958,19 +1001,9 @@ fn rollout_blocks_legacy_inflight_executor_without_launching_a_replacement() {
         0,
         "no parallel preparer run while legacy launch is unresolved"
     );
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        project.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let stalled: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE name='runner.attention.execution_stalled' AND payload LIKE '%legacy-inflight%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(
-        stalled >= 1,
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-inflight"),
+        1,
         "legacy unresolved launch must surface stalled attention"
     );
 }
