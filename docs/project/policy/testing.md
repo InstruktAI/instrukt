@@ -173,8 +173,11 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   todo slug, units and budget evaluate that todo as delivered. All other
   runs evaluate the current contract.
 - On `main`, only the edge refresh calls macOS, and only for changes reaching
-  its checks since the last verified revision. A newer head inherits any
-  unverified changes. A failed or cancelled check supplies no verification.
+  its checks since the last verified revision. A failed or cancelled check
+  supplies no verification. If a selected macOS job is cancelled before
+  it starts because no hosted runner is available, rerun `edge-release`
+  when capacity returns if the same head is still eligible. A newer head
+  inherits all unverified changes from the head it supersedes.
   Pull requests stay independent of hosted macOS capacity. Release eligibility
   and ordering belong to `project/instrukt/spec/domain/distribution`.
 <!-- /planned-change:ci-runs-only-what-changed-inputs-reach -->
