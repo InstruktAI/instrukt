@@ -109,17 +109,17 @@ projection of the repository's committed `company.yaml`:
 - **Connected services** (from `mcp`): service name and endpoint / purpose.
   OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
   and `${VAR}` secret references are excluded.
-- **Company people** (from `members`): display `name` (or member key when
-  omitted) and `email`. Per-member `credentials` `${VAR}` mappings are
-  excluded.
 
-Company webhooks, agent profiles, companion skills, and ephemeral live runtime
-status (online/offline state, OAuth token state) never appear in this section.
-Empty capability groups are omitted, and the section is omitted when a valid
-committed `company.yaml` declares none of the three groups. Every company
-repository carries a committed, schema-valid `company.yaml`; an absent,
-malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
-leaving existing outputs untouched.
+`members` entries in `company.yaml` exist strictly for `speaker_login: stored`
+MCP credential bindings and are never projected as a people directory (company
+agents discover full workspace members dynamically through their connected
+messaging workspace). Company webhooks, agent profiles, companion skills, and
+ephemeral live runtime status (online/offline state, OAuth token state) also
+never appear in this section. Empty capability groups are omitted, and the
+section is omitted when a valid committed `company.yaml` declares neither
+connectors nor services. Every company repository carries a committed,
+schema-valid `company.yaml`; an absent, malformed, schema-invalid, or symlinked
+`company.yaml` is a rendering finding leaving existing outputs untouched.
 
 ### Company output
 
@@ -256,13 +256,13 @@ And no file is changed
 ### UC-CP5: An operator publishes live company capabilities into the company skill within the published-surface boundary
 
 ```gherkin
-Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
+Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and stored-login member bindings alongside secret references and transport or OAuth settings
 When the operator has the company's plugin rendered
-Then the published company skill includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
-And the published company skill contains no secret references, transport or session settings, OAuth plumbing, companion skills, live runtime status, host paths, or platform CLI commands
+Then the published company skill includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope and each connected service's name and endpoint or purpose
+And the published company skill contains no projected people roster from member bindings, secret references, transport or session settings, OAuth plumbing, companion skills, live runtime status, host paths, or platform CLI commands
 When a projected capability in the committed company configuration changes and the plugin is rendered again
 Then the published company skill reflects the change and its plugin version increments by one
-But when only an excluded setting in the committed company configuration changes and the plugin is rendered again
+But when only an excluded setting or member binding in the committed company configuration changes and the plugin is rendered again
 Then no file is changed and the plugin version stays as it was
 But when the company configuration is absent, invalid, or a symbolic link
 Then rendering reports the finding and leaves the existing skill and catalog unchanged

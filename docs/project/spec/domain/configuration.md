@@ -180,9 +180,9 @@ be absent outside that runtime and does not change runtime selection.
   `agents.yaml`, `secrets.env`, or home handle; refusing absent, unreadable,
   non-mapping, unknown/unsupported/newer `schema_version`, company-schema
   findings, missing or mismatched `company`, or invalid `profiles` syntax and
-  returning only the strictly whitelisted non-secret projected connectors,
-  services, and people in deterministic key order), consumed by publication
-  for company root entrypoint and CI company-skill rendering;
+  returning only the strictly whitelisted non-secret projected connectors and
+  services in deterministic key order, excluding `members`), consumed by
+  publication for company root entrypoint and CI company-skill rendering;
   the runtime selection and adapter caller-identity lookup used by commit
   composition.
 - **Allowed dependencies** — the company context's connector declarations and
@@ -575,13 +575,13 @@ This context emits no events.
   read from a repository's project layer, and the read-only offline committed
   `company.yaml` capability-projection read (in-memory forward schema
   conversion, company-document schema validation, deterministic non-secret
-  projected connectors, services, and people, with zero machine-local,
-  `agents.yaml`, or `secrets.env` reads) consumed by company root entrypoint
-  and CI company-skill rendering. Publication is refused by configuration, with
-  the `instrukt install` door, while the machine-owned global document is older;
-  that check is a callable contract, not a configuration key. What a project
-  publishes follows from its `docs/system/` and `docs/domain/<x>/` positions,
-  never from a configuration key.
+  projected connectors and services — excluding `members` — with zero
+  machine-local, `agents.yaml`, or `secrets.env` reads) consumed by company root
+  entrypoint and CI company-skill rendering. Publication is refused by
+  configuration, with the `instrukt install` door, while the machine-owned
+  global document is older; that check is a callable contract, not a
+  configuration key. What a project publishes follows from its `docs/system/`
+  and `docs/domain/<x>/` positions, never from a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug

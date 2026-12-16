@@ -94,7 +94,8 @@ pub(super) fn governed_action_for_path(
         ["company", "reply"] => CompanyReply,
         ["company", "status"] => CompanyStatus,
         ["company", "message"] => CompanyMessage,
-        ["company", "targets"] => CompanyTargets,
+        ["company", "members"] => CompanyMembers,
+        ["company", "channels"] => CompanyChannels,
         ["sessions", "list"] => SessionsList,
         ["history", "extract"] => HistoryExtract,
         ["events", "bind"] => EventsBind,
@@ -250,7 +251,7 @@ fn extract_subject(
             }
         }
         McpListTools | McpSignOut => raw_first(leaf, "name"),
-        CompanyReply | CompanyStatus | CompanyMessage | CompanyTargets => {
+        CompanyReply | CompanyStatus | CompanyMessage | CompanyMembers | CompanyChannels => {
             raw_first(leaf, "company").or_else(|| parent_arg(matches, "company"))
         }
         ConfigGet => raw_first(leaf, "key"),

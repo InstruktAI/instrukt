@@ -1,14 +1,14 @@
-//! `instrukt company list|reply|status|targets|message`: local company listing
-//! for the platform operator, and direct explicit replies, active-turn progress
-//! updates, reachable target discovery, and direct outreach for company
-//! conversation sessions.
+//! `instrukt company list|reply|status|members|channels|message`: local company
+//! listing for the platform operator, and direct explicit replies, active-turn
+//! progress updates, workspace member and reachable channel discovery, and
+//! direct outreach for company conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
-    ExplicitReply, OutreachRequest, list_targets, send_explicit_reply, send_outreach,
-    set_turn_status,
+    ExplicitReply, OutreachRequest, list_channels, list_members, send_explicit_reply,
+    send_outreach, set_turn_status,
 };
 use instrukt_core::config::{Configuration, Env, RuntimeDeclaration, list_companies};
 use instrukt_core::ids::SessionRef;
@@ -64,10 +64,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List reachable channels and full workspace members for the active
-    /// company conversation session's connector.
-    Targets {
-        /// Emit the reachable channels and members as JSON.
+    /// List full workspace members for the active company conversation
+    /// session's connector.
+    Members {
+        /// Emit the workspace members as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List reachable joined channels for the active company conversation
+    /// session's connector.
+    Channels {
+        /// Emit the reachable channels as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -184,10 +191,10 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Targets { json } => {
-            let (env, _runtime, session) = active_session(ctx, "targets")?;
+        Command::Members { json } => {
+            let (env, _runtime, session) = active_session(ctx, "members")?;
             let builders = crate::connectors::builders();
-            let targets = list_targets(
+            let members = list_members(
                 &ctx.home,
                 &session,
                 &builders,
@@ -196,31 +203,42 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.clock.now(),
             )?;
             if json {
-                ctx.out.json(&targets)?;
+                ctx.out.json(&members)?;
+            } else if members.is_empty() {
+                ctx.out.line("(none)")?;
             } else {
-                ctx.out.line("Channels:")?;
-                if targets.channels.is_empty() {
-                    ctx.out.line("  (none)")?;
-                } else {
-                    for ch in &targets.channels {
-                        let visibility = if ch.is_private { "private" } else { "public" };
-                        ctx.out
-                            .line(&format!("  {} ({visibility}, {})", ch.address, ch.id))?;
-                    }
+                for m in &members {
+                    let email = m
+                        .email
+                        .as_deref()
+                        .map(|e| format!(" <{e}>"))
+                        .unwrap_or_default();
+                    let admin = if m.is_admin { " (admin)" } else { "" };
+                    ctx.out.line(&format!("{}{email}{admin}", m.name))?;
                 }
-                ctx.out.line("Members:")?;
-                if targets.members.is_empty() {
-                    ctx.out.line("  (none)")?;
-                } else {
-                    for m in &targets.members {
-                        let email = m
-                            .email
-                            .as_deref()
-                            .map(|e| format!(" <{e}>"))
-                            .unwrap_or_default();
-                        let admin = if m.is_admin { " (admin)" } else { "" };
-                        ctx.out.line(&format!("  {}{email}{admin}", m.name))?;
-                    }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Channels { json } => {
+            let (env, _runtime, session) = active_session(ctx, "channels")?;
+            let builders = crate::connectors::builders();
+            let channels = list_channels(
+                &ctx.home,
+                &session,
+                &builders,
+                &|key| env.get(key).map(str::to_owned),
+                &ctx.meter,
+                ctx.clock.now(),
+            )?;
+            if json {
+                ctx.out.json(&channels)?;
+            } else if channels.is_empty() {
+                ctx.out.line("(none)")?;
+            } else {
+                for ch in &channels {
+                    let visibility = if ch.is_private { "private" } else { "public" };
+                    ctx.out
+                        .line(&format!("{} ({visibility}, {})", ch.address, ch.id))?;
                 }
             }
             Ok(ExitCode::SUCCESS)

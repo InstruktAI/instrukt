@@ -139,13 +139,15 @@ onboarded company runs step 11, then step 7, then step 10.
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
    Record the company's purpose, work, each person's business function and area
-   ownership, documented service routes and access rules there. People's names
-   and canonical email addresses come automatically from the computed Company
-   Capabilities directory in committed `company.yaml`; identify every area
-   owner in company knowledge by canonical email address — recording who owns
-   business operations, HR, accounts, and platform administration — so the
+   ownership, documented service routes and access rules there. Identify every
+   area owner in company knowledge by canonical email address — recording who
+   owns business operations, HR, accounts, and platform administration — so the
    company's agent routes requests and escalations directly to the right person
-   without duplicating the directory or relying on first names.
+   without relying on first names; full workspace members and reachable channels
+   are discovered dynamically from the connected messaging workspace via
+   `instrukt company members` and `instrukt company channels`, while
+   `members.<member>` in `company.yaml` exists strictly for
+   `speaker_login: stored` MCP credential bindings.
    Record the company's public line from step 1 in its knowledge, and classify
    each authored snippet's `visibility` under `general/policy/artifact-scope`
    (`internal` default; `local` for computer-only operational notes; `public`

@@ -1,5 +1,6 @@
-//! Loopback HTTP tests for Slack target resolution (`TargetKind::Direct { recipient }`
-//! vs `TargetKind::Channel` for `Connector::direct_message` vs `Connector::answer`).
+//! Loopback HTTP tests for Slack member listing, channel listing, and target
+//! resolution (`TargetKind::Direct { recipient }` vs `TargetKind::Channel` for
+//! `Connector::direct_message` vs `Connector::answer`).
 
 use std::error::Error;
 use std::sync::Arc;
@@ -172,5 +173,222 @@ async fn resolve_target_populates_recipient_for_direct_targets_and_none_for_chan
     assert_eq!(by_channel_id.conversation, "CKNOW");
     assert_eq!(by_channel_id.kind, TargetKind::Channel);
 
+    Ok(())
+}
+
+struct StopOnDrop(Arc<Server>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.unblock();
+    }
+}
+
+async fn list_from_stub<T>(
+    handler: impl Fn(&str) -> Option<serde_json::Value> + Send + 'static,
+    list: impl AsyncFnOnce(Box<dyn Connector>) -> Result<T, ConnectorError>,
+) -> Result<T, Box<dyn Error>> {
+    let server = Arc::new(Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?);
+    let connector = open_slack(format!("http://{}/api", server.server_addr()))?;
+    let content_type = Header::from_bytes("Content-Type", "application/json")
+        .map_err(|()| "invalid Slack fixture content type")?;
+    let stop = StopOnDrop(Arc::clone(&server));
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut outcome = Ok(());
+        for req in server.incoming_requests() {
+            let path = req.url().to_owned();
+            let body = handler(&path).unwrap_or_else(|| {
+                // A request spends allowance even if the connector ignores its response.
+                outcome = Err(format!("unexpected Slack request: {path}"));
+                json!({"ok": false, "error": "unexpected_request"})
+            });
+            let response =
+                Response::from_string(body.to_string()).with_header(content_type.clone());
+            req.respond(response)
+                .map_err(|err| format!("writing Slack response for {path}: {err}"))?;
+        }
+        outcome
+    });
+    let result = list(connector).await;
+    drop(stop);
+    worker.await??;
+    Ok(result?)
+}
+
+#[tokio::test]
+async fn list_members_paginates_filters_normalizes_and_skips_channel_api() -> TestResult {
+    let handler = |path: &str| {
+        let body = if path.starts_with("/api/auth.test") {
+            json!({"ok": true, "user_id": "UBOT", "team_id": "T1"})
+        } else if path.starts_with("/api/users.list") && !path.contains("cursor=p2") {
+            json!({
+                "ok": true,
+                "members": [
+                    {
+                        "id": "UBOB",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_admin": false,
+                        "real_name": "Bob Builder",
+                        "profile": {"display_name": "Bob", "email": "bob@acme.test"}
+                    },
+                    {
+                        "id": "UBOT2",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": true,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "Deploy Bot",
+                        "profile": {"display_name": "Deploy", "email": "bot@acme.test"}
+                    },
+                    {
+                        "id": "USLACKBOT",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "Slackbot",
+                        "profile": {"display_name": "Slackbot"}
+                    },
+                    {
+                        "id": "UDELETED",
+                        "team_id": "T1",
+                        "deleted": true,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "Former",
+                        "profile": {"display_name": "Former", "email": "gone@acme.test"}
+                    },
+                    {
+                        "id": "UGUEST",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": true,
+                        "is_ultra_restricted": false,
+                        "real_name": "Guest",
+                        "profile": {"display_name": "Guest", "email": "guest@acme.test"}
+                    }
+                ],
+                "response_metadata": {"next_cursor": "p2"}
+            })
+        } else if path.starts_with("/api/users.list") && path.contains("cursor=p2") {
+            json!({
+                "ok": true,
+                "members": [
+                    {
+                        "id": "UALICE",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_admin": true,
+                        "real_name": "Alice Admin",
+                        "profile": {"display_name": "Alice", "email": "ALICE@Acme.Test"}
+                    },
+                    {
+                        "id": "UCAROL",
+                        "team_id": "T1",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "is_admin": false,
+                        "real_name": "Carol",
+                        "profile": {"display_name": "Carol"}
+                    },
+                    {
+                        "id": "UEXT",
+                        "team_id": "TOTHER",
+                        "deleted": false,
+                        "is_bot": false,
+                        "is_restricted": false,
+                        "is_ultra_restricted": false,
+                        "real_name": "External",
+                        "profile": {"display_name": "External", "email": "ext@other.test"}
+                    }
+                ],
+                "response_metadata": {"next_cursor": ""}
+            })
+        } else {
+            return None;
+        };
+        Some(body)
+    };
+    let members = list_from_stub(handler, async |connector| connector.list_members().await).await?;
+    insta::assert_json_snapshot!(members, @r##"
+    [
+      {
+        "id": "UALICE",
+        "name": "Alice",
+        "email": "alice@acme.test",
+        "is_admin": true
+      },
+      {
+        "id": "UBOB",
+        "name": "Bob",
+        "email": "bob@acme.test",
+        "is_admin": false
+      },
+      {
+        "id": "UCAROL",
+        "name": "Carol",
+        "is_admin": false
+      }
+    ]
+    "##);
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestResult {
+    let handler = |path: &str| {
+        let body = if path.starts_with("/api/users.conversations") && !path.contains("cursor=c2") {
+            json!({
+                "ok": true,
+                "channels": [
+                    {"id": "C_OPS", "name": "ops", "is_private": true, "is_archived": false},
+                    {"id": "C_OLD", "name": "archived-old", "is_private": false, "is_archived": true}
+                ],
+                "response_metadata": {"next_cursor": "c2"}
+            })
+        } else if path.starts_with("/api/users.conversations") && path.contains("cursor=c2") {
+            json!({
+                "ok": true,
+                "channels": [
+                    {"id": "C_GEN", "name": "general", "is_private": false, "is_archived": false}
+                ],
+                "response_metadata": {"next_cursor": ""}
+            })
+        } else {
+            return None;
+        };
+        Some(body)
+    };
+    let channels =
+        list_from_stub(handler, async |connector| connector.list_channels().await).await?;
+    insta::assert_json_snapshot!(channels, @r##"
+    [
+      {
+        "id": "C_GEN",
+        "name": "general",
+        "address": "#general",
+        "is_private": false
+      },
+      {
+        "id": "C_OPS",
+        "name": "ops",
+        "address": "#ops",
+        "is_private": true
+      }
+    ]
+    "##);
     Ok(())
 }

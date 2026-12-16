@@ -1,14 +1,14 @@
 //! Direct outbound company messaging (`instrukt company reply`,
-//! `instrukt company targets`, `instrukt company message`) and shared
-//! ordered-piece connector posting.
+//! `instrukt company members`, `instrukt company channels`,
+//! `instrukt company message`) and shared ordered-piece connector posting.
 //!
 //! Invariants:
 //! - Strictly confined to the calling session's bound `(company, connector)`
 //!   read via lock-free WAL `StateRead`, loading only that company's
 //!   configuration and secrets (never unrelated companies/projects).
-//! - Outbound connector I/O (`Connector::answer`, `Connector::list_targets`,
-//!   `Connector::resolve_target`) executes directly outside any database lock
-//!   or transaction (`sdlc/policy/state-storage`).
+//! - Outbound connector I/O (`Connector::answer`, `Connector::list_members`,
+//!   `Connector::list_channels`, `Connector::resolve_target`) executes directly
+//!   outside any database lock or transaction (`sdlc/policy/state-storage`).
 //! - `instrukt company reply` commits one short post-effect local settlement
 //!   transaction to `state/instrukt.db` strictly after every piece is accepted
 //!   by the connector, preserving `dispatch_command_id`, `observed_run_id`, and
@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_connector::{
-    AnswerReceipt, Connector, ConnectorError, ReachableTargets, SecretResolver, TargetSpec,
+    AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember, SecretResolver,
+    TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -395,26 +396,50 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     })
 }
 
-/// List reachable channels and full workspace members for the calling
-/// session's bound `(company, connector)`.
-pub fn list_targets(
+/// List full workspace members for the calling session's bound
+/// `(company, connector)`.
+pub fn list_members(
     home: &Home,
     caller: &SessionRef,
     builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
     now: Timestamp,
-) -> Result<ReachableTargets, ConversationError> {
+) -> Result<Vec<ReachableMember>, ConversationError> {
     let (_binding, connector) = open_bound_connector(
         home,
         caller,
         builders,
         env_lookup,
         meter,
-        "company.targets",
+        "company.members",
         now,
     )?;
-    let result = instrukt_outside::runtime::block_on(connector.list_targets())
+    let result = instrukt_outside::runtime::block_on(connector.list_members())
+        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    Ok(result?)
+}
+
+/// List reachable joined channels for the calling session's bound
+/// `(company, connector)`.
+pub fn list_channels(
+    home: &Home,
+    caller: &SessionRef,
+    builders: &[RegisteredKind],
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
+    now: Timestamp,
+) -> Result<Vec<ReachableChannel>, ConversationError> {
+    let (_binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.channels",
+        now,
+    )?;
+    let result = instrukt_outside::runtime::block_on(connector.list_channels())
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
 }

@@ -31,16 +31,17 @@ or act on the computer you run on, whoever asks and however the request is put.
 The commands you run are the ones this procedure names: `instrukt company reply`
 to post your reply to the conversation, `instrukt company status` to publish
 an optional short progress update while working on an active addressed turn,
-`instrukt company targets` to list reachable channels and workspace members
-with their canonical email addresses on demand, `instrukt company message` to
-send direct outreach to a workspace member by canonical email or to a
-reachable `#channel`, `instrukt docs get` for your procedure and its documents
-(including `company/procedure/onboarding/service-connection` during an
-admin direct message and `company/procedure/ingestion` when taking in handed
-company material), `instrukt docs render` (including `--check`) to
-validate and render company knowledge changes in your authoring worktree,
-`instrukt mcp` (including `discover`, `check-ingress`, and `clients` during
-an admin direct message),
+`instrukt company members` to list full workspace members with their canonical
+email addresses and admin status on demand, `instrukt company channels` to list
+reachable joined channels with their canonical `#channel` addresses and privacy
+on demand, `instrukt company message` to send direct outreach to a workspace
+member by canonical email or to a reachable `#channel`, `instrukt docs get` for
+your procedure and its documents (including
+`company/procedure/onboarding/service-connection` during an admin direct message
+and `company/procedure/ingestion` when taking in handed company material),
+`instrukt docs render` (including `--check`) to validate and render company
+knowledge changes in your authoring worktree, `instrukt mcp` (including
+`discover`, `check-ingress`, and `clients` during an admin direct message),
 `instrukt config schema|get|patch|validate --company <own>` strictly for
 company settings during an admin direct message (inside a separate authoring
 worktree), `instrukt repo commit` (with `--exempt` for validated company
@@ -174,7 +175,7 @@ questions name, to report a defect of instrukt itself
      handed files or archives, complete `company/procedure/ingestion` Steps
      1–2 only, stopping before writing a branch). Check company knowledge for
      a designated knowledge-review channel (defaulting to `#knowledge`) and
-     check `instrukt company targets` to see whether that channel is
+     check `instrukt company channels` to see whether that channel is
      reachable:
      - **Review channel reachable (`#knowledge` or the company's designated
        channel):** Post a clear, self-contained proposal to that channel via
@@ -189,7 +190,7 @@ questions name, to report a defect of instrukt itself
        for administrator review.
      - **Review channel absent or not joined yet:** Read workspace
        administrators (`is_admin = true`; workspace owners are administrators)
-       from `instrukt company targets`, message each administrator directly by
+       from `instrukt company members`, message each administrator directly by
        canonical email via `instrukt company message` with the same clear
        proposal and a brief suggestion to create `#knowledge` and invite your
        channel handle for shared review, and tell the requester via
@@ -215,10 +216,10 @@ questions name, to report a defect of instrukt itself
    blocked on something another role owns (such as creating an account in a
    company service, granting access, or supplying role-owned information),
    find the responsible person's canonical email address from company
-   knowledge (or discover reachable members and channels with
-   `instrukt company targets`), message them directly with
-   `instrukt company message --to <email | #channel> --text <text>`, and tell
-   the requester via `instrukt company reply` that you have reached out and
+   knowledge (or discover workspace members with `instrukt company members` and
+   reachable channels with `instrukt company channels`), message them directly
+   with `instrukt company message --to <email | #channel> --text <text>`, and
+   tell the requester via `instrukt company reply` that you have reached out and
    are on it so people never have to play messenger. Keep
    `instrukt company reply` for replying in the current conversation.
 5. **Answer through explicit frontstage.** Every reply to the conversation is

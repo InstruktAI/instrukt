@@ -127,7 +127,8 @@ preserving todos → runner → runtime → core. The runner likewise declares
 conversation hosting in `instrukt run` and the conversation assignment lookup;
 `instrukt-company` implements them (along with direct explicit replies for
 `instrukt company reply`, direct outreach for `instrukt company message`,
-target discovery for `instrukt company targets`, and curated status updates for
+workspace member and reachable channel discovery for `instrukt company members`
+and `instrukt company channels`, and curated status updates for
 `instrukt company status`) and the CLI wires them, preserving
 company → runner → runtime → core. Blueprint supplies its release-owned tool
 lifecycle to runner's module installation; runner consumes that API rather than
@@ -309,10 +310,13 @@ and terminal error replies) execute directly through the connector without a
 pre-effect local outbox database (`sdlc/policy/state-storage`), with
 `instrukt company reply` committing only a short post-effect settlement write
 in `state/instrukt.db` after connector acceptance (never holding
-`state/writer.lock` across external network I/O). Synchronous read-only or
-single-file company commands (`instrukt company targets`,
-`instrukt company message`, `instrukt company status`, `instrukt mcp`, and
-`post-commit` knowledge proposals) never acquire `state/writer.lock`. Legacy
+`state/writer.lock` across external network I/O). The binding reads for
+`instrukt company members`, `instrukt company channels`, `instrukt company message`,
+`instrukt company status`, `instrukt mcp`, and `post-commit` knowledge proposals
+take no writer lock. Discovery also runs connector calls without that lock.
+After output, the CLI hands off any outside-call counts in a short transaction
+that can wait for the shared writer lock
+(`project/instrukt/design/architecture/outside-gate`). Legacy
 `state/company-turn-status/*.json` currently remains on disk as a fenced
 divergence tracked in `project/instrukt/design/architecture/homes` (not a
 pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`

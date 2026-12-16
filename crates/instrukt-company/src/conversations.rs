@@ -44,8 +44,8 @@ pub use _ephemeral::EphemeralTracker;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
 pub use _migration::company_migration;
 pub use _outbound::{
-    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_targets, send_explicit_reply,
-    send_outreach, split,
+    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_channels, list_members,
+    send_explicit_reply, send_outreach, split,
 };
 pub use _ports::Ports;
 pub use _speaker::{

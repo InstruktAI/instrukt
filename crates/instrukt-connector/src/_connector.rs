@@ -10,8 +10,8 @@ use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, Captured,
     ConnectorError, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Incoming, Limits,
-    PermissionCheck, Place, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason,
-    ResolvedTarget, Status, TargetError, TargetSpec,
+    PermissionCheck, Place, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
+    RefusalReason, ResolvedTarget, Status, TargetError, TargetSpec,
 };
 
 /// The host's side of [`Connector::listen`].
@@ -104,10 +104,16 @@ pub trait Connector: Send + Sync {
     /// Show `state` at `place`, or clear what is shown there with `None`;
     /// best effort.
     async fn status(&self, place: &Place, state: Option<&Status>) -> Result<(), ConnectorError>;
-    /// List reachable channels and full workspace members for this connector.
-    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
+    /// List full workspace members for this connector.
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
         Err(ConnectorError::new(
-            "this connector does not support listing targets",
+            "this connector does not support listing members",
+        ))
+    }
+    /// List reachable joined channels for this connector.
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support listing channels",
         ))
     }
     /// Resolve a target address (`email`, `#channel`, or raw conversation id)
