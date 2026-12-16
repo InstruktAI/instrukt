@@ -4,12 +4,13 @@
 # `make lint test` and cannot express a macOS runner running the full nextest
 # suite and the doctests. The way back is ci.yml's.
 #
-# The full macOS suite (project/instrukt/policy/testing). No pull request and
-# no push to main runs it: edge-release.yml calls it on a green head of main,
-# release.yml calls it on a tagged revision, and workflow_dispatch runs it by
-# hand (with optional stt_timings, test_filter, candidate_ref, and
+# CI's macOS check (project/instrukt/policy/testing). No pull request and no
+# push to main runs it: edge-release.yml calls it on an eligible head of main
+# with selected Rust packages (or full workspace on fallback), release.yml
+# calls it for the full workspace on a tagged revision, and workflow_dispatch
+# runs it by hand (with optional stt_timings, test_filter, candidate_ref, and
 # candidate_sha inputs for diagnostic, filtered, or candidate-verification
-# runs; default dispatch and workflow_call run the full suite).
+# runs; default dispatch and un-narrowed workflow_call run the full suite).
 name: macos
 
 on:
