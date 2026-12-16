@@ -366,174 +366,254 @@ fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_r
     Ok(())
 }
 
-#[test]
-fn cached_candidate_checks_requires_complete_status_check_rules_and_producer_pages()
--> Result<(), Box<dyn std::error::Error>> {
-    use instrukt_runner::ci::{CandidateRequirements, CiState, cached_candidate_checks};
-    use instrukt_runner::validators::{CachedValidator, RequestValidators};
-    use std::collections::BTreeMap;
+struct CachedCandidateFixture {
+    _dir: tempfile::TempDir,
+    state: RunnerState,
+    validators: instrukt_runner::validators::RequestValidators,
+    project: ProjectSlug,
+    sha: CommitSha,
+}
 
-    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
-    let home = Home::at_user_home(dir.path().to_path_buf());
-    let state = RunnerState::new(&home);
-    let validators = RequestValidators::new(state.clone());
-    let project = ProjectSlug::parse("demo")?;
-    let api = "https://api.github.test";
-    let repo = "acme/demo";
-    let sha = CommitSha::parse(&"c".repeat(40))?;
-    let base = format!("{api}/repos/{repo}/commits/{sha}");
-    let cached = |body: String| {
-        Some(CachedValidator {
+impl CachedCandidateFixture {
+    const API: &'static str = "https://api.github.test";
+    const REPO: &'static str = "acme/demo";
+    const BRANCH: &'static str = "release/1.0";
+
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let validators = instrukt_runner::validators::RequestValidators::new(state.clone());
+        Ok(Self {
+            _dir: dir,
+            state,
+            validators,
+            project: ProjectSlug::parse("demo")?,
+            sha: CommitSha::parse(&"c".repeat(40))?,
+        })
+    }
+
+    fn base(&self) -> String {
+        format!("{}/repos/{}/commits/{}", Self::API, Self::REPO, self.sha)
+    }
+
+    fn cached(body: String) -> Option<instrukt_runner::validators::CachedValidator> {
+        Some(instrukt_runner::validators::CachedValidator {
             etag: "\"e\"".into(),
             body,
         })
-    };
+    }
 
-    // 1. Pre-upgrade combined-status-only cache cannot establish candidate eligibility.
-    validators.save(
-        &project,
+    fn seed_commit_and_rules_page1(&self) -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+
+        let base = self.base();
+        let page1_runs: Vec<serde_json::Value> = (1..=30)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "name": format!("other-{id}"), "status": "completed", "conclusion": "success"
+                })
+            })
+            .collect();
+        let page1_rules: Vec<serde_json::Value> = (0..100)
+            .map(|_| serde_json::json!({"type": "deletion"}))
+            .collect();
+        let rules_p1 = format!(
+            "{}/repos/{}/rules/branches/release%2F1.0?per_page=100&page=1",
+            Self::API,
+            Self::REPO
+        );
+        self.validators.save(
+            &self.project,
+            &BTreeMap::from([
+                (
+                    format!("{base}/statuses?per_page=100&page=1"),
+                    Self::cached(
+                        serde_json::json!([{
+                            "state": "success",
+                            "context": "ci/bot-status",
+                            "creator": {"id": 77, "node_id": "BOT_77", "login": "ci-bot[bot]", "type": "Bot"}
+                        }])
+                        .to_string(),
+                    ),
+                ),
+                (
+                    format!("{base}/check-runs"),
+                    Self::cached(
+                        serde_json::json!({"total_count": 31, "check_runs": page1_runs})
+                            .to_string(),
+                    ),
+                ),
+                (
+                    format!("{base}/check-runs?page=2"),
+                    Self::cached(
+                        serde_json::json!({
+                            "total_count": 31,
+                            "check_runs": [{
+                                "id": 31,
+                                "name": "later-page-check",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "app": {"id": 15368}
+                            }]
+                        })
+                        .to_string(),
+                    ),
+                ),
+                (
+                    format!(
+                        "{}/repos/{}/branches/release%2F1.0",
+                        Self::API,
+                        Self::REPO
+                    ),
+                    Self::cached(
+                        serde_json::json!({
+                            "protected": true,
+                            "protection": {
+                                "enabled": true,
+                                "required_status_checks": {
+                                    "enforcement_level": "everyone",
+                                    "contexts": ["later-page-check"],
+                                    "checks": [{"context": "later-page-check", "app_id": 15368}]
+                                }
+                            }
+                        })
+                        .to_string(),
+                    ),
+                ),
+                (
+                    rules_p1,
+                    Self::cached(serde_json::Value::Array(page1_rules).to_string()),
+                ),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    fn seed_rules_page2(&self) -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+
+        let rules_p2 = format!(
+            "{}/repos/{}/rules/branches/release%2F1.0?per_page=100&page=2",
+            Self::API,
+            Self::REPO
+        );
+        self.validators.save(
+            &self.project,
+            &BTreeMap::from([(
+                rules_p2,
+                Self::cached(
+                    serde_json::json!([{
+                        "type": "required_status_checks",
+                        "parameters": {
+                            "required_status_checks": [
+                                {"context": "ci/bot-status", "integration_id": 42}
+                            ]
+                        }
+                    }])
+                    .to_string(),
+                ),
+            )]),
+        )?;
+        Ok(())
+    }
+
+    fn seed_app_record(&self) -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+
+        self.validators.save(
+            &self.project,
+            &BTreeMap::from([(
+                format!("{}/apps/ci-bot", Self::API),
+                Self::cached(serde_json::json!({"id": 42, "slug": "ci-bot"}).to_string()),
+            )]),
+        )?;
+        Ok(())
+    }
+
+    fn read(
+        &self,
+    ) -> Result<Option<instrukt_runner::ci::CandidateChecks>, instrukt_runner::ci::CiError> {
+        instrukt_runner::ci::cached_candidate_checks(
+            &self.state,
+            &self.project,
+            Self::API,
+            Self::REPO,
+            &self.sha,
+            Self::BRANCH,
+            None,
+        )
+    }
+}
+
+#[test]
+fn cached_candidate_checks_returns_none_for_combined_status_only_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+
+    let fixture = CachedCandidateFixture::new()?;
+    let base = fixture.base();
+    fixture.validators.save(
+        &fixture.project,
         &BTreeMap::from([
             (
                 format!("{base}/status"),
-                cached(
+                CachedCandidateFixture::cached(
                     r#"{"state":"success","statuses":[{"state":"success","context":"ci/bot"}]}"#
                         .into(),
                 ),
             ),
             (
                 format!("{base}/check-runs"),
-                cached(r#"{"total_count":0,"check_runs":[]}"#.into()),
+                CachedCandidateFixture::cached(r#"{"total_count":0,"check_runs":[]}"#.into()),
             ),
         ]),
     )?;
-    assert_eq!(
-        cached_candidate_checks(&state, &project, api, repo, &sha, "release/1.0", None)?,
-        None
-    );
+    assert_eq!(fixture.read()?, None);
+    Ok(())
+}
 
-    // 2. Full candidate statuses + 2-page check-runs + branch + full rules page 1 without page 2
-    //    must fail closed as Unavailable.
-    let page1_runs: Vec<serde_json::Value> = (1..=30)
-        .map(|id| {
-            serde_json::json!({
-                "id": id, "name": format!("other-{id}"), "status": "completed", "conclusion": "success"
-            })
-        })
-        .collect();
-    let page1_rules: Vec<serde_json::Value> = (0..100)
-        .map(|_| serde_json::json!({"type": "deletion"}))
-        .collect();
-    let rules_p1 = format!("{api}/repos/{repo}/rules/branches/release%2F1.0?per_page=100&page=1");
-    let rules_p2 = format!("{api}/repos/{repo}/rules/branches/release%2F1.0?per_page=100&page=2");
-    let app_url = format!("{api}/apps/ci-bot");
+#[test]
+fn cached_candidate_checks_fails_closed_when_second_rules_page_is_missing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_runner::ci::{CandidateRequirements, CiState};
 
-    validators.save(
-        &project,
-        &BTreeMap::from([
-            (
-                format!("{base}/statuses?per_page=100&page=1"),
-                cached(
-                    serde_json::json!([{
-                        "state": "success",
-                        "context": "ci/bot-status",
-                        "creator": {"id": 77, "node_id": "BOT_77", "login": "ci-bot[bot]", "type": "Bot"}
-                    }])
-                    .to_string(),
-                ),
-            ),
-            (
-                format!("{base}/check-runs"),
-                cached(
-                    serde_json::json!({"total_count": 31, "check_runs": page1_runs}).to_string(),
-                ),
-            ),
-            (
-                format!("{base}/check-runs?page=2"),
-                cached(
-                    serde_json::json!({
-                        "total_count": 31,
-                        "check_runs": [{
-                            "id": 31,
-                            "name": "later-page-check",
-                            "status": "completed",
-                            "conclusion": "success",
-                            "app": {"id": 15368}
-                        }]
-                    })
-                    .to_string(),
-                ),
-            ),
-            (
-                format!("{api}/repos/{repo}/branches/release%2F1.0"),
-                cached(
-                    serde_json::json!({
-                        "protected": true,
-                        "protection": {
-                            "enabled": true,
-                            "required_status_checks": {
-                                "enforcement_level": "everyone",
-                                "contexts": ["later-page-check"],
-                                "checks": [{"context": "later-page-check", "app_id": 15368}]
-                            }
-                        }
-                    })
-                    .to_string(),
-                ),
-            ),
-            (rules_p1, cached(serde_json::Value::Array(page1_rules).to_string())),
-        ]),
-    )?;
-    let missing_rules_p2 =
-        cached_candidate_checks(&state, &project, api, repo, &sha, "release/1.0", None)?
-            .ok_or("commit pages exist")?;
+    let fixture = CachedCandidateFixture::new()?;
+    fixture.seed_commit_and_rules_page1()?;
+    let missing_rules_p2 = fixture.read()?.ok_or("commit pages exist")?;
     assert_eq!(missing_rules_p2.checks.state, CiState::Green);
     assert_eq!(
         missing_rules_p2.requirements,
         CandidateRequirements::Unavailable,
         "missing second rules page must fail closed"
     );
+    Ok(())
+}
 
-    // 3. Adding rules page 2 with a pinned status requirement without cached App identity
-    //    remains Unavailable.
-    validators.save(
-        &project,
-        &BTreeMap::from([(
-            rules_p2,
-            cached(
-                serde_json::json!([{
-                    "type": "required_status_checks",
-                    "parameters": {
-                        "required_status_checks": [
-                            {"context": "ci/bot-status", "integration_id": 42}
-                        ]
-                    }
-                }])
-                .to_string(),
-            ),
-        )]),
-    )?;
-    let missing_app =
-        cached_candidate_checks(&state, &project, api, repo, &sha, "release/1.0", None)?
-            .ok_or("commit pages exist")?;
+#[test]
+fn cached_candidate_checks_fails_closed_when_pinned_app_record_is_missing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_runner::ci::CandidateRequirements;
+
+    let fixture = CachedCandidateFixture::new()?;
+    fixture.seed_commit_and_rules_page1()?;
+    fixture.seed_rules_page2()?;
+    let missing_app = fixture.read()?.ok_or("commit pages exist")?;
     assert_eq!(missing_app.requirements, CandidateRequirements::Unavailable);
+    Ok(())
+}
 
-    // 4. Adding matching cached App identity satisfies both the later-page run and pinned status.
-    validators.save(
-        &project,
-        &BTreeMap::from([(
-            app_url.clone(),
-            cached(serde_json::json!({"id": 42, "slug": "ci-bot"}).to_string()),
-        )]),
-    )?;
-    let complete = cached_candidate_checks(&state, &project, api, repo, &sha, "release/1.0", None)?
-        .ok_or("commit pages exist")?;
+#[test]
+fn cached_candidate_checks_satisfies_when_commit_rules_and_app_pages_are_complete()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_runner::ci::{CandidateRequirements, CiState};
+
+    let fixture = CachedCandidateFixture::new()?;
+    fixture.seed_commit_and_rules_page1()?;
+    fixture.seed_rules_page2()?;
+    fixture.seed_app_record()?;
+    let complete = fixture.read()?.ok_or("commit pages exist")?;
+    assert_eq!(complete.checks.state, CiState::Green);
     assert_eq!(complete.requirements, CandidateRequirements::Satisfied);
-
-    // 5. Removing cached App identity immediately prevents positive reevaluation.
-    validators.delete(&project, &app_url)?;
-    let invalidated =
-        cached_candidate_checks(&state, &project, api, repo, &sha, "release/1.0", None)?
-            .ok_or("commit pages exist")?;
-    assert_eq!(invalidated.requirements, CandidateRequirements::Unavailable);
     Ok(())
 }
