@@ -76,6 +76,37 @@ URL or an attachment on a context message does not authorize retrieval.
 It fetches content only after admission and reports inaccessible files
 under `project/instrukt/spec/feature/company/message-attachments`.
 
+### Microsoft call cost
+
+Count every Microsoft request as charged, including failures after sending,
+under its caller (`sdlc/policy/outside-call-cost`). A healthy idle connector
+makes zero calls per hour, regardless of the number of registrations, people
+or installed conversations. Schema inspection and validation are local.
+
+- **Startup and credentials.** Each registration needs one token exchange
+  per required audience and one read per mapping probe or page. A missing
+  or expired token adds one exchange for that audience on demand.
+- **Intake.** A signing-key refresh costs up to two reads for discovery
+  and keys. Concurrent verifications share a refresh. With current keys,
+  an ignored activity costs zero calls.
+- **Standing and discussion.** Each addressed question costs one speaker
+  lookup and one call per mapping read, membership batch or active assignment
+  page, including batches for groups assigned a role. After admission, add
+  one team lookup when needed, one read per addressed record or discussion
+  page fetched and one per selected speaker who needs enrichment. Personal
+  chat needs no history read.
+- **Files.** Count one call per drive, folder or item lookup and per page of
+  roster, permissions, site group or directory membership. Count each
+  association and access recheck again. A personal lookup by relative path
+  adds one item read. Content costs up to two requests per fetch, including
+  any separate download after a redirect.
+- **Posting.** Each answer part, notice, refusal, private message or
+  supported status operation costs one send.
+
+Each repeated attempt costs the requests it actually sends. Growth follows
+the registrations started and the batches, pages, files and posts needed
+for active requests. No periodic tenant scan contributes to the count.
+
 ## Use cases
 
 ### UC-TM1: Ask privately in Teams
