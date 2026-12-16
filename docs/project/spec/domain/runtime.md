@@ -408,9 +408,16 @@ This context emits no events.
   (installed once at CLI startup) for validating `runner.runtime`, capability
   prerequisites, and instruction rendering, plus environment-only
   caller-identity lookup wired by the CLI.
+<!-- planned-change:orchestrator-thread-link-on-issue -->
 - **Runtime → work** — Customer / Supplier: supplies runtime session references
   stored on todos and review evidence without translating native runtime
   mechanics.
+<!-- change:orchestrator-thread-link-on-issue -->
+- **Runtime → work** — Customer / Supplier. Runtime supplies the session
+  references stored on todos and review evidence. It resolves a reference
+  for publication through `project/instrukt/spec/feature/runtime/adapter`,
+  keeping native runtime mechanics out of work.
+<!-- /planned-change:orchestrator-thread-link-on-issue -->
 - **Runtime → workflow** — Customer / Supplier: supplies the runtime capability
   vocabulary referenced in `workflow.yaml` `requires`.
 - **External agent runtimes** — Anti-corruption layer (ACL): each concrete

@@ -202,6 +202,12 @@ Maintenance attention adds these crossings
 | work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request lookup and opening answer that GitHub cannot be asked apart from a refusal, as the proposal credential's readiness does |
 | runner → workflow | Published language | The project `instrukt.upkeep.*` families wake the project's integrator, a company home's included; they authorize nothing by themselves |
 
+<!-- planned:orchestrator-thread-link-on-issue -->
+Runtime also supplies work with the publishable conversation address for a
+session reference through `project/instrukt/spec/feature/runtime/adapter`.
+Work selects the session for `project/instrukt/spec/feature/work/github-record`.
+<!-- /planned:orchestrator-thread-link-on-issue -->
+
 The evaluation report across computers adds these crossings
 (`project/instrukt/spec/feature/work/eval-report`). The runner owns the fleet
 query and the fleet membership record (`project/instrukt/spec/domain/runner`);

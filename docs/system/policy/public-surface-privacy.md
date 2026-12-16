@@ -30,6 +30,17 @@ visibility: local
   placeholders in examples, tests, fixtures, snapshots, and documentation.
   Legitimate public project identities, public upstream references, bot or
   platform attribution, and required provenance remain permitted.
+<!-- planned:orchestrator-thread-link-on-issue -->
+- **Judge a reference by what it reveals and what it grants.**
+  An opaque reference is safe to publish only when it resolves for readers
+  who already have access and reveals nothing private to anyone else. For
+  example, a conversation link can take an authorized reader to the discussion
+  while showing everyone else only a generic invitation to open the app.
+  Check both the address itself and what following it reveals. A reference
+  that describes private infrastructure or lets a reader locate, reach or map
+  it stays private, even behind a sign-in screen. Encoding an excluded value
+  does not make it safe. All exclusions above still apply.
+<!-- /planned:orchestrator-thread-link-on-issue -->
 - **Keep company-restricted facts inside their own private boundary.**
   A company's restricted private home may retain that company's own authorized
   business facts and member contacts under its governing authority while still

@@ -36,6 +36,15 @@ structured inputs and structured results. A session reference is
 | `list` | Takes a registered project checkout; returns operator-facing session summaries with native identity, display title, neutral state, and available native activity timestamps with provenance. |
 | `thread_link` | Best-effort optional lookup on a native session reference returning an `http`/`https` deep link opening that session in the runtime's UI when available, or `Ok(None)` when absent or unsupported (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 
+<!-- planned:orchestrator-thread-link-on-issue -->
+For publication, the thread lookup has a stricter form. It returns a stable
+HTTPS address for exactly the requested session only when the adapter can
+establish that the reference satisfies `system/policy/public-surface-privacy`.
+The default is no address. A missing conversation, an unsupported link or an
+unsafe address also yields none. A failed observation is a distinct error.
+An address suitable for a private notification alone never qualifies.
+<!-- /planned:orchestrator-thread-link-on-issue -->
+
 A turn file is a name, a media type and its bytes, held in memory by the
 caller; a name and a media type are never blank. A start takes its turn files
 beside its request, so a start request a caller captures and replays holds
