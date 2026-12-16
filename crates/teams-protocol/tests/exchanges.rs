@@ -25,6 +25,7 @@ use teams_protocol::{
     TransportError, VerifiedActivity, parse_connected_group_claim, strip_bot_mentions_html,
     verify_activity,
 };
+use tokio::sync::Notify;
 use url::Url;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -159,6 +160,37 @@ impl HttpTransport for ScriptedTransport {
     }
 }
 
+struct BlockingFirstRequestTransport {
+    first_entered: Arc<Notify>,
+    release_first: Arc<Notify>,
+    remaining: Mutex<VecDeque<Responder>>,
+    blocked_once: Mutex<bool>,
+}
+
+#[async_trait]
+impl HttpTransport for BlockingFirstRequestTransport {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let should_block = {
+            let mut flag = lock(&self.blocked_once);
+            if !*flag {
+                *flag = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_block {
+            self.first_entered.notify_waiters();
+            self.release_first.notified().await;
+            return Err(TransportError::Timeout);
+        }
+        let Some(next) = lock(&self.remaining).pop_front() else {
+            return Err(TransportError::Rejected("unexpected extra HTTP request"));
+        };
+        next(&request)
+    }
+}
+
 fn json_ok(value: Value) -> Responder {
     Box::new(move |_| {
         Ok(HttpResponse {
@@ -203,37 +235,25 @@ fn movable_clock(start: Timestamp) -> (Arc<Mutex<Timestamp>>, Clock) {
     (cell, clock)
 }
 
+fn sample_bot_creds() -> Result<BotCredentials, Box<dyn Error>> {
+    Ok(BotCredentials::new(
+        TENANT_ID.into(),
+        BOT_APP_ID.into(),
+        "bot-secret-value".into(),
+        1,
+    )?)
+}
+
 #[tokio::test]
-async fn bot_verifier_rejects_wrong_audience_missing_endorsement_mismatched_service_url_and_rotates_keys()
--> TestResult {
+async fn bot_verifier_rejects_wrong_audience() -> TestResult {
     let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
-    let (clock_cell, clock) = movable_clock(start);
+    let (_, clock) = movable_clock(start);
     let key1 = EphemeralRsa::generate()?;
-    let key2 = EphemeralRsa::generate()?;
-    let unendorsed = EphemeralRsa::generate()?;
-
-    let jwks1 = json!({
-        "keys": [
-            key1.jwk("k1", &[MSTEAMS_ENDORSEMENT]),
-            unendorsed.jwk("k-no-teams", &["webchat"]),
-        ]
-    });
-    let jwks2 = json!({
-        "keys": [
-            key2.jwk("k2", &[MSTEAMS_ENDORSEMENT]),
-        ]
-    });
-
-    let transport = ScriptedTransport::new(vec![
-        openid_response(),
-        json_ok(jwks1),
-        openid_response(),
-        json_ok(jwks2),
-    ]);
-    let verifier = BotTokenVerifier::new(transport.clone(), clock);
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
     let expected_url = Url::parse(SERVICE_URL)?;
 
-    // Wrong audience rejected.
     let wrong_aud = sign_bot_jwt(&key1, "k1", "other-app", SERVICE_URL, start)?;
     assert!(matches!(
         verifier
@@ -241,8 +261,19 @@ async fn bot_verifier_rejects_wrong_audience_missing_endorsement_mismatched_serv
             .await,
         Err(ProtocolError::AuthFailed("audience mismatch"))
     ));
+    Ok(())
+}
 
-    // Missing msteams endorsement rejected.
+#[tokio::test]
+async fn bot_verifier_rejects_missing_msteams_endorsement() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let unendorsed = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [unendorsed.jwk("k-no-teams", &["webchat"])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
     let no_endorse = sign_bot_jwt(&unendorsed, "k-no-teams", BOT_APP_ID, SERVICE_URL, start)?;
     assert!(matches!(
         verifier
@@ -252,8 +283,19 @@ async fn bot_verifier_rejects_wrong_audience_missing_endorsement_mismatched_serv
             "signing key lacks msteams endorsement"
         ))
     ));
+    Ok(())
+}
 
-    // Mismatched serviceUrl rejected.
+#[tokio::test]
+async fn bot_verifier_rejects_mismatched_service_url() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
     let wrong_svc = sign_bot_jwt(
         &key1,
         "k1",
@@ -267,24 +309,42 @@ async fn bot_verifier_rejects_wrong_audience_missing_endorsement_mismatched_serv
             .await,
         Err(ProtocolError::AuthFailed("serviceUrl claim mismatch"))
     ));
+    Ok(())
+}
 
-    // Valid token with k1 succeeds using warm cache (0 extra requests).
+#[tokio::test]
+async fn bot_verifier_rotates_jwks_after_ttl_and_drops_stale_keys() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (clock_cell, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let key2 = EphemeralRsa::generate()?;
+    let jwks1 = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let jwks2 = json!({ "keys": [key2.jwk("k2", &[MSTEAMS_ENDORSEMENT])] });
+
+    let transport = ScriptedTransport::new(vec![
+        openid_response(),
+        json_ok(jwks1),
+        openid_response(),
+        json_ok(jwks2),
+    ]);
+    let verifier = BotTokenVerifier::new(transport.clone(), clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
     let valid_k1 = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, start)?;
     let verified = verifier
         .verify_bearer(&format!("Bearer {valid_k1}"), BOT_APP_ID, &expected_url)
         .await?;
-    assert_eq!(verified.kid, "k1");
+    assert_eq!(verified.kid(), "k1");
 
-    // Advance past 24h JWKS TTL: stale k1 is expired and rotation loads k2.
+    // Advance past 24h JWKS TTL so rotation replaces k1 with k2.
     let later = start + SignedDuration::from_hours(25);
     *lock(&clock_cell) = later;
     let valid_k2 = sign_bot_jwt(&key2, "k2", BOT_APP_ID, SERVICE_URL, later)?;
     let verified2 = verifier
         .verify_bearer(&format!("Bearer {valid_k2}"), BOT_APP_ID, &expected_url)
         .await?;
-    assert_eq!(verified2.kid, "k2");
+    assert_eq!(verified2.kid(), "k2");
 
-    // Old k1 is no longer accepted after rotation replaced JWKS.
     let stale_k1 = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, later)?;
     assert!(matches!(
         verifier
@@ -300,8 +360,64 @@ async fn bot_verifier_rejects_wrong_audience_missing_endorsement_mismatched_serv
 }
 
 #[tokio::test]
-async fn sharepoint_ps256_assertion_signs_pinned_thumbprint_and_rejects_bot_credentials()
--> TestResult {
+async fn bot_verifier_recovers_after_cancelled_jwks_refresh() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let first_entered = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let transport = Arc::new(BlockingFirstRequestTransport {
+        first_entered: Arc::clone(&first_entered),
+        release_first,
+        remaining: Mutex::new(vec![openid_response(), json_ok(jwks)].into()),
+        blocked_once: Mutex::new(false),
+    });
+    let verifier = Arc::new(BotTokenVerifier::new(transport, clock));
+    let expected_url = Url::parse(SERVICE_URL)?;
+    let jwt = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, start)?;
+
+    // Start first verification and drop its future while the JWKS fetch is in flight.
+    let v1 = Arc::clone(&verifier);
+    let auth1 = format!("Bearer {jwt}");
+    let url1 = expected_url.clone();
+    let handle = tokio::spawn(async move { v1.verify_bearer(&auth1, BOT_APP_ID, &url1).await });
+    first_entered.notified().await;
+    handle.abort();
+    let _ = handle.await;
+
+    // A subsequent verification must clear the cancelled flight and succeed without wedging.
+    let verified = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        verifier.verify_bearer(&format!("Bearer {jwt}"), BOT_APP_ID, &expected_url),
+    )
+    .await??;
+    assert_eq!(verified.kid(), "k1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn bot_token_provider_rejects_sharepoint_audience_for_bot_credentials() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let transport = ScriptedTransport::new(Vec::new());
+    let tokens = TokenProvider::new(transport, clock);
+    let bot_creds = sample_bot_creds()?;
+
+    assert!(matches!(
+        tokens
+            .bot_token(
+                &bot_creds,
+                TokenAudience::SharePointOrigin("contoso.sharepoint.com".into())
+            )
+            .await,
+        Err(ProtocolError::InvalidInput(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sharepoint_client_signs_ps256_assertion_with_pinned_thumbprint() -> TestResult {
     let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
     let (_, clock) = movable_clock(start);
     let reader_key = EphemeralRsa::generate()?;
@@ -320,23 +436,6 @@ async fn sharepoint_ps256_assertion_signs_pinned_thumbprint_and_rejects_bot_cred
     ]);
     let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
     let sp = SharePointClient::new(transport.clone(), Arc::clone(&tokens), clock);
-
-    let bot_creds = BotCredentials::new(
-        TENANT_ID.into(),
-        BOT_APP_ID.into(),
-        "bot-secret-value".into(),
-        1,
-    )?;
-    assert!(matches!(
-        tokens
-            .bot_token(
-                &bot_creds,
-                TokenAudience::SharePointOrigin("contoso.sharepoint.com".into())
-            )
-            .await,
-        Err(ProtocolError::InvalidInput(_))
-    ));
-
     let reader_creds = SiteReaderCredentials::new(
         TENANT_ID.into(),
         READER_APP_ID.into(),
@@ -407,18 +506,10 @@ async fn sharepoint_ps256_assertion_signs_pinned_thumbprint_and_rejects_bot_cred
 }
 
 #[tokio::test]
-async fn graph_continuation_escape_redirected_bearer_bounded_stream_and_uncertain_post_are_enforced()
--> TestResult {
+async fn graph_rejects_untrusted_continuation_next_link() -> TestResult {
     let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
     let (_, clock) = movable_clock(start);
-    let creds = BotCredentials::new(
-        TENANT_ID.into(),
-        BOT_APP_ID.into(),
-        "bot-secret-value".into(),
-        1,
-    )?;
-
-    // 1) Graph continuation escape rejected before sending.
+    let creds = sample_bot_creds()?;
     let transport = ScriptedTransport::new(vec![
         token_ok("graph-tok", 3600),
         json_ok(json!({
@@ -427,13 +518,21 @@ async fn graph_continuation_escape_redirected_bearer_bounded_stream_and_uncertai
         })),
     ]);
     let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
-    let graph = GraphClient::new(transport.clone(), Arc::clone(&tokens), clock.clone());
+    let graph = GraphClient::new(transport, tokens, clock);
+
     assert!(matches!(
         graph.list_chat_messages_page(&creds, "c1", 20, None).await,
         Err(ProtocolError::UntrustedOrigin(_))
     ));
+    Ok(())
+}
 
-    // 2) Redirect strips Authorization on tenant storage fetch and enforces byte cap.
+#[tokio::test]
+async fn drive_download_strips_bearer_on_redirect_and_enforces_byte_cap() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let creds = sample_bot_creds()?;
+
     let redirect_resp: Responder = Box::new(|_| {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -460,7 +559,7 @@ async fn graph_continuation_escape_redirected_bearer_bounded_stream_and_uncertai
     });
     let storage_too_large: Responder =
         Box::new(|_| Err(TransportError::BodyTooLarge { max_bytes: 4 }));
-    let transport2 = ScriptedTransport::new(vec![
+    let transport = ScriptedTransport::new(vec![
         token_ok("graph-tok", 3600),
         redirect_resp,
         storage_ok,
@@ -478,31 +577,40 @@ async fn graph_continuation_escape_redirected_bearer_bounded_stream_and_uncertai
         }),
         storage_too_large,
     ]);
-    let tokens2 = Arc::new(TokenProvider::new(transport2.clone(), clock.clone()));
-    let graph2 = GraphClient::new(transport2.clone(), Arc::clone(&tokens2), clock.clone());
+    let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
+    let graph = GraphClient::new(transport.clone(), tokens, clock);
     let allowed = vec!["contoso.sharepoint.com".to_owned()];
-    let media = graph2
+
+    let media = graph
         .download_drive_item_content(&creds, "d1", "i1", &allowed, 1024)
         .await?;
     assert_eq!(media.bytes, b"hello-bytes");
     assert!(matches!(
-        graph2
+        graph
             .download_drive_item_content(&creds, "d1", "i1", &allowed, 4)
             .await,
         Err(ProtocolError::TooLarge { max_bytes: 4 })
     ));
-    let reqs2 = transport2.requests();
-    assert!(reqs2[1].has_authorization);
-    assert!(!reqs2[2].has_authorization);
 
-    // 3) Uncertain POST fails without retry.
-    let transport3 = ScriptedTransport::new(vec![
+    let reqs = transport.requests();
+    assert!(reqs[1].has_authorization);
+    assert!(!reqs[2].has_authorization);
+    Ok(())
+}
+
+#[tokio::test]
+async fn connector_uncertain_post_fails_without_internal_retry() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let creds = sample_bot_creds()?;
+    let transport = ScriptedTransport::new(vec![
         token_ok("bot-tok", 3600),
         Box::new(|_| Err(TransportError::Uncertain)),
     ]);
-    let tokens3 = Arc::new(TokenProvider::new(transport3.clone(), clock.clone()));
-    let connector = ConnectorClient::new(transport3.clone(), tokens3, clock);
+    let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
+    let connector = ConnectorClient::new(transport.clone(), tokens, clock);
     let svc = Url::parse(SERVICE_URL)?;
+
     let err = connector
         .send_chat_message(
             &creds,
@@ -515,24 +623,25 @@ async fn graph_continuation_escape_redirected_bearer_bounded_stream_and_uncertai
         )
         .await;
     assert!(matches!(err, Err(ProtocolError::UncertainWrite { .. })));
-    assert_eq!(transport3.requests().len(), 2);
+    assert_eq!(transport.requests().len(), 2);
     Ok(())
 }
 
-#[test]
-fn activity_verification_strips_html5_bot_mention_preserves_lookalikes_and_discards_download_url()
--> TestResult {
+#[tokio::test]
+async fn activity_verification_discards_personal_download_url_and_retains_unique_id() -> TestResult
+{
     let now: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(now);
+    let key1 = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
     let svc = Url::parse(SERVICE_URL)?;
-    let token = teams_protocol::VerifiedBotToken {
-        audience: BOT_APP_ID.into(),
-        service_url: svc,
-        kid: "k1".into(),
-        issued_at: Some(now),
-        expires_at: now + SignedDuration::from_hours(1),
-    };
+    let jwt = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, now)?;
+    let token = verifier
+        .verify_bearer(&format!("Bearer {jwt}"), BOT_APP_ID, &svc)
+        .await?;
 
-    // Personal chat with file download info discards downloadUrl and retains uniqueId.
     let personal_body = serde_json::to_vec(&json!({
         "type": "message",
         "id": "m-personal-1",
@@ -559,27 +668,29 @@ fn activity_verification_strips_html5_bot_mention_preserves_lookalikes_and_disca
     let VerifiedActivity::Message(msg) = verified else {
         return Err("expected message activity".into());
     };
-    assert_eq!(msg.text, "Please check & summarize");
-    assert!(!msg.bot_mentioned);
+    assert_eq!(msg.text(), "Please check & summarize");
+    assert!(!msg.bot_mentioned());
     assert_eq!(
-        msg.conversation,
-        ConversationShape::Personal {
+        msg.conversation(),
+        &ConversationShape::Personal {
             chat_id: "19:personal-chat".into()
         }
     );
-    assert_eq!(msg.attachments.len(), 1);
-    let ActivityAttachment::PersonalFile(file) = &msg.attachments[0] else {
+    assert_eq!(msg.attachments().len(), 1);
+    let ActivityAttachment::PersonalFile(file) = &msg.attachments()[0] else {
         return Err("expected personal file attachment".into());
     };
     assert_eq!(file.name, "budget.pdf");
     assert_eq!(file.unique_id, "11111111-1111-1111-1111-111111111111");
     assert!(file.content_url.is_some());
+    Ok(())
+}
 
-    // HTML5 mention stripping removes only the bot <at> span, never plain-text lookalike.
+#[test]
+fn html5_mention_stripping_removes_only_bot_at_span_and_preserves_lookalikes() {
     let stripped = strip_bot_mentions_html(
         "<p><at>Office</at> ask Office about <at>Bob</at> &amp; Q4</p>",
         &["<at>Office</at>".into()],
     );
     assert_eq!(stripped, "ask Office about Bob & Q4");
-    Ok(())
 }

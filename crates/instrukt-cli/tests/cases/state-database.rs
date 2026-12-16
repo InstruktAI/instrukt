@@ -682,6 +682,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
+         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
          PRAGMA user_version=57;",
     )
     .unwrap();
@@ -1200,6 +1201,29 @@ fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_
          DROP TABLE conversation_missed_identities;
          DROP TABLE connector_read_back_seed;
          DROP TABLE conversation_relay;
+         CREATE TABLE conversation_turns (
+             company             TEXT NOT NULL,
+             connector           TEXT NOT NULL,
+             conversation        TEXT NOT NULL,
+             message             TEXT NOT NULL,
+             dispatch_command_id TEXT,
+             attempt_status      TEXT NOT NULL CHECK (attempt_status IN ('dispatched', 'retry_pending', 'settled')),
+             retry_count         INTEGER NOT NULL DEFAULT 0,
+             boundary            TEXT,
+             packet_ref          TEXT,
+             sender              TEXT,
+             sender_name         TEXT,
+             sender_email        TEXT,
+             sender_is_admin     INTEGER NOT NULL DEFAULT 0,
+             is_direct           INTEGER NOT NULL DEFAULT 0,
+             observed_run_id     TEXT,
+             replied_at          TEXT,
+             provider_post_id    TEXT,
+             settled_at          TEXT,
+             failure             TEXT,
+             updated_at          TEXT NOT NULL,
+             PRIMARY KEY (company, connector, conversation, message)
+         );
          INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
          VALUES ('33333333333333333333333333333333', 'demo', 'v51-item', 'feature', 'active',
                  '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);

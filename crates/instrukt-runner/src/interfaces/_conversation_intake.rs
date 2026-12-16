@@ -1,8 +1,5 @@
 //! Provider-neutral conversation ingress verification and local acceptance port.
 
-use std::future::Future;
-use std::pin::Pin;
-
 /// Verified, credential-free inbound conversation submission ready for local
 /// JetStream publication (`INSTRUKT_CONVERSATIONS`) or remote XKey handoff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,15 +20,17 @@ pub enum ConversationVerifyOutcome {
 }
 
 /// Classified error during conversation ingress verification or local
-/// acceptance validation.
+/// acceptance validation. Each variant carries a sanitized internal diagnostic
+/// reason logged by the receiver without exposing internals on the public HTTP
+/// wire.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConversationIntakeError {
-    #[error("unauthorized conversation delivery")]
-    Unauthorized,
-    #[error("malformed conversation delivery")]
-    Malformed,
-    #[error("conversation route conflict or unknown target")]
-    Conflict,
+    #[error("unauthorized conversation delivery: {0}")]
+    Unauthorized(String),
+    #[error("malformed conversation delivery: {0}")]
+    Malformed(String),
+    #[error("conversation route conflict or unknown target: {0}")]
+    Conflict(String),
     #[error("conversation intake temporarily unavailable: {0}")]
     Unavailable(String),
 }
@@ -47,20 +46,15 @@ pub struct ConversationIngressRequest<'a> {
 /// Provider-neutral conversation ingress verification and local acceptance
 /// port owned by the company context and consumed by `webhooks serve` and
 /// `instrukt run`'s cross-computer relay responder.
+#[async_trait::async_trait]
 pub trait ConversationIntake: Send + Sync {
     /// Verify an inbound HTTP delivery strictly against the route's public
     /// identity (no company secrets) and translate addressed messages into an
     /// [`AcceptedConversationSubmission`], bounded by `request.deadline`.
-    fn verify_http<'a>(
-        &'a self,
-        request: ConversationIngressRequest<'a>,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<ConversationVerifyOutcome, ConversationIntakeError>>
-                + Send
-                + 'a,
-        >,
-    >;
+    async fn verify_http(
+        &self,
+        request: ConversationIngressRequest<'_>,
+    ) -> Result<ConversationVerifyOutcome, ConversationIntakeError>;
 
     /// Validate that a verified submission matches the current committed local
     /// company/connector registration on this destination computer before
@@ -70,7 +64,7 @@ pub trait ConversationIntake: Send + Sync {
         &self,
         home: &instrukt_core::home::Home,
         admitted: Option<&instrukt_core::config::Admitted>,
-        route: &instrukt_core::config::ConversationRoute,
+        target: &instrukt_core::config::ConversationRouteIdentity,
         msg_id: &str,
         payload: &[u8],
     ) -> Result<(), ConversationIntakeError>;

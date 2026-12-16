@@ -1,5 +1,5 @@
 //! Cross-computer conversation intake relay over Core NATS with reciprocal
-//! `nkeys::XKey` sealed-box envelopes (`@architecture#Handoff to a different computer`).
+//! `nkeys::XKey` sealed-box envelopes.
 //!
 //! Security and transport invariants:
 //! - Uses exact versioned Core NATS subjects disjoint from every JetStream
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use instrukt_core::config::ConversationRoute;
+use instrukt_core::config::{ConversationRoute, ConversationRouteIdentity};
 use jiff::{SignedDuration, Timestamp};
 use nkeys::XKey;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -27,15 +27,19 @@ use tokio::sync::watch;
 
 use crate::interfaces::AcceptedConversationSubmission;
 use crate::transport::nats::{NatsClient, NatsError, message_id};
-use crate::transport::{CONVERSATIONS_STREAM, CONVERSATIONS_SUBJECT};
+use crate::transport::{CONVERSATIONS_SUBJECT, verify_conversations_pub_ack};
 
 /// Wire protocol version for cross-computer conversation relay envelopes.
 pub const RELAY_PROTOCOL_VERSION: u8 = 1;
 
-const DIRECTION_INGRESS_TO_DEST: &str = "ingress_to_destination";
-const DIRECTION_DEST_TO_INGRESS: &str = "destination_to_ingress";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RelayDirection {
+    IngressToDestination,
+    DestinationToIngress,
+}
 
-/// Maximum sealed envelope size accepted on relay subjects (512 KiB).
+/// Maximum sealed envelope size accepted on relay subjects.
 pub const MAX_RELAY_ENVELOPE_BYTES: usize = 512 * 1024;
 
 /// Exact Core NATS submission subject for one remote destination route.
@@ -71,7 +75,7 @@ pub enum RelayAckStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RelaySubmission {
     version: u8,
-    direction: String,
+    direction: RelayDirection,
     route: String,
     ingress_computer: String,
     destination_computer: String,
@@ -88,7 +92,7 @@ struct RelaySubmission {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RelayAcknowledgement {
     version: u8,
-    direction: String,
+    direction: RelayDirection,
     route: String,
     ingress_computer: String,
     destination_computer: String,
@@ -119,7 +123,7 @@ pub struct IngressRelayKeys<'a> {
 /// Pinned destination-side responder identity and XKey pair for one remote route.
 #[derive(Clone)]
 pub struct DestinationRelayRoute {
-    pub route: ConversationRoute,
+    pub target: ConversationRouteIdentity,
     pub destination_private_seed: String,
     pub destination_public_key: String,
     pub ingress_public_key: String,
@@ -128,9 +132,9 @@ pub struct DestinationRelayRoute {
 impl std::fmt::Debug for DestinationRelayRoute {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DestinationRelayRoute")
-            .field("route", &self.route.route)
-            .field("company", &self.route.company)
-            .field("connector", &self.route.connector)
+            .field("route", &self.target.route)
+            .field("company", &self.target.company)
+            .field("connector", &self.target.connector)
             .finish_non_exhaustive()
     }
 }
@@ -159,16 +163,7 @@ pub async fn publish_local_conversation_within(
             remaining,
         )
         .await?;
-    if ack.stream != CONVERSATIONS_STREAM {
-        return Err(NatsError::Failed {
-            what: "publish",
-            detail: format!(
-                "unexpected JetStream PubAck stream `{}` (expected `{CONVERSATIONS_STREAM}`)",
-                ack.stream
-            ),
-        });
-    }
-    Ok(ack)
+    verify_conversations_pub_ack(ack)
 }
 
 /// Seal and hand off a verified conversation submission from ingress to a
@@ -192,7 +187,7 @@ pub async fn send_remote_submission(
 
     let correlation = fresh_correlation_hex()?;
     let ingress_comp = route.ingress_computer.as_str();
-    let dest_comp = route.computer.as_str();
+    let dest_comp = route.computer().as_str();
     let submit_subject = relay_submit_subject(dest_comp, &route.route);
     let reply_subject = relay_reply_subject(ingress_comp, &route.route, &correlation);
 
@@ -233,7 +228,7 @@ pub async fn send_remote_submission(
         + SignedDuration::try_from(remaining_now).unwrap_or_else(|_| SignedDuration::from_secs(10));
     let wire = RelaySubmission {
         version: RELAY_PROTOCOL_VERSION,
-        direction: DIRECTION_INGRESS_TO_DEST.to_owned(),
+        direction: RelayDirection::IngressToDestination,
         route: route.route.clone(),
         ingress_computer: ingress_comp.to_owned(),
         destination_computer: dest_comp.to_owned(),
@@ -296,6 +291,12 @@ pub async fn send_remote_submission(
             ));
         };
         if msg.payload.len() > MAX_RELAY_ENVELOPE_BYTES {
+            tracing::warn!(
+                event = "conversation_relay_reply_oversized",
+                route = %route.route,
+                bytes = msg.payload.len(),
+                "discarded oversized conversation relay reply"
+            );
             continue;
         }
         let Ok(opened) = ingress_kp.open(&msg.payload, &dest_pub) else {
@@ -306,8 +307,17 @@ pub async fn send_remote_submission(
             );
             continue;
         };
-        let Ok(ack) = serde_json::from_slice::<RelayAcknowledgement>(&opened) else {
-            continue;
+        let ack = match serde_json::from_slice::<RelayAcknowledgement>(&opened) {
+            Ok(ack) => ack,
+            Err(error) => {
+                tracing::warn!(
+                    event = "conversation_relay_reply_malformed",
+                    route = %route.route,
+                    %error,
+                    "discarded malformed conversation relay acknowledgement"
+                );
+                continue;
+            }
         };
         if !validate_ack(&ack, route, &correlation, &submission.msg_id, clock()) {
             tracing::warn!(
@@ -333,10 +343,10 @@ fn validate_ack(
     now: Timestamp,
 ) -> bool {
     ack.version == RELAY_PROTOCOL_VERSION
-        && ack.direction == DIRECTION_DEST_TO_INGRESS
+        && ack.direction == RelayDirection::DestinationToIngress
         && ack.route == route.route
         && ack.ingress_computer == route.ingress_computer.as_str()
-        && ack.destination_computer == route.computer.as_str()
+        && ack.destination_computer == route.computer().as_str()
         && ack.correlation == expected_correlation
         && ack.msg_id == expected_msg_id
         && now < ack.expires_at
@@ -346,7 +356,7 @@ fn validate_ack(
 /// and validating a sealed submission.
 pub type LocalAcceptFn = Arc<
     dyn Fn(
-            ConversationRoute,
+            ConversationRouteIdentity,
             AcceptedConversationSubmission,
             Instant,
         ) -> Pin<Box<dyn Future<Output = RelayAckStatus> + Send>>
@@ -361,19 +371,22 @@ pub type LocalAcceptFn = Arc<
 /// server so tests and supervision know the responder is live.
 pub async fn serve_destination_route(
     client: NatsClient,
-    target: DestinationRelayRoute,
+    route: DestinationRelayRoute,
     accept: LocalAcceptFn,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     mut shutdown: watch::Receiver<bool>,
     ready: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(), RelayError> {
     let dest_kp = parse_and_verify_xkey(
-        &target.destination_private_seed,
-        &target.destination_public_key,
+        &route.destination_private_seed,
+        &route.destination_public_key,
     )?;
-    let ingress_pub = parse_xkey_public(&target.ingress_public_key)?;
+    let ingress_pub = parse_xkey_public(&route.ingress_public_key)?;
 
-    let subject = relay_submit_subject(target.route.computer.as_str(), &target.route.route);
+    let subject = relay_submit_subject(
+        route.target.destination_computer.as_str(),
+        &route.target.route,
+    );
     let core = client.core_client();
     let mut sub = core
         .subscribe(subject.clone())
@@ -387,15 +400,22 @@ pub async fn serve_destination_route(
         let _ = tx.send(());
     }
 
-    let expected_registration = target.route.canonical_registration();
-    let expected_company = target.route.company.to_string();
-    let expected_connector = target.route.connector.to_string();
+    let expected_registration = route.target.canonical_registration();
+    let expected_company = route.target.company.to_string();
+    let expected_connector = route.target.connector.to_string();
 
     loop {
         let msg = tokio::select! {
             biased;
             () = async { let _ = shutdown.wait_for(|stop| *stop).await; } => {
-                let _ = sub.unsubscribe().await;
+                if let Err(error) = sub.unsubscribe().await {
+                    tracing::warn!(
+                        event = "conversation_relay_unsubscribe_failed",
+                        route = %route.target.route,
+                        %error,
+                        "failed to unsubscribe conversation relay responder on shutdown"
+                    );
+                }
                 return Ok(());
             }
             next = sub.next() => match next {
@@ -405,23 +425,38 @@ pub async fn serve_destination_route(
         };
 
         if msg.payload.len() > MAX_RELAY_ENVELOPE_BYTES {
+            tracing::warn!(
+                event = "conversation_relay_submission_oversized",
+                route = %route.target.route,
+                bytes = msg.payload.len(),
+                "ignored oversized conversation relay submission"
+            );
             continue;
         }
         let Ok(opened) = dest_kp.open(&msg.payload, &ingress_pub) else {
             tracing::warn!(
                 event = "conversation_relay_submission_unauthenticated",
-                route = %target.route.route,
+                route = %route.target.route,
                 "ignored relay submission that failed reciprocal XKey verification"
             );
             continue;
         };
-        let Ok(sub_msg) = serde_json::from_slice::<RelaySubmission>(&opened) else {
-            continue;
+        let sub_msg = match serde_json::from_slice::<RelaySubmission>(&opened) {
+            Ok(sub_msg) => sub_msg,
+            Err(error) => {
+                tracing::warn!(
+                    event = "conversation_relay_submission_malformed",
+                    route = %route.target.route,
+                    %error,
+                    "ignored malformed conversation relay submission"
+                );
+                continue;
+            }
         };
         let now = clock();
         if !validate_submission(
             &sub_msg,
-            &target.route,
+            &route.target,
             &expected_company,
             &expected_connector,
             &expected_registration,
@@ -430,7 +465,7 @@ pub async fn serve_destination_route(
         ) {
             tracing::warn!(
                 event = "conversation_relay_submission_rejected",
-                route = %target.route.route,
+                route = %route.target.route,
                 "ignored invalid, stale, or mismatched conversation relay submission"
             );
             continue;
@@ -441,12 +476,17 @@ pub async fn serve_destination_route(
             .unwrap_or(Duration::ZERO)
             .min(Duration::from_secs(10));
         if remaining.is_zero() {
+            tracing::warn!(
+                event = "conversation_relay_submission_expired",
+                route = %route.target.route,
+                "ignored expired conversation relay submission with zero remaining budget"
+            );
             continue;
         }
         let deadline = Instant::now() + remaining;
 
         let status = accept(
-            target.route.clone(),
+            route.target.clone(),
             AcceptedConversationSubmission {
                 msg_id: sub_msg.msg_id.clone(),
                 payload: sub_msg.payload,
@@ -457,27 +497,58 @@ pub async fn serve_destination_route(
 
         let ack = RelayAcknowledgement {
             version: RELAY_PROTOCOL_VERSION,
-            direction: DIRECTION_DEST_TO_INGRESS.to_owned(),
-            route: target.route.route.clone(),
-            ingress_computer: target.route.ingress_computer.as_str().to_owned(),
-            destination_computer: target.route.computer.as_str().to_owned(),
+            direction: RelayDirection::DestinationToIngress,
+            route: route.target.route.clone(),
+            ingress_computer: route.target.ingress_computer.as_str().to_owned(),
+            destination_computer: route.target.destination_computer.as_str().to_owned(),
             correlation: sub_msg.correlation,
             msg_id: sub_msg.msg_id,
             expires_at: sub_msg.expires_at,
             status,
         };
-        if let Ok(plain) = serde_json::to_vec(&ack)
-            && let Ok(sealed) = dest_kp.seal(&plain, &ingress_pub)
-        {
-            let _ = core.publish(sub_msg.reply_subject, sealed.into()).await;
-            let _ = core.flush().await;
+        let plain = match serde_json::to_vec(&ack) {
+            Ok(plain) => plain,
+            Err(error) => {
+                tracing::warn!(
+                    event = "conversation_relay_ack_encode_failed",
+                    route = %route.target.route,
+                    %error,
+                );
+                continue;
+            }
+        };
+        let sealed = match dest_kp.seal(&plain, &ingress_pub) {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                tracing::warn!(
+                    event = "conversation_relay_ack_seal_failed",
+                    route = %route.target.route,
+                    %error,
+                );
+                continue;
+            }
+        };
+        if let Err(error) = core.publish(sub_msg.reply_subject, sealed.into()).await {
+            tracing::warn!(
+                event = "conversation_relay_ack_publish_failed",
+                route = %route.target.route,
+                %error,
+            );
+            continue;
+        }
+        if let Err(error) = core.flush().await {
+            tracing::warn!(
+                event = "conversation_relay_ack_flush_failed",
+                route = %route.target.route,
+                %error,
+            );
         }
     }
 }
 
 fn validate_submission(
     sub: &RelaySubmission,
-    route: &ConversationRoute,
+    target: &ConversationRouteIdentity,
     expected_company: &str,
     expected_connector: &str,
     expected_registration: &str,
@@ -485,10 +556,10 @@ fn validate_submission(
     now: Timestamp,
 ) -> bool {
     if sub.version != RELAY_PROTOCOL_VERSION
-        || sub.direction != DIRECTION_INGRESS_TO_DEST
-        || sub.route != route.route
-        || sub.ingress_computer != route.ingress_computer.as_str()
-        || sub.destination_computer != route.computer.as_str()
+        || sub.direction != RelayDirection::IngressToDestination
+        || sub.route != target.route
+        || sub.ingress_computer != target.ingress_computer.as_str()
+        || sub.destination_computer != target.destination_computer.as_str()
         || sub.company != expected_company
         || sub.connector != expected_connector
         || sub.registration != expected_registration
@@ -501,8 +572,8 @@ fn validate_submission(
         return false;
     }
     let expected_reply = relay_reply_subject(
-        route.ingress_computer.as_str(),
-        &route.route,
+        target.ingress_computer.as_str(),
+        &target.route,
         &sub.correlation,
     );
     sub.reply_subject == expected_reply && nats_reply == Some(expected_reply.as_str())

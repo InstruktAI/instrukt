@@ -333,6 +333,9 @@ impl ConnectorClient {
                 (self.clock)(),
             ));
         }
+        // HTTP 2xx confirms Teams accepted the post; returning a decode error
+        // here would prompt callers to retry and double-post to users, so an
+        // empty or undecodable receipt body yields an empty receipt ID.
         let raw: SendReceiptRaw =
             serde_json::from_slice(&resp.body).unwrap_or(SendReceiptRaw { id: None });
         Ok(ActivityReceipt {
@@ -341,7 +344,8 @@ impl ConnectorClient {
     }
 }
 
-fn build_outbound_body(payload: &OutboundPayload) -> Value {
+/// Build the JSON Bot Connector activity body for an [`OutboundPayload`].
+pub fn build_outbound_body(payload: &OutboundPayload) -> Value {
     match payload {
         OutboundPayload::PersonalText { text, channel_data } => {
             let mut body = json!({

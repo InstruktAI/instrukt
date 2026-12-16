@@ -447,13 +447,21 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}, teams: {handle: '@office', tenant_id: '11111111-1111-1111-1111-111111111111', app_id: '22222222-2222-2222-2222-222222222222', app_secret: '${TEAMS_APP_SECRET}', admin_group_ids: ['33333333-3333-3333-3333-333333333333'], context_messages: 20}, support: {kind: teams, handle: '@support', tenant_id: '11111111-1111-1111-1111-111111111111', app_id: '44444444-4444-4444-4444-444444444444', app_secret: '${TEAMS_SUPPORT_SECRET}'}}",
     )
     .success();
-    let validation = common::stdout(&env.run(&here, ["config", "validate", "--company", "acme"]));
-    for key in ["connectors.slack", "connectors.teams", "connectors.support"] {
-        assert!(
-            !validation.contains(key),
-            "expected no connector schema findings for {key}, got:\n{validation}"
-        );
-    }
+    let validation =
+        env.normalized_stdout(&env.run(&here, ["config", "validate", "--company", "acme"]));
+    let connector_findings: Vec<&str> = validation
+        .lines()
+        .filter(|line| {
+            let key = line.split(':').nth(1).map(str::trim).unwrap_or("");
+            key.starts_with("connectors.slack")
+                || key.starts_with("connectors.teams")
+                || key.starts_with("connectors.support")
+        })
+        .collect();
+    assert!(
+        connector_findings.is_empty(),
+        "expected no connector schema findings, got: {connector_findings:?}\nfull output:\n{validation}"
+    );
     company_patch("connectors: {teams: {unknown_field: 'x'}}").failure();
     let refused =
         company_patch("connectors: {slack: {signing_secret: '${SLACK_SIGNING}'}}").failure();

@@ -27,7 +27,7 @@ const BRIEF_GATE_WAIT: Duration = Duration::from_secs(2);
 /// Bounded in-memory audio payload for one transcription request.
 /// `Debug` prints only the byte length so audio bytes never enter logs.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct AudioInput {
+pub struct AudioInput {
     pub bytes: Vec<u8>,
     pub filename: String,
     pub media_type: String,
@@ -45,7 +45,7 @@ impl fmt::Debug for AudioInput {
 
 /// Classified outcome when speech-to-text does not return a transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TranscribeError {
+pub enum TranscribeError {
     /// Terminal failure: the turn still starts with the untranscribable notice.
     CannotTranscribe { detail: &'static str },
     /// Transient failure judged by `Gate`: rides JetStream's bounded redelivery.
@@ -54,7 +54,7 @@ pub(super) enum TranscribeError {
 
 /// Company-owned internal speech-to-text port.
 #[async_trait]
-pub(super) trait Transcriber: Send + Sync {
+pub trait Transcriber: Send + Sync {
     async fn transcribe(
         &self,
         endpoint: &LlmEndpointConfig,

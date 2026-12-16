@@ -1,0 +1,702 @@
+//! Integration tests for global inbound conversation routes
+//! (`ingress.conversations`), push connector `IdentifierFormat` validation,
+//! and multi-kind `connectors.<name>` schema text rendering.
+
+use std::error::Error;
+
+use instrukt_connector::{Declaration, Field, IdentifierFormat, Rule, Transport};
+use instrukt_core::config::{
+    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConfigError, Configuration, Env,
+    FindingKind, GLOBAL_SCHEMA_VERSION, Layer, LayerKind, NativeCapabilities, RuntimeDeclaration,
+    SecretSource, describe_schema, install_connector_declarations, install_runtime_declarations,
+    patch, revision, set_secret_in, validate,
+};
+use instrukt_core::fsx;
+use instrukt_core::git;
+use instrukt_core::home::Home;
+use instrukt_core::ids::ProjectSlug;
+use serde_yaml_ng::Value;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const INGRESS_ID: &str = "0123456789abcdef0123456789abcdef";
+const DEST_ID: &str = "fedcba9876543210fedcba9876543210";
+const XKEY_PUB_A: &str = "XAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const XKEY_PUB_B: &str = "XBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+const XKEY_PUB_C: &str = "XCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+const TENANT_GUID: &str = "11111111-1111-1111-1111-111111111111";
+const APP_GUID: &str = "22222222-2222-2222-2222-222222222222";
+const OTHER_APP_GUID: &str = "99999999-9999-9999-9999-999999999999";
+const GROUP_A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+const GROUP_B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+fn install_fixtures() {
+    static SLACK_DECL: Declaration = Declaration {
+        key: "slack",
+        transport: Transport::Connection,
+        message_chars: 12_000,
+        setup: "Create the Slack app from the manifest below.",
+        manifest: Some("display_information:\n  name: office\n"),
+        fields: &[
+            Field {
+                name: "app_token",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "Slack app-level token",
+                },
+            },
+            Field {
+                name: "bot_token",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "Slack bot token",
+                },
+            },
+        ],
+    };
+    static PUSH_DECL: Declaration = Declaration {
+        key: "push_fixture",
+        transport: Transport::Push {
+            registration_fields: &["tenant_id", "app_id"],
+        },
+        message_chars: 4_000,
+        setup: "Register a push app and route its endpoint.",
+        manifest: None,
+        fields: &[
+            Field {
+                name: "tenant_id",
+                rule: Rule::Identifier {
+                    required: true,
+                    default: None,
+                    format: IdentifierFormat::Guid,
+                    meaning: "tenant identifier",
+                },
+            },
+            Field {
+                name: "app_id",
+                rule: Rule::Identifier {
+                    required: true,
+                    default: None,
+                    format: IdentifierFormat::Guid,
+                    meaning: "application identifier",
+                },
+            },
+            Field {
+                name: "app_secret",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "the application client secret",
+                },
+            },
+            Field {
+                name: "admin_group_ids",
+                rule: Rule::IdentifierSet {
+                    required: false,
+                    format: IdentifierFormat::Guid,
+                    meaning: "security group object IDs designating company administrators",
+                },
+            },
+            Field {
+                name: "admin_role_scope",
+                rule: Rule::Identifier {
+                    required: false,
+                    default: Some("/"),
+                    format: IdentifierFormat::DirectoryScope,
+                    meaning: "directory scope for active role assignments; `/` when omitted",
+                },
+            },
+            Field {
+                name: "sharepoint_origin",
+                rule: Rule::Identifier {
+                    required: false,
+                    default: None,
+                    format: IdentifierFormat::HttpsOrigin,
+                    meaning: "approved SharePoint HTTPS origin",
+                },
+            },
+        ],
+    };
+    static CONNECTORS: [&Declaration; 2] = [&SLACK_DECL, &PUSH_DECL];
+    install_connector_declarations(&CONNECTORS);
+
+    static RUNTIME_FIXTURE: RuntimeDeclaration = RuntimeDeclaration {
+        name: "t3",
+        purges_threads: false,
+        worktree_create: true,
+        worktree_attach: true,
+        cold_text_source: true,
+        link: false,
+        notify: false,
+        unattended_agent_selection: false,
+        native_capabilities: NativeCapabilities {
+            shared_delegation: true,
+            worktree_attach: true,
+            agent_selection: true,
+        },
+        turn_files: None,
+        shipped_yaml: "\
+runtimes:
+  t3:
+    prepare_workspace: fixture prepare_workspace
+    open_pull_request: fixture open_pull_request
+    dispatch: fixture dispatch
+    message_child: fixture message_child
+    message_peer: fixture message_peer
+    read_thread: fixture read_thread
+    inspect_thread: fixture inspect_thread
+    reply: fixture reply
+    ask_human: fixture ask_human
+",
+        legacy_history_normalizer: None,
+    };
+    static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME_FIXTURE];
+    install_runtime_declarations(&RUNTIMES);
+}
+
+fn setup_home(
+    machine_id: &str,
+    global_yaml: &str,
+) -> Result<(tempfile::TempDir, Home), Box<dyn Error>> {
+    install_fixtures();
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+    if let Some(parent) = home.machine_id_file().parent() {
+        fsx::create_dir_all(parent)?;
+    }
+    fsx::write(home.machine_id_file(), format!("{machine_id}\n"))?;
+    fsx::write(home.global_config(), global_yaml)?;
+    if let Some(parent) = home.index_file().parent() {
+        fsx::create_dir_all(parent)?;
+    }
+    fsx::write(
+        home.index_file(),
+        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+    )?;
+    Ok((dir, home))
+}
+
+fn commit_company(home: &Home, slug: &str, company_yaml: &str) -> TestResult {
+    let company_dir = home.company_dir(&ProjectSlug::parse(slug)?);
+    fsx::create_dir_all(&company_dir)?;
+    if !company_dir.join(".git").exists() {
+        git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
+        git::run(&company_dir, ["config", "user.email", "test@example.test"])?;
+        git::run(&company_dir, ["config", "user.name", "Test Author"])?;
+    }
+    fsx::write(company_dir.join(COMPANY_DOCUMENT), company_yaml)?;
+    fsx::write(
+        company_dir.join(".gitignore"),
+        "secrets.env\nprojects/\n.instrukt/\n",
+    )?;
+    git::run(&company_dir, ["add", COMPANY_DOCUMENT, ".gitignore"])?;
+    git::run(&company_dir, ["commit", "--quiet", "-m", "company config"])?;
+    Ok(())
+}
+
+fn global_with_local_route(extra_routes: &str) -> String {
+    format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "nats:\n",
+            "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
+            "  seed: '${{NATS_SEED}}'\n",
+            "ingress:\n",
+            "  computer: '{ingress}'\n",
+            "  port: 8787\n",
+            "  url: 'https://ingress.example.test'\n",
+            "  conversations:\n",
+            "    route_acme_main:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration:\n",
+            "        tenant_id: '{tenant}'\n",
+            "        app_id: '{app}'\n",
+            "{extra}"
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        ingress = INGRESS_ID,
+        tenant = TENANT_GUID,
+        app = APP_GUID,
+        extra = extra_routes,
+    )
+}
+
+fn acme_company_yaml(app_id: &str, include_slack: bool) -> String {
+    let slack = if include_slack {
+        "  slack:\n    handle: '@office'\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n"
+    } else {
+        ""
+    };
+    format!(
+        concat!(
+            "schema_version: {v}\n",
+            "company: acme\n",
+            "connectors:\n",
+            "{slack}",
+            "  push_fixture:\n",
+            "    handle: '@teams-office'\n",
+            "    tenant_id: '{tenant}'\n",
+            "    app_id: '{app_id}'\n",
+            "    app_secret: '${{PUSH_SECRET}}'\n",
+            "    admin_group_ids:\n",
+            "      - '{group_a}'\n",
+            "      - '{group_b}'\n"
+        ),
+        v = COMPANY_SCHEMA_VERSION,
+        slack = slack,
+        tenant = TENANT_GUID,
+        app_id = app_id,
+        group_a = GROUP_A,
+        group_b = GROUP_B,
+    )
+}
+
+#[test]
+fn pre_change_global_and_slack_company_load_without_rewrite() -> TestResult {
+    let global_yaml = format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "nats:\n",
+            "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
+            "  seed: '${{NATS_SEED}}'\n"
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let slack_company = format!(
+        concat!(
+            "schema_version: {v}\n",
+            "company: acme\n",
+            "connectors:\n",
+            "  slack:\n",
+            "    handle: '@office'\n",
+            "    app_token: '${{SLACK_APP}}'\n",
+            "    bot_token: '${{SLACK_BOT}}'\n"
+        ),
+        v = COMPANY_SCHEMA_VERSION,
+    );
+    commit_company(&home, "acme", &slack_company)?;
+    let acme = ProjectSlug::parse("acme")?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "SLACK_APP",
+        "xapp-1",
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "SLACK_BOT",
+        "xoxb-1",
+    )?;
+
+    assert_eq!(validate(&home, &Layer::Global)?, []);
+    let cfg = Configuration::load_global(&home)?;
+    assert!(cfg.conversation_routes()?.is_empty());
+    let candidate = Admitted::load(&home)?;
+    assert!(candidate.complete);
+    assert!(candidate.generation.conversation_routes().is_empty());
+    let company = candidate
+        .generation
+        .company(&acme)
+        .ok_or("missing admitted company")?;
+    assert_eq!(company.connectors.len(), 1);
+    assert_eq!(company.connectors[0].kind, "slack");
+    Ok(())
+}
+
+#[test]
+fn identifier_format_rules_enforce_guid_scope_and_https_origin_on_patch() -> TestResult {
+    let global_yaml = format!(
+        concat!("schema_version: {v}\n", "runner:\n", "  runtime: t3\n"),
+        v = GLOBAL_SCHEMA_VERSION,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let acme = ProjectSlug::parse("acme")?;
+    commit_company(
+        &home,
+        "acme",
+        &format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n"),
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "PUSH_SECRET",
+        "sec-1",
+    )?;
+
+    let layer = Layer::company(acme.clone());
+    let rev = revision(&home, &layer)?;
+
+    // Reject non-GUID tenant_id, non-slash admin_role_scope, non-HTTPS origin, and duplicate set.
+    let bad_patch: Value = serde_yaml_ng::from_str(&format!(
+        concat!(
+            "connectors:\n",
+            "  support:\n",
+            "    kind: push_fixture\n",
+            "    handle: '@support'\n",
+            "    tenant_id: 'not-a-guid'\n",
+            "    app_id: '{app}'\n",
+            "    app_secret: '${{PUSH_SECRET}}'\n",
+            "    admin_group_ids: ['{group_a}', '{group_a}']\n",
+            "    admin_role_scope: 'no-leading-slash'\n",
+            "    sharepoint_origin: 'http://contoso.sharepoint.com'\n",
+        ),
+        app = APP_GUID,
+        group_a = GROUP_A,
+    ))?;
+    assert!(matches!(
+        patch(&home, &layer, &rev, &bad_patch),
+        Err(ConfigError::Invalid(_))
+    ));
+
+    // Accept valid formatted values even before global `nats` is configured.
+    let good_patch: Value = serde_yaml_ng::from_str(&format!(
+        concat!(
+            "connectors:\n",
+            "  support:\n",
+            "    kind: push_fixture\n",
+            "    handle: '@support'\n",
+            "    tenant_id: '{tenant}'\n",
+            "    app_id: '{app}'\n",
+            "    app_secret: '${{PUSH_SECRET}}'\n",
+            "    admin_group_ids: ['{group_a}', '{group_b}']\n",
+            "    admin_role_scope: '/'\n",
+            "    sharepoint_origin: 'https://contoso.sharepoint.com'\n",
+        ),
+        tenant = TENANT_GUID,
+        app = APP_GUID,
+        group_a = GROUP_A,
+        group_b = GROUP_B,
+    ))?;
+    patch(&home, &layer, &rev, &good_patch)?;
+    let cfg = Configuration::load_company(&home, &acme)?;
+    let connectors = cfg.connectors()?;
+    assert_eq!(connectors.len(), 1);
+    assert_eq!(connectors[0].key, "support");
+    assert_eq!(connectors[0].kind, "push_fixture");
+    Ok(())
+}
+
+#[test]
+fn local_route_admission_withholds_conflict_while_preserving_slack() -> TestResult {
+    let (_dir, home) = setup_home(INGRESS_ID, &global_with_local_route(""))?;
+    let acme = ProjectSlug::parse("acme")?;
+    commit_company(&home, "acme", &acme_company_yaml(APP_GUID, true))?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "SLACK_APP",
+        "xapp-1",
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "SLACK_BOT",
+        "xoxb-1",
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "PUSH_SECRET",
+        "sec-1",
+    )?;
+
+    assert_eq!(validate(&home, &Layer::Global)?, []);
+    let admitted = Admitted::load(&home)?;
+    assert!(admitted.complete);
+    let route = admitted
+        .generation
+        .conversation_route("route_acme_main")
+        .ok_or("missing local route")?;
+    assert_eq!(route.company, acme);
+    assert_eq!(route.connector.as_str(), "push_fixture");
+    assert!(!route.is_remote());
+
+    commit_company(&home, "acme", &acme_company_yaml(OTHER_APP_GUID, true))?;
+    let reloaded = Admitted::load(&home)?;
+    assert!(reloaded.complete);
+    assert!(
+        reloaded
+            .generation
+            .conversation_route("route_acme_main")
+            .is_none()
+    );
+    assert!(reloaded.findings.iter().any(|f| {
+        f.kind == FindingKind::ConversationRouteWithheld
+            && f.key == "ingress.conversations.route_acme_main"
+    }));
+    let company = reloaded
+        .generation
+        .company(&acme)
+        .ok_or("missing company after conflict")?;
+    assert!(company.connectors.iter().any(|c| c.kind == "slack"));
+    Ok(())
+}
+
+fn remote_global_yaml(cluster_url: &str) -> String {
+    format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "nats:\n",
+            "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
+            "  seed: '${{NATS_SEED}}'\n",
+            "  cluster: {{url: '{cluster_url}'}}\n",
+            "ingress:\n",
+            "  computer: '{ingress}'\n",
+            "  port: 8787\n",
+            "  url: 'https://ingress.example.test'\n",
+            "  conversations:\n",
+            "    route_remote_1:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{dest}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration:\n",
+            "        tenant_id: '{tenant}'\n",
+            "        app_id: '{app}'\n",
+            "      ingress_public_key: '{pub_a}'\n",
+            "      destination_public_key: '{pub_b}'\n",
+            "      ingress_private_key: '${{INGRESS_XKEY}}'\n",
+            "      destination_private_key: '${{DEST_XKEY}}'\n"
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        cluster_url = cluster_url,
+        ingress = INGRESS_ID,
+        dest = DEST_ID,
+        tenant = TENANT_GUID,
+        app = APP_GUID,
+        pub_a = XKEY_PUB_A,
+        pub_b = XKEY_PUB_B,
+    )
+}
+
+#[test]
+fn remote_route_refuses_plaintext_cluster_url() -> TestResult {
+    let (_dir, home) = setup_home(
+        INGRESS_ID,
+        &remote_global_yaml("nats://cluster.example.test:4222"),
+    )?;
+    let findings = validate(&home, &Layer::Global)?;
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.key == "nats.cluster.url" && f.kind == FindingKind::InvalidValue)
+    );
+    Ok(())
+}
+
+#[test]
+fn remote_route_ingress_resolves_only_machine_key_and_tracks_rotation() -> TestResult {
+    let (_dir, home) = setup_home(
+        INGRESS_ID,
+        &remote_global_yaml("tls://cluster.example.test:443"),
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Machine,
+        "INGRESS_XKEY",
+        "SX-INGRESS-1",
+    )?;
+    assert_eq!(validate(&home, &Layer::Global)?, []);
+
+    let gen1 = Admitted::load(&home)?.generation;
+    let r1 = gen1
+        .conversation_route("route_remote_1")
+        .ok_or("missing remote route")?
+        .clone();
+    assert!(r1.is_remote());
+    let p1 = r1.pairing().ok_or("missing pairing")?;
+    assert!(p1.ingress_private_key.is_some());
+    assert!(p1.destination_private_key.is_none());
+    assert!(!format!("{r1:?}").contains("SX-INGRESS-1"));
+
+    set_secret_in(
+        &home,
+        &SecretSource::Machine,
+        "INGRESS_XKEY",
+        "SX-INGRESS-2",
+    )?;
+    let gen2 = Admitted::load(&home)?.generation;
+    let r2 = gen2
+        .conversation_route("route_remote_1")
+        .ok_or("missing rotated route")?;
+    assert_ne!(&r1, r2);
+    Ok(())
+}
+
+#[test]
+fn remote_route_destination_resolves_only_company_key() -> TestResult {
+    let (_dir, home) = setup_home(
+        DEST_ID,
+        &remote_global_yaml("tls://cluster.example.test:443"),
+    )?;
+    let acme = ProjectSlug::parse("acme")?;
+    commit_company(&home, "acme", &acme_company_yaml(APP_GUID, false))?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "PUSH_SECRET",
+        "sec-1",
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme),
+        "DEST_XKEY",
+        "SX-DEST-1",
+    )?;
+
+    assert_eq!(validate(&home, &Layer::Global)?, []);
+    let dest_gen = Admitted::load(&home)?.generation;
+    let dest_route = dest_gen
+        .conversation_route("route_remote_1")
+        .ok_or("missing destination route")?;
+    let pairing = dest_route.pairing().ok_or("missing destination pairing")?;
+    assert!(pairing.ingress_private_key.is_none());
+    assert!(pairing.destination_private_key.is_some());
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_invalid_tokens_secrets_non_https_and_duplicates() -> TestResult {
+    let base_global = format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "ingress:\n",
+            "  computer: '{ingress}'\n",
+            "  port: 8787\n",
+            "  url: 'http://127.0.0.1:8787'\n",
+            "  conversations:\n",
+            "    bad:\n",
+            "      kind: slack\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: slack\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{app}'}}\n",
+            "      extra_field: true\n",
+            "    valid_route_1:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{dest}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: 'not-guid', app_id: '{app}'}}\n",
+            "      ingress_public_key: '{pub_c}'\n",
+            "      destination_public_key: '{pub_c}'\n",
+            "      ingress_private_key: 'SX-LITERAL-SECRET'\n"
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        ingress = INGRESS_ID,
+        dest = DEST_ID,
+        tenant = TENANT_GUID,
+        app = APP_GUID,
+        pub_c = XKEY_PUB_C,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &base_global)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(found.iter().any(|f| f.key == "ingress.url"));
+    assert!(found.iter().any(|f| f.key == "ingress.conversations.bad"));
+    assert!(
+        found
+            .iter()
+            .any(|f| f.key == "ingress.conversations.bad.kind")
+    );
+    assert!(found.iter().any(|f| {
+        f.key == "ingress.conversations.bad.extra_field" && f.kind == FindingKind::UnknownKey
+    }));
+    assert!(found.iter().any(|f| {
+        f.key == "ingress.conversations.valid_route_1.registration.tenant_id"
+            && f.kind == FindingKind::InvalidValue
+    }));
+    assert!(
+        found
+            .iter()
+            .any(|f| { f.key == "ingress.conversations.valid_route_1.destination_public_key" })
+    );
+    assert!(
+        found
+            .iter()
+            .any(|f| { f.key == "ingress.conversations.valid_route_1.ingress_private_key" })
+    );
+    assert!(found.iter().any(|f| {
+        f.key == "ingress.conversations.valid_route_1.destination_private_key"
+            && f.kind == FindingKind::Missing
+    }));
+
+    // Literal private keys are redacted on Configuration::get.
+    let cfg = Configuration::load_global(&home)?;
+    let shown = cfg.get(
+        Some("ingress.conversations.valid_route_1.ingress_private_key"),
+        &Env::default(),
+    )?;
+    assert_eq!(shown, Value::String("[redacted]".into()));
+
+    // Duplicate registration across two routes is refused.
+    let dup_global = global_with_local_route(&format!(
+        concat!(
+            "    route_acme_dup:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: beta\n",
+            "      connector: push_fixture\n",
+            "      registration:\n",
+            "        tenant_id: '{tenant}'\n",
+            "        app_id: '{app}'\n"
+        ),
+        ingress = INGRESS_ID,
+        tenant = TENANT_GUID,
+        app = APP_GUID,
+    ));
+    let (_d2, dup_home) = setup_home(INGRESS_ID, &dup_global)?;
+    let dup_findings = validate(&dup_home, &Layer::Global)?;
+    assert!(dup_findings.iter().any(|f| {
+        f.key == "ingress.conversations.route_acme_dup" && f.kind == FindingKind::InvalidValue
+    }));
+    Ok(())
+}
+
+#[test]
+fn company_layer_rejects_ingress_conversations_and_text_schema_renders_named_connector_variants()
+-> TestResult {
+    let global_yaml = format!(
+        concat!("schema_version: {v}\n", "runner:\n", "  runtime: t3\n"),
+        v = GLOBAL_SCHEMA_VERSION,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let acme = ProjectSlug::parse("acme")?;
+    commit_company(
+        &home,
+        "acme",
+        &format!(
+            concat!(
+                "schema_version: {v}\n",
+                "company: acme\n",
+                "ingress:\n",
+                "  conversations: {{}}\n"
+            ),
+            v = COMPANY_SCHEMA_VERSION,
+        ),
+    )?;
+    let company_findings = validate(&home, &Layer::company(acme))?;
+    assert!(company_findings.iter().any(|f| {
+        f.key == "ingress.conversations" && f.kind == FindingKind::NotPermittedInLayer
+    }));
+
+    // Text schema for `connectors` expands `anyOf` object variants under `connectors.<name>`.
+    let rendered = describe_schema(LayerKind::Company, Some("connectors"), false)?;
+    assert!(rendered.contains("connectors.<name>.app_token"));
+    assert!(rendered.contains("connectors.<name>.tenant_id"));
+    assert!(rendered.contains("a further `slack` connector"));
+    assert!(rendered.contains("a further `push_fixture` connector"));
+    Ok(())
+}

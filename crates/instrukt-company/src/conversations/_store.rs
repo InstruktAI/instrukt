@@ -69,52 +69,52 @@ pub(super) fn micros(at: Timestamp) -> i64 {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Conversation {
-    pub(super) company: ProjectSlug,
-    pub(super) connector: String,
-    pub(super) conversation: String,
-    pub(super) semantic_key: String,
-    pub(super) request: Option<String>,
-    pub(super) session: Option<SessionRef>,
-    pub(super) role: RoleName,
-    pub(super) session_scope: SessionScope,
-    pub(super) needs_explicit_rollover: bool,
+pub struct Conversation {
+    pub company: ProjectSlug,
+    pub connector: String,
+    pub conversation: String,
+    pub semantic_key: String,
+    pub request: Option<String>,
+    pub session: Option<SessionRef>,
+    pub role: RoleName,
+    pub session_scope: SessionScope,
+    pub needs_explicit_rollover: bool,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct TurnKey<'a> {
-    pub(super) company: &'a ProjectSlug,
-    pub(super) connector: &'a str,
-    pub(super) conversation: &'a str,
-    pub(super) message: &'a str,
+pub struct TurnKey<'a> {
+    pub company: &'a ProjectSlug,
+    pub connector: &'a str,
+    pub conversation: &'a str,
+    pub message: &'a str,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct TurnRecord {
-    pub(super) sender_name: Option<String>,
-    pub(super) sender_email: Option<String>,
-    pub(super) sender_is_admin: bool,
-    pub(super) attempt_status: AttemptStatus,
-    pub(super) retry_count: u32,
-    pub(super) dispatch_command_id: Option<String>,
-    pub(super) observed_run_id: Option<String>,
-    pub(super) boundary: Option<String>,
-    pub(super) replied_at: Option<Timestamp>,
-    pub(super) updated_at: Timestamp,
+pub struct TurnRecord {
+    pub sender_name: Option<String>,
+    pub sender_email: Option<String>,
+    pub sender_is_admin: bool,
+    pub attempt_status: AttemptStatus,
+    pub retry_count: u32,
+    pub dispatch_command_id: Option<String>,
+    pub observed_run_id: Option<String>,
+    pub boundary: Option<String>,
+    pub replied_at: Option<Timestamp>,
+    pub updated_at: Timestamp,
 }
 
-pub(super) struct DispatchedTurn<'a> {
-    pub(super) key: TurnKey<'a>,
-    pub(super) sender: &'a str,
-    pub(super) sender_name: &'a str,
-    pub(super) sender_email: Option<&'a str>,
-    pub(super) sender_is_admin: bool,
-    pub(super) is_direct: bool,
-    pub(super) dispatch_command_id: Option<&'a str>,
-    pub(super) boundary: &'a str,
-    pub(super) packet_ref: Option<&'a str>,
-    pub(super) reply_reference: Option<&'a str>,
-    pub(super) now: Timestamp,
+pub struct DispatchedTurn<'a> {
+    pub key: TurnKey<'a>,
+    pub sender: &'a str,
+    pub sender_name: &'a str,
+    pub sender_email: Option<&'a str>,
+    pub sender_is_admin: bool,
+    pub is_direct: bool,
+    pub dispatch_command_id: Option<&'a str>,
+    pub boundary: &'a str,
+    pub packet_ref: Option<&'a str>,
+    pub reply_reference: Option<&'a str>,
+    pub now: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -262,7 +262,7 @@ pub(super) fn binding_key_for(
 /// Ensure the `connected_conversations` binding row exists, preserving disjoint
 /// binding ownership across `session_scope` transitions and push-registration
 /// namespaces.
-pub(super) fn ensure_binding(
+pub fn ensure_binding(
     state: &RunnerState,
     company: &ProjectSlug,
     connector: &str,
@@ -347,7 +347,7 @@ pub(super) fn set_binding_failure(
     .map(|_| ())
 }
 
-pub(super) fn set_binding_session(
+pub fn set_binding_session(
     state: &RunnerState,
     c: &Conversation,
     session: &SessionRef,
@@ -399,7 +399,7 @@ pub(super) fn set_binding_request(
     .map(|_| ())
 }
 
-pub(super) fn load_turn(
+pub fn load_turn(
     state: &RunnerState,
     k: &TurnKey<'_>,
 ) -> Result<Option<TurnRecord>, ConversationError> {
@@ -468,7 +468,7 @@ pub(super) fn load_turn(
     }))
 }
 
-pub(super) fn record_waiting_failure(
+pub fn record_waiting_failure(
     state: &RunnerState,
     k: &TurnKey<'_>,
     sender: &str,
@@ -496,10 +496,7 @@ pub(super) fn delete_undispatched_turn(
     .map(|_| ())
 }
 
-pub(super) fn record_dispatched(
-    state: &RunnerState,
-    turn: &DispatchedTurn<'_>,
-) -> Result<(), StateError> {
+pub fn record_dispatched(state: &RunnerState, turn: &DispatchedTurn<'_>) -> Result<(), StateError> {
     exec(
         state,
         "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,reply_reference,failure,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'dispatched',0,?10,NULL,?11,?12,?13,NULL,?14) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET sender=excluded.sender,sender_name=excluded.sender_name,sender_email=excluded.sender_email,sender_is_admin=excluded.sender_is_admin,is_direct=excluded.is_direct,attempt_status='dispatched',dispatch_command_id=coalesce(excluded.dispatch_command_id,conversation_turns.dispatch_command_id),observed_run_id=NULL,boundary=excluded.boundary,packet_ref=excluded.packet_ref,reply_reference=coalesce(excluded.reply_reference,conversation_turns.reply_reference),failure=NULL,updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
@@ -578,7 +575,7 @@ pub(super) fn set_turn_failure(
     .map(|_| ())
 }
 
-pub(super) fn mark_settled(
+pub fn mark_settled(
     state: &RunnerState,
     k: &TurnKey<'_>,
     failure: Option<&str>,
@@ -697,33 +694,32 @@ pub(super) fn record_watermark_failure(
 pub fn prune_settled_turns(home: &Home, now: Timestamp) -> Result<usize, ConversationError> {
     let state = RunnerState::new(home);
     let cutoff = stamp(now - SETTLED_TURN_RETENTION);
+    let company_match =
+        super::_binding::company_binding_matches_turn_sql("c.conversation", "t.conversation");
+    let query = format!(
+        "WITH resolved AS (
+            SELECT t.rowid AS rid, t.company, t.connector, t.settled_at,
+                   coalesce((SELECT c.conversation FROM connected_conversations c
+                    WHERE c.company=t.company AND c.connector=t.connector
+                      AND (c.conversation=t.conversation
+                           OR (c.session_scope='company' AND {company_match}))
+                    ORDER BY c.session_scope='conversation' DESC LIMIT 1), t.conversation) AS bconv
+            FROM conversation_turns t WHERE t.settled_at IS NOT NULL
+        ), ranked AS (
+            SELECT rid, company, connector, bconv, settled_at,
+                   ROW_NUMBER() OVER (PARTITION BY company, connector, bconv ORDER BY settled_at DESC, rid DESC) AS brank
+            FROM resolved
+        )
+        SELECT rid, company, connector, bconv FROM ranked
+        WHERE settled_at < ?1 OR brank > ?2 ORDER BY settled_at ASC, rid ASC LIMIT ?3"
+    );
     let candidates: Vec<(i64, String, String, String)> = state
         .read(|conn, path| {
-            let mut stmt = conn
-                .prepare(
-                    "WITH resolved AS (
-                        SELECT t.rowid AS rid, t.company, t.connector, t.settled_at,
-                               coalesce((SELECT c.conversation FROM connected_conversations c
-                                WHERE c.company=t.company AND c.connector=t.connector
-                                  AND (c.conversation=t.conversation
-                                       OR (c.session_scope='company'
-                                           AND ((c.conversation='' AND substr(t.conversation,1,5)!='push:')
-                                                OR (substr(c.conversation,1,13)='push-company:'
-                                                    AND substr(t.conversation,1,38)='push:' || substr(c.conversation,14) || ':'))))
-                                ORDER BY c.session_scope='conversation' DESC LIMIT 1), t.conversation) AS bconv
-                        FROM conversation_turns t WHERE t.settled_at IS NOT NULL
-                    ), ranked AS (
-                        SELECT rid, company, connector, bconv, settled_at,
-                               ROW_NUMBER() OVER (PARTITION BY company, connector, bconv ORDER BY settled_at DESC, rid DESC) AS brank
-                        FROM resolved
-                    )
-                    SELECT rid, company, connector, bconv FROM ranked
-                    WHERE settled_at < ?1 OR brank > ?2 ORDER BY settled_at ASC, rid ASC LIMIT ?3",
-                )
-                .map_err(state::sql(path))?;
-            stmt.query_map(params![cutoff, MAX_SETTLED_TURNS_PER_BINDING, PRUNE_BATCH_LIMIT], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            let mut stmt = conn.prepare(&query).map_err(state::sql(path))?;
+            stmt.query_map(
+                params![cutoff, MAX_SETTLED_TURNS_PER_BINDING, PRUNE_BATCH_LIMIT],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .map_err(state::sql(path))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(state::sql(path))

@@ -150,6 +150,7 @@ impl Connector for StubConnector {
 
 struct StubKind;
 
+#[async_trait::async_trait]
 impl Kind for StubKind {
     fn declaration(&self) -> &'static Declaration {
         &SLACK_DECLARATION
@@ -171,6 +172,7 @@ fn build_stub_kind(
     _gate: instrukt_outside::Gate,
     _meter: instrukt_outside::CallMeter,
     _caller: &str,
+    _mode: instrukt_connector::CallMode,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(StubKind))
 }

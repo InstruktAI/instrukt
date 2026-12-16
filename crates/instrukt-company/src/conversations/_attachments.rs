@@ -31,7 +31,7 @@ pub(super) const MAX_MESSAGE_FILE_BYTES: usize = 100 * 1024 * 1024;
 /// Closed operator-facing cause classifying why a non-audio attachment was not
 /// delivered with the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NotDeliveredCause {
+pub enum NotDeliveredCause {
     /// Declared or streamed file size exceeded the per-file fetch cap.
     TooLarge,
     /// Connector refused to fetch the attachment.
@@ -126,7 +126,7 @@ pub(super) fn is_audio_media_type(media_type: &str) -> bool {
 /// Prepared attachment ready to render inside the member envelope and (for
 /// delivered non-audio files) hand to the runtime with the turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PreparedAttachment {
+pub enum PreparedAttachment {
     Transcribed {
         name: String,
         media_type: String,
@@ -152,7 +152,7 @@ pub(super) enum PreparedAttachment {
 /// byte buffers without copying. Sanitises each file name and media type with
 /// `safe_metadata` so member-chosen names cannot break out of runtime
 /// attachment framing outside the member envelope.
-pub(super) fn turn_files(prepared: &[PreparedAttachment]) -> Vec<TurnFile> {
+pub fn turn_files(prepared: &[PreparedAttachment]) -> Vec<TurnFile> {
     prepared
         .iter()
         .filter_map(|item| match item {
@@ -178,7 +178,7 @@ pub(super) fn turn_files(prepared: &[PreparedAttachment]) -> Vec<TurnFile> {
 /// Transient failure while fetching or transcribing an attachment; rides
 /// the conversation consumer's bounded JetStream redelivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AttachmentPrepUnavailable {
+pub struct AttachmentPrepUnavailable {
     pub cause: String,
     pub wait: Option<Wait>,
 }
@@ -247,7 +247,7 @@ fn not_delivered(
 /// - Audio files check `llm.transcription` admission and upfront size bounds
 ///   before fetching, then stream in memory under `MAX_TRANSCRIPTION_AUDIO_BYTES`
 ///   into `transcriber` and drop the audio bytes immediately afterwards.
-pub(super) async fn prepare_attachments(
+pub async fn prepare_attachments(
     connector: &dyn Connector,
     transcriber: &dyn Transcriber,
     transcription_admission: &LlmAdmission,
@@ -458,7 +458,7 @@ pub(super) async fn prepare_attachments(
 /// Compose the body inside `[Member (...)]` from typed text and prepared
 /// attachments in message order. When `attachments` is empty, returns
 /// `typed_text` verbatim.
-pub(super) fn compose_member_body(typed_text: &str, attachments: &[PreparedAttachment]) -> String {
+pub fn compose_member_body(typed_text: &str, attachments: &[PreparedAttachment]) -> String {
     if attachments.is_empty() {
         return typed_text.to_owned();
     }

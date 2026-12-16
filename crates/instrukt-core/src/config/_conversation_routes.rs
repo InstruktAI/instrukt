@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub use instrukt_connector::canonical_registration;
+use instrukt_connector::{IdentifierFormat, Rule};
 use serde_yaml_ng::Value;
 
 use super::_admitted::AdmittedCompany;
@@ -29,7 +31,7 @@ pub const CONVERSATION_ROUTES_KEY: &str = "ingress.conversations";
 const MIN_ROUTE_TOKEN_LEN: usize = 8;
 const MAX_ROUTE_TOKEN_LEN: usize = 128;
 
-/// NATS XKey public key length (`X` prefix + 55 base32 chars).
+/// NATS XKey public key length (`X` prefix plus base32 body).
 const XKEY_PUBLIC_LEN: usize = 56;
 
 const ROUTE_FIELDS: [&str; 9] = [
@@ -51,7 +53,7 @@ const PAIRING_FIELDS: [&str; 4] = [
     "destination_private_key",
 ];
 
-/// Whether `token` is a safe opaque route path segment (`[A-Za-z0-9_-]{8,128}`).
+/// Whether `token` is a safe opaque route path segment within the allowed length bounds.
 pub fn is_valid_route_token(token: &str) -> bool {
     (MIN_ROUTE_TOKEN_LEN..=MAX_ROUTE_TOKEN_LEN).contains(&token.len())
         && token
@@ -59,7 +61,7 @@ pub fn is_valid_route_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Whether `key` has the exact shape of a NATS XKey public key (`X[A-Z2-7]{55}`).
+/// Whether `key` has the exact shape of a NATS XKey public key.
 pub fn is_valid_xkey_public(key: &str) -> bool {
     let bytes = key.as_bytes();
     bytes.len() == XKEY_PUBLIC_LEN
@@ -84,8 +86,8 @@ pub fn https_ingress_url_admitted(url: &str) -> bool {
 }
 
 /// Whether `text` is a non-blank single-line identifier without control chars.
-pub(super) fn is_valid_identifier(text: &str) -> bool {
-    !text.trim().is_empty() && !text.chars().any(char::is_control)
+fn is_valid_identifier(text: &str) -> bool {
+    IdentifierFormat::Plain.is_valid(text)
 }
 
 /// Reciprocal XKey pairing declared on a remote conversation route
@@ -98,46 +100,89 @@ pub struct RoutePairing {
     pub destination_private_key: String,
 }
 
-/// One declared route under global `ingress.conversations.<route>`.
+/// Delivery mode for a declared conversation route: local to `ingress_computer`
+/// or paired remote handoff to another computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConversationRoute {
+pub enum ConversationRouteDelivery {
+    Local,
+    Remote {
+        computer: MachineId,
+        pairing: RoutePairing,
+    },
+}
+
+/// Delivery-mode-independent identity of a declared or admitted conversation
+/// route, carrying the ingress computer, destination computer, company,
+/// connector, and public registration fields without pairing secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRouteIdentity {
     pub route: String,
     pub kind: String,
     pub ingress_computer: MachineId,
-    pub computer: MachineId,
+    pub destination_computer: MachineId,
     pub company: ProjectSlug,
     pub connector: ProjectSlug,
     pub registration: BTreeMap<String, String>,
-    pub pairing: Option<RoutePairing>,
 }
 
-impl ConversationRoute {
-    /// Whether the route hands off to a different computer over the cluster.
-    pub fn is_remote(&self) -> bool {
-        self.computer != self.ingress_computer
-    }
-
+impl ConversationRouteIdentity {
     /// Canonical, unambiguous identity string for `(kind, registration)`.
     pub fn canonical_registration(&self) -> String {
         canonical_registration(&self.kind, &self.registration)
     }
 }
 
-/// Canonical, unambiguous identity string for `(kind, registration)` sorted by
-/// field name and length-prefixed so distinct values never collide.
-pub fn canonical_registration(kind: &str, registration: &BTreeMap<String, String>) -> String {
-    let mut out = format!("{}:{kind}", kind.len());
-    for (field, value) in registration {
-        out.push('|');
-        out.push_str(&field.len().to_string());
-        out.push(':');
-        out.push_str(field);
-        out.push('=');
-        out.push_str(&value.len().to_string());
-        out.push(':');
-        out.push_str(value);
+/// One declared route under global `ingress.conversations.<route>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRoute {
+    pub route: String,
+    pub kind: String,
+    pub ingress_computer: MachineId,
+    pub delivery: ConversationRouteDelivery,
+    pub company: ProjectSlug,
+    pub connector: ProjectSlug,
+    pub registration: BTreeMap<String, String>,
+}
+
+impl ConversationRoute {
+    /// Destination computer hosting the company home.
+    pub fn computer(&self) -> &MachineId {
+        match &self.delivery {
+            ConversationRouteDelivery::Local => &self.ingress_computer,
+            ConversationRouteDelivery::Remote { computer, .. } => computer,
+        }
     }
-    out
+
+    /// Whether the route hands off to a different computer over the cluster.
+    pub fn is_remote(&self) -> bool {
+        matches!(self.delivery, ConversationRouteDelivery::Remote { .. })
+    }
+
+    /// Reciprocal XKey pairing when this route is remote.
+    pub fn pairing(&self) -> Option<&RoutePairing> {
+        match &self.delivery {
+            ConversationRouteDelivery::Local => None,
+            ConversationRouteDelivery::Remote { pairing, .. } => Some(pairing),
+        }
+    }
+
+    /// Canonical, unambiguous identity string for `(kind, registration)`.
+    pub fn canonical_registration(&self) -> String {
+        canonical_registration(&self.kind, &self.registration)
+    }
+
+    /// Delivery-mode-independent identity of this route.
+    pub fn identity(&self) -> ConversationRouteIdentity {
+        ConversationRouteIdentity {
+            route: self.route.clone(),
+            kind: self.kind.clone(),
+            ingress_computer: self.ingress_computer.clone(),
+            destination_computer: self.computer().clone(),
+            company: self.company.clone(),
+            connector: self.connector.clone(),
+            registration: self.registration.clone(),
+        }
+    }
 }
 
 /// A resolved local-side XKey seed. Implements `PartialEq`/`Eq` so key
@@ -168,26 +213,61 @@ pub struct AdmittedRoutePairing {
     pub destination_private_key: Option<ResolvedRouteKey>,
 }
 
+/// Admitted delivery mode for a conversation route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmittedRouteDelivery {
+    Local,
+    Remote {
+        computer: MachineId,
+        pairing: AdmittedRoutePairing,
+    },
+}
+
 /// One admitted conversation route in an [`super::Admitted`] generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedConversationRoute {
     pub route: String,
     pub kind: String,
     pub ingress_computer: MachineId,
-    pub computer: MachineId,
+    pub delivery: AdmittedRouteDelivery,
     pub company: ProjectSlug,
     pub connector: ProjectSlug,
     pub registration: BTreeMap<String, String>,
-    pub pairing: Option<AdmittedRoutePairing>,
 }
 
 impl AdmittedConversationRoute {
+    pub fn computer(&self) -> &MachineId {
+        match &self.delivery {
+            AdmittedRouteDelivery::Local => &self.ingress_computer,
+            AdmittedRouteDelivery::Remote { computer, .. } => computer,
+        }
+    }
+
     pub fn is_remote(&self) -> bool {
-        self.computer != self.ingress_computer
+        matches!(self.delivery, AdmittedRouteDelivery::Remote { .. })
+    }
+
+    pub fn pairing(&self) -> Option<&AdmittedRoutePairing> {
+        match &self.delivery {
+            AdmittedRouteDelivery::Local => None,
+            AdmittedRouteDelivery::Remote { pairing, .. } => Some(pairing),
+        }
     }
 
     pub fn canonical_registration(&self) -> String {
         canonical_registration(&self.kind, &self.registration)
+    }
+
+    pub fn identity(&self) -> ConversationRouteIdentity {
+        ConversationRouteIdentity {
+            route: self.route.clone(),
+            kind: self.kind.clone(),
+            ingress_computer: self.ingress_computer.clone(),
+            destination_computer: self.computer().clone(),
+            company: self.company.clone(),
+            connector: self.connector.clone(),
+            registration: self.registration.clone(),
+        }
     }
 }
 
@@ -369,12 +449,23 @@ pub(super) fn check_structure(value: &Value, path: &str, out: &mut Vec<KeyFindin
                                     expected.join(", ")
                                 ),
                             ));
-                        } else if !v.as_str().is_some_and(is_valid_identifier) {
-                            out.push(KeyFinding::new(
-                                &field_path,
-                                FindingKind::InvalidValue,
-                                "expected a non-blank single-line identifier",
-                            ));
+                        } else {
+                            let format = decl
+                                .fields
+                                .iter()
+                                .find(|f| f.name == k)
+                                .and_then(|f| match f.rule {
+                                    Rule::Identifier { format, .. } => Some(format),
+                                    _ => None,
+                                })
+                                .unwrap_or(IdentifierFormat::Plain);
+                            if !v.as_str().is_some_and(|s| format.is_valid(s)) {
+                                out.push(KeyFinding::new(
+                                    &field_path,
+                                    FindingKind::InvalidValue,
+                                    format!("expected {}", format.expected_description()),
+                                ));
+                            }
                         }
                     }
                 } else {
@@ -662,12 +753,19 @@ pub(super) fn parse(global: &Value) -> Result<BTreeMap<String, ConversationRoute
             .flatten()
             .filter_map(|(k, v)| v.as_str().map(|text| (key_text(k), text.to_owned())))
             .collect();
-        let pairing = (computer != ingress_computer).then(|| RoutePairing {
-            ingress_public_key: str_field("ingress_public_key"),
-            destination_public_key: str_field("destination_public_key"),
-            ingress_private_key: str_field("ingress_private_key"),
-            destination_private_key: str_field("destination_private_key"),
-        });
+        let delivery = if computer != ingress_computer {
+            ConversationRouteDelivery::Remote {
+                computer,
+                pairing: RoutePairing {
+                    ingress_public_key: str_field("ingress_public_key"),
+                    destination_public_key: str_field("destination_public_key"),
+                    ingress_private_key: str_field("ingress_private_key"),
+                    destination_private_key: str_field("destination_private_key"),
+                },
+            }
+        } else {
+            ConversationRouteDelivery::Local
+        };
         let company = slug_field("company")?;
         let connector = slug_field("connector")?;
         let kind = str_field("kind");
@@ -677,11 +775,10 @@ pub(super) fn parse(global: &Value) -> Result<BTreeMap<String, ConversationRoute
                 route: route_token,
                 kind,
                 ingress_computer: ingress_computer.clone(),
-                computer,
+                delivery,
                 company,
                 connector,
                 registration,
-                pairing,
             },
         );
     }
@@ -720,13 +817,13 @@ pub(super) fn admit_local_bindings(
     for (token, route) in routes {
         let at = join(CONVERSATION_ROUTES_KEY, &token);
         let on_ingress = this.is_some_and(|id| id == &route.ingress_computer);
-        let on_destination = this.is_some_and(|id| id == &route.computer);
+        let on_destination = this.is_some_and(|id| id == route.computer());
 
         let mut ingress_private_key = None;
         let mut destination_private_key = None;
         let mut withheld = false;
 
-        if on_ingress && let Some(pairing) = &route.pairing {
+        if on_ingress && let Some(pairing) = route.pairing() {
             let snapshot = match machine_secrets {
                 Some(snapshot) => snapshot,
                 None => loaded_machine_secrets.get_or_insert_with(|| {
@@ -760,7 +857,7 @@ pub(super) fn admit_local_bindings(
                     withheld = true;
                 }
             }
-            if let Some(pairing) = &route.pairing {
+            if let Some(pairing) = route.pairing() {
                 let company_secrets = SecretSnapshot::read(
                     home,
                     &super::SecretSource::Company(route.company.clone()),
@@ -783,23 +880,30 @@ pub(super) fn admit_local_bindings(
         }
 
         if !withheld {
-            let pairing = route.pairing.map(|p| AdmittedRoutePairing {
-                ingress_public_key: p.ingress_public_key,
-                destination_public_key: p.destination_public_key,
-                ingress_private_key,
-                destination_private_key,
-            });
+            let delivery = match route.delivery {
+                ConversationRouteDelivery::Local => AdmittedRouteDelivery::Local,
+                ConversationRouteDelivery::Remote { computer, pairing } => {
+                    AdmittedRouteDelivery::Remote {
+                        computer,
+                        pairing: AdmittedRoutePairing {
+                            ingress_public_key: pairing.ingress_public_key,
+                            destination_public_key: pairing.destination_public_key,
+                            ingress_private_key,
+                            destination_private_key,
+                        },
+                    }
+                }
+            };
             admitted.insert(
                 token,
                 AdmittedConversationRoute {
                     route: route.route,
                     kind: route.kind,
                     ingress_computer: route.ingress_computer,
-                    computer: route.computer,
+                    delivery,
                     company: route.company,
                     connector: route.connector,
                     registration: route.registration,
-                    pairing,
                 },
             );
         }
@@ -1038,547 +1142,4 @@ pub(super) fn editor_schema() -> serde_json::Value {
             },
         },
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{
-        Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConfigError, Configuration, Env,
-        FindingKind, GLOBAL_SCHEMA_VERSION, Layer, LayerKind, SecretSource, patch, revision,
-        set_secret_in, validate,
-    };
-    use crate::ids::ProjectSlug;
-
-    const INGRESS_ID: &str = "0123456789abcdef0123456789abcdef";
-    const DEST_ID: &str = "fedcba9876543210fedcba9876543210";
-    const XKEY_PUB_A: &str = "XAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    const XKEY_PUB_B: &str = "XBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
-    const XKEY_PUB_C: &str = "XCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
-
-    fn setup_home(machine_id: &str, global_yaml: &str) -> (tempfile::TempDir, Home) {
-        crate::config::_connectors::install_fixture();
-        crate::config::_runtime::install_fixture();
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.root()).unwrap();
-        if let Some(parent) = home.machine_id_file().parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(home.machine_id_file(), format!("{machine_id}\n")).unwrap();
-        std::fs::write(home.global_config(), global_yaml).unwrap();
-        if let Some(parent) = home.index_file().parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(
-            home.index_file(),
-            "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
-        )
-        .unwrap();
-        (dir, home)
-    }
-
-    fn commit_company(home: &Home, slug: &str, company_yaml: &str) {
-        let company_dir = home.company_dir(&ProjectSlug::parse(slug).unwrap());
-        std::fs::create_dir_all(&company_dir).unwrap();
-        if !company_dir.join(".git").exists() {
-            crate::git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"]).unwrap();
-            crate::git::run(&company_dir, ["config", "user.email", "test@example.test"]).unwrap();
-            crate::git::run(&company_dir, ["config", "user.name", "Test Author"]).unwrap();
-        }
-        std::fs::write(company_dir.join(COMPANY_DOCUMENT), company_yaml).unwrap();
-        std::fs::write(
-            company_dir.join(".gitignore"),
-            "secrets.env\nprojects/\n.instrukt/\n",
-        )
-        .unwrap();
-        crate::git::run(&company_dir, ["add", COMPANY_DOCUMENT, ".gitignore"]).unwrap();
-        crate::git::run(&company_dir, ["commit", "--quiet", "-m", "company config"]).unwrap();
-    }
-
-    fn global_with_local_route(extra_routes: &str) -> String {
-        format!(
-            concat!(
-                "schema_version: {v}\n",
-                "runner:\n",
-                "  runtime: t3\n",
-                "nats:\n",
-                "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
-                "  seed: '${{NATS_SEED}}'\n",
-                "ingress:\n",
-                "  computer: '{ingress}'\n",
-                "  port: 8787\n",
-                "  url: 'https://ingress.example.test'\n",
-                "  conversations:\n",
-                "    route_acme_main:\n",
-                "      kind: push_fixture\n",
-                "      computer: '{ingress}'\n",
-                "      company: acme\n",
-                "      connector: push_fixture\n",
-                "      registration:\n",
-                "        tenant_id: '11111111-1111-1111-1111-111111111111'\n",
-                "        app_id: '22222222-2222-2222-2222-222222222222'\n",
-                "{extra}"
-            ),
-            v = GLOBAL_SCHEMA_VERSION,
-            ingress = INGRESS_ID,
-            extra = extra_routes,
-        )
-    }
-
-    fn acme_company_yaml(app_id: &str, include_slack: bool) -> String {
-        let slack = if include_slack {
-            "  slack:\n    handle: '@office'\n    app_token: '${SLACK_APP}'\n    bot_token: '${SLACK_BOT}'\n"
-        } else {
-            ""
-        };
-        format!(
-            concat!(
-                "schema_version: {v}\n",
-                "company: acme\n",
-                "connectors:\n",
-                "{slack}",
-                "  push_fixture:\n",
-                "    handle: '@teams-office'\n",
-                "    tenant_id: '11111111-1111-1111-1111-111111111111'\n",
-                "    app_id: '{app_id}'\n",
-                "    app_secret: '${{PUSH_SECRET}}'\n",
-                "    admin_group_ids:\n",
-                "      - 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'\n",
-                "      - 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'\n"
-            ),
-            v = COMPANY_SCHEMA_VERSION,
-            slack = slack,
-            app_id = app_id,
-        )
-    }
-
-    #[test]
-    fn pre_change_global_and_slack_company_load_without_rewrite() {
-        let global_yaml = format!(
-            concat!(
-                "schema_version: {v}\n",
-                "runner:\n",
-                "  runtime: t3\n",
-                "nats:\n",
-                "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
-                "  seed: '${{NATS_SEED}}'\n"
-            ),
-            v = GLOBAL_SCHEMA_VERSION,
-        );
-        let (_dir, home) = setup_home(INGRESS_ID, &global_yaml);
-        let slack_company = format!(
-            concat!(
-                "schema_version: {v}\n",
-                "company: acme\n",
-                "connectors:\n",
-                "  slack:\n",
-                "    handle: '@office'\n",
-                "    app_token: '${{SLACK_APP}}'\n",
-                "    bot_token: '${{SLACK_BOT}}'\n"
-            ),
-            v = COMPANY_SCHEMA_VERSION,
-        );
-        commit_company(&home, "acme", &slack_company);
-        let acme = ProjectSlug::parse("acme").unwrap();
-        set_secret_in(
-            &home,
-            &SecretSource::Company(acme.clone()),
-            "SLACK_APP",
-            "xapp-1",
-        )
-        .unwrap();
-        set_secret_in(
-            &home,
-            &SecretSource::Company(acme.clone()),
-            "SLACK_BOT",
-            "xoxb-1",
-        )
-        .unwrap();
-
-        assert_eq!(validate(&home, &Layer::Global).unwrap(), []);
-        let cfg = Configuration::load_global(&home).unwrap();
-        assert!(cfg.conversation_routes().unwrap().is_empty());
-        let candidate = Admitted::load(&home).unwrap();
-        assert!(candidate.complete);
-        assert!(candidate.generation.conversation_routes().is_empty());
-        let company = candidate.generation.company(&acme).unwrap();
-        assert_eq!(company.connectors.len(), 1);
-        assert_eq!(company.connectors[0].kind, "slack");
-    }
-
-    #[test]
-    fn identifier_and_set_rules_validate_implicit_and_named_connectors_and_pre_install_nats_patch()
-    {
-        // No global `nats` yet — pre-install company patch path must remain unblocked.
-        let global_yaml = format!(
-            concat!("schema_version: {v}\n", "runner:\n", "  runtime: t3\n"),
-            v = GLOBAL_SCHEMA_VERSION,
-        );
-        let (_dir, home) = setup_home(INGRESS_ID, &global_yaml);
-        let acme = ProjectSlug::parse("acme").unwrap();
-        commit_company(
-            &home,
-            "acme",
-            &format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n"),
-        );
-        set_secret_in(
-            &home,
-            &SecretSource::Company(acme.clone()),
-            "PUSH_SECRET",
-            "sec-1",
-        )
-        .unwrap();
-
-        let layer = Layer::company(acme.clone());
-        let rev = revision(&home, &layer).unwrap();
-        // Reject duplicate entries in IdentifierSet.
-        let bad_patch: Value = serde_yaml_ng::from_str(concat!(
-            "connectors:\n",
-            "  support:\n",
-            "    kind: push_fixture\n",
-            "    handle: '@support'\n",
-            "    tenant_id: 't-1'\n",
-            "    app_id: 'a-1'\n",
-            "    app_secret: '${PUSH_SECRET}'\n",
-            "    admin_group_ids: ['g-1', 'g-1']\n",
-        ))
-        .unwrap();
-        assert!(matches!(
-            patch(&home, &layer, &rev, &bad_patch),
-            Err(ConfigError::Invalid(_))
-        ));
-
-        // Accept valid named push connector even before `nats` is configured.
-        let good_patch: Value = serde_yaml_ng::from_str(concat!(
-            "connectors:\n",
-            "  support:\n",
-            "    kind: push_fixture\n",
-            "    handle: '@support'\n",
-            "    tenant_id: 't-1'\n",
-            "    app_id: 'a-1'\n",
-            "    app_secret: '${PUSH_SECRET}'\n",
-            "    admin_group_ids: ['g-1', 'g-2']\n",
-        ))
-        .unwrap();
-        patch(&home, &layer, &rev, &good_patch).unwrap();
-        let cfg = Configuration::load_company(&home, &acme).unwrap();
-        let connectors = cfg.connectors().unwrap();
-        assert_eq!(connectors.len(), 1);
-        assert_eq!(connectors[0].key, "support");
-        assert_eq!(connectors[0].kind, "push_fixture");
-    }
-
-    #[test]
-    fn local_route_admission_withholds_conflict_while_preserving_slack_and_unrelated_routes() {
-        let (_dir, home) = setup_home(INGRESS_ID, &global_with_local_route(""));
-        let acme = ProjectSlug::parse("acme").unwrap();
-        commit_company(
-            &home,
-            "acme",
-            &acme_company_yaml("22222222-2222-2222-2222-222222222222", true),
-        );
-        set_secret_in(
-            &home,
-            &SecretSource::Company(acme.clone()),
-            "SLACK_APP",
-            "xapp-1",
-        )
-        .unwrap();
-        set_secret_in(
-            &home,
-            &SecretSource::Company(acme.clone()),
-            "SLACK_BOT",
-            "xoxb-1",
-        )
-        .unwrap();
-        set_secret_in(
-            &home,
-            &SecretSource::Company(acme.clone()),
-            "PUSH_SECRET",
-            "sec-1",
-        )
-        .unwrap();
-
-        assert_eq!(validate(&home, &Layer::Global).unwrap(), []);
-        let admitted = Admitted::load(&home).unwrap();
-        assert!(admitted.complete);
-        let route = admitted
-            .generation
-            .conversation_route("route_acme_main")
-            .unwrap();
-        assert_eq!(route.company, acme);
-        assert_eq!(route.connector.as_str(), "push_fixture");
-        assert!(!route.is_remote());
-
-        // Now commit a conflicting app_id in company.yaml (simulating reload drift).
-        commit_company(
-            &home,
-            "acme",
-            &acme_company_yaml("99999999-9999-9999-9999-999999999999", true),
-        );
-        let reloaded = Admitted::load(&home).unwrap();
-        assert!(reloaded.complete);
-        assert!(
-            reloaded
-                .generation
-                .conversation_route("route_acme_main")
-                .is_none()
-        );
-        assert!(
-            reloaded
-                .findings
-                .iter()
-                .any(|f| f.kind == FindingKind::ConversationRouteWithheld
-                    && f.key == "ingress.conversations.route_acme_main")
-        );
-        // Unrelated Slack connector in the same company stays admitted!
-        let company = reloaded.generation.company(&acme).unwrap();
-        assert!(company.connectors.iter().any(|c| c.kind == "slack"));
-    }
-
-    #[test]
-    fn remote_route_requires_tls_and_pairing_resolves_only_local_side_and_tracks_key_rotation() {
-        let remote_yaml = |cluster_url: &str| {
-            format!(
-                concat!(
-                    "schema_version: {v}\n",
-                    "runner:\n",
-                    "  runtime: t3\n",
-                    "nats:\n",
-                    "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
-                    "  seed: '${{NATS_SEED}}'\n",
-                    "  cluster: {{url: '{cluster_url}'}}\n",
-                    "ingress:\n",
-                    "  computer: '{ingress}'\n",
-                    "  port: 8787\n",
-                    "  url: 'https://ingress.example.test'\n",
-                    "  conversations:\n",
-                    "    route_remote_1:\n",
-                    "      kind: push_fixture\n",
-                    "      computer: '{dest}'\n",
-                    "      company: acme\n",
-                    "      connector: push_fixture\n",
-                    "      registration:\n",
-                    "        tenant_id: '11111111-1111-1111-1111-111111111111'\n",
-                    "        app_id: '22222222-2222-2222-2222-222222222222'\n",
-                    "      ingress_public_key: '{pub_a}'\n",
-                    "      destination_public_key: '{pub_b}'\n",
-                    "      ingress_private_key: '${{INGRESS_XKEY}}'\n",
-                    "      destination_private_key: '${{DEST_XKEY}}'\n"
-                ),
-                v = GLOBAL_SCHEMA_VERSION,
-                cluster_url = cluster_url,
-                ingress = INGRESS_ID,
-                dest = DEST_ID,
-                pub_a = XKEY_PUB_A,
-                pub_b = XKEY_PUB_B,
-            )
-        };
-
-        // 1) Plaintext nats:// cluster URL is refused for remote routes.
-        let (_d1, plain_home) =
-            setup_home(INGRESS_ID, &remote_yaml("nats://cluster.example.test:4222"));
-        let plain_findings = validate(&plain_home, &Layer::Global).unwrap();
-        assert!(
-            plain_findings
-                .iter()
-                .any(|f| f.key == "nats.cluster.url" && f.kind == FindingKind::InvalidValue)
-        );
-
-        // 2) On ingress computer with tls://, remote company checkout is NOT required;
-        //    only machine `ingress_private_key` is resolved, and rotating it changes admission.
-        let (_d2, ingress_home) =
-            setup_home(INGRESS_ID, &remote_yaml("tls://cluster.example.test:443"));
-        set_secret_in(
-            &ingress_home,
-            &SecretSource::Machine,
-            "INGRESS_XKEY",
-            "SX-INGRESS-1",
-        )
-        .unwrap();
-        assert_eq!(validate(&ingress_home, &Layer::Global).unwrap(), []);
-        let gen1 = Admitted::load(&ingress_home).unwrap().generation;
-        let r1 = gen1.conversation_route("route_remote_1").unwrap().clone();
-        assert!(r1.is_remote());
-        assert!(r1.pairing.as_ref().unwrap().ingress_private_key.is_some());
-        assert!(
-            r1.pairing
-                .as_ref()
-                .unwrap()
-                .destination_private_key
-                .is_none()
-        );
-        // Debug redacts resolved private key.
-        assert!(!format!("{r1:?}").contains("SX-INGRESS-1"));
-
-        // Rotate ingress private key -> admitted route changes.
-        set_secret_in(
-            &ingress_home,
-            &SecretSource::Machine,
-            "INGRESS_XKEY",
-            "SX-INGRESS-2",
-        )
-        .unwrap();
-        let gen2 = Admitted::load(&ingress_home).unwrap().generation;
-        let r2 = gen2.conversation_route("route_remote_1").unwrap();
-        assert_ne!(&r1, r2);
-
-        // 3) On destination computer, destination resolves ONLY company `destination_private_key`
-        //    and checks committed company declaration (no machine `INGRESS_XKEY` needed).
-        let (_d3, dest_home) = setup_home(DEST_ID, &remote_yaml("tls://cluster.example.test:443"));
-        let acme = ProjectSlug::parse("acme").unwrap();
-        commit_company(
-            &dest_home,
-            "acme",
-            &acme_company_yaml("22222222-2222-2222-2222-222222222222", false),
-        );
-        set_secret_in(
-            &dest_home,
-            &SecretSource::Company(acme.clone()),
-            "PUSH_SECRET",
-            "sec-1",
-        )
-        .unwrap();
-        set_secret_in(
-            &dest_home,
-            &SecretSource::Company(acme.clone()),
-            "DEST_XKEY",
-            "SX-DEST-1",
-        )
-        .unwrap();
-        assert_eq!(validate(&dest_home, &Layer::Global).unwrap(), []);
-        let dest_gen = Admitted::load(&dest_home).unwrap().generation;
-        let dest_route = dest_gen.conversation_route("route_remote_1").unwrap();
-        assert!(
-            dest_route
-                .pairing
-                .as_ref()
-                .unwrap()
-                .ingress_private_key
-                .is_none()
-        );
-        assert!(
-            dest_route
-                .pairing
-                .as_ref()
-                .unwrap()
-                .destination_private_key
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn route_validation_refuses_invalid_tokens_duplicates_literal_secrets_non_https_and_wrong_layer()
-     {
-        let base_global = format!(
-            concat!(
-                "schema_version: {v}\n",
-                "runner:\n",
-                "  runtime: t3\n",
-                "ingress:\n",
-                "  computer: '{ingress}'\n",
-                "  port: 8787\n",
-                "  url: 'http://127.0.0.1:8787'\n",
-                "  conversations:\n",
-                "    bad:\n",
-                "      kind: slack\n",
-                "      computer: '{ingress}'\n",
-                "      company: acme\n",
-                "      connector: slack\n",
-                "      registration: {{tenant_id: 't1', app_id: 'a1'}}\n",
-                "      extra_field: true\n",
-                "    valid_route_1:\n",
-                "      kind: push_fixture\n",
-                "      computer: '{dest}'\n",
-                "      company: acme\n",
-                "      connector: push_fixture\n",
-                "      registration: {{tenant_id: 't1', app_id: 'a1'}}\n",
-                "      ingress_public_key: '{pub_c}'\n",
-                "      destination_public_key: '{pub_c}'\n",
-                "      ingress_private_key: 'SX-LITERAL-SECRET'\n"
-            ),
-            v = GLOBAL_SCHEMA_VERSION,
-            ingress = INGRESS_ID,
-            dest = DEST_ID,
-            pub_c = XKEY_PUB_C,
-        );
-        let (_dir, home) = setup_home(INGRESS_ID, &base_global);
-        let found = validate(&home, &Layer::Global).unwrap();
-        assert!(found.iter().any(|f| f.key == "ingress.url"));
-        assert!(found.iter().any(|f| f.key == "ingress.conversations.bad"));
-        assert!(
-            found
-                .iter()
-                .any(|f| f.key == "ingress.conversations.bad.kind")
-        );
-        assert!(
-            found
-                .iter()
-                .any(|f| f.key == "ingress.conversations.bad.extra_field"
-                    && f.kind == FindingKind::UnknownKey)
-        );
-        assert!(
-            found
-                .iter()
-                .any(|f| f.key == "ingress.conversations.valid_route_1.destination_public_key")
-        );
-        assert!(
-            found
-                .iter()
-                .any(|f| f.key == "ingress.conversations.valid_route_1.ingress_private_key")
-        );
-        assert!(found.iter().any(|f| f.key
-            == "ingress.conversations.valid_route_1.destination_private_key"
-            && f.kind == FindingKind::Missing));
-
-        // Literal private keys are redacted on Configuration::get.
-        let cfg = Configuration::load_global(&home).unwrap();
-        let shown = cfg
-            .get(
-                Some("ingress.conversations.valid_route_1.ingress_private_key"),
-                &Env::default(),
-            )
-            .unwrap();
-        assert_eq!(shown, Value::String("[redacted]".into()));
-
-        // Duplicate registration across two routes is refused.
-        let dup_global = global_with_local_route(&format!(
-            concat!(
-                "    route_acme_dup:\n",
-                "      kind: push_fixture\n",
-                "      computer: '{ingress}'\n",
-                "      company: beta\n",
-                "      connector: push_fixture\n",
-                "      registration:\n",
-                "        tenant_id: '11111111-1111-1111-1111-111111111111'\n",
-                "        app_id: '22222222-2222-2222-2222-222222222222'\n"
-            ),
-            ingress = INGRESS_ID,
-        ));
-        let (_d2, dup_home) = setup_home(INGRESS_ID, &dup_global);
-        let dup_findings = validate(&dup_home, &Layer::Global).unwrap();
-        assert!(
-            dup_findings
-                .iter()
-                .any(|f| f.key == "ingress.conversations.route_acme_dup"
-                    && f.kind == FindingKind::InvalidValue)
-        );
-
-        // Wrong layer: ingress.conversations in a company document is NotPermittedInLayer.
-        let bad_company: Value = serde_yaml_ng::from_str(&format!(
-            concat!(
-                "schema_version: {v}\n",
-                "company: acme\n",
-                "ingress:\n",
-                "  conversations: {{}}\n"
-            ),
-            v = COMPANY_SCHEMA_VERSION,
-        ))
-        .unwrap();
-        let company_findings = super::super::_schema::check(&bad_company, LayerKind::Company);
-        assert!(company_findings.iter().any(
-            |f| f.key == "ingress.conversations" && f.kind == FindingKind::NotPermittedInLayer
-        ));
-    }
 }

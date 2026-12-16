@@ -1,10 +1,10 @@
-//! T8 integration tests: audience-verified Teams file retrieval, personal
-//! GUID/path fallback, SharePoint selected-site siteGroup inheritance vs
-//! broken-inheritance Owners-only refusal, post-capture replacement rejection,
-//! unbounded-length oversize, Connector media audio normalization, and binding
-//! enforcement before any provider call.
+//! Integration tests for audience-verified Teams file retrieval: binding
+//! enforcement, personal GUID/path fallback, SharePoint selected-site
+//! siteGroup inheritance vs Owners-only refusal, post-capture replacement
+//! rejection, oversize caps, Connector media normalization, and transient
+//! failure / outside-gate cooldown propagation (C2, C3).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,16 +13,19 @@ use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use instrukt_connector::{
-    Attachment, AttachmentFetchError, Connector, ConnectorError, Declared, Kind,
+    Attachment, AttachmentFetchError, CallMode, Connector, ConnectorError, Declared, Kind,
     REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext, SecretResolver,
+    canonical_registration,
 };
 use instrukt_connector_teams::{
-    API_URL_SETTING, CallMode, LOOPBACK_TARGET_HOST_HEADER, TeamsConversationKind,
-    TeamsDestination, TeamsEndpoint, TeamsKind, canonical_teams_registration,
+    API_URL_SETTING, LOOPBACK_TARGET_HOST_HEADER, TEAMS, TeamsDestination, TeamsEndpoint,
+    TeamsKind, TeamsTarget,
 };
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
 use serde_json::json;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const TENANT_ID: &str = "11111111-1111-4111-8111-111111111111";
 const APP_ID: &str = "22222222-2222-4222-8222-222222222222";
@@ -44,6 +47,13 @@ impl SecretResolver for MapSecrets {
             .cloned()
             .ok_or_else(|| ConnectorError::new(format!("unknown secret {reference}")))
     }
+}
+
+fn teams_reg() -> String {
+    let mut map = BTreeMap::new();
+    map.insert("app_id".to_owned(), APP_ID.to_owned());
+    map.insert("tenant_id".to_owned(), TENANT_ID.to_owned());
+    canonical_registration(TEAMS, &map)
 }
 
 fn generate_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
@@ -138,22 +148,21 @@ fn make_connector(
     now: Timestamp,
     with_site_reader: bool,
     site_reader_pem: &str,
+    mode: CallMode,
 ) -> Result<Box<dyn Connector>, Box<dyn std::error::Error>> {
     let gate = Gate::new(
         Arc::new(move || now),
         Arc::new(std::time::Instant::now),
         Report::to(|_| {}),
     );
-    let lookup = |k: &str| {
-        if k == API_URL_SETTING {
-            Some(base_url.to_owned())
-        } else {
-            None
-        }
-    };
-    let endpoint =
-        TeamsEndpoint::from_lookup_metered(&lookup, gate, CallMeter::new(), "connector.teams")?
-            .with_mode(CallMode::OneShot);
+    let lookup = |k: &str| (k == API_URL_SETTING).then(|| base_url.to_owned());
+    let endpoint = TeamsEndpoint::from_lookup_metered(
+        &lookup,
+        gate,
+        CallMeter::new(),
+        "connector.teams",
+        mode,
+    )?;
     let kind = TeamsKind::new(endpoint);
 
     let mut declared = Declared::default();
@@ -197,7 +206,6 @@ struct FileFixtureState {
     personal_id_status: u16,
     personal_path_guid: String,
     personal_etag_on_recheck: String,
-    personal_item_reads: usize,
     content_reads: usize,
     storage_auth_seen: bool,
     storage_cookie_seen: bool,
@@ -205,24 +213,15 @@ struct FileFixtureState {
     group_link_expired: bool,
     channel_owners_only: bool,
     unbounded_oversize: bool,
+    sender_drive_status: u16,
+    channel_item_status: u16,
 }
 
-#[tokio::test]
-async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_replacement_and_caps()
--> Result<(), Box<dyn std::error::Error>> {
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let reg = canonical_teams_registration(TENANT_ID, APP_ID);
-    let pem = generate_rsa_pkcs8_pem()?;
-
-    let state = Arc::new(Mutex::new(FileFixtureState {
-        personal_id_status: 200,
-        personal_path_guid: FILE_UNIQUE_GUID.to_owned(),
-        personal_etag_on_recheck: "\"v1\"".to_owned(),
-        ..Default::default()
-    }));
+fn start_file_fixture(
+    state: Arc<Mutex<FileFixtureState>>,
+) -> Result<MockServer, Box<dyn std::error::Error>> {
     let bg = Arc::clone(&state);
-
-    let server = MockServer::start(Arc::new(move |host, url, headers| {
+    MockServer::start(Arc::new(move |host, url, headers| {
         if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
             return (
                 200,
@@ -233,7 +232,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // Bot Connector media download
         if host == "smba.trafficmanager.net" && url.contains("/v3/attachments/media-voice-1/") {
             return (
                 200,
@@ -242,7 +240,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // SharePoint selected-site siteGroup users & redirected tenant storage download
         if host == "contoso.sharepoint.com" || host == "contoso-my.sharepoint.com" {
             if url.starts_with("/sites/eng/_api/web/sitegroups(7)/users") {
                 let owners_only = bg.lock().map(|s| s.channel_owners_only).unwrap_or(false);
@@ -297,8 +294,18 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             return (404, vec![], b"{}".to_vec());
         }
 
-        // Sender OneDrive
         if url.starts_with(&format!("/v1.0/users/{USER_ADA}/drive")) {
+            let status = bg.lock().map(|s| s.sender_drive_status).unwrap_or(200);
+            if status == 429 {
+                return (
+                    429,
+                    vec![("Retry-After".into(), "15".into())],
+                    b"{}".to_vec(),
+                );
+            }
+            if status != 0 && status != 200 {
+                return (status, vec![], b"{}".to_vec());
+            }
             return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
@@ -313,7 +320,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // Channel filesFolder
         if url.contains(&format!(
             "/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/filesFolder"
         )) {
@@ -334,7 +340,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // Channel hosted content
         if url.contains("/hostedContents/hc-img-1/$value") {
             return (
                 200,
@@ -343,10 +348,9 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // Personal & Group DriveItem lookups in drive-ada
         if url.starts_with(&format!("/v1.0/drives/drive-ada/items/{FILE_UNIQUE_GUID}")) {
             let status = bg.lock().map(|s| s.personal_id_status).unwrap_or(200);
-            if status != 200 {
+            if status != 0 && status != 200 {
                 return (status, vec![], b"{}".to_vec());
             }
             return (
@@ -437,12 +441,10 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
         if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1") {
-            let etag = if let Ok(mut s) = bg.lock() {
-                s.personal_item_reads += 1;
-                s.personal_etag_on_recheck.clone()
-            } else {
-                "\"v1\"".to_owned()
-            };
+            let etag = bg
+                .lock()
+                .map(|s| s.personal_etag_on_recheck.clone())
+                .unwrap_or_else(|_| "\"v1\"".to_owned());
             return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
@@ -462,7 +464,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // Channel DriveItem in drive-chan
         if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1/permissions") {
             return (
                 200,
@@ -494,6 +495,10 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
         if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1") {
+            let status = bg.lock().map(|s| s.channel_item_status).unwrap_or(200);
+            if status != 0 && status != 200 {
+                return (status, vec![], b"{}".to_vec());
+            }
             return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
@@ -515,7 +520,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        // Chat & channel rosters
         if url.starts_with("/v1.0/chats/19%3Agroup%40thread.v2/members") {
             return (
                 200,
@@ -547,8 +551,6 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
                 .into_bytes(),
             );
         }
-
-        // Entra group members (Ada + Bram) vs owners (Ada ONLY)
         if url.starts_with(&format!("/v1.0/groups/{TEAM_AAD_ID}/members")) {
             return (
                 200,
@@ -577,31 +579,25 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             );
         }
 
-        (
-            404,
-            vec![],
-            json!({"unhandled": url}).to_string().into_bytes(),
-        )
-    }))?;
+        (404, vec![], b"{}".to_vec())
+    }))
+}
 
-    let conn = make_connector(&server.base_url, now, true, &pem)?;
-
-    // 1. Inconsistent registration binding refuses BEFORE making any provider request (0 hits).
-    let personal_dest = TeamsDestination {
+fn personal_dest() -> TeamsDestination {
+    TeamsDestination {
         service_url: "https://smba.trafficmanager.net/emea".to_owned(),
-        kind: TeamsConversationKind::Personal,
-        conversation_id: "a:personal-ada".to_owned(),
-        channel_id: None,
-        team_id: None,
-        team_aad_group_id: None,
-        thread_root_id: None,
+        target: TeamsTarget::Personal {
+            chat_id: "a:personal-ada".to_owned(),
+        },
         reply_to_activity_id: "act-p-1".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
         tenant_id: TENANT_ID.to_owned(),
-    };
-    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest)?;
-    let personal_att = Attachment {
+    }
+}
+
+fn personal_att() -> Attachment {
+    Attachment {
         id: FILE_UNIQUE_GUID.to_owned(),
         name: "budget.pdf".to_owned(),
         media_type: "application/pdf".to_owned(),
@@ -610,80 +606,137 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             "https://contoso-my.sharepoint.com/personal/ada_contoso_com/Documents/Microsoft%20Teams%20Chat%20Files/budget.pdf"
                 .to_owned(),
         ),
-    };
+    }
+}
+
+fn group_dest() -> TeamsDestination {
+    TeamsDestination {
+        service_url: "https://smba.trafficmanager.net/emea".to_owned(),
+        target: TeamsTarget::GroupChat {
+            chat_id: "19:group@thread.v2".to_owned(),
+        },
+        reply_to_activity_id: "act-g-1".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    }
+}
+
+fn channel_dest() -> TeamsDestination {
+    TeamsDestination {
+        service_url: "https://smba.trafficmanager.net/emea".to_owned(),
+        target: TeamsTarget::Channel {
+            team_id: "19:team@thread.tacv2".to_owned(),
+            team_aad_group_id: Some(TEAM_AAD_ID.to_owned()),
+            channel_id: "19:chan@thread.tacv2".to_owned(),
+            thread_root_id: "17000001".to_owned(),
+        },
+        reply_to_activity_id: "17000005".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    }
+}
+
+fn default_state() -> Arc<Mutex<FileFixtureState>> {
+    Arc::new(Mutex::new(FileFixtureState {
+        personal_id_status: 200,
+        personal_path_guid: FILE_UNIQUE_GUID.to_owned(),
+        personal_etag_on_recheck: "\"v1\"".to_owned(),
+        sender_drive_status: 200,
+        channel_item_status: 200,
+        ..Default::default()
+    }))
+}
+
+#[tokio::test]
+async fn mismatched_registration_binding_refuses_before_provider_call() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(state)?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
     let wrong_ctx = RequestContext::new(
         Some("teams:app_id=other&tenant_id=other"),
         Some(&personal_ref),
     );
     let err = conn
-        .fetch_attachment("a:personal-ada", "act-p-1", &personal_att, 1024, wrong_ctx)
+        .fetch_attachment(
+            "a:personal-ada",
+            "act-p-1",
+            &personal_att(),
+            1024,
+            wrong_ctx,
+        )
         .await
         .expect_err("wrong registration must refuse");
     assert_eq!(err, AttachmentFetchError::NotPermitted);
-    assert_eq!(
-        server.hits.load(Ordering::SeqCst),
-        0,
-        "inconsistent binding must fail before making any provider call"
-    );
+    assert_eq!(server.hits.load(Ordering::SeqCst), 0);
+    Ok(())
+}
 
-    // 2. Personal GUID match against listItemUniqueId + single redirect stripping auth/cookies.
+#[tokio::test]
+async fn personal_file_fetches_via_redirect_stripping_auth_and_cookies() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
     let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
     let fetched = conn
         .fetch_attachment(
             "a:personal-ada",
             "act-p-1",
-            &personal_att,
+            &personal_att(),
             1024,
             personal_ctx,
         )
         .await?;
     assert_eq!(fetched.bytes, b"%PDF-1.7-VERIFIED");
     assert_eq!(fetched.media_type.as_deref(), Some("application/pdf"));
-    {
-        let s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        assert!(
-            !s.storage_auth_seen,
-            "redirected download must strip Authorization"
-        );
-        assert!(
-            !s.storage_cookie_seen,
-            "redirected download must strip Cookie"
-        );
-    }
+    let s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
+    assert!(!s.storage_auth_seen);
+    assert!(!s.storage_cookie_seen);
+    Ok(())
+}
 
-    // 3. Personal 404 ID miss -> drive-relative path fallback succeeds when immutable GUID matches.
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.personal_id_status = 404;
-        s.personal_path_guid = FILE_UNIQUE_GUID.to_owned();
-    }
+#[tokio::test]
+async fn personal_path_fallback_accepts_matching_guid_on_404_and_rejects_replacement_and_403()
+-> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+    let att = personal_att();
+
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .personal_id_status = 404;
     let fetched_path = conn
-        .fetch_attachment(
-            "a:personal-ada",
-            "act-p-1",
-            &personal_att,
-            1024,
-            personal_ctx,
-        )
+        .fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
         .await?;
     assert_eq!(fetched_path.bytes, b"%PDF-1.7-VERIFIED");
 
-    // 4. Same-name replacement with different listItemUniqueId MUST fail on path fallback.
+    // Same-name replacement with mismatched immutable GUID refuses with 0 content reads.
     {
         let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.personal_id_status = 404;
         s.personal_path_guid = OTHER_UNIQUE_GUID.to_owned();
         s.content_reads = 0;
     }
     assert_eq!(
-        conn.fetch_attachment(
-            "a:personal-ada",
-            "act-p-1",
-            &personal_att,
-            1024,
-            personal_ctx
-        )
-        .await,
+        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
+            .await,
         Err(AttachmentFetchError::NotPermitted)
     );
     assert_eq!(
@@ -694,7 +747,7 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
         0
     );
 
-    // 5. 403 access denial on ID lookup MUST NOT fall back to path lookup.
+    // 403 access denial on ID lookup never falls back to path lookup.
     {
         let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
         s.personal_id_status = 403;
@@ -702,14 +755,39 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
         s.content_reads = 0;
     }
     assert_eq!(
-        conn.fetch_attachment(
-            "a:personal-ada",
-            "act-p-1",
-            &personal_att,
-            1024,
-            personal_ctx
-        )
-        .await,
+        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
+            .await,
+        Err(AttachmentFetchError::NotPermitted)
+    );
+    assert_eq!(
+        state
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?
+            .content_reads,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_capture_etag_drift_and_oversize_content_are_rejected() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+    let att = personal_att();
+
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .personal_etag_on_recheck = "\"v2-replaced\"".to_owned();
+    assert_eq!(
+        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
+            .await,
         Err(AttachmentFetchError::NotPermitted)
     );
     assert_eq!(
@@ -720,111 +798,36 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
         0
     );
 
-    // 6. Post-capture replacement (eTag changed before content) MUST fail with ZERO content reads.
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.personal_id_status = 200;
-        s.personal_etag_on_recheck = "\"v2-replaced\"".to_owned();
-        s.content_reads = 0;
-    }
-    assert_eq!(
-        conn.fetch_attachment(
-            "a:personal-ada",
-            "act-p-1",
-            &personal_att,
-            1024,
-            personal_ctx
-        )
-        .await,
-        Err(AttachmentFetchError::NotPermitted)
-    );
-    assert_eq!(
-        state
-            .lock()
-            .map_err(|_| std::io::Error::other("lock"))?
-            .content_reads,
-        0
-    );
-
-    // 7. Unbounded-length oversize returns TooLarge.
     {
         let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
         s.personal_etag_on_recheck = "\"v1\"".to_owned();
         s.unbounded_oversize = true;
     }
     assert_eq!(
-        conn.fetch_attachment(
-            "a:personal-ada",
-            "act-p-1",
-            &personal_att,
-            512,
-            personal_ctx
-        )
-        .await,
+        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 512, personal_ctx)
+            .await,
         Err(AttachmentFetchError::TooLarge)
     );
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.unbounded_oversize = false;
-    }
+    Ok(())
+}
 
-    // 8. Shared group chat cross-audience refusal: Clara is in chat, NOT in grants -> NotPermitted with ZERO content reads.
-    let group_dest = TeamsDestination {
-        service_url: "https://smba.trafficmanager.net/emea".to_owned(),
-        kind: TeamsConversationKind::GroupChat,
-        conversation_id: "19:group@thread.v2".to_owned(),
-        channel_id: None,
-        team_id: None,
-        team_aad_group_id: None,
-        thread_root_id: None,
-        reply_to_activity_id: "act-g-1".to_owned(),
-        bot_app_id: APP_ID.to_owned(),
-        sender_aad_id: USER_ADA.to_owned(),
-        tenant_id: TENANT_ID.to_owned(),
-    };
-    let group_ref = make_reply_ref(&reg, "19:group@thread.v2", now, &group_dest)?;
+#[tokio::test]
+async fn group_chat_file_requires_complete_unexpired_audience_coverage() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+
+    let group_ref = make_reply_ref(&reg, "19:group@thread.v2", now, &group_dest())?;
     let group_ctx = RequestContext::new(Some(&reg), Some(&group_ref));
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.group_shared_with_clara = false;
-        s.content_reads = 0;
-    }
-    assert_eq!(
-        conn.fetch_attachment(
-            "19:group@thread.v2",
-            "act-g-1",
-            &personal_att,
-            1024,
-            group_ctx
-        )
-        .await,
-        Err(AttachmentFetchError::NotPermitted)
-    );
-    assert_eq!(
-        state
-            .lock()
-            .map_err(|_| std::io::Error::other("lock"))?
-            .content_reads,
-        0,
-        "cross-audience refusal must happen before any content download"
-    );
+    let att = personal_att();
 
-    // Expired grant for Clara still refuses with zero content reads.
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.group_shared_with_clara = true;
-        s.group_link_expired = true;
-        s.content_reads = 0;
-    }
+    // Clara missing from grants -> NotPermitted with 0 content reads.
     assert_eq!(
-        conn.fetch_attachment(
-            "19:group@thread.v2",
-            "act-g-1",
-            &personal_att,
-            1024,
-            group_ctx
-        )
-        .await,
+        conn.fetch_attachment("19:group@thread.v2", "act-g-1", &att, 1024, group_ctx)
+            .await,
         Err(AttachmentFetchError::NotPermitted)
     );
     assert_eq!(
@@ -835,40 +838,48 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
         0
     );
 
-    // Active grant covering Ada (owner), Bram, and Clara succeeds.
+    // Expired grant for Clara -> NotPermitted with 0 content reads.
     {
         let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.group_link_expired = false;
+        s.group_shared_with_clara = true;
+        s.group_link_expired = true;
     }
+    assert_eq!(
+        conn.fetch_attachment("19:group@thread.v2", "act-g-1", &att, 1024, group_ctx)
+            .await,
+        Err(AttachmentFetchError::NotPermitted)
+    );
+    assert_eq!(
+        state
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?
+            .content_reads,
+        0
+    );
+
+    // Active grant covering all members succeeds.
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .group_link_expired = false;
     let group_ok = conn
-        .fetch_attachment(
-            "19:group@thread.v2",
-            "act-g-1",
-            &personal_att,
-            1024,
-            group_ctx,
-        )
+        .fetch_attachment("19:group@thread.v2", "act-g-1", &att, 1024, group_ctx)
         .await?;
     assert_eq!(group_ok.bytes, b"%PDF-1.7-VERIFIED");
+    Ok(())
+}
 
-    // 9. Channel file with SharePoint selected-site siteGroup:
-    //    - Inherited Members claim (<team-guid>) covers Ada + Bram -> succeeds.
-    //    - Broken inheritance Owners-only claim (<team-guid>_o) covers Ada ONLY -> Bram uncovered -> NotPermitted with ZERO content reads!
+#[tokio::test]
+async fn channel_site_group_accepts_members_claim_and_refuses_owners_only_claim() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+
     let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
-    let chan_dest = TeamsDestination {
-        service_url: "https://smba.trafficmanager.net/emea".to_owned(),
-        kind: TeamsConversationKind::Channel,
-        conversation_id: chan_conv.to_owned(),
-        channel_id: Some("19:chan@thread.tacv2".to_owned()),
-        team_id: Some("19:team@thread.tacv2".to_owned()),
-        team_aad_group_id: Some(TEAM_AAD_ID.to_owned()),
-        thread_root_id: Some("17000001".to_owned()),
-        reply_to_activity_id: "17000005".to_owned(),
-        bot_app_id: APP_ID.to_owned(),
-        sender_aad_id: USER_ADA.to_owned(),
-        tenant_id: TENANT_ID.to_owned(),
-    };
-    let chan_ref = make_reply_ref(&reg, chan_conv, now, &chan_dest)?;
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_dest())?;
     let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
     let chan_att = Attachment {
         id: "chan-item-1".to_owned(),
@@ -880,11 +891,7 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
                 .to_owned(),
         ),
     };
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.channel_owners_only = false;
-        s.content_reads = 0;
-    }
+
     let chan_ok = conn
         .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
         .await?;
@@ -905,11 +912,23 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
             .lock()
             .map_err(|_| std::io::Error::other("lock"))?
             .content_reads,
-        0,
-        "broken-inheritance Owners-only must refuse without reading content"
+        0
     );
+    Ok(())
+}
 
-    // 10. Channel hosted content succeeds for matching message, refuses wrong message.
+#[tokio::test]
+async fn channel_hosted_content_and_connector_media_normalize_media_types() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    let server = start_file_fixture(state)?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_dest())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
     let hosted_att = Attachment {
         id: "hc-img-1".to_owned(),
         name: "hosted-hc-img-1".to_owned(),
@@ -925,7 +944,8 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
     assert_eq!(hosted_ok.bytes, b"PNG-HOSTED");
     assert_eq!(hosted_ok.media_type.as_deref(), Some("image/png"));
 
-    // 11. Connector media voice audio normalizes MIME (`audio/ogg; codecs=opus` -> `audio/ogg`).
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
     let voice_att = Attachment {
         id: "media-voice-1".to_owned(),
         name: "note.ogg".to_owned(),
@@ -938,6 +958,53 @@ async fn files_enforce_binding_personal_fallback_shared_audience_site_groups_rep
         .await?;
     assert_eq!(voice_ok.bytes, b"OGG-VOICE-BYTES");
     assert_eq!(voice_ok.media_type.as_deref(), Some("audio/ogg"));
+    Ok(())
+}
 
+#[tokio::test]
+async fn channel_sender_drive_fallback_propagates_transient_outage_and_gate_cooldown() -> TestResult
+{
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    {
+        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
+        // Item absent from channel filesFolder so fallback queries sender's OneDrive,
+        // which returns HTTP 429 with Retry-After -> triggers Gate cooldown on LongLived mode.
+        s.channel_item_status = 404;
+        s.sender_drive_status = 429;
+    }
+    let server = start_file_fixture(state)?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::LongLived)?;
+
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_dest())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
+    let chan_att = Attachment {
+        id: "chan-item-1".to_owned(),
+        name: "q4-plan.pdf".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        size: None,
+        locator: None,
+    };
+
+    // First call hits HTTP 429 -> Unavailable with Gate wait (C3).
+    let first = conn
+        .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
+        .await;
+    assert!(matches!(
+        first,
+        Err(AttachmentFetchError::Unavailable(ref e)) if e.wait.is_some()
+    ));
+
+    // Second call during active Gate cooldown -> Unavailable with Gate wait, NEVER NotPermitted (C2).
+    let second = conn
+        .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
+        .await;
+    assert!(matches!(
+        second,
+        Err(AttachmentFetchError::Unavailable(ref e)) if e.wait.is_some()
+    ));
     Ok(())
 }

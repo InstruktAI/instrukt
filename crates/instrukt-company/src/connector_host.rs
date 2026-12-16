@@ -1,12 +1,13 @@
-//! The connector host of `instrukt run` (`slack-connector` and
-//! `conversations` specs): hosts and admits declared company connectors,
-//! manages their tasks and connection state, runs each connector's
-//! listen/reconnect loop publishing inbound messages directly to
-//! `INSTRUKT_CONVERSATIONS`, and delegates per-connection supervision workers
-//! (status, unavailable notices, private MCP sign-in DMs, and watermark
-//! reconnect read-back) to `_workers`. Each connector is opened from the
-//! admitted generation current at each pass, its secrets resolved from that
-//! generation: no connector reads a company's files.
+//! The connector host of `instrukt run` (`slack-connector`,
+//! `teams-conversations`, and `conversations` specs): hosts and admits
+//! declared company connectors (both outward-connection and push-route kinds),
+//! manages their tasks and connection state, runs each outward-connection
+//! connector's listen/reconnect loop publishing inbound messages directly to
+//! `INSTRUKT_CONVERSATIONS`, and delegates per-connector supervision workers
+//! (status, unavailable notices, private MCP sign-in DMs, permission rechecks,
+//! and watermark reconnect read-back for connection kinds) to `_workers`. Each
+//! connector is opened from the admitted generation current at each pass, its
+//! secrets resolved from that generation: no connector reads a company's files.
 mod _workers;
 
 use std::sync::Arc;
@@ -100,15 +101,9 @@ fn identity(admitted: &Admitted, company: &ProjectSlug, key: &str) -> Option<Con
         connector_declaration(&declared.kind).is_some_and(|decl| decl.transport.is_push());
     let route = if is_push {
         // Push connectors require a matching admitted conversation route to
-        // become ready; a missing, removed, or conflicting route withholds
+        // become ready; a missing, removed, or withheld route withholds
         // readiness and stops stale supervision immediately.
-        let route = admitted.conversation_route_for(company, key)?.clone();
-        let expected_reg =
-            conversations::current_push_registration(admitted, company, key).ok()??;
-        if route.canonical_registration() != expected_reg {
-            return None;
-        }
-        Some(route)
+        Some(admitted.conversation_route_for(company, key)?.clone())
     } else {
         None
     };

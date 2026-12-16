@@ -7,6 +7,51 @@ use instrukt_outside::Wait;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+/// Whether a connector is opened for long-lived runner serving or a one-shot
+/// CLI/notification command (determines outside-call timeout profile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallMode {
+    LongLived,
+    OneShot,
+}
+
+macro_rules! define_conversation_ingress_limits {
+    ($body_kib:literal, $headers:literal, $header_kib:literal, $deadline_secs:literal) => {
+        /// Maximum JSON request body size accepted on the conversation push
+        /// ingress endpoint.
+        pub const CONVERSATION_INGRESS_MAX_BODY_BYTES: usize = $body_kib * 1024;
+        /// Maximum HTTP header count accepted on the conversation push ingress
+        /// endpoint.
+        pub const CONVERSATION_INGRESS_MAX_HEADERS: usize = $headers;
+        /// Maximum single HTTP header value size accepted on the conversation
+        /// push ingress endpoint.
+        pub const CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES: usize = $header_kib * 1024;
+        /// Total wall-clock response budget for the conversation push ingress
+        /// endpoint.
+        pub const CONVERSATION_INGRESS_DEADLINE: Duration = Duration::from_secs($deadline_secs);
+
+        /// Compile-time human-readable summary of the conversation push ingress
+        /// edge limits, derived from the same literals enforced by the server.
+        #[macro_export]
+        macro_rules! conversation_ingress_limits_text {
+            () => {
+                concat!(
+                    $body_kib,
+                    " KiB JSON bodies, ",
+                    $headers,
+                    " headers, ",
+                    $header_kib,
+                    " KiB per header, and an ",
+                    $deadline_secs,
+                    "s total response budget"
+                )
+            };
+        }
+    };
+}
+
+define_conversation_ingress_limits!(256, 64, 16, 8);
+
 /// Opaque, per-piece authorship evidence attached to an explicit reply or
 /// outreach post so the conversation core can distinguish the receiving
 /// session's own posts from other sessions sharing the same provider account.
@@ -303,6 +348,9 @@ impl std::fmt::Debug for ReplyReferenceEnvelope {
 pub struct RequestContext<'a> {
     pub registration: Option<&'a str>,
     pub reply_reference: Option<&'a str>,
+    /// Verified attachments already carried on the inbound activity (for
+    /// example Connector media attachments that Graph message reads omit).
+    pub incoming_attachments: &'a [Attachment],
 }
 
 impl<'a> RequestContext<'a> {
@@ -310,7 +358,13 @@ impl<'a> RequestContext<'a> {
         Self {
             registration,
             reply_reference,
+            incoming_attachments: &[],
         }
+    }
+
+    pub const fn with_incoming_attachments(mut self, attachments: &'a [Attachment]) -> Self {
+        self.incoming_attachments = attachments;
+        self
     }
 }
 
@@ -319,6 +373,7 @@ impl std::fmt::Debug for RequestContext<'_> {
         f.debug_struct("RequestContext")
             .field("registration", &self.registration)
             .field("has_reply_reference", &self.reply_reference.is_some())
+            .field("incoming_attachments_len", &self.incoming_attachments.len())
             .finish()
     }
 }
@@ -355,16 +410,6 @@ pub struct Incoming {
     /// push connectors; absent and omitted for connection kinds such as Slack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_reference: Option<String>,
-}
-
-impl Incoming {
-    /// Verified request context carried by this incoming message.
-    pub fn request_context(&self) -> RequestContext<'_> {
-        RequestContext {
-            registration: self.registration.as_deref(),
-            reply_reference: self.reply_reference.as_deref(),
-        }
-    }
 }
 
 /// A provider page and the in-memory continuation for the next request within

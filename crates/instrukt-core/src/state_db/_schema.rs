@@ -174,7 +174,7 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
         Migration::Step(retire_task_preferences),
         Migration::Step(migrate_v58_hold_needs_human),
-        Migration::Step(migrate_v59_reply_reference),
+        Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;"),
     ],
 };
 
@@ -894,19 +894,4 @@ fn migrate_v58_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
          CREATE UNIQUE INDEX holds_current ON holds (todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);",
     )
-}
-
-/// Version 59: add nullable `reply_reference` on `conversation_turns` to store
-/// verified, credential-free provider reply destinations for push connectors
-/// while leaving connection-mode (Slack) and pre-migration rows `NULL`.
-fn migrate_v59_reply_reference(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
-    let mut stmt = tx.prepare("PRAGMA table_info(conversation_turns)")?;
-    let columns: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    drop(stmt);
-    if !columns.is_empty() && !columns.iter().any(|name| name == "reply_reference") {
-        tx.execute_batch("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;")?;
-    }
-    Ok(())
 }

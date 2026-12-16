@@ -16,23 +16,21 @@ mod _outside;
 mod _standing;
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
-    Connector, ConnectorError, ContextSelector, Declaration, Declared, DirectMessageError,
-    DirectMessageReceipt, FetchedAttachment, Inbox, IngressOutcome, IngressRoute,
-    IngressVerifyError, Kind, Limits, PermissionCheck, Place, PostOrigin, RequestContext,
-    SecretResolver,
+    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CallMode,
+    CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
+    DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox, IngressOutcome,
+    IngressRoute, IngressVerifyError, Kind, Limits, PermissionCheck, Place, PostOrigin,
+    RequestContext, SecretResolver,
 };
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
 use teams_protocol::{
     BotCredentials, ConnectorClient, GraphClient, SharePointClient, SiteReaderCredentials,
-    TokenProvider, is_guid, validate_sharepoint_site_url,
+    TokenProvider, is_approved_sharepoint_host, is_guid,
 };
 use tokio::sync::watch;
 
@@ -42,12 +40,12 @@ pub use _declaration::{
     TEAMS_MESSAGE_LIMIT, TEAMS_REGISTRATION_FIELDS,
 };
 pub use _intake::{
-    IntakeError, IntakeOutcome, TeamsConversationKind, TeamsDestination, TeamsIngressVerifier,
-    TeamsRouteIdentity, canonical_provider_conversation, canonical_teams_registration,
+    IntakeError, IntakeOutcome, TeamsDestination, TeamsIngressVerifier, TeamsRouteIdentity,
+    TeamsTarget, canonical_provider_conversation,
 };
 pub use _outside::{
-    API_URL_SETTING, CallMode, LOOPBACK_TARGET_HOST_HEADER, LOOPBACK_TARGET_SCHEME_HEADER,
-    OutsideTransport, TeamsEndpoint,
+    API_URL_SETTING, LOOPBACK_TARGET_HOST_HEADER, LOOPBACK_TARGET_SCHEME_HEADER, OutsideTransport,
+    TeamsEndpoint,
 };
 
 use _standing::{SiteReaderConfig, StandingConfig};
@@ -57,7 +55,6 @@ use _standing::{SiteReaderConfig, StandingConfig};
 /// tokens while never sharing state across registrations or secret rotations.
 #[derive(Clone)]
 struct GenerationCache {
-    transport: Arc<OutsideTransport>,
     tokens: Arc<TokenProvider>,
     graph: Arc<GraphClient>,
     connector: Arc<ConnectorClient>,
@@ -98,22 +95,16 @@ impl TeamsKind {
         Ok(created)
     }
 
-    /// Build a `TeamsKind` matching `instrukt_company::BuildKind` (`env_lookup`,
-    /// `gate`, `meter`, `caller`).
+    /// Build a `TeamsKind` matching `instrukt_company::BuildKind`.
     pub fn build(
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
         meter: CallMeter,
         caller: &str,
+        mode: CallMode,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
-        let endpoint = TeamsEndpoint::from_lookup_metered(lookup, gate, meter, caller)?;
+        let endpoint = TeamsEndpoint::from_lookup_metered(lookup, gate, meter, caller, mode)?;
         Ok(Box::new(Self::new(endpoint)))
-    }
-
-    /// Construct a process-scoped ingress verifier holding only public route
-    /// verification state (no company secrets).
-    pub fn ingress_verifier(&self) -> Result<TeamsIngressVerifier, ConnectorError> {
-        TeamsIngressVerifier::new(&self.endpoint)
     }
 
     fn cache_for(
@@ -157,7 +148,6 @@ impl TeamsKind {
             Arc::clone(&clock),
         ));
         let created = GenerationCache {
-            transport,
             tokens,
             graph,
             connector,
@@ -169,6 +159,7 @@ impl TeamsKind {
     }
 }
 
+#[async_trait]
 impl Kind for TeamsKind {
     fn declaration(&self) -> &'static Declaration {
         &TEAMS_DECLARATION
@@ -215,7 +206,11 @@ impl Kind for TeamsKind {
             .count("context_messages")
             .unwrap_or(DEFAULT_CONTEXT_MESSAGES) as usize;
 
-        let registration = canonical_teams_registration(&tenant_id, &app_id);
+        let registration = TEAMS_DECLARATION
+            .canonical_registration(declared)
+            .ok_or_else(|| {
+                ConnectorError::new("teams connector missing required registration identifiers")
+            })?;
         let cred_gen = combined_credential_generation(
             bot_credentials.generation,
             site_reader.as_ref().map(|r| r.credentials.generation),
@@ -238,59 +233,40 @@ impl Kind for TeamsKind {
         }))
     }
 
-    fn verify_ingress<'a>(
-        &'a self,
-        route: IngressRoute<'a>,
-        authorization: Option<&'a str>,
-        body: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<IngressOutcome, IngressVerifyError>> + Send + 'a>> {
-        Box::pin(async move {
-            if route.kind != TEAMS {
-                return Err(IngressVerifyError::Malformed(
-                    "Teams verifier received non-Teams route kind".into(),
-                ));
+    async fn verify_ingress(
+        &self,
+        route: IngressRoute<'_>,
+        authorization: Option<&str>,
+        body: &[u8],
+    ) -> Result<IngressOutcome, IngressVerifyError> {
+        let identity = TeamsRouteIdentity::from_route(route).map_err(|err| match err {
+            IntakeError::Unauthorized(msg) => IngressVerifyError::Unauthorized(msg),
+            IntakeError::Malformed(msg) => IngressVerifyError::Malformed(msg),
+            IntakeError::Unavailable { cause, wait } => {
+                IngressVerifyError::Unavailable(match wait {
+                    Some(w) => ConnectorError::waiting(cause, w),
+                    None => ConnectorError::new(cause),
+                })
             }
-            let tenant_id = route
-                .registration
-                .get("tenant_id")
-                .map(|s| s.trim())
-                .filter(|s| is_guid(s))
-                .ok_or_else(|| {
-                    IngressVerifyError::Malformed("Teams route missing valid tenant_id".into())
-                })?;
-            let app_id = route
-                .registration
-                .get("app_id")
-                .map(|s| s.trim())
-                .filter(|s| is_guid(s))
-                .ok_or_else(|| {
-                    IngressVerifyError::Malformed("Teams route missing valid app_id".into())
-                })?;
-            let identity = TeamsRouteIdentity::new(tenant_id, app_id);
-            if identity.registration != route.canonical_registration {
-                return Err(IngressVerifyError::Malformed(
-                    "Teams route canonical registration mismatch".into(),
-                ));
+        })?;
+        let verifier = self
+            .shared_ingress_verifier()
+            .map_err(IngressVerifyError::Unavailable)?;
+        match verifier
+            .verify_and_translate(&identity, route.connector, authorization, body)
+            .await
+        {
+            Ok(IntakeOutcome::Addressed(incoming)) => Ok(IngressOutcome::Addressed(incoming)),
+            Ok(IntakeOutcome::Ignored { .. }) => Ok(IngressOutcome::Ignored),
+            Err(IntakeError::Unauthorized(msg)) => Err(IngressVerifyError::Unauthorized(msg)),
+            Err(IntakeError::Malformed(msg)) => Err(IngressVerifyError::Malformed(msg)),
+            Err(IntakeError::Unavailable { cause, wait }) => {
+                Err(IngressVerifyError::Unavailable(match wait {
+                    Some(w) => ConnectorError::waiting(cause, w),
+                    None => ConnectorError::new(cause),
+                }))
             }
-            let verifier = self
-                .shared_ingress_verifier()
-                .map_err(IngressVerifyError::Unavailable)?;
-            match verifier
-                .verify_and_translate(&identity, route.connector, authorization, body)
-                .await
-            {
-                Ok(IntakeOutcome::Addressed(incoming)) => Ok(IngressOutcome::Addressed(incoming)),
-                Ok(IntakeOutcome::Ignored { .. }) => Ok(IngressOutcome::Ignored),
-                Err(IntakeError::Unauthorized(msg)) => Err(IngressVerifyError::Unauthorized(msg)),
-                Err(IntakeError::Malformed(msg)) => Err(IngressVerifyError::Malformed(msg)),
-                Err(IntakeError::Unavailable { cause, wait }) => {
-                    Err(IngressVerifyError::Unavailable(match wait {
-                        Some(w) => ConnectorError::waiting(cause, w),
-                        None => ConnectorError::new(cause),
-                    }))
-                }
-            }
-        })
+        }
     }
 }
 
@@ -392,18 +368,28 @@ fn parse_site_reader(
     let origin_raw = origin.ok_or_else(|| {
         ConnectorError::new("SharePoint site reader configuration requires `sharepoint_origin`")
     })?;
-    let parsed_raw = url::Url::parse(origin_raw)
+    let parsed_origin = url::Url::parse(origin_raw)
         .map_err(|_| ConnectorError::new("`sharepoint_origin` must be a valid HTTPS URL"))?;
-    let host_candidate = parsed_raw
-        .host_str()
-        .ok_or_else(|| ConnectorError::new("`sharepoint_origin` missing host"))?
-        .to_ascii_lowercase();
-    let parsed_origin = validate_sharepoint_site_url(origin_raw, &host_candidate)
-        .map_err(|err| ConnectorError::new(err.to_string()))?;
+    if parsed_origin.scheme() != "https"
+        || !parsed_origin.username().is_empty()
+        || parsed_origin.password().is_some()
+        || parsed_origin.query().is_some()
+        || parsed_origin.fragment().is_some()
+        || !matches!(parsed_origin.path(), "" | "/")
+    {
+        return Err(ConnectorError::new(
+            "`sharepoint_origin` must be an exact HTTPS origin without credentials, path, query, or fragment",
+        ));
+    }
     let sharepoint_host = parsed_origin
         .host_str()
         .ok_or_else(|| ConnectorError::new("`sharepoint_origin` missing host"))?
         .to_ascii_lowercase();
+    if !is_approved_sharepoint_host(&sharepoint_host) {
+        return Err(ConnectorError::new(
+            "`sharepoint_origin` host is outside approved SharePoint Online domains",
+        ));
+    }
     let pem = secrets.resolve(key_ref)?;
     let reader_gen = secret_generation(&[
         tenant_id.as_bytes(),
@@ -452,16 +438,6 @@ pub struct TeamsConnector {
 }
 
 impl TeamsConnector {
-    /// Canonical registration identity bound to this open connector.
-    pub fn registration(&self) -> &str {
-        &self.registration
-    }
-
-    /// Configured context message limit for discussion capture.
-    pub fn context_messages(&self) -> usize {
-        self.context_messages
-    }
-
     fn outbound_inputs(&self) -> _outbound::OutboundInputs<'_> {
         _outbound::OutboundInputs {
             registration: &self.registration,
@@ -469,7 +445,6 @@ impl TeamsConnector {
             bot_app_id: &self.app_id,
             creds: &self.standing.bot_credentials,
             connector: &self.cache.connector,
-            transport: &self.cache.transport,
             clock: &self.cache.clock,
         }
     }
@@ -485,13 +460,7 @@ impl Connector for TeamsConnector {
     }
 
     async fn check_permissions(&self) -> Result<PermissionCheck, ConnectorError> {
-        _standing::check_permissions(
-            &self.standing,
-            &self.cache.tokens,
-            &self.cache.graph,
-            &self.cache.transport,
-        )
-        .await
+        _standing::check_permissions(&self.standing, &self.cache.tokens, &self.cache.graph).await
     }
 
     async fn fetch_attachment(
@@ -511,7 +480,6 @@ impl Connector for TeamsConnector {
             graph: &self.cache.graph,
             connector: &self.cache.connector,
             sharepoint: &self.cache.sharepoint,
-            transport: &self.cache.transport,
             clock: &self.cache.clock,
         };
         _files::fetch_teams_attachment(
@@ -537,13 +505,7 @@ impl Connector for TeamsConnector {
     }
 
     async fn admit(&self, sender: &str) -> Admission {
-        _standing::admit_sender(
-            &self.standing,
-            &self.cache.graph,
-            &self.cache.transport,
-            sender,
-        )
-        .await
+        _standing::admit_sender(&self.standing, &self.cache.graph, sender).await
     }
 
     async fn capture(
@@ -562,7 +524,6 @@ impl Connector for TeamsConnector {
             context_messages: self.context_messages,
             graph: &self.cache.graph,
             connector: &self.cache.connector,
-            transport: &self.cache.transport,
         };
         _context::capture_discussion(&inputs, conversation, message, text, context, selector).await
     }

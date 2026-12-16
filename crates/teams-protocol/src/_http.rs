@@ -16,10 +16,10 @@ use url::{Host, Url};
 /// activity timestamp checks.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
-/// Maximum bounded JSON response size for Microsoft metadata and API pages (4 MiB).
+/// Maximum bounded JSON response size for Microsoft metadata and API pages.
 pub const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum bounded OpenID/JWKS document size (512 KiB).
+/// Maximum bounded OpenID/JWKS document size.
 pub const MAX_DISCOVERY_RESPONSE_BYTES: usize = 512 * 1024;
 
 /// Maximum pages followed across any paginated Microsoft Graph or SharePoint read.
@@ -64,7 +64,6 @@ pub enum RequestKind {
     GraphChatMessages,
     GraphChannelMessage,
     GraphChannelReplies,
-    GraphChannelInfo,
     GraphChatMembers,
     GraphChannelMembers,
     GraphChannelFilesFolder,
@@ -98,7 +97,6 @@ impl RequestKind {
             Self::GraphChatMessages => "graph.chat_messages",
             Self::GraphChannelMessage => "graph.channel_message",
             Self::GraphChannelReplies => "graph.channel_replies",
-            Self::GraphChannelInfo => "graph.channel_info",
             Self::GraphChatMembers => "graph.chat_members",
             Self::GraphChannelMembers => "graph.channel_members",
             Self::GraphChannelFilesFolder => "graph.channel_files_folder",
@@ -183,6 +181,9 @@ pub enum TransportError {
     /// Post-send I/O failure where peer processing outcome is unknown.
     #[error("uncertain transport failure")]
     Uncertain,
+    /// Host outside-gate cooldown active; caller must treat as transient and wait.
+    #[error("outside gate cooldown active")]
+    GateWait { retry_after: Option<Duration> },
     /// Pre-send or client-side rejection with a sanitized static classification.
     #[error("transport rejected: {0}")]
     Rejected(&'static str),
@@ -228,8 +229,6 @@ pub enum ProtocolError {
     UncertainWrite { operation: &'static str },
     #[error("payload exceeds {max_bytes} bytes")]
     TooLarge { max_bytes: usize },
-    #[error("protocol budget exceeded: {0}")]
-    BudgetExceeded(&'static str),
     #[error("{operation} response could not be decoded")]
     Decode { operation: &'static str },
     #[error("redirect rejected: {0}")]
@@ -539,6 +538,10 @@ pub fn map_transport_error(kind: RequestKind, err: TransportError) -> ProtocolEr
                 retry_after: None,
             }
         }
+        TransportError::GateWait { retry_after } => ProtocolError::RateLimited {
+            operation,
+            retry_after,
+        },
         TransportError::Rejected(reason) => ProtocolError::InvalidInput(reason),
     }
 }

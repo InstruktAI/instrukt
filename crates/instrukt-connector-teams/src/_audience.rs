@@ -1,5 +1,5 @@
 //! Complete conversation audience enumeration and effective read-grant proof
-//! for shared Teams files (`groupChat` and `channel`, `@architecture#File authority`).
+//! for shared Teams files (`groupChat` and `channel`).
 //!
 //! Security invariants:
 //! - Never infers access from folder location, app permission, or partial roster.
@@ -17,14 +17,13 @@ use std::collections::HashSet;
 
 use instrukt_connector::AttachmentFetchError;
 use teams_protocol::{
-    BotCredentials, Clock, ConnectedGroupClaim, DrivePermission, GraphClient, GraphDriveItem,
-    GraphRosterMember, MAX_CONTINUATION_PAGES, PermissionPrincipal, ProtocolError,
-    SharePointClient, is_approved_sharepoint_host, is_guid, parse_connected_group_claim,
+    BotCredentials, Clock, ConnectedGroupClaim, DirectoryObjectType, DrivePermission, GraphClient,
+    GraphDriveItem, GraphRosterMember, PermissionPrincipal, ProtocolError, SharePointClient,
+    is_approved_sharepoint_host, is_guid, parse_connected_group_claim,
 };
 use url::Url;
 
-use crate::_intake::TeamsConversationKind;
-use crate::_outside::{OutsideTransport, connector_error};
+use crate::_outside::{PageLoopError, collect_bounded_pages, connector_error};
 use crate::_standing::SiteReaderConfig;
 
 /// Maximum number of nested Entra groups expanded while proving one file's
@@ -38,23 +37,30 @@ pub(crate) struct PinnedChannelSite<'a> {
     pub reader: &'a SiteReaderConfig,
 }
 
+/// Shared conversation scope for audience coverage proof.
+pub(crate) enum AudienceScope<'a> {
+    GroupChat {
+        chat_id: &'a str,
+    },
+    Channel {
+        team_aad_group_id: &'a str,
+        channel_id: &'a str,
+        pinned_site: Option<PinnedChannelSite<'a>>,
+    },
+}
+
 /// Inputs for proving complete shared-conversation audience coverage on a
 /// pinned DriveItem before downloading its bytes.
 pub(crate) struct AudienceCheckInputs<'a> {
     pub creds: &'a BotCredentials,
     pub tenant_id: &'a str,
     pub sender_aad_id: &'a str,
-    pub kind: TeamsConversationKind,
-    pub conversation_id: &'a str,
-    pub channel_id: Option<&'a str>,
-    pub team_aad_group_id: Option<&'a str>,
+    pub scope: AudienceScope<'a>,
     pub drive_id: &'a str,
     pub drive_owner_user_id: Option<&'a str>,
     pub item: &'a GraphDriveItem,
-    pub pinned_site: Option<PinnedChannelSite<'a>>,
     pub graph: &'a GraphClient,
     pub sharepoint: &'a SharePointClient,
-    pub transport: &'a OutsideTransport,
     pub clock: &'a Clock,
 }
 
@@ -140,8 +146,10 @@ pub(crate) async fn prove_shared_audience(
                     }
                 }
                 PermissionPrincipal::SiteGroup { id, .. } => {
-                    if inputs.kind == TeamsConversationKind::Channel
-                        && let Some(pinned) = &inputs.pinned_site
+                    if let AudienceScope::Channel {
+                        pinned_site: Some(pinned),
+                        ..
+                    } = &inputs.scope
                     {
                         resolve_site_group(
                             inputs,
@@ -166,96 +174,63 @@ pub(crate) async fn prove_shared_audience(
     }
 }
 
+fn map_page_error(err: PageLoopError<ProtocolError>) -> AttachmentFetchError {
+    match err {
+        PageLoopError::BudgetExceeded | PageLoopError::Cycle => AttachmentFetchError::NotPermitted,
+        PageLoopError::Inner(proto) => map_fetch_error(proto),
+    }
+}
+
 async fn fetch_complete_audience(
     inputs: &AudienceCheckInputs<'_>,
 ) -> Result<Vec<GraphRosterMember>, AttachmentFetchError> {
-    let mut members = Vec::new();
-    let mut next_link: Option<String> = None;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-
-    loop {
-        if pages >= MAX_CONTINUATION_PAGES {
-            return Err(AttachmentFetchError::NotPermitted);
-        }
-        pages += 1;
-
-        let page = match inputs.kind {
-            TeamsConversationKind::GroupChat => inputs
-                .graph
-                .list_chat_members_page(inputs.creds, inputs.conversation_id, next_link.as_deref())
-                .await
-                .map_err(|err| map_fetch_error(err, inputs.transport))?,
-            TeamsConversationKind::Channel => {
-                let team_guid = inputs
-                    .team_aad_group_id
-                    .ok_or(AttachmentFetchError::NotPermitted)?;
-                let channel_id = inputs
-                    .channel_id
-                    .ok_or(AttachmentFetchError::NotPermitted)?;
+    collect_bounded_pages(|next| async move {
+        let page = match &inputs.scope {
+            AudienceScope::GroupChat { chat_id } => {
+                inputs
+                    .graph
+                    .list_chat_members_page(inputs.creds, chat_id, next.as_deref())
+                    .await?
+            }
+            AudienceScope::Channel {
+                team_aad_group_id,
+                channel_id,
+                ..
+            } => {
                 inputs
                     .graph
                     .list_channel_members_page(
                         inputs.creds,
-                        team_guid,
+                        team_aad_group_id,
                         channel_id,
-                        next_link.as_deref(),
+                        next.as_deref(),
                     )
-                    .await
-                    .map_err(|err| map_fetch_error(err, inputs.transport))?
+                    .await?
             }
-            TeamsConversationKind::Personal => return Err(AttachmentFetchError::NotPermitted),
         };
-
-        members.extend(page.items);
-        match page.next_link {
-            None => return Ok(members),
-            Some(link) => {
-                if !seen_links.insert(link.clone()) {
-                    return Err(AttachmentFetchError::NotPermitted);
-                }
-                next_link = Some(link);
-            }
-        }
-    }
+        Ok::<_, ProtocolError>((page.items, page.next_link))
+    })
+    .await
+    .map_err(map_page_error)
 }
 
 async fn fetch_complete_permissions(
     inputs: &AudienceCheckInputs<'_>,
 ) -> Result<Vec<DrivePermission>, AttachmentFetchError> {
-    let mut permissions = Vec::new();
-    let mut next_link: Option<String> = None;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-
-    loop {
-        if pages >= MAX_CONTINUATION_PAGES {
-            return Err(AttachmentFetchError::NotPermitted);
-        }
-        pages += 1;
-
+    collect_bounded_pages(|next| async move {
         let page = inputs
             .graph
             .list_drive_item_permissions_page(
                 inputs.creds,
                 inputs.drive_id,
                 &inputs.item.id,
-                next_link.as_deref(),
+                next.as_deref(),
             )
-            .await
-            .map_err(|err| map_fetch_error(err, inputs.transport))?;
-
-        permissions.extend(page.items);
-        match page.next_link {
-            None => return Ok(permissions),
-            Some(link) => {
-                if !seen_links.insert(link.clone()) {
-                    return Err(AttachmentFetchError::NotPermitted);
-                }
-                next_link = Some(link);
-            }
-        }
-    }
+            .await?;
+        Ok::<_, ProtocolError>((page.items, page.next_link))
+    })
+    .await
+    .map_err(map_page_error)
 }
 
 async fn expand_group_members(
@@ -274,48 +249,31 @@ async fn expand_group_members(
             return Err(AttachmentFetchError::NotPermitted);
         }
 
-        let mut next_link: Option<String> = None;
-        let mut seen_links = HashSet::new();
-        let mut pages = 0usize;
-
-        loop {
-            if pages >= MAX_CONTINUATION_PAGES {
-                return Err(AttachmentFetchError::NotPermitted);
+        let members = collect_bounded_pages(|next| {
+            let gid = group_id.as_str();
+            async move {
+                let page = inputs
+                    .graph
+                    .list_group_members_page(inputs.creds, gid, next.as_deref())
+                    .await?;
+                Ok::<_, ProtocolError>((page.items, page.next_link))
             }
-            pages += 1;
+        })
+        .await
+        .map_err(map_page_error)?;
 
-            let page = inputs
-                .graph
-                .list_group_members_page(inputs.creds, &group_id, next_link.as_deref())
-                .await
-                .map_err(|err| map_fetch_error(err, inputs.transport))?;
-
-            for member in page.items {
-                if !is_guid(&member.id) {
-                    continue;
-                }
-                match member.odata_type.as_deref() {
-                    Some(t) if t.eq_ignore_ascii_case("#microsoft.graph.group") => {
-                        queue.push(member.id.to_ascii_lowercase());
-                    }
-                    Some(t) if t.eq_ignore_ascii_case("#microsoft.graph.user") => {
-                        covered.insert(member.id.to_ascii_lowercase());
-                    }
-                    None => {
-                        covered.insert(member.id.to_ascii_lowercase());
-                    }
-                    Some(_) => {}
-                }
+        for member in members {
+            if !is_guid(&member.id) {
+                continue;
             }
-
-            match page.next_link {
-                None => break,
-                Some(link) => {
-                    if !seen_links.insert(link.clone()) {
-                        return Err(AttachmentFetchError::NotPermitted);
-                    }
-                    next_link = Some(link);
+            match member.object_type {
+                Some(DirectoryObjectType::Group) => {
+                    queue.push(member.id.to_ascii_lowercase());
                 }
+                Some(DirectoryObjectType::User) | None => {
+                    covered.insert(member.id.to_ascii_lowercase());
+                }
+                Some(DirectoryObjectType::Other(_)) => {}
             }
         }
     }
@@ -337,45 +295,28 @@ async fn expand_group_owners(
         return Err(AttachmentFetchError::NotPermitted);
     }
 
-    let mut next_link: Option<String> = None;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-
-    loop {
-        if pages >= MAX_CONTINUATION_PAGES {
-            return Err(AttachmentFetchError::NotPermitted);
+    let owners = collect_bounded_pages(|next| {
+        let gid = key.as_str();
+        async move {
+            let page = inputs
+                .graph
+                .list_group_owners_page(inputs.creds, gid, next.as_deref())
+                .await?;
+            Ok::<_, ProtocolError>((page.items, page.next_link))
         }
-        pages += 1;
+    })
+    .await
+    .map_err(map_page_error)?;
 
-        let page = inputs
-            .graph
-            .list_group_owners_page(inputs.creds, &key, next_link.as_deref())
-            .await
-            .map_err(|err| map_fetch_error(err, inputs.transport))?;
-
-        for owner in page.items {
-            if !is_guid(&owner.id) {
-                continue;
-            }
-            if owner
-                .odata_type
-                .as_deref()
-                .is_none_or(|t| t.eq_ignore_ascii_case("#microsoft.graph.user"))
-            {
-                covered.insert(owner.id.to_ascii_lowercase());
-            }
+    for owner in owners {
+        if !is_guid(&owner.id) {
+            continue;
         }
-
-        match page.next_link {
-            None => return Ok(()),
-            Some(link) => {
-                if !seen_links.insert(link.clone()) {
-                    return Err(AttachmentFetchError::NotPermitted);
-                }
-                next_link = Some(link);
-            }
+        if matches!(owner.object_type, Some(DirectoryObjectType::User) | None) {
+            covered.insert(owner.id.to_ascii_lowercase());
         }
     }
+    Ok(())
 }
 
 async fn resolve_site_group(
@@ -386,16 +327,7 @@ async fn resolve_site_group(
     expanded_members: &mut HashSet<String>,
     expanded_owners: &mut HashSet<String>,
 ) -> Result<(), AttachmentFetchError> {
-    let mut next_link: Option<String> = None;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-
-    loop {
-        if pages >= MAX_CONTINUATION_PAGES {
-            return Err(AttachmentFetchError::NotPermitted);
-        }
-        pages += 1;
-
+    let users = collect_bounded_pages(|next| async move {
         let page = inputs
             .sharepoint
             .list_site_group_users_page(
@@ -403,42 +335,35 @@ async fn resolve_site_group(
                 &pinned.reader.sharepoint_host,
                 &pinned.site_url,
                 site_group_id,
-                next_link.as_deref(),
+                next.as_deref(),
             )
-            .await
-            .map_err(|err| map_fetch_error(err, inputs.transport))?;
+            .await?;
+        Ok::<_, ProtocolError>((page.items, page.next_link))
+    })
+    .await
+    .map_err(map_page_error)?;
 
-        for user in page.items {
-            if user.is_hidden_in_ui {
-                continue;
-            }
-            match parse_connected_group_claim(&user.login_name) {
-                Some(ConnectedGroupClaim::Members { aad_group_id }) => {
-                    expand_group_members(inputs, &aad_group_id, covered, expanded_members).await?;
-                }
-                Some(ConnectedGroupClaim::Owners { aad_group_id }) => {
-                    expand_group_owners(inputs, &aad_group_id, covered, expanded_owners).await?;
-                }
-                None => {
-                    if let Some(oid) = user.aad_object_id.as_deref()
-                        && is_guid(oid)
-                    {
-                        covered.insert(oid.to_ascii_lowercase());
-                    }
-                }
-            }
+    for user in users {
+        if user.is_hidden_in_ui {
+            continue;
         }
-
-        match page.next_link {
-            None => return Ok(()),
-            Some(link) => {
-                if !seen_links.insert(link.clone()) {
-                    return Err(AttachmentFetchError::NotPermitted);
+        match parse_connected_group_claim(&user.login_name) {
+            Some(ConnectedGroupClaim::Members { aad_group_id }) => {
+                expand_group_members(inputs, &aad_group_id, covered, expanded_members).await?;
+            }
+            Some(ConnectedGroupClaim::Owners { aad_group_id }) => {
+                expand_group_owners(inputs, &aad_group_id, covered, expanded_owners).await?;
+            }
+            None => {
+                if let Some(oid) = user.aad_object_id.as_deref()
+                    && is_guid(oid)
+                {
+                    covered.insert(oid.to_ascii_lowercase());
                 }
-                next_link = Some(link);
             }
         }
     }
+    Ok(())
 }
 
 fn has_read_role(roles: &[String]) -> bool {
@@ -480,14 +405,11 @@ fn sharing_link_matches_item(link_url: Option<&str>, item_url: Option<&str>) -> 
     true
 }
 
-pub(crate) fn map_fetch_error(
-    err: ProtocolError,
-    transport: &OutsideTransport,
-) -> AttachmentFetchError {
+pub(crate) fn map_fetch_error(err: ProtocolError) -> AttachmentFetchError {
     match err {
         ProtocolError::TooLarge { .. } => AttachmentFetchError::TooLarge,
         ProtocolError::RateLimited { .. } | ProtocolError::Transient { .. } => {
-            AttachmentFetchError::Unavailable(connector_error(err, transport))
+            AttachmentFetchError::Unavailable(connector_error(err))
         }
         ProtocolError::AuthFailed(_)
         | ProtocolError::Forbidden { .. }
@@ -496,7 +418,6 @@ pub(crate) fn map_fetch_error(
         | ProtocolError::RedirectRejected(_)
         | ProtocolError::InvalidInput(_)
         | ProtocolError::InvalidConfig(_)
-        | ProtocolError::BudgetExceeded(_)
         | ProtocolError::Decode { .. }
         | ProtocolError::UncertainWrite { .. } => AttachmentFetchError::NotPermitted,
     }

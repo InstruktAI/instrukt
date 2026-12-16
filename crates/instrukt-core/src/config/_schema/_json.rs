@@ -185,6 +185,13 @@ fn render_schema_text(
         };
         render_schema_text(&child_path, extra, false, out);
     }
+    if let Some(variants) = schema.get("anyOf").and_then(|v| v.as_array()) {
+        for variant in variants {
+            if variant.get("properties").is_some() {
+                render_schema_text(prefix, variant, required, out);
+            }
+        }
+    }
 }
 
 fn schema_type_summary(schema: &serde_json::Value) -> String {

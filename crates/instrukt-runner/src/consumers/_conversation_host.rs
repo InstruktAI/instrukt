@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use instrukt_core::config::{Admitted, ConversationRoute, Current, NatsTransport};
+use instrukt_core::config::{Admitted, AdmittedRouteDelivery, Current, NatsTransport};
 use jiff::Timestamp;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -322,38 +322,26 @@ impl ConversationConsumerHost {
             .and_then(|c| c.conversation_intake(cx.env, Arc::clone(clock)));
 
         if self.ready_for_connectors(admitted)
-            && let (Some(settings), Some(cluster), Some(intake_ref)) =
+            && let (Some(settings), Some(cluster), Some(_)) =
                 (nats_settings.as_ref(), cluster_tls, intake.as_ref())
             && let Ok(computer) = instrukt_core::machine::machine_id(cx.home)
         {
             for admitted_route in admitted.conversation_routes_for_destination(&computer) {
-                if !admitted_route.is_remote() {
-                    continue;
-                }
-                let Some(pairing) = &admitted_route.pairing else {
+                let AdmittedRouteDelivery::Remote { pairing, .. } = &admitted_route.delivery else {
                     continue;
                 };
                 let Some(dest_priv) = &pairing.destination_private_key else {
                     continue;
                 };
-                let conv_route = ConversationRoute {
-                    route: admitted_route.route.clone(),
-                    kind: admitted_route.kind.clone(),
-                    ingress_computer: admitted_route.ingress_computer.clone(),
-                    computer: admitted_route.computer.clone(),
-                    company: admitted_route.company.clone(),
-                    connector: admitted_route.connector.clone(),
-                    registration: admitted_route.registration.clone(),
-                    pairing: None,
-                };
+                let identity = admitted_route.identity();
                 let fp = RelayResponderFingerprint {
-                    route: admitted_route.route.clone(),
-                    kind: admitted_route.kind.clone(),
-                    ingress_computer: admitted_route.ingress_computer.as_str().to_owned(),
-                    destination_computer: admitted_route.computer.as_str().to_owned(),
-                    company: admitted_route.company.to_string(),
-                    connector: admitted_route.connector.to_string(),
-                    canonical_registration: admitted_route.canonical_registration(),
+                    route: identity.route.clone(),
+                    kind: identity.kind.clone(),
+                    ingress_computer: identity.ingress_computer.as_str().to_owned(),
+                    destination_computer: identity.destination_computer.as_str().to_owned(),
+                    company: identity.company.to_string(),
+                    connector: identity.connector.to_string(),
+                    canonical_registration: identity.canonical_registration(),
                     ingress_public_key: pairing.ingress_public_key.clone(),
                     destination_public_key: pairing.destination_public_key.clone(),
                     destination_private_seed: dest_priv.as_str().to_owned(),
@@ -362,14 +350,13 @@ impl ConversationConsumerHost {
                     nats_seed: settings.seed.clone(),
                 };
                 let target = DestinationRelayRoute {
-                    route: conv_route,
+                    target: identity,
                     destination_private_seed: dest_priv.as_str().to_owned(),
                     destination_public_key: pairing.destination_public_key.clone(),
                     ingress_public_key: pairing.ingress_public_key.clone(),
                 };
                 desired.insert(admitted_route.route.clone(), (fp, target));
             }
-            let _ = intake_ref;
         }
 
         // Stop stale, removed, rotated, or finished responders first.
@@ -442,18 +429,33 @@ impl ConversationConsumerHost {
                             match valid {
                                 Ok(Ok(())) => {}
                                 Ok(Err(
-                                    ConversationIntakeError::Conflict
-                                    | ConversationIntakeError::Malformed
-                                    | ConversationIntakeError::Unauthorized,
+                                    ConversationIntakeError::Conflict(reason)
+                                    | ConversationIntakeError::Malformed(reason)
+                                    | ConversationIntakeError::Unauthorized(reason),
                                 )) => {
+                                    tracing::warn!(
+                                        event = "conversation_relay_local_acceptance_rejected",
+                                        route = %route.route,
+                                        reason = %reason,
+                                    );
                                     return RelayAckStatus::Rejected {
                                         reason: "route or registration mismatch".into(),
                                     };
                                 }
                                 Ok(Err(ConversationIntakeError::Unavailable(reason))) => {
+                                    tracing::warn!(
+                                        event = "conversation_relay_local_acceptance_unavailable",
+                                        route = %route.route,
+                                        reason = %reason,
+                                    );
                                     return RelayAckStatus::Unavailable { reason };
                                 }
-                                Err(_) => {
+                                Err(error) => {
+                                    tracing::warn!(
+                                        event = "conversation_relay_local_validate_task_failed",
+                                        route = %route.route,
+                                        %error,
+                                    );
                                     return RelayAckStatus::Unavailable {
                                         reason: "local validation failed".into(),
                                     };
@@ -461,16 +463,28 @@ impl ConversationConsumerHost {
                             }
                             let remaining = deadline.saturating_duration_since(Instant::now());
                             if remaining.is_zero() {
+                                tracing::warn!(
+                                    event = "conversation_relay_local_deadline_expired",
+                                    route = %route.route,
+                                );
                                 return RelayAckStatus::Unavailable {
                                     reason: "deadline expired".into(),
                                 };
                             }
-                            let Ok(local_client) = endpoints.local_endpoint_within(remaining).await
-                            else {
-                                return RelayAckStatus::Unavailable {
-                                    reason: "local NATS unavailable".into(),
+                            let local_client =
+                                match endpoints.local_endpoint_within(remaining).await {
+                                    Ok(client) => client,
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            event = "conversation_relay_local_nats_connect_failed",
+                                            route = %route.route,
+                                            %error,
+                                        );
+                                        return RelayAckStatus::Unavailable {
+                                            reason: "local NATS unavailable".into(),
+                                        };
+                                    }
                                 };
-                            };
                             match publish_local_conversation_within(
                                 &local_client,
                                 &submission.msg_id,
@@ -480,55 +494,117 @@ impl ConversationConsumerHost {
                             .await
                             {
                                 Ok(_) => RelayAckStatus::Accepted,
-                                Err(err) => RelayAckStatus::Unavailable {
-                                    reason: err.to_string(),
-                                },
+                                Err(err) => {
+                                    tracing::warn!(
+                                        event = "conversation_relay_local_publish_failed",
+                                        route = %route.route,
+                                        error = %err,
+                                    );
+                                    RelayAckStatus::Unavailable {
+                                        reason: err.to_string(),
+                                    }
+                                }
                             }
                         })
                     }
                 });
 
+                let worker_name = format!("conversation-relay:{}", target.target.route);
                 let mut retry_stop = stop_rx.clone();
+                let mut delay = Duration::from_secs(1);
+                let mut failing: Option<String> = None;
+                let mut shown_healthy = false;
                 while !*retry_stop.borrow() {
-                    match endpoints
+                    let failure_cause = match endpoints
                         .cluster_tls_endpoint_within(Duration::from_secs(5))
                         .await
                     {
                         Ok(cluster_client) => {
-                            let res = serve_destination_route(
+                            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                            let serve_fut = serve_destination_route(
                                 cluster_client,
                                 target.clone(),
                                 Arc::clone(&accept),
                                 Arc::clone(&clock),
                                 stop_rx.clone(),
-                                None,
-                            )
-                            .await;
+                                Some(ready_tx),
+                            );
+                            let ready_home = home.clone();
+                            let ready_worker = worker_name.clone();
+                            let ready_route = target.target.route.clone();
+                            let (res, was_ready) = tokio::join!(serve_fut, async {
+                                if ready_rx.await.is_ok() {
+                                    if let Some(cause) = failing.take() {
+                                        tracing::info!(
+                                            event = "conversation_relay_responder_recovered",
+                                            route = %ready_route,
+                                            cause = %cause,
+                                        );
+                                    }
+                                    if !shown_healthy {
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            crate::state::worker_state(
+                                                &ready_home,
+                                                &ready_worker,
+                                                None,
+                                            );
+                                        })
+                                        .await;
+                                        shown_healthy = true;
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            if was_ready {
+                                delay = Duration::from_secs(1);
+                            }
                             if *retry_stop.borrow() {
                                 break;
                             }
-                            if let Err(err) = res {
-                                tracing::warn!(
-                                    event = "conversation_relay_responder_stopped",
-                                    route = %target.route.route,
-                                    error = %err,
-                                );
+                            match res {
+                                Ok(()) => None,
+                                Err(err) => Some(err.to_string()),
                             }
                         }
-                        Err(err) => {
+                        Err(err) => Some(format!("cluster connect failed: {err}")),
+                    };
+                    if let Some(cause) = failure_cause {
+                        shown_healthy = false;
+                        if failing.as_deref() != Some(cause.as_str()) {
                             tracing::warn!(
-                                event = "conversation_relay_cluster_connect_failed",
-                                route = %target.route.route,
-                                error = %err,
+                                event = "conversation_relay_responder_failing",
+                                route = %target.target.route,
+                                error = %cause,
                             );
+                            let state_home = home.clone();
+                            let state_worker = worker_name.clone();
+                            let state_cause = cause.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                crate::state::worker_state(
+                                    &state_home,
+                                    &state_worker,
+                                    Some(&state_cause),
+                                );
+                            })
+                            .await;
+                            failing = Some(cause);
                         }
                     }
                     tokio::select! {
                         biased;
                         _ = retry_stop.wait_for(|s| *s) => break,
-                        () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        () = tokio::time::sleep(delay) => {}
                     }
+                    delay = (delay * 2).min(Duration::from_secs(60));
                 }
+                let clear_home = home.clone();
+                let clear_worker = worker_name;
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::state::worker_state(&clear_home, &clear_worker, None);
+                })
+                .await;
                 let _ = wake.try_send(());
             });
 

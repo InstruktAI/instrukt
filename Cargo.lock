@@ -2350,6 +2350,7 @@ dependencies = [
  "instrukt-outside",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -2358,7 +2359,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny_http",
  "tokio",
- "tracing",
  "url",
 ]
 
@@ -2419,6 +2419,7 @@ dependencies = [
  "age",
  "anyhow",
  "async-nats",
+ "async-trait",
  "aws-sdk-s3",
  "aws-smithy-http-client",
  "base64 0.23.1",

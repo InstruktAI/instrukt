@@ -425,14 +425,6 @@ impl Configuration {
         super::_conversation_routes::parse(&self.value)
     }
 
-    /// One declared global inbound conversation route by its opaque route token.
-    pub fn conversation_route(
-        &self,
-        route: &str,
-    ) -> Result<Option<super::ConversationRoute>, ConfigError> {
-        Ok(self.conversation_routes()?.remove(route))
-    }
-
     /// Whether this computer only receives external facts: it is the ingress
     /// and another computer reacts to them, so its events need no runtime.
     /// Reading this computer's ID creates none.

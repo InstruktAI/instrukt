@@ -27,16 +27,17 @@ pub use _auth::{
 };
 pub use _connector::{
     ActivityReceipt, ConnectorClient, DownloadedMedia, OutboundPayload, TeamDetails,
+    build_outbound_body,
 };
 pub use _directory::{
-    DirectoryGroup, DirectoryMemberRef, DirectoryUser, MAX_CHECK_MEMBER_GROUPS_BATCH,
-    RoleAssignment,
+    DirectoryGroup, DirectoryMemberRef, DirectoryObjectType, DirectoryUser,
+    MAX_CHECK_MEMBER_GROUPS_BATCH, RoleAssignment,
 };
 pub use _files::{DrivePermission, GraphDrive, GraphDriveItem, PermissionPrincipal, SharingLink};
 pub use _graph::{
-    ChannelHostedContentTarget, GRAPH_BASE_URL, GraphAttachment, GraphChannel, GraphChatMessage,
-    GraphClient, GraphHostedContentRef, GraphMention, GraphMessageAuthor, GraphPage,
-    GraphRosterMember,
+    ChannelHostedContentTarget, GRAPH_BASE_URL, GraphAppIdentityType, GraphAttachment,
+    GraphChatMessage, GraphClient, GraphHostedContentRef, GraphMention, GraphMessageAuthor,
+    GraphMessageType, GraphPage, GraphRosterMember,
 };
 pub use _http::{
     Clock, HttpMethod, HttpRequest, HttpResponse, HttpTransport, MAX_CONTINUATION_PAGES,

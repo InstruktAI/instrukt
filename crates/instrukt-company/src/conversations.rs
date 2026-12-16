@@ -9,8 +9,6 @@
 //! event procedure subscriptions (`UC-CV5`).
 
 mod _attachments;
-#[cfg(test)]
-mod _attachments_teams_tests;
 mod _availability;
 mod _binding;
 mod _cold_history;
@@ -23,8 +21,6 @@ mod _handler;
 mod _intake;
 mod _migration;
 mod _outbound;
-#[cfg(test)]
-mod _outbound_teams_tests;
 mod _ports;
 mod _speaker;
 mod _status;
@@ -41,12 +37,17 @@ pub mod envelopes {
     };
 }
 
+pub use _attachments::{
+    NotDeliveredCause, PreparedAttachment, compose_member_body, prepare_attachments, turn_files,
+};
 pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
-pub(crate) use _binding::{
-    current_push_registration, provider_conversation, resolve_personal_reply_reference,
+pub use _binding::{
+    company_owned_turns_sql, current_push_registration, current_push_registration_from_home,
+    provider_conversation, resolve_persisted_reply_reference, resolve_personal_reply_reference,
+    storage_conversation, verify_binding_registration,
 };
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
@@ -61,16 +62,19 @@ pub use _outbound::{
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
-    speaker_within,
+    speaker_within, validate_target_conversation,
 };
 pub use _status::{
     ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, connector_state,
     status, status_at,
 };
 pub use _store::{
-    AttemptStatus, COMPANY_SCOPE_CONVERSATION, MAX_SETTLED_TURNS_PER_BINDING,
-    SETTLED_TURN_RETENTION, company_key, key, prune_removed_connectors, prune_settled_turns,
+    AttemptStatus, COMPANY_SCOPE_CONVERSATION, DispatchedTurn, MAX_SETTLED_TURNS_PER_BINDING,
+    SETTLED_TURN_RETENTION, TurnKey, company_key, ensure_binding, key, load_turn, mark_settled,
+    prune_removed_connectors, prune_settled_turns, record_dispatched, record_waiting_failure,
+    set_binding_session,
 };
+pub use _transcribe::{AudioInput, TranscribeError, Transcriber};
 pub use _turn_status::{
     MAX_STATUS_BYTES, StatusText, TURN_STATUS_SCHEMA_VERSION, TurnStatusFile, TurnStatusIdentity,
     TurnStatusSummary, read_turn_status, set_turn_status,

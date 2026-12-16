@@ -27,6 +27,40 @@ pub struct GraphPage<T> {
     pub next_link: Option<String>,
 }
 
+/// Typed Graph Teams message type (`messageType`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphMessageType {
+    Message,
+    Other(String),
+}
+
+impl GraphMessageType {
+    fn from_wire(raw: Option<String>) -> Self {
+        match raw.as_deref() {
+            Some(s) if s.eq_ignore_ascii_case("message") => Self::Message,
+            Some(s) => Self::Other(s.to_owned()),
+            None => Self::Other(String::new()),
+        }
+    }
+}
+
+/// Typed Graph Teams application identity kind (`applicationIdentityType`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphAppIdentityType {
+    Bot,
+    Other(String),
+}
+
+impl GraphAppIdentityType {
+    fn from_wire(raw: String) -> Self {
+        if raw.eq_ignore_ascii_case("bot") {
+            Self::Bot
+        } else {
+            Self::Other(raw)
+        }
+    }
+}
+
 /// Author identity on a Graph Teams message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphMessageAuthor {
@@ -37,7 +71,7 @@ pub enum GraphMessageAuthor {
     Application {
         id: String,
         display_name: Option<String>,
-        identity_type: Option<String>,
+        identity_type: Option<GraphAppIdentityType>,
     },
     Unknown,
 }
@@ -49,7 +83,7 @@ pub struct GraphMention {
     pub mention_text: Option<String>,
     pub user_id: Option<String>,
     pub application_id: Option<String>,
-    pub application_identity_type: Option<String>,
+    pub application_identity_type: Option<GraphAppIdentityType>,
 }
 
 /// Parsed top-level attachment fact on a Graph Teams message.
@@ -86,7 +120,7 @@ pub struct GraphHostedContentRef {
 pub struct GraphChatMessage {
     pub id: String,
     pub reply_to_id: Option<String>,
-    pub message_type: String,
+    pub message_type: GraphMessageType,
     pub created_at: Option<Timestamp>,
     pub deleted: bool,
     pub tenant_id: Option<String>,
@@ -99,14 +133,6 @@ pub struct GraphChatMessage {
     pub mentions: Vec<GraphMention>,
     pub attachments: Vec<GraphAttachment>,
     pub hosted_contents: Vec<GraphHostedContentRef>,
-}
-
-/// Channel metadata returned by `GET /teams/{team_id}/channels/{channel_id}`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphChannel {
-    pub id: String,
-    pub display_name: Option<String>,
-    pub membership_type: Option<String>,
 }
 
 /// One member in a Teams chat or channel roster.
@@ -236,29 +262,6 @@ impl GraphClient {
         Ok(GraphPage {
             items: raw.value.into_iter().map(parse_chat_message).collect(),
             next_link: next,
-        })
-    }
-
-    /// Read channel display metadata (`GET /v1.0/teams/{team_id}/channels/{channel_id}`).
-    pub async fn get_channel_info(
-        &self,
-        creds: &BotCredentials,
-        team_aad_group_id: &str,
-        channel_id: &str,
-    ) -> Result<GraphChannel, ProtocolError> {
-        let team_seg = encode_segment(validate_id(team_aad_group_id, "team aadGroupId")?)?;
-        let chan_seg = encode_segment(channel_id)?;
-        let url = Url::parse(&format!(
-            "{GRAPH_BASE_URL}/teams/{team_seg}/channels/{chan_seg}?$select=id,displayName,membershipType"
-        ))
-        .map_err(|_| ProtocolError::InvalidInput("channel info URL"))?;
-        let raw: RawChannel = self
-            .get_json(creds, RequestKind::GraphChannelInfo, url)
-            .await?;
-        Ok(GraphChannel {
-            id: raw.id.unwrap_or_else(|| channel_id.to_owned()),
-            display_name: raw.display_name,
-            membership_type: raw.membership_type,
         })
     }
 
@@ -558,15 +561,6 @@ struct RawHostedContent {
 }
 
 #[derive(Deserialize)]
-struct RawChannel {
-    id: Option<String>,
-    #[serde(rename = "displayName")]
-    display_name: Option<String>,
-    #[serde(rename = "membershipType")]
-    membership_type: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct RawRosterMember {
     id: Option<String>,
     #[serde(rename = "userId")]
@@ -594,7 +588,9 @@ fn parse_chat_message(raw: RawChatMessage) -> GraphChatMessage {
                 Some(id) if !id.trim().is_empty() => GraphMessageAuthor::Application {
                     id,
                     display_name: app.display_name,
-                    identity_type: app.application_identity_type,
+                    identity_type: app
+                        .application_identity_type
+                        .map(GraphAppIdentityType::from_wire),
                 },
                 _ => GraphMessageAuthor::Unknown,
             }
@@ -642,7 +638,8 @@ fn parse_chat_message(raw: RawChatMessage) -> GraphChatMessage {
                     mentioned.application.as_ref().and_then(|a| a.id.clone()),
                     mentioned
                         .application
-                        .and_then(|a| a.application_identity_type),
+                        .and_then(|a| a.application_identity_type)
+                        .map(GraphAppIdentityType::from_wire),
                 ),
                 None => (None, None, None),
             };
@@ -677,7 +674,7 @@ fn parse_chat_message(raw: RawChatMessage) -> GraphChatMessage {
     GraphChatMessage {
         id: raw.id.unwrap_or_default(),
         reply_to_id: raw.reply_to_id,
-        message_type: raw.message_type.unwrap_or_default(),
+        message_type: GraphMessageType::from_wire(raw.message_type),
         created_at,
         deleted: raw.deleted_date_time.is_some(),
         tenant_id,

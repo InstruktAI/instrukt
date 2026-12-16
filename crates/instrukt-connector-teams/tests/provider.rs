@@ -11,7 +11,7 @@
 //!   connector host, and one-shot callers, plus `Gate` `Retry-After` handling
 //!   (`_outside`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -22,14 +22,14 @@ use aws_lc_rs::signature::KeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use instrukt_connector::{
-    Admission, ConnectorError, ContextDecision, ContextSelector, Declared, EarlierFact, Kind,
-    OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope, RequestContext,
-    SecretResolver,
+    Admission, Attachment, CallMode, ConnectorError, ContextDecision, ContextSelector, Declared,
+    EarlierFact, Kind, OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope,
+    RequestContext, SecretResolver, canonical_registration,
 };
 use instrukt_connector_teams::{
-    API_URL_SETTING, CallMode, IntakeError, IntakeOutcome, LOOPBACK_TARGET_HOST_HEADER,
-    TeamsConversationKind, TeamsDestination, TeamsEndpoint, TeamsIngressVerifier, TeamsKind,
-    TeamsRouteIdentity, canonical_teams_registration,
+    API_URL_SETTING, IntakeError, IntakeOutcome, LOOPBACK_TARGET_HOST_HEADER, TEAMS,
+    TeamsDestination, TeamsEndpoint, TeamsIngressVerifier, TeamsKind, TeamsRouteIdentity,
+    TeamsTarget,
 };
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
@@ -178,11 +178,19 @@ impl MockMicrosoftServer {
     }
 }
 
+fn teams_reg() -> String {
+    let mut map = BTreeMap::new();
+    map.insert("app_id".to_owned(), APP_ID.to_owned());
+    map.insert("tenant_id".to_owned(), TENANT_ID.to_owned());
+    canonical_registration(TEAMS, &map)
+}
+
 fn make_endpoint(
     base_url: &str,
     now: Timestamp,
     meter: CallMeter,
     caller: &str,
+    mode: CallMode,
 ) -> Result<TeamsEndpoint, Box<dyn std::error::Error>> {
     let mono = Instant::now();
     let gate = Gate::new(
@@ -196,6 +204,7 @@ fn make_endpoint(
         gate,
         meter,
         caller,
+        mode,
     )?;
     Ok(endpoint)
 }
@@ -263,9 +272,15 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
     }))?;
 
     let meter = CallMeter::new();
-    let endpoint = make_endpoint(&server.base_url, now, meter.clone(), "ingress.teams")?;
+    let endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        meter.clone(),
+        "ingress.teams",
+        CallMode::LongLived,
+    )?;
     let verifier = TeamsIngressVerifier::new(&endpoint)?;
-    let route = TeamsRouteIdentity::new(TENANT_ID, APP_ID);
+    let route = TeamsRouteIdentity::new(TENANT_ID, APP_ID)?;
     let auth = rsa.sign_bot_jwt(APP_ID, SERVICE_URL, now)?;
 
     // 1. Personal chat accepts without mention, preserves sender/time/registration,
@@ -310,10 +325,7 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
     assert_eq!(incoming.thread, None);
     assert_eq!(incoming.sender, USER_ADA);
     assert_eq!(incoming.text, "What is my leave balance?");
-    assert_eq!(
-        incoming.registration.as_deref(),
-        Some(route.registration.as_str())
-    );
+    assert_eq!(incoming.registration.as_deref(), Some(route.registration()));
     assert_eq!(incoming.attachments.len(), 1);
     assert_eq!(incoming.attachments[0].name, "budget.pdf");
     assert_eq!(
@@ -327,7 +339,7 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
     assert!(!raw_ref.contains("must-be-dropped"));
     assert!(!raw_ref.contains("AdaptiveCard"));
     let envelope: ReplyReferenceEnvelope = serde_json::from_str(raw_ref)?;
-    envelope.validate(&route.registration, "a:1personalchat")?;
+    envelope.validate(route.registration(), "a:1personalchat")?;
     let dest: TeamsDestination = serde_json::from_str(&envelope.destination)?;
     assert_eq!(dest.service_url, SERVICE_URL.trim_end_matches('/'));
     assert_eq!(dest.sender_aad_id, USER_ADA);
@@ -589,7 +601,13 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
     }))?;
 
     let meter = CallMeter::new();
-    let endpoint = make_endpoint(&server.base_url, now, meter.clone(), "connector.teams")?;
+    let endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        meter.clone(),
+        "connector.teams",
+        CallMode::LongLived,
+    )?;
     let kind = TeamsKind::new(endpoint);
 
     // 1. check_permissions withholds (Err, NEVER Degraded) when a configured group is not securityEnabled.
@@ -724,8 +742,13 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
     }
 
     // 9. One-shot CLI caller skips Gate cooldown waits while still metering under its own caller name.
-    let cli_endpoint = make_endpoint(&server.base_url, now, meter.clone(), "company.reply")?
-        .with_mode(CallMode::OneShot);
+    let cli_endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        meter.clone(),
+        "company.reply",
+        CallMode::OneShot,
+    )?;
     let cli_kind = TeamsKind::new(cli_endpoint);
     let cli_conn = cli_kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
     assert_eq!(cli_conn.check_permissions().await?, PermissionCheck::Ready);
@@ -822,7 +845,7 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
     const USER_CLARA: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let reg = canonical_teams_registration(TENANT_ID, APP_ID);
+    let reg = teams_reg();
     let own_origin = PostOrigin {
         version: 1,
         nonce: "0123456789abcdef0123456789abcdef".to_owned(),
@@ -1081,8 +1104,13 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
     }))?;
 
     let meter = CallMeter::new();
-    let endpoint = make_endpoint(&server.base_url, now, meter.clone(), "connector.teams")?
-        .with_mode(CallMode::OneShot);
+    let endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        meter.clone(),
+        "connector.teams",
+        CallMode::OneShot,
+    )?;
     let kind = TeamsKind::new(endpoint);
     let mut declared = declared_teams(&[], &[]);
     declared.insert_count("context_messages", 1);
@@ -1091,12 +1119,12 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
     let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
     let chan_dest = TeamsDestination {
         service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
-        kind: TeamsConversationKind::Channel,
-        conversation_id: chan_conv.to_owned(),
-        channel_id: Some("19:chan@thread.tacv2".to_owned()),
-        team_id: Some("19:team@thread.tacv2".to_owned()),
-        team_aad_group_id: None,
-        thread_root_id: Some("17000001".to_owned()),
+        target: TeamsTarget::Channel {
+            team_id: "19:team@thread.tacv2".to_owned(),
+            team_aad_group_id: None,
+            channel_id: "19:chan@thread.tacv2".to_owned(),
+            thread_root_id: "17000001".to_owned(),
+        },
         reply_to_activity_id: "17000005".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
@@ -1157,12 +1185,9 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
     let grp_conv = "19:group@thread.v2";
     let grp_dest = TeamsDestination {
         service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
-        kind: TeamsConversationKind::GroupChat,
-        conversation_id: grp_conv.to_owned(),
-        channel_id: None,
-        team_id: None,
-        team_aad_group_id: None,
-        thread_root_id: None,
+        target: TeamsTarget::GroupChat {
+            chat_id: grp_conv.to_owned(),
+        },
         reply_to_activity_id: "g-3".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
@@ -1198,5 +1223,211 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
         "only Take messages may trigger speaker directory enrichment"
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_chat_capture_preserves_verified_connector_media_and_excludes_missing_timestamps()
+-> Result<(), Box<dyn std::error::Error>> {
+    const USER_BRAM: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+
+    let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
+            return (
+                200,
+                vec![],
+                json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok"})
+                    .to_string(),
+            );
+        }
+        if host == "graph.microsoft.com"
+            && url.starts_with("/v1.0/chats/19%3Agroup%40thread.v2/messages")
+        {
+            return (
+                200,
+                vec![],
+                json!({
+                    "value": [
+                        {
+                            "id": "g-3",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T10:00:00Z",
+                            "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                            "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> check voice note</p>"},
+                            "mentions": [{
+                                "id": 0,
+                                "mentionText": "Office",
+                                "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                            }],
+                            "attachments": []
+                        },
+                        {
+                            "id": "g-no-ts",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
+                            "body": {"contentType": "text", "content": "Missing createdDateTime must be excluded"},
+                            "mentions": [],
+                            "attachments": []
+                        }
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        (404, vec![], json!({}).to_string())
+    }))?;
+
+    let endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        CallMeter::new(),
+        "connector.teams",
+        CallMode::OneShot,
+    )?;
+    let kind = TeamsKind::new(endpoint);
+    let conn = kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
+    let grp_conv = "19:group@thread.v2";
+    let grp_dest = TeamsDestination {
+        service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+        target: TeamsTarget::GroupChat {
+            chat_id: grp_conv.to_owned(),
+        },
+        reply_to_activity_id: "g-3".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    };
+    let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
+        version: 1,
+        registration: reg.clone(),
+        conversation: grp_conv.to_owned(),
+        activity_at: now,
+        destination: serde_json::to_string(&grp_dest)?,
+    })?;
+    let voice_att = Attachment {
+        id: "voice-99".to_owned(),
+        name: "note.ogg".to_owned(),
+        media_type: "audio/ogg".to_owned(),
+        size: None,
+        locator: Some("teams-media:voice-99".to_owned()),
+    };
+    let incoming_atts = [voice_att.clone()];
+    let grp_ctx =
+        RequestContext::new(Some(&reg), Some(&grp_env)).with_incoming_attachments(&incoming_atts);
+
+    let mut sel = RecordingSelector::new(None);
+    let captured = conn
+        .capture(grp_conv, "g-3", "unused", grp_ctx, &mut sel)
+        .await?;
+    assert!(
+        captured.selected_newest_first.is_empty(),
+        "earlier message with missing timestamp must be excluded (C10)"
+    );
+    assert_eq!(
+        captured.attachments,
+        Some(vec![voice_att]),
+        "verified teams-media attachment must survive Graph group-chat capture (C4)"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn speaker_email_enrichment_surfaces_forbidden_directory_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    const USER_BRAM: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+
+    let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
+            return (
+                200,
+                vec![],
+                json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok"})
+                    .to_string(),
+            );
+        }
+        if host == "graph.microsoft.com"
+            && url.starts_with("/v1.0/chats/19%3Agroup%40thread.v2/messages")
+        {
+            return (
+                200,
+                vec![],
+                json!({
+                    "value": [
+                        {
+                            "id": "g-3",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T10:00:00Z",
+                            "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                            "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> hi</p>"},
+                            "mentions": [{
+                                "id": 0,
+                                "mentionText": "Office",
+                                "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                            }],
+                            "attachments": []
+                        },
+                        {
+                            "id": "g-2",
+                            "chatId": "19:group@thread.v2",
+                            "messageType": "message",
+                            "createdDateTime": "2026-12-10T09:59:00Z",
+                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
+                            "body": {"contentType": "text", "content": "Earlier message"},
+                            "mentions": [],
+                            "attachments": []
+                        }
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        if host == "graph.microsoft.com" && url.starts_with(&format!("/v1.0/users/{USER_BRAM}")) {
+            return (403, vec![], json!({"error": "forbidden"}).to_string());
+        }
+        (404, vec![], json!({}).to_string())
+    }))?;
+
+    let endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        CallMeter::new(),
+        "connector.teams",
+        CallMode::OneShot,
+    )?;
+    let kind = TeamsKind::new(endpoint);
+    let conn = kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
+    let grp_conv = "19:group@thread.v2";
+    let grp_dest = TeamsDestination {
+        service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+        target: TeamsTarget::GroupChat {
+            chat_id: grp_conv.to_owned(),
+        },
+        reply_to_activity_id: "g-3".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    };
+    let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
+        version: 1,
+        registration: reg.clone(),
+        conversation: grp_conv.to_owned(),
+        activity_at: now,
+        destination: serde_json::to_string(&grp_dest)?,
+    })?;
+    let grp_ctx = RequestContext::new(Some(&reg), Some(&grp_env));
+    let mut sel = RecordingSelector::new(None);
+    assert!(
+        conn.capture(grp_conv, "g-3", "unused", grp_ctx, &mut sel)
+            .await
+            .is_err(),
+        "403 directory error during speaker email enrichment must surface (C14)"
+    );
     Ok(())
 }

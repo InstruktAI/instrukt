@@ -1,5 +1,4 @@
-//! Authenticated, audience-verified Teams attachment retrieval (`T8`,
-//! `@architecture#File authority`).
+//! Authenticated, audience-verified Teams attachment retrieval.
 //!
 //! Covers:
 //! - Verified Bot Connector media attachments (`teams-media:<id>`).
@@ -14,6 +13,7 @@
 //!   before streaming bytes under `max_bytes`.
 
 use instrukt_connector::{Attachment, AttachmentFetchError, FetchedAttachment, RequestContext};
+use percent_encoding::percent_decode_str;
 use teams_protocol::{
     BotCredentials, ChannelHostedContentTarget, Clock, ConnectorClient, GraphClient, GraphDrive,
     GraphDriveItem, ProtocolError, SharePointClient, is_approved_sharepoint_host, is_guid,
@@ -22,14 +22,14 @@ use teams_protocol::{
 use url::Url;
 
 use crate::_audience::{
-    AudienceCheckInputs, PinnedChannelSite, map_fetch_error, prove_shared_audience,
+    AudienceCheckInputs, AudienceScope, PinnedChannelSite, map_fetch_error, prove_shared_audience,
 };
-use crate::_intake::{TeamsConversationKind, TeamsDestination, parse_verified_destination};
-use crate::_outside::OutsideTransport;
+use crate::_intake::{
+    TeamsAttachmentLocator, TeamsDestination, TeamsTarget, parse_verified_destination,
+    resolve_team_aad_group_id,
+};
+use crate::_outside::with_wait_scope;
 use crate::_standing::SiteReaderConfig;
-
-const MEDIA_LOCATOR_PREFIX: &str = "teams-media:";
-const HOSTED_LOCATOR_PREFIX: &str = "teams-hosted:";
 
 /// Inputs for fetching one attachment from an admitted Teams turn.
 pub(crate) struct FileFetchInputs<'a> {
@@ -41,7 +41,6 @@ pub(crate) struct FileFetchInputs<'a> {
     pub graph: &'a GraphClient,
     pub connector: &'a ConnectorClient,
     pub sharepoint: &'a SharePointClient,
-    pub transport: &'a OutsideTransport,
     pub clock: &'a Clock,
 }
 
@@ -65,50 +64,92 @@ pub(crate) async fn fetch_teams_attachment(
     max_bytes: usize,
     context: RequestContext<'_>,
 ) -> Result<FetchedAttachment, AttachmentFetchError> {
-    let (_envelope, dest, service_url) = parse_verified_destination(
-        inputs.registration,
-        inputs.tenant_id,
-        inputs.bot_app_id,
-        conversation,
-        context,
-    )
-    .map_err(|_| AttachmentFetchError::NotPermitted)?;
+    with_wait_scope(async move {
+        let (_envelope, dest, service_url) = parse_verified_destination(
+            inputs.registration,
+            inputs.tenant_id,
+            inputs.bot_app_id,
+            conversation,
+            context,
+        )
+        .map_err(|_| AttachmentFetchError::NotPermitted)?;
 
-    // Bind attachment retrieval to the exact verified addressed message.
-    if dest.reply_to_activity_id != message {
-        return Err(AttachmentFetchError::NotPermitted);
-    }
+        // Bind attachment retrieval to the exact verified addressed message.
+        if dest.reply_to_activity_id != message {
+            return Err(AttachmentFetchError::NotPermitted);
+        }
 
-    if let Some(locator) = attachment.locator.as_deref() {
-        if let Some(media_id) = locator.strip_prefix(MEDIA_LOCATOR_PREFIX) {
-            return fetch_connector_media(inputs, &service_url, attachment, media_id, max_bytes)
-                .await;
+        if let Some(locator_raw) = attachment.locator.as_deref() {
+            match TeamsAttachmentLocator::parse(locator_raw) {
+                Some(TeamsAttachmentLocator::ConnectorMedia { media_id }) => {
+                    return fetch_connector_media(
+                        inputs,
+                        &service_url,
+                        attachment,
+                        &media_id,
+                        max_bytes,
+                    )
+                    .await;
+                }
+                Some(TeamsAttachmentLocator::ChannelHosted {
+                    team_guid,
+                    channel_id,
+                    root_id,
+                    reply_id,
+                    hosted_id,
+                }) => {
+                    return fetch_channel_hosted_content(
+                        inputs,
+                        &dest,
+                        &service_url,
+                        message,
+                        attachment,
+                        HostedContentSpec {
+                            team_guid: &team_guid,
+                            channel_id: &channel_id,
+                            root_id: &root_id,
+                            reply_id: reply_id.as_deref(),
+                            hosted_id: &hosted_id,
+                        },
+                        max_bytes,
+                    )
+                    .await;
+                }
+                Some(TeamsAttachmentLocator::DriveUrl(_)) => {}
+                None => return Err(AttachmentFetchError::NotPermitted),
+            }
         }
-        if let Some(hosted_spec) = locator.strip_prefix(HOSTED_LOCATOR_PREFIX) {
-            return fetch_channel_hosted_content(
-                inputs,
-                &dest,
-                &service_url,
-                message,
-                attachment,
-                hosted_spec,
-                max_bytes,
-            )
-            .await;
-        }
-    }
 
-    match dest.kind {
-        TeamsConversationKind::Personal => {
-            fetch_personal_file(inputs, &dest, attachment, max_bytes).await
+        match &dest.target {
+            TeamsTarget::Personal { .. } => {
+                fetch_personal_file(inputs, &dest, attachment, max_bytes).await
+            }
+            TeamsTarget::GroupChat { chat_id } => {
+                fetch_shared_group_file(inputs, &dest, chat_id, attachment, max_bytes).await
+            }
+            TeamsTarget::Channel {
+                team_id,
+                team_aad_group_id,
+                channel_id,
+                ..
+            } => {
+                fetch_shared_channel_file(
+                    inputs,
+                    &dest,
+                    ChannelRef {
+                        team_id,
+                        team_aad_group_id: team_aad_group_id.as_deref(),
+                        channel_id,
+                        service_url: &service_url,
+                    },
+                    attachment,
+                    max_bytes,
+                )
+                .await
+            }
         }
-        TeamsConversationKind::GroupChat => {
-            fetch_shared_group_file(inputs, &dest, attachment, max_bytes).await
-        }
-        TeamsConversationKind::Channel => {
-            fetch_shared_channel_file(inputs, &dest, &service_url, attachment, max_bytes).await
-        }
-    }
+    })
+    .await
 }
 
 async fn fetch_connector_media(
@@ -125,7 +166,7 @@ async fn fetch_connector_media(
         .connector
         .download_attachment_view(inputs.creds, service_url, media_id, "original", max_bytes)
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?;
+        .map_err(map_fetch_error)?;
 
     let normalized =
         normalize_media_type(media.content_type.as_deref(), None, &attachment.media_type);
@@ -136,46 +177,71 @@ async fn fetch_connector_media(
     })
 }
 
+struct HostedContentSpec<'a> {
+    team_guid: &'a str,
+    channel_id: &'a str,
+    root_id: &'a str,
+    reply_id: Option<&'a str>,
+    hosted_id: &'a str,
+}
+
 async fn fetch_channel_hosted_content(
     inputs: &FileFetchInputs<'_>,
     dest: &TeamsDestination,
     service_url: &Url,
     message: &str,
     attachment: &Attachment,
-    hosted_spec: &str,
+    spec: HostedContentSpec<'_>,
     max_bytes: usize,
 ) -> Result<FetchedAttachment, AttachmentFetchError> {
-    if dest.kind != TeamsConversationKind::Channel {
+    let HostedContentSpec {
+        team_guid: spec_team,
+        channel_id: spec_chan,
+        root_id: spec_root,
+        reply_id: spec_reply,
+        hosted_id: spec_hosted_id,
+    } = spec;
+    let TeamsTarget::Channel {
+        team_id,
+        team_aad_group_id,
+        channel_id,
+        thread_root_id,
+    } = &dest.target
+    else {
         return Err(AttachmentFetchError::NotPermitted);
-    }
-    let parts: Vec<&str> = hosted_spec.split('|').collect();
-    if parts.len() != 5 {
-        return Err(AttachmentFetchError::NotPermitted);
-    }
-    let (spec_team, spec_chan, spec_root, spec_reply, spec_hosted_id) =
-        (parts[0], parts[1], parts[2], parts[3], parts[4]);
+    };
 
-    if spec_hosted_id.is_empty() || spec_hosted_id != attachment.id {
-        return Err(AttachmentFetchError::NotPermitted);
-    }
-    if dest.channel_id.as_deref() != Some(spec_chan)
-        || dest.thread_root_id.as_deref() != Some(spec_root)
+    if spec_hosted_id.is_empty()
+        || spec_hosted_id != attachment.id
+        || channel_id != spec_chan
+        || thread_root_id != spec_root
     {
         return Err(AttachmentFetchError::NotPermitted);
     }
-    let reply_id = if spec_reply.is_empty() {
-        if message != spec_root {
-            return Err(AttachmentFetchError::NotPermitted);
+    let reply_id = match spec_reply {
+        None => {
+            if message != spec_root {
+                return Err(AttachmentFetchError::NotPermitted);
+            }
+            None
         }
-        None
-    } else {
-        if message != spec_reply {
-            return Err(AttachmentFetchError::NotPermitted);
+        Some(reply) => {
+            if message != reply {
+                return Err(AttachmentFetchError::NotPermitted);
+            }
+            Some(reply)
         }
-        Some(spec_reply)
     };
 
-    let team_guid = resolve_team_guid(inputs, dest, service_url).await?;
+    let team_guid = resolve_team_aad_group_id(
+        inputs.connector,
+        inputs.creds,
+        service_url,
+        team_id,
+        team_aad_group_id.as_deref(),
+    )
+    .await
+    .map_err(map_fetch_error)?;
     if !team_guid.eq_ignore_ascii_case(spec_team) {
         return Err(AttachmentFetchError::NotPermitted);
     }
@@ -194,7 +260,7 @@ async fn fetch_channel_hosted_content(
             max_bytes,
         )
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?;
+        .map_err(map_fetch_error)?;
 
     let normalized =
         normalize_media_type(media.content_type.as_deref(), None, &attachment.media_type);
@@ -227,8 +293,6 @@ async fn fetch_personal_file(
         return Err(AttachmentFetchError::TooLarge);
     }
 
-    // Immediately before content: re-fetch the pinned item by immutable drive
-    // and item ID, rejecting any replacement or version drift.
     let rechecked = recheck_pinned_item(inputs, &pinned, attachment.locator.as_deref()).await?;
     if rechecked.size.is_some_and(|s| s > max_bytes as u64) {
         return Err(AttachmentFetchError::TooLarge);
@@ -240,6 +304,7 @@ async fn fetch_personal_file(
 async fn fetch_shared_group_file(
     inputs: &FileFetchInputs<'_>,
     dest: &TeamsDestination,
+    chat_id: &str,
     attachment: &Attachment,
     max_bytes: usize,
 ) -> Result<FetchedAttachment, AttachmentFetchError> {
@@ -263,29 +328,23 @@ async fn fetch_shared_group_file(
         creds: inputs.creds,
         tenant_id: &dest.tenant_id,
         sender_aad_id: &dest.sender_aad_id,
-        kind: TeamsConversationKind::GroupChat,
-        conversation_id: &dest.conversation_id,
-        channel_id: None,
-        team_aad_group_id: None,
+        scope: AudienceScope::GroupChat { chat_id },
         drive_id: &pinned.drive_id,
         drive_owner_user_id: pinned.drive_owner_user_id.as_deref(),
         item: &pinned.item,
-        pinned_site: None,
         graph: inputs.graph,
         sharepoint: inputs.sharepoint,
-        transport: inputs.transport,
         clock: inputs.clock,
     };
     prove_shared_audience(&audience_inputs).await?;
 
-    // Immediately before content: repeat association, version, and audience
-    // checks so post-capture replacements or revoked grants fail closed.
     let rechecked = recheck_pinned_item(inputs, &pinned, attachment.locator.as_deref()).await?;
     if rechecked.size.is_some_and(|s| s > max_bytes as u64) {
         return Err(AttachmentFetchError::TooLarge);
     }
     let recheck_audience = AudienceCheckInputs {
         item: &rechecked,
+        scope: AudienceScope::GroupChat { chat_id },
         ..audience_inputs
     };
     prove_shared_audience(&recheck_audience).await?;
@@ -293,40 +352,59 @@ async fn fetch_shared_group_file(
     download_pinned_content(inputs, &pinned, &rechecked, attachment, max_bytes).await
 }
 
+struct ChannelRef<'a> {
+    team_id: &'a str,
+    team_aad_group_id: Option<&'a str>,
+    channel_id: &'a str,
+    service_url: &'a Url,
+}
+
 async fn fetch_shared_channel_file(
     inputs: &FileFetchInputs<'_>,
     dest: &TeamsDestination,
-    service_url: &Url,
+    channel: ChannelRef<'_>,
     attachment: &Attachment,
     max_bytes: usize,
 ) -> Result<FetchedAttachment, AttachmentFetchError> {
-    let channel_id = dest
-        .channel_id
-        .as_deref()
-        .ok_or(AttachmentFetchError::NotPermitted)?;
-    let team_guid = resolve_team_guid(inputs, dest, service_url).await?;
+    let ChannelRef {
+        team_id,
+        team_aad_group_id,
+        channel_id,
+        service_url,
+    } = channel;
+    let team_guid = resolve_team_aad_group_id(
+        inputs.connector,
+        inputs.creds,
+        service_url,
+        team_id,
+        team_aad_group_id,
+    )
+    .await
+    .map_err(map_fetch_error)?;
 
-    // Prefer the channel's SharePoint filesFolder drive; fall back to sender's
-    // OneDrive only if the attachment is not in the channel filesFolder.
     let folder = inputs
         .graph
         .get_channel_files_folder(inputs.creds, &team_guid, channel_id)
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?;
+        .map_err(map_fetch_error)?;
 
     let mut pinned = resolve_in_channel_files_folder(inputs, &folder, attachment).await?;
-    if pinned.is_none()
-        && let Ok(drive) = resolve_sender_drive(inputs, &dest.sender_aad_id).await
-    {
-        pinned = resolve_in_drive(
-            inputs,
-            &drive.id,
-            drive.web_url.as_deref(),
-            drive.owner_user_id.as_deref(),
-            attachment,
-            true,
-        )
-        .await?;
+    if pinned.is_none() {
+        match resolve_sender_drive(inputs, &dest.sender_aad_id).await {
+            Ok(drive) => {
+                pinned = resolve_in_drive(
+                    inputs,
+                    &drive.id,
+                    drive.web_url.as_deref(),
+                    drive.owner_user_id.as_deref(),
+                    attachment,
+                    true,
+                )
+                .await?;
+            }
+            Err(AttachmentFetchError::NotPermitted) => {}
+            Err(err) => return Err(err),
+        }
     }
 
     let pinned = pinned.ok_or(AttachmentFetchError::NotPermitted)?;
@@ -339,32 +417,31 @@ async fn fetch_shared_channel_file(
         creds: inputs.creds,
         tenant_id: &dest.tenant_id,
         sender_aad_id: &dest.sender_aad_id,
-        kind: TeamsConversationKind::Channel,
-        conversation_id: &dest.conversation_id,
-        channel_id: Some(channel_id),
-        team_aad_group_id: Some(&team_guid),
+        scope: AudienceScope::Channel {
+            team_aad_group_id: &team_guid,
+            channel_id,
+            pinned_site,
+        },
         drive_id: &pinned.drive_id,
         drive_owner_user_id: pinned.drive_owner_user_id.as_deref(),
         item: &pinned.item,
-        pinned_site,
         graph: inputs.graph,
         sharepoint: inputs.sharepoint,
-        transport: inputs.transport,
         clock: inputs.clock,
     };
     prove_shared_audience(&audience_inputs).await?;
 
-    // Immediately before content: repeat association, version, and audience
-    // checks so post-capture replacements or broken-inheritance revocations
-    // fail closed without reading bytes.
     let rechecked = recheck_pinned_item(inputs, &pinned, attachment.locator.as_deref()).await?;
     if rechecked.size.is_some_and(|s| s > max_bytes as u64) {
         return Err(AttachmentFetchError::TooLarge);
     }
-    let recheck_pinned_site = build_pinned_site(inputs.site_reader, &pinned);
     let recheck_audience = AudienceCheckInputs {
         item: &rechecked,
-        pinned_site: recheck_pinned_site,
+        scope: AudienceScope::Channel {
+            team_aad_group_id: &team_guid,
+            channel_id,
+            pinned_site: build_pinned_site(inputs.site_reader, &pinned),
+        },
         ..audience_inputs
     };
     prove_shared_audience(&recheck_audience).await?;
@@ -389,31 +466,6 @@ fn build_pinned_site<'a>(
     })
 }
 
-async fn resolve_team_guid(
-    inputs: &FileFetchInputs<'_>,
-    dest: &TeamsDestination,
-    service_url: &Url,
-) -> Result<String, AttachmentFetchError> {
-    if let Some(aad_id) = dest.team_aad_group_id.as_deref()
-        && is_guid(aad_id)
-    {
-        return Ok(aad_id.to_owned());
-    }
-    let team_id = dest
-        .team_id
-        .as_deref()
-        .ok_or(AttachmentFetchError::NotPermitted)?;
-    let details = inputs
-        .connector
-        .get_team_details(inputs.creds, service_url, team_id)
-        .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?;
-    if !is_guid(&details.aad_group_id) {
-        return Err(AttachmentFetchError::NotPermitted);
-    }
-    Ok(details.aad_group_id)
-}
-
 async fn resolve_sender_drive(
     inputs: &FileFetchInputs<'_>,
     sender_aad_id: &str,
@@ -422,7 +474,7 @@ async fn resolve_sender_drive(
         .graph
         .get_user_drive(inputs.creds, sender_aad_id)
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?
+        .map_err(map_fetch_error)?
         .ok_or(AttachmentFetchError::NotPermitted)?;
     if let Some(owner) = drive.owner_user_id.as_deref()
         && !owner.eq_ignore_ascii_case(sender_aad_id)
@@ -450,7 +502,6 @@ async fn resolve_in_channel_files_folder(
             .and_then(|r| extract_pinned_site_url(u, &r.sharepoint_host))
     });
 
-    // 1. Exact lookup by immutable ID in the channel's filesFolder drive.
     match inputs
         .graph
         .get_drive_item_by_id(inputs.creds, drive_id, &attachment.id)
@@ -469,11 +520,14 @@ async fn resolve_in_channel_files_folder(
             return Ok(None);
         }
         Ok(None) => {}
-        Err(err) => return Err(map_fetch_error(err, inputs.transport)),
+        Err(err) => return Err(map_fetch_error(err)),
     }
 
-    // 2. Strictly on 404 ID miss, try credential-free drive-relative path
-    //    derived under the verified channel filesFolder webUrl or drive root.
+    // Microsoft Teams channel attachments frequently emit a SharePoint
+    // `listItemUniqueId` GUID that Graph `GET /drives/{id}/items/{id}` returns
+    // HTTP 404 for; falling back on 404 ONLY to a credential-free relative path
+    // under the verified channel filesFolder preserves legitimate user uploads
+    // while `validate_resolved_item` still enforces the exact immutable ID.
     let Some(locator) = attachment.locator.as_deref() else {
         return Ok(None);
     };
@@ -497,7 +551,7 @@ async fn resolve_in_channel_files_folder(
         .graph
         .get_drive_item_by_relative_path(inputs.creds, drive_id, &segments)
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?
+        .map_err(map_fetch_error)?
     else {
         return Ok(None);
     };
@@ -523,7 +577,6 @@ async fn resolve_in_drive(
     attachment: &Attachment,
     require_canonical_locator: bool,
 ) -> Result<Option<PinnedDriveItem>, AttachmentFetchError> {
-    // 1. Exact ID lookup (GUID -> listItemUniqueId or opaque driveItem.id).
     match inputs
         .graph
         .get_drive_item_by_id(inputs.creds, drive_id, &attachment.id)
@@ -544,11 +597,13 @@ async fn resolve_in_drive(
         // Only a 404 ID miss permits drive-relative path fallback; 403/Forbidden
         // or transient failures NEVER fall back to path lookup.
         Ok(None) => {}
-        Err(err) => return Err(map_fetch_error(err, inputs.transport)),
+        Err(err) => return Err(map_fetch_error(err)),
     }
 
-    // 2. Credential-free relative path lookup strictly under Graph-verified
-    //    drive root webUrl.
+    // Personal and group-chat OneDrive attachments often carry SharePoint
+    // `uniqueId` GUIDs that Graph `items/{id}` returns 404 for; resolving by
+    // drive-relative path strictly on 404 recovers valid user shares while
+    // `validate_resolved_item` requires matching immutable ID and canonical URL.
     let (Some(locator), Some(root_url)) = (attachment.locator.as_deref(), drive_web_url) else {
         return Ok(None);
     };
@@ -559,13 +614,11 @@ async fn resolve_in_drive(
         .graph
         .get_drive_item_by_relative_path(inputs.creds, drive_id, &segments)
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?
+        .map_err(map_fetch_error)?
     else {
         return Ok(None);
     };
 
-    // Path fallback ALWAYS requires the same immutable identity, drive, and
-    // canonical location so a same-name replacement fails.
     if !validate_resolved_item(&item, drive_id, attachment, true) {
         return Ok(None);
     }
@@ -588,7 +641,7 @@ async fn recheck_pinned_item(
         .graph
         .get_drive_item_by_id(inputs.creds, &pinned.drive_id, &pinned.item.id)
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?
+        .map_err(map_fetch_error)?
         .ok_or(AttachmentFetchError::NotPermitted)?;
 
     if !item_versions_match(&pinned.item, &rechecked, &pinned.drive_id) {
@@ -627,7 +680,7 @@ async fn download_pinned_content(
             max_bytes,
         )
         .await
-        .map_err(|err| map_fetch_error(err, inputs.transport))?;
+        .map_err(map_fetch_error)?;
 
     let normalized = normalize_media_type(
         media.content_type.as_deref(),
@@ -927,7 +980,7 @@ fn decode_clean_segments(raw_path: &str) -> Option<Vec<String>> {
         if raw_seg.is_empty() {
             continue;
         }
-        let decoded = percent_decode_utf8(raw_seg)?;
+        let decoded = percent_decode_str(raw_seg).decode_utf8().ok()?.into_owned();
         if decoded.is_empty() || decoded == "." || decoded == ".." || decoded.contains(['/', '\\'])
         {
             return None;
@@ -935,33 +988,6 @@ fn decode_clean_segments(raw_path: &str) -> Option<Vec<String>> {
         out.push(decoded);
     }
     Some(out)
-}
-
-fn percent_decode_utf8(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hi = hex_nibble(*bytes.get(i + 1)?)?;
-            let lo = hex_nibble(*bytes.get(i + 2)?)?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn normalize_media_type(

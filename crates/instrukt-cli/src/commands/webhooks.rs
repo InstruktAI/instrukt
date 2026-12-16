@@ -40,8 +40,8 @@ pub fn run(args: WebhooksArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 clock: ctx.clock.shared(),
                 socket_activation,
                 prepared: ctx.receiver.take(),
-                conversation_intake: Some(intake),
-                meter: Some(ctx.meter.clone()),
+                conversation_intake: intake,
+                meter: ctx.meter.clone(),
                 shutdown: None,
             })?
         }

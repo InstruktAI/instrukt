@@ -11,14 +11,18 @@
 //!   `(operation, registration, resource)` and preserve `Retry-After` waits.
 //! - One-shot CLI callers skip `Gate` retry waits completely while still
 //!   metering every wire request.
+//! - Carries each call's `Gate` wait in a per-call task-local scope so
+//!   concurrent requests sharing an `OutsideTransport` never interfere.
 //! - Never holds cache locks or writer locks across network I/O.
 
+use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use http::HeaderName;
-use instrukt_connector::ConnectorError;
+use instrukt_connector::{CallMode, ConnectorError};
 use instrukt_outside::http::{
     BodyReadError, Judgment, execute_metered, judge_reqwest_error, judge_response, origin_scope,
     read_bounded_body, shared_no_redirect_client,
@@ -27,7 +31,8 @@ use instrukt_outside::{
     Attempted, CallKey, CallMeter, ChargeRule, Gate, Key, Settings, Tried, Wait,
 };
 use teams_protocol::{
-    Clock, HttpMethod, HttpRequest, HttpResponse, HttpTransport, ProtocolError, TransportError,
+    Clock, HttpMethod, HttpRequest, HttpResponse, HttpTransport, MAX_CONTINUATION_PAGES,
+    ProtocolError, TransportError,
 };
 use url::Url;
 
@@ -46,15 +51,34 @@ pub const LOOPBACK_TARGET_SCHEME_HEADER: &str = "x-instrukt-target-scheme";
 /// Per-request timeout applied to every single-attempt Microsoft HTTP call.
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Caller execution mode controlling whether `Gate` cooldown checks apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallMode {
-    /// Long-lived daemon/receiver caller: honors `Gate::attempt_async`
-    /// cooldowns partitioned by `(operation, registration, resource)`.
-    LongLived,
-    /// One-shot CLI caller (`instrukt company reply`, etc.): zero retry waits
-    /// and no gate cooldown blocking, while still metering every wire request.
-    OneShot,
+tokio::task_local! {
+    /// Per-call `Gate` wait recorded by [`OutsideTransport::send`] for the
+    /// currently executing connector operation, eliminating cross-request races.
+    static CALL_WAIT: Mutex<Option<Wait>>;
+}
+
+/// Run an async connector operation with an isolated per-call `Wait` slot so
+/// concurrent callers sharing one [`OutsideTransport`] observe only their own
+/// `Gate` wait.
+pub(crate) async fn with_wait_scope<F, T>(fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    CALL_WAIT.scope(Mutex::new(None), fut).await
+}
+
+fn set_call_wait(wait: Option<Wait>) {
+    let _ = CALL_WAIT.try_with(|slot| {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = wait;
+    });
+}
+
+/// Take the `Gate` wait captured for the current task-local connector call.
+pub(crate) fn take_call_wait() -> Option<Wait> {
+    CALL_WAIT
+        .try_with(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
+        .ok()
+        .flatten()
 }
 
 /// Process-scoped endpoint, outside gate, call meter, and caller identity for
@@ -70,19 +94,14 @@ pub struct TeamsEndpoint {
 
 impl TeamsEndpoint {
     /// Construct from environment lookup (`INSTRUKT_TEAMS_API_URL`), outside
-    /// gate, call meter, and caller identity. Callers beginning with
-    /// `"company."` or `"runner.notify"` automatically run in one-shot mode.
+    /// gate, call meter, caller identity, and explicit [`CallMode`].
     pub fn from_lookup_metered(
         lookup: &dyn Fn(&str) -> Option<String>,
         gate: Gate,
         meter: CallMeter,
         caller: &str,
+        mode: CallMode,
     ) -> Result<Self, ConnectorError> {
-        let mode = if caller.starts_with("company.") || caller == "runner.notify" {
-            CallMode::OneShot
-        } else {
-            CallMode::LongLived
-        };
         let loopback_base = match lookup(API_URL_SETTING)
             .as_deref()
             .map(str::trim)
@@ -115,12 +134,6 @@ impl TeamsEndpoint {
         })
     }
 
-    /// Override the caller execution mode explicitly.
-    pub fn with_mode(mut self, mode: CallMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
     /// Build a `teams_protocol::Clock` backed by this endpoint's `Gate` clock.
     pub fn protocol_clock(&self) -> Clock {
         let gate = self.gate.clone();
@@ -138,7 +151,6 @@ impl TeamsEndpoint {
             client,
             endpoint: self.clone(),
             registration_scope: registration_scope.into(),
-            last_wait: Mutex::new(None),
         }))
     }
 }
@@ -158,25 +170,9 @@ pub struct OutsideTransport {
     client: reqwest::Client,
     endpoint: TeamsEndpoint,
     registration_scope: String,
-    last_wait: Mutex<Option<Wait>>,
 }
 
 impl OutsideTransport {
-    /// Take the most recent `Gate` wait recorded on this transport, if any.
-    pub fn take_last_wait(&self) -> Option<Wait> {
-        self.last_wait
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-
-    fn record_wait(&self, wait: Wait) {
-        *self
-            .last_wait
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(wait);
-    }
-
     fn wire_url(&self, original: &Url) -> Result<(Url, Option<(String, String)>), TransportError> {
         let Some(base) = &self.endpoint.loopback_base else {
             return Ok((original.clone(), None));
@@ -264,6 +260,7 @@ impl HttpTransport for OutsideTransport {
         let call_key = CallKey::new("microsoft", origin.clone(), &self.endpoint.caller);
 
         if self.endpoint.mode == CallMode::OneShot {
+            set_call_wait(None);
             return self.execute_once(&req, &call_key).await;
         }
 
@@ -350,13 +347,27 @@ impl HttpTransport for OutsideTransport {
             .await;
 
         match attempted {
-            Attempted::Done(resp) => Ok(resp),
-            Attempted::Defect(result) => result,
+            Attempted::Done(resp) => {
+                set_call_wait(None);
+                Ok(resp)
+            }
+            Attempted::Defect(result) => {
+                set_call_wait(None);
+                result
+            }
             Attempted::Wait { wait, error } => {
-                self.record_wait(wait);
+                let remaining = wait.at().duration_since(gate.now());
+                let retry_after =
+                    (remaining.as_secs() > 0 || remaining.subsec_nanos() > 0).then(|| {
+                        Duration::new(
+                            remaining.as_secs().max(0) as u64,
+                            remaining.subsec_nanos().max(0) as u32,
+                        )
+                    });
+                set_call_wait(Some(wait));
                 match error {
                     Some(result) => result,
-                    None => Err(TransportError::Rejected("outside gate cooldown active")),
+                    None => Err(TransportError::GateWait { retry_after }),
                 }
             }
         }
@@ -389,14 +400,53 @@ fn resource_key_for(url: &Url) -> String {
     if out.is_empty() { "/".to_owned() } else { out }
 }
 
-/// Convert a `ProtocolError` plus any `Gate` wait into a `ConnectorError`.
-pub(crate) fn connector_error(
-    error: ProtocolError,
-    transport: &OutsideTransport,
-) -> ConnectorError {
-    let wait = transport.take_last_wait();
+/// Convert a `ProtocolError` plus this call's `Gate` wait into a `ConnectorError`.
+pub(crate) fn connector_error(error: ProtocolError) -> ConnectorError {
+    let wait = take_call_wait();
     match wait {
         Some(wait) => ConnectorError::waiting(error.to_string(), wait),
         None => ConnectorError::new(error.to_string()),
+    }
+}
+
+/// Bounded continuation-page driver shared by Graph and SharePoint pagination
+/// loops. Enforces `MAX_CONTINUATION_PAGES` and detects continuation cycles.
+#[derive(Debug)]
+pub(crate) enum PageLoopError<E> {
+    BudgetExceeded,
+    Cycle,
+    Inner(E),
+}
+
+pub(crate) async fn collect_bounded_pages<T, E, F, Fut>(
+    mut fetch_page: F,
+) -> Result<Vec<T>, PageLoopError<E>>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<(Vec<T>, Option<String>), E>>,
+{
+    let mut all = Vec::new();
+    let mut next_link: Option<String> = None;
+    let mut seen_links = HashSet::new();
+    let mut pages = 0usize;
+
+    loop {
+        if pages >= MAX_CONTINUATION_PAGES {
+            return Err(PageLoopError::BudgetExceeded);
+        }
+        pages += 1;
+        let (items, next) = fetch_page(next_link.take())
+            .await
+            .map_err(PageLoopError::Inner)?;
+        all.extend(items);
+        match next {
+            None => return Ok(all),
+            Some(link) => {
+                if !seen_links.insert(link.clone()) {
+                    return Err(PageLoopError::Cycle);
+                }
+                next_link = Some(link);
+            }
+        }
     }
 }

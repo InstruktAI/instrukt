@@ -177,7 +177,13 @@ pub(super) fn open_company_connector(
                 declared.kind
             ))
         })?;
-    let kind = (entry.build)(env_lookup, gate, kinds.meter.clone(), meter_caller)?;
+    let kind = (entry.build)(
+        env_lookup,
+        gate,
+        kinds.meter.clone(),
+        meter_caller,
+        instrukt_connector::CallMode::OneShot,
+    )?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),

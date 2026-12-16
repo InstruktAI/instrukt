@@ -264,6 +264,7 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                 Rule::Identifier {
                     required: needed,
                     default,
+                    format,
                     meaning,
                 } => {
                     if needed {
@@ -271,7 +272,7 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                     }
                     let mut prop = serde_json::json!({
                         "type": "string",
-                        "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
+                        "pattern": format.json_schema_pattern(),
                         "description": meaning,
                     });
                     if let Some(default_value) = default {
@@ -281,6 +282,7 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                 }
                 Rule::IdentifierSet {
                     required: needed,
+                    format,
                     meaning,
                 } => {
                     if needed {
@@ -291,7 +293,7 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                         "uniqueItems": true,
                         "items": {
                             "type": "string",
-                            "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
+                            "pattern": format.json_schema_pattern(),
                         },
                         "description": meaning,
                     });
@@ -568,6 +570,7 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                     Rule::IdentifierSet {
                         required: true,
                         meaning,
+                        ..
                     } => {
                         out.push(finding(
                             &join(&at, field.name),
@@ -660,16 +663,20 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                                 out.push(finding(&field_at, FindingKind::InvalidValue, meaning));
                             }
                         }
-                        Rule::Identifier { meaning, .. } => {
-                            if !value
-                                .as_str()
-                                .is_some_and(super::_conversation_routes::is_valid_identifier)
-                            {
-                                out.push(finding(&field_at, FindingKind::InvalidValue, meaning));
+                        Rule::Identifier {
+                            format, meaning, ..
+                        } => {
+                            if !value.as_str().is_some_and(|s| format.is_valid(s)) {
+                                out.push(finding(
+                                    &field_at,
+                                    FindingKind::InvalidValue,
+                                    format!("{meaning}; expected {}", format.expected_description()),
+                                ));
                             }
                         }
                         Rule::IdentifierSet {
                             required: needed,
+                            format,
                             meaning,
                         } => {
                             let valid = value.as_sequence().is_some_and(|seq| {
@@ -679,9 +686,7 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                                 let mut seen = std::collections::BTreeSet::new();
                                 seq.iter().all(|item| {
                                     item.as_str()
-                                        .filter(|s| {
-                                            super::_conversation_routes::is_valid_identifier(s)
-                                        })
+                                        .filter(|s| format.is_valid(s))
                                         .is_some_and(|s| seen.insert(s))
                                 })
                             });
@@ -690,7 +695,8 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                                     &field_at,
                                     FindingKind::InvalidValue,
                                     format!(
-                                        "{meaning}; expected a list of distinct non-blank single-line identifiers"
+                                        "{meaning}; expected a list of distinct values matching {}",
+                                        format.expected_description()
                                     ),
                                 ));
                             }

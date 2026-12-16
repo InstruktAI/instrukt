@@ -12,13 +12,11 @@
 use instrukt_connector::{
     Incoming, MAX_REPLY_REFERENCE_BYTES, ReplyReferenceEnvelope, RequestContext,
 };
-use instrukt_core::config::{
-    Admitted, Configuration, canonical_registration, connector_declaration,
-};
+use instrukt_core::config::{Admitted, Configuration, connector_declaration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::StateRead;
-use instrukt_core::state_db::rusqlite::params;
+use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_runner::keyed;
 use instrukt_runner::state::{self, StateError};
 use sha2::{Digest, Sha256};
@@ -64,7 +62,7 @@ pub(super) fn registration_tag_of_binding(binding_conversation: &str) -> Option<
 
 /// Strips the `push:<32hex>:` namespace prefix if present, returning the opaque
 /// provider conversation ID; returns connection keys unchanged.
-pub(crate) fn provider_conversation(storage_conversation: &str) -> &str {
+pub fn provider_conversation(storage_conversation: &str) -> &str {
     if let Some(rest) = storage_conversation.strip_prefix(PUSH_CONVERSATION_PREFIX)
         && let Some((tag, provider)) = rest.split_once(':')
         && is_hex_tag(tag)
@@ -85,7 +83,7 @@ pub(crate) fn provider_conversation(storage_conversation: &str) -> &str {
 /// - For push kinds (`registration: Some(reg)`), yields
 ///   `push:<tag>:<provider_conversation>` (or accepts an already-prefixed key
 ///   carrying the exact same tag, refusing any mismatched tag).
-pub(super) fn storage_conversation(
+pub fn storage_conversation(
     conversation: &str,
     registration: Option<&str>,
 ) -> Result<String, ConversationError> {
@@ -201,16 +199,34 @@ pub(super) fn semantic_company_key(
 }
 
 /// Centralized SQL predicate matching a `session_scope = 'company'` binding's
+/// sentinel (`binding_conv_expr`) to a `conversation_turns` conversation column
+/// (`turn_conv_expr`) by registration namespace.
+pub(super) fn company_binding_matches_turn_sql(
+    binding_conv_expr: &str,
+    turn_conv_expr: &str,
+) -> String {
+    let conv_prefix = PUSH_CONVERSATION_PREFIX;
+    let conv_prefix_len = conv_prefix.len();
+    let sentinel_prefix = PUSH_COMPANY_SENTINEL_PREFIX;
+    let sentinel_prefix_len = sentinel_prefix.len();
+    let sentinel_tag_start = sentinel_prefix_len + 1;
+    let conv_tag_prefix_len = conv_prefix_len + REGISTRATION_TAG_LEN + 1;
+    format!(
+        "(({binding_conv_expr} = '{COMPANY_SCOPE_CONVERSATION}' AND substr({turn_conv_expr}, 1, {conv_prefix_len}) != '{conv_prefix}') \
+          OR (substr({binding_conv_expr}, 1, {sentinel_prefix_len}) = '{sentinel_prefix}' \
+              AND substr({turn_conv_expr}, 1, {conv_tag_prefix_len}) = '{conv_prefix}' || substr({binding_conv_expr}, {sentinel_tag_start}) || ':'))"
+    )
+}
+
+/// Centralized SQL predicate matching a `session_scope = 'company'` binding's
 /// sentinel (`binding_conv_expr`) to the `conversation_turns` rows (`turn_alias`)
 /// it owns: strictly partitioned by registration namespace AND excluding turns
 /// owned by a `session_scope = 'conversation'` binding.
-pub(super) fn company_owned_turns_sql(turn_alias: &str, binding_conv_expr: &str) -> String {
-    // `'push:'` is 5 bytes; `'push-company:'` is 13 bytes; tag is 32 hex chars;
-    // `'push:' || tag || ':'` is 5 + 32 + 1 = 38 bytes.
+pub fn company_owned_turns_sql(turn_alias: &str, binding_conv_expr: &str) -> String {
+    let matches_namespace =
+        company_binding_matches_turn_sql(binding_conv_expr, &format!("{turn_alias}.conversation"));
     format!(
-        "((({binding_conv_expr} = '' AND substr({turn_alias}.conversation, 1, 5) != 'push:') \
-           OR (substr({binding_conv_expr}, 1, 13) = 'push-company:' \
-               AND substr({turn_alias}.conversation, 1, 38) = 'push:' || substr({binding_conv_expr}, 14) || ':')) \
+        "({matches_namespace} \
           AND NOT EXISTS ( \
               SELECT 1 FROM connected_conversations cc \
               WHERE cc.company = {turn_alias}.company \
@@ -315,9 +331,9 @@ pub(super) fn validate_incoming_context(
 
 /// Resolve the connector's current admitted push registration from an
 /// [`Admitted`] generation (`None` for connection kinds such as Slack; `Err`
-/// if a push connector has no admitted route or its route conflicts with the
-/// declared connector).
-pub(crate) fn current_push_registration(
+/// if a push connector has no admitted route). Route-to-connector consistency
+/// is enforced by configuration admission (`instrukt-core::config`).
+pub fn current_push_registration(
     admitted: &Admitted,
     company: &ProjectSlug,
     connector: &str,
@@ -341,23 +357,29 @@ pub(crate) fn current_push_registration(
                 "push connector `{connector}` for company `{company}` has no admitted route"
             ))
         })?;
-    if route.kind != declared.kind {
-        return Err(ConversationError::Refused(format!(
-            "admitted route kind `{}` does not match connector kind `{}`",
-            route.kind, declared.kind
-        )));
-    }
     Ok(Some(route.canonical_registration()))
 }
 
-/// Resolve a push connector's current registration directly from committed
-/// configuration on disk (used by standalone CLI processes such as
-/// `instrukt company reply`). Returns `Ok(None)` for connection kinds.
-pub(super) fn current_push_registration_from_home(
+/// Resolve a push connector's current admitted registration from disk via
+/// configuration admission (`Admitted::load`), honoring route withholding.
+/// Returns `Ok(None)` for connection kinds.
+pub fn current_push_registration_from_home(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
 ) -> Result<Option<String>, ConversationError> {
+    let admitted = Admitted::load(home)
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .generation;
+    if admitted
+        .company(company)
+        .is_some_and(|c| c.connectors.iter().any(|entry| entry.key == connector))
+    {
+        return current_push_registration(&admitted, company, connector);
+    }
+    // Connection connectors remain reachable by one-shot CLI commands even when
+    // host admission withholds the connector (e.g. standalone homes without NATS);
+    // push connectors always require an admitted route.
     let company_cfg = Configuration::load_company(home, company)?;
     let declared = company_cfg
         .connectors()?
@@ -368,49 +390,19 @@ pub(super) fn current_push_registration_from_home(
                 "connector `{connector}` is not declared for company `{company}`"
             ))
         })?;
-    let Some(decl) = connector_declaration(&declared.kind) else {
-        return Err(ConversationError::Refused(format!(
-            "connector kind `{}` is not installed in this build",
-            declared.kind
-        )));
-    };
-    if !decl.transport.is_push() {
+    let is_push = connector_declaration(&declared.kind).is_some_and(|d| d.transport.is_push());
+    if !is_push {
         return Ok(None);
     }
-    let global = Configuration::load_global(home)?;
-    let routes = global.conversation_routes()?;
-    let route = routes
-        .values()
-        .find(|r| &r.company == company && r.connector.as_str() == connector)
-        .ok_or_else(|| {
-            ConversationError::Refused(format!(
-                "push connector `{connector}` for company `{company}` has no configured route"
-            ))
-        })?;
-    if route.kind != declared.kind {
-        return Err(ConversationError::Refused(format!(
-            "configured route kind `{}` does not match connector kind `{}`",
-            route.kind, declared.kind
-        )));
-    }
-    for (field, expected) in &route.registration {
-        let actual = declared.entry.get(field.as_str()).and_then(|v| v.as_str());
-        if actual != Some(expected.as_str()) {
-            return Err(ConversationError::Refused(format!(
-                "configured route registration `{field}` conflicts with company `{company}` connector `{connector}`"
-            )));
-        }
-    }
-    Ok(Some(canonical_registration(
-        &route.kind,
-        &route.registration,
+    Err(ConversationError::Refused(format!(
+        "push connector `{connector}` for company `{company}` has no admitted route"
     )))
 }
 
 /// Verify that a stored binding's registration namespace matches the
 /// connector's current registration (refusing former registrations from acting
 /// on a replacement).
-pub(super) fn verify_binding_registration(
+pub fn verify_binding_registration(
     binding_conversation: &str,
     current_registration: Option<&str>,
 ) -> Result<(), ConversationError> {
@@ -433,6 +425,44 @@ pub(super) fn verify_binding_registration(
     }
 }
 
+fn select_newest_verified_reference<I>(
+    candidates: I,
+    ambiguous_message: &str,
+) -> Result<Option<String>, ConversationError>
+where
+    I: IntoIterator<Item = (ReplyReferenceEnvelope, String)>,
+{
+    let mut best: Option<(jiff::Timestamp, String, String)> = None;
+    let mut ambiguous_tie = false;
+
+    for (env, raw) in candidates {
+        match &best {
+            None => {
+                best = Some((env.activity_at, env.destination, raw));
+                ambiguous_tie = false;
+            }
+            Some((best_at, best_dest, _)) => match env.activity_at.cmp(best_at) {
+                std::cmp::Ordering::Greater => {
+                    best = Some((env.activity_at, env.destination, raw));
+                    ambiguous_tie = false;
+                }
+                std::cmp::Ordering::Equal => {
+                    if env.destination != *best_dest {
+                        ambiguous_tie = true;
+                    }
+                }
+                std::cmp::Ordering::Less => {}
+            },
+        }
+    }
+
+    if ambiguous_tie {
+        return Err(ConversationError::Refused(ambiguous_message.into()));
+    }
+
+    Ok(best.map(|(_, _, raw)| raw))
+}
+
 /// Resolve the persisted verified `reply_reference` for an outbound post using
 /// a lock-free WAL `StateRead` snapshot:
 /// - If `exact_message` is given, requires the exact admitted dispatched turn's
@@ -443,7 +473,7 @@ pub(super) fn verify_binding_registration(
 ///   failures, never `settled_at`, never a different conversation), refusing
 ///   ties that do not agree on a unique destination.
 /// - Fails closed on missing, malformed, inconsistent, or ambiguous evidence.
-pub(super) fn resolve_persisted_reply_reference(
+pub fn resolve_persisted_reply_reference(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
@@ -475,7 +505,8 @@ pub(super) fn resolve_persisted_reply_reference(
                 params![company.as_str(), connector, storage_conversation, message],
                 |r| r.get::<_, Option<String>>(0),
             )
-            .ok();
+            .optional()
+            .map_err(state::sql(db.path()))?;
         let raw = raw.flatten().ok_or_else(|| {
             ConversationError::Refused(
                 "no verified reply destination recorded for this addressed turn".into(),
@@ -505,45 +536,19 @@ pub(super) fn resolve_persisted_reply_reference(
         .collect::<Result<Vec<_>, _>>()
         .map_err(state::sql(db.path()))?;
 
-    if rows.is_empty() {
-        return Err(ConversationError::Refused(
-            "no verified reply destination recorded for target conversation".into(),
-        ));
-    }
+    let validated = rows
+        .into_iter()
+        .map(|raw| {
+            let env = validate_reply_reference(&raw, expected_registration, provider_conv)?;
+            Ok((env, raw))
+        })
+        .collect::<Result<Vec<_>, ConversationError>>()?;
 
-    let mut best: Option<(jiff::Timestamp, String, String)> = None;
-    let mut ambiguous_tie = false;
-
-    for raw in rows {
-        let env = validate_reply_reference(&raw, expected_registration, provider_conv)?;
-        match &best {
-            None => {
-                best = Some((env.activity_at, env.destination, raw));
-                ambiguous_tie = false;
-            }
-            Some((best_at, best_dest, _)) => match env.activity_at.cmp(best_at) {
-                std::cmp::Ordering::Greater => {
-                    best = Some((env.activity_at, env.destination, raw));
-                    ambiguous_tie = false;
-                }
-                std::cmp::Ordering::Equal => {
-                    if env.destination != *best_dest {
-                        ambiguous_tie = true;
-                    }
-                }
-                std::cmp::Ordering::Less => {}
-            },
-        }
-    }
-
-    if ambiguous_tie {
-        return Err(ConversationError::Refused(
-            "ambiguous reply destination: multiple dispatches tie on verified activity time with distinct destinations"
-                .into(),
-        ));
-    }
-
-    best.map(|(_, _, raw)| raw).ok_or_else(|| {
+    select_newest_verified_reference(
+        validated,
+        "ambiguous reply destination: multiple dispatches tie on verified activity time with distinct destinations",
+    )?
+    .ok_or_else(|| {
         ConversationError::Refused(
             "no verified reply destination recorded for target conversation".into(),
         )
@@ -558,7 +563,7 @@ pub(super) fn resolve_persisted_reply_reference(
 /// highest-timestamp ties with distinct destinations. Returns `Ok(None)` when
 /// no verified personal destination exists for this recipient under the
 /// current registration.
-pub(crate) fn resolve_personal_reply_reference(
+pub fn resolve_personal_reply_reference(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
@@ -591,45 +596,20 @@ pub(crate) fn resolve_personal_reply_reference(
         .collect::<Result<Vec<_>, _>>()
         .map_err(state::sql(db.path()))?;
 
-    let mut best: Option<(jiff::Timestamp, String, String)> = None;
-    let mut ambiguous_tie = false;
-
-    for (storage_conv, raw) in rows {
+    let validated = rows.into_iter().filter_map(|(storage_conv, raw)| {
         if !storage_conv.starts_with(&prefix) {
-            continue;
+            return None;
         }
         let provider_conv = provider_conversation(&storage_conv);
-        let Ok(env) = validate_reply_reference(&raw, expected_registration, provider_conv) else {
-            continue;
-        };
-        match &best {
-            None => {
-                best = Some((env.activity_at, env.destination, raw));
-                ambiguous_tie = false;
-            }
-            Some((best_at, best_dest, _)) => match env.activity_at.cmp(best_at) {
-                std::cmp::Ordering::Greater => {
-                    best = Some((env.activity_at, env.destination, raw));
-                    ambiguous_tie = false;
-                }
-                std::cmp::Ordering::Equal => {
-                    if env.destination != *best_dest {
-                        ambiguous_tie = true;
-                    }
-                }
-                std::cmp::Ordering::Less => {}
-            },
-        }
-    }
+        validate_reply_reference(&raw, expected_registration, provider_conv)
+            .ok()
+            .map(|env| (env, raw))
+    });
 
-    if ambiguous_tie {
-        return Err(ConversationError::Refused(
-            "ambiguous personal destination: multiple dispatches tie on verified activity time with distinct destinations"
-                .into(),
-        ));
-    }
-
-    Ok(best.map(|(_, _, raw)| raw))
+    select_newest_verified_reference(
+        validated,
+        "ambiguous personal destination: multiple dispatches tie on verified activity time with distinct destinations",
+    )
 }
 
 #[cfg(test)]
@@ -638,24 +618,9 @@ mod tests {
         Attachment, Incoming, MAX_REPLY_REFERENCE_BYTES, REPLY_REFERENCE_VERSION,
         ReplyReferenceEnvelope,
     };
-    use instrukt_core::config::{
-        COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, SessionScope,
-    };
-    use instrukt_core::home::Home;
-    use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
-    use instrukt_runner::state::RunnerState;
-    use jiff::{SignedDuration, Timestamp};
+    use jiff::Timestamp;
 
-    use super::{
-        company_owned_turns_sql, current_push_registration_from_home, provider_conversation,
-        resolve_persisted_reply_reference, storage_conversation, validate_incoming_context,
-        verify_binding_registration,
-    };
-    use crate::conversations::_speaker::{ConversationBinding, validate_target_conversation};
-    use crate::conversations::_store::{
-        DispatchedTurn, TurnKey, ensure_binding, mark_settled, prune_settled_turns,
-        record_dispatched, record_waiting_failure, set_binding_session,
-    };
+    use super::validate_incoming_context;
 
     fn make_envelope(
         registration: &str,
@@ -673,519 +638,8 @@ mod tests {
         .unwrap()
     }
 
-    fn init_home_with_teams(
-        tenant_id: &str,
-        app_id: &str,
-    ) -> (tempfile::TempDir, Home, ProjectSlug) {
-        crate::install_test_connectors();
-        let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let home = Home::at_user_home(root.path().to_path_buf());
-        let acme = ProjectSlug::parse("acme").unwrap();
-        let company_dir = home.company_dir(&acme);
-        instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
-        instrukt_core::fsx::create_dir_all(&company_dir).unwrap();
-        write_teams_config(&home, &company_dir, tenant_id, app_id);
-        (root, home, acme)
-    }
-
-    fn write_teams_config(
-        home: &Home,
-        company_dir: &std::path::Path,
-        tenant_id: &str,
-        app_id: &str,
-    ) {
-        instrukt_core::fsx::write(
-            home.global_config(),
-            format!(
-                concat!(
-                    "schema_version: {g}\n",
-                    "computer: 0123456789abcdef\n",
-                    "ingress:\n",
-                    "  computer: 0123456789abcdef\n",
-                    "  url: https://ingress.example.test\n",
-                    "  port: 8443\n",
-                    "  conversations:\n",
-                    "    acme-teams:\n",
-                    "      kind: teams_test\n",
-                    "      company: acme\n",
-                    "      connector: teams\n",
-                    "      computer: 0123456789abcdef\n",
-                    "      registration:\n",
-                    "        tenant_id: {tenant}\n",
-                    "        app_id: {app}\n",
-                ),
-                g = GLOBAL_SCHEMA_VERSION,
-                tenant = tenant_id,
-                app = app_id,
-            ),
-        )
-        .unwrap();
-        instrukt_core::fsx::write(
-            company_dir.join(COMPANY_DOCUMENT),
-            format!(
-                concat!(
-                    "schema_version: {c}\n",
-                    "company: acme\n",
-                    "connectors:\n",
-                    "  teams:\n",
-                    "    kind: teams_test\n",
-                    "    handle: '@office'\n",
-                    "    tenant_id: {tenant}\n",
-                    "    app_id: {app}\n",
-                ),
-                c = COMPANY_SCHEMA_VERSION,
-                tenant = tenant_id,
-                app = app_id,
-            ),
-        )
-        .unwrap();
-    }
-
     #[test]
-    fn same_name_connector_replacement_isolates_both_scopes_and_blocks_former_binding() {
-        let (_root, home, acme) = init_home_with_teams("tenant-a", "app-a");
-        let state = RunnerState::new(&home);
-        let role = RoleName::parse("company-agent").unwrap();
-        let reg_a = current_push_registration_from_home(&home, &acme, "teams")
-            .unwrap()
-            .unwrap();
-        let conv_a = storage_conversation("19:chat@thread.v2", Some(&reg_a)).unwrap();
-        assert_eq!(provider_conversation(&conv_a), "19:chat@thread.v2");
-
-        // Create both conversation-scope and company-scope bindings under reg_a.
-        let b_conv_a = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv_a,
-            Some(&reg_a),
-            &role,
-            SessionScope::Conversation,
-        )
-        .unwrap();
-        let b_co_a = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv_a,
-            Some(&reg_a),
-            &role,
-            SessionScope::Company,
-        )
-        .unwrap();
-        let sess_conv_a: SessionRef = "t3:sess-conv-a".parse().unwrap();
-        let sess_co_a: SessionRef = "t3:sess-co-a".parse().unwrap();
-        set_binding_session(&state, &b_conv_a, &sess_conv_a, false).unwrap();
-        set_binding_session(&state, &b_co_a, &sess_co_a, false).unwrap();
-
-        // Replace connector `teams` with registration B (different app_id).
-        write_teams_config(&home, &home.company_dir(&acme), "tenant-a", "app-b");
-        let reg_b = current_push_registration_from_home(&home, &acme, "teams")
-            .unwrap()
-            .unwrap();
-        assert_ne!(reg_a, reg_b);
-        let conv_b = storage_conversation("19:chat@thread.v2", Some(&reg_b)).unwrap();
-        assert_ne!(conv_a, conv_b);
-
-        // New registration creates completely separate bindings with no inherited sessions.
-        let b_conv_b = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv_b,
-            Some(&reg_b),
-            &role,
-            SessionScope::Conversation,
-        )
-        .unwrap();
-        let b_co_b = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv_b,
-            Some(&reg_b),
-            &role,
-            SessionScope::Company,
-        )
-        .unwrap();
-        assert!(b_conv_b.session.is_none());
-        assert!(b_co_b.session.is_none());
-        assert_ne!(b_conv_a.semantic_key, b_conv_b.semantic_key);
-        assert_ne!(b_co_a.semantic_key, b_co_b.semantic_key);
-        assert_ne!(b_co_a.conversation, b_co_b.conversation);
-
-        // Former bindings (both scopes) are refused against replacement reg_b.
-        assert!(verify_binding_registration(&b_conv_a.conversation, Some(&reg_b)).is_err());
-        assert!(verify_binding_registration(&b_co_a.conversation, Some(&reg_b)).is_err());
-        assert!(verify_binding_registration(&b_conv_b.conversation, Some(&reg_b)).is_ok());
-        assert!(verify_binding_registration(&b_co_b.conversation, Some(&reg_b)).is_ok());
-
-        // Cross-registration target conversation on a company-scope binding is refused.
-        let co_b_binding = ConversationBinding {
-            company: acme.clone(),
-            connector: "teams".into(),
-            conversation: b_co_b.conversation.clone(),
-            role: role.clone(),
-            session_scope: SessionScope::Company,
-        };
-        assert!(validate_target_conversation(&home, &co_b_binding, Some(&conv_a)).is_err());
-        assert!(
-            validate_target_conversation(&home, &co_b_binding, Some("19:chat@thread.v2")).is_err(),
-            "unseen conversation in reg_b must not inherit reg_a turns"
-        );
-
-        // Scope transition (company -> conversation) stays isolated per registration.
-        let now: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
-        let env_a = make_envelope(
-            &reg_a,
-            "19:chat@thread.v2",
-            now,
-            "{\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\"}",
-        );
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: TurnKey {
-                    company: &acme,
-                    connector: "teams",
-                    conversation: &conv_a,
-                    message: "m-a1",
-                },
-                sender: "oid-1",
-                sender_name: "Ada",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-a1"),
-                boundary: "0123456789abcdef0123456789abcdef",
-                packet_ref: None,
-                reply_reference: Some(&env_a),
-                now,
-            },
-        )
-        .unwrap();
-        // reg_b cannot resolve reg_a's persisted reply_reference.
-        assert!(
-            resolve_persisted_reply_reference(&home, &acme, "teams", &conv_a, None, &reg_b)
-                .is_err()
-        );
-        assert!(
-            resolve_persisted_reply_reference(&home, &acme, "teams", &conv_b, None, &reg_b)
-                .is_err()
-        );
-        // Company ownership SQL excludes reg_a turns from reg_b's company sentinel.
-        let owned_by_b: i64 = state
-            .read(|conn, path| {
-                let sql = format!(
-                    "SELECT COUNT(*) FROM conversation_turns ct WHERE ct.company='acme' AND ct.connector='teams' AND {}",
-                    company_owned_turns_sql("ct", "?1")
-                );
-                conn.query_row(&sql, [b_co_b.conversation.as_str()], |r| r.get(0))
-                    .map_err(instrukt_runner::state::sql(path))
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(owned_by_b, 0);
-    }
-
-    #[test]
-    fn region_change_preserves_identity_and_selects_latest_immutable_activity_refusing_ambiguous_ties()
-     {
-        let (_root, home, acme) = init_home_with_teams("tenant-a", "app-a");
-        let state = RunnerState::new(&home);
-        let role = RoleName::parse("company-agent").unwrap();
-        let reg = current_push_registration_from_home(&home, &acme, "teams")
-            .unwrap()
-            .unwrap();
-        let conv = storage_conversation("19:room@thread.v2", Some(&reg)).unwrap();
-        let b1 = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv,
-            Some(&reg),
-            &role,
-            SessionScope::Conversation,
-        )
-        .unwrap();
-
-        let t1: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
-        let t2: Timestamp = "2026-12-01T10:05:00Z".parse().unwrap();
-        let t3_settle: Timestamp = "2026-12-01T10:10:00Z".parse().unwrap();
-        let t4_fail: Timestamp = "2026-12-01T10:20:00Z".parse().unwrap();
-
-        let ref_emea = make_envelope(
-            &reg,
-            "19:room@thread.v2",
-            t1,
-            "{\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\"}",
-        );
-        let ref_amer = make_envelope(
-            &reg,
-            "19:room@thread.v2",
-            t2,
-            "{\"serviceUrl\":\"https://smba.trafficmanager.net/amer/\"}",
-        );
-
-        let k1 = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv,
-            message: "m1",
-        };
-        let k2 = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv,
-            message: "m2",
-        };
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: k1.clone(),
-                sender: "oid-1",
-                sender_name: "Ada",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-1"),
-                boundary: "0123456789abcdef0123456789abcdef",
-                packet_ref: None,
-                reply_reference: Some(&ref_emea),
-                now: t1,
-            },
-        )
-        .unwrap();
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: k2.clone(),
-                sender: "oid-2",
-                sender_name: "Bram",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-2"),
-                boundary: "fedcba9876543210fedcba9876543210",
-                packet_ref: None,
-                reply_reference: Some(&ref_amer),
-                now: t2,
-            },
-        )
-        .unwrap();
-
-        // Settling m1 later than m2 MUST NOT beat m2's newer verified activity_at.
-        mark_settled(&state, &k1, None, t3_settle).unwrap();
-        // A newer waiting failure MUST NOT affect reply_reference selection.
-        let k_wait = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv,
-            message: "m-wait",
-        };
-        record_waiting_failure(&state, &k_wait, "oid-3", false, "transient", t4_fail).unwrap();
-
-        // Exact turn lookup returns m1's EMEA destination; latest returns m2's AMER destination.
-        assert_eq!(
-            resolve_persisted_reply_reference(&home, &acme, "teams", &conv, Some("m1"), &reg)
-                .unwrap(),
-            ref_emea
-        );
-        assert_eq!(
-            resolve_persisted_reply_reference(&home, &acme, "teams", &conv, None, &reg).unwrap(),
-            ref_amer
-        );
-        // Binding identity stays identical across region change.
-        let b2 = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv,
-            Some(&reg),
-            &role,
-            SessionScope::Conversation,
-        )
-        .unwrap();
-        assert_eq!(b1.semantic_key, b2.semantic_key);
-
-        // Identical destination tie at t2 is accepted.
-        let k2_same = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv,
-            message: "m2-same",
-        };
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: k2_same,
-                sender: "oid-2",
-                sender_name: "Bram",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-2-same"),
-                boundary: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                packet_ref: None,
-                reply_reference: Some(&ref_amer),
-                now: t2,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            resolve_persisted_reply_reference(&home, &acme, "teams", &conv, None, &reg).unwrap(),
-            ref_amer
-        );
-
-        // Tie at t2 with a DISTINCT destination MUST fail closed.
-        let ref_apac = make_envelope(
-            &reg,
-            "19:room@thread.v2",
-            t2,
-            "{\"serviceUrl\":\"https://smba.trafficmanager.net/apac/\"}",
-        );
-        let k2_tie = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv,
-            message: "m2-tie",
-        };
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: k2_tie,
-                sender: "oid-3",
-                sender_name: "Clara",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-2-tie"),
-                boundary: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                packet_ref: None,
-                reply_reference: Some(&ref_apac),
-                now: t2,
-            },
-        )
-        .unwrap();
-        assert!(
-            resolve_persisted_reply_reference(&home, &acme, "teams", &conv, None, &reg).is_err()
-        );
-    }
-
-    #[test]
-    fn prune_settled_turns_partitions_by_registration_and_only_marks_matching_binding() {
-        let (_root, home, acme) = init_home_with_teams("tenant-a", "app-a");
-        let state = RunnerState::new(&home);
-        let role = RoleName::parse("company-agent").unwrap();
-        let reg_a = "teams_test:app_id=app-a&tenant_id=tenant-a";
-        let reg_b = "teams_test:app_id=app-b&tenant_id=tenant-a";
-        let conv_a = storage_conversation("19:room@thread.v2", Some(reg_a)).unwrap();
-        let conv_b = storage_conversation("19:room@thread.v2", Some(reg_b)).unwrap();
-
-        let b_co_a = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv_a,
-            Some(reg_a),
-            &role,
-            SessionScope::Company,
-        )
-        .unwrap();
-        let b_co_b = ensure_binding(
-            &state,
-            &acme,
-            "teams",
-            &conv_b,
-            Some(reg_b),
-            &role,
-            SessionScope::Company,
-        )
-        .unwrap();
-
-        let now: Timestamp = "2026-12-25T10:00:00Z".parse().unwrap();
-        let old = now - SignedDuration::from_hours(40 * 24);
-        let recent = now - SignedDuration::from_hours(2 * 24);
-
-        let k_old_a = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv_a,
-            message: "m-old-a",
-        };
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: k_old_a.clone(),
-                sender: "oid-1",
-                sender_name: "Ada",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-old-a"),
-                boundary: "0123456789abcdef0123456789abcdef",
-                packet_ref: None,
-                reply_reference: None,
-                now: old,
-            },
-        )
-        .unwrap();
-        mark_settled(&state, &k_old_a, None, old).unwrap();
-
-        let k_recent_b = TurnKey {
-            company: &acme,
-            connector: "teams",
-            conversation: &conv_b,
-            message: "m-recent-b",
-        };
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: k_recent_b.clone(),
-                sender: "oid-2",
-                sender_name: "Bram",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some("cmd-recent-b"),
-                boundary: "fedcba9876543210fedcba9876543210",
-                packet_ref: None,
-                reply_reference: None,
-                now: recent,
-            },
-        )
-        .unwrap();
-        mark_settled(&state, &k_recent_b, None, recent).unwrap();
-
-        let deleted = prune_settled_turns(&home, now).unwrap();
-        assert_eq!(deleted, 1);
-
-        let pruned_flags: (i32, i32) = state
-            .read(|conn, path| {
-                let a: i32 = conn
-                    .query_row(
-                        "SELECT turns_pruned FROM connected_conversations WHERE company='acme' AND connector='teams' AND conversation=?1",
-                        [b_co_a.conversation.as_str()],
-                        |r| r.get(0),
-                    )
-                    .map_err(instrukt_runner::state::sql(path))?;
-                let b: i32 = conn
-                    .query_row(
-                        "SELECT turns_pruned FROM connected_conversations WHERE company='acme' AND connector='teams' AND conversation=?1",
-                        [b_co_b.conversation.as_str()],
-                        |r| r.get(0),
-                    )
-                    .map_err(instrukt_runner::state::sql(path))?;
-                Ok((a, b))
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(pruned_flags, (1, 0));
-    }
-
-    #[test]
-    fn pre_extension_slack_payload_redelivers_while_incomplete_push_payload_is_refused() {
-        // Pre-extension Slack wire payload (no `registration` or `reply_reference` JSON keys).
+    fn pre_extension_slack_payload_redelivers_unchanged() {
         let legacy_json = r#"{
             "connector": "slack",
             "conversation": "C123/1700.0001",
@@ -1202,8 +656,10 @@ mod tests {
         let validated_slack = validate_incoming_context(&slack_incoming, None).unwrap();
         assert_eq!(validated_slack.storage_conversation, "C123/1700.0001");
         assert_eq!(validated_slack.provider_conversation, "C123/1700.0001");
+    }
 
-        // File-only push incoming missing registration or reply_reference MUST be refused.
+    #[test]
+    fn push_payload_requires_matching_registration_and_bounded_reply_reference() {
         let reg = "teams_test:app_id=app-a&tenant_id=tenant-a";
         let now: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
         let file_only = Incoming {
@@ -1227,22 +683,18 @@ mod tests {
         };
         assert!(validate_incoming_context(&file_only, Some(reg)).is_err());
 
-        // With registration but missing reply_reference: refused.
         let mut no_ref = file_only.clone();
         no_ref.registration = Some(reg.to_owned());
         assert!(validate_incoming_context(&no_ref, Some(reg)).is_err());
 
-        // With oversized reply_reference: refused.
         let mut huge_ref = no_ref.clone();
         huge_ref.reply_reference = Some("x".repeat(MAX_REPLY_REFERENCE_BYTES + 1));
         assert!(validate_incoming_context(&huge_ref, Some(reg)).is_err());
 
-        // With mismatched conversation inside reply_reference: refused.
         let mut wrong_conv = no_ref.clone();
         wrong_conv.reply_reference = Some(make_envelope(reg, "19:other@thread.v2", now, "{}"));
         assert!(validate_incoming_context(&wrong_conv, Some(reg)).is_err());
 
-        // With valid registration + reply_reference: accepted and normalized.
         let mut valid_file_only = no_ref;
         valid_file_only.reply_reference = Some(make_envelope(reg, "19:dm@thread.v2", now, "{}"));
         let validated = validate_incoming_context(&valid_file_only, Some(reg)).unwrap();

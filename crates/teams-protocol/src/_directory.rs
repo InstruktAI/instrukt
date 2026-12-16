@@ -43,11 +43,31 @@ pub struct RoleAssignment {
     pub directory_scope_id: String,
 }
 
+/// Typed Microsoft Graph directory object type (`@odata.type`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectoryObjectType {
+    User,
+    Group,
+    Other(String),
+}
+
+impl DirectoryObjectType {
+    fn from_wire(raw: String) -> Self {
+        if raw.eq_ignore_ascii_case("#microsoft.graph.user") {
+            Self::User
+        } else if raw.eq_ignore_ascii_case("#microsoft.graph.group") {
+            Self::Group
+        } else {
+            Self::Other(raw)
+        }
+    }
+}
+
 /// Member or owner reference returned from Entra group membership listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryMemberRef {
     pub id: String,
-    pub odata_type: Option<String>,
+    pub object_type: Option<DirectoryObjectType>,
     pub user_type: Option<String>,
 }
 
@@ -186,7 +206,7 @@ impl GraphClient {
     }
 
     /// List one page of active Entra directory role assignments filtered by
-    /// `role_definition_id` and `directory_scope_id` (default `"/"`).
+    /// `role_definition_id` and `directory_scope_id`.
     pub async fn list_role_assignments_page(
         &self,
         creds: &BotCredentials,
@@ -270,7 +290,7 @@ impl GraphClient {
                 .filter_map(|m| {
                     Some(DirectoryMemberRef {
                         id: m.id?,
-                        odata_type: m.odata_type,
+                        object_type: m.odata_type.map(DirectoryObjectType::from_wire),
                         user_type: m.user_type,
                     })
                 })
@@ -309,7 +329,7 @@ impl GraphClient {
                 .filter_map(|m| {
                     Some(DirectoryMemberRef {
                         id: m.id?,
-                        odata_type: m.odata_type,
+                        object_type: m.odata_type.map(DirectoryObjectType::from_wire),
                         user_type: m.user_type,
                     })
                 })

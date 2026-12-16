@@ -198,6 +198,7 @@ impl Connector for RecordingTeamsConnector {
 
 struct TeamsKind;
 
+#[async_trait::async_trait]
 impl Kind for TeamsKind {
     fn declaration(&self) -> &'static Declaration {
         &TEAMS_DECLARATION
@@ -219,6 +220,7 @@ fn build_unused_kind(
     _gate: instrukt_outside::Gate,
     _meter: instrukt_outside::CallMeter,
     _caller: &str,
+    _mode: instrukt_connector::CallMode,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     UNUSED_BUILDS.fetch_add(1, Ordering::SeqCst);
     Err(ConnectorError::new("unused kind should not be built"))
@@ -229,6 +231,7 @@ fn build_teams_kind(
     _gate: instrukt_outside::Gate,
     _meter: instrukt_outside::CallMeter,
     caller: &str,
+    _mode: instrukt_connector::CallMode,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     lock(&LAST_CALLERS).push(caller.to_owned());
     Ok(Box::new(TeamsKind))

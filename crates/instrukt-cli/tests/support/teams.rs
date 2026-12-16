@@ -78,7 +78,6 @@ pub struct HostedFile {
 struct FakeTeamsState {
     posts: Vec<TeamsPost>,
     post_seq: usize,
-    wire_counts: BTreeMap<String, usize>,
     total_wire_requests: usize,
     redirect_had_auth: bool,
     redirect_had_cookie: bool,
@@ -254,14 +253,6 @@ impl FakeTeams {
             .total_wire_requests
     }
 
-    pub fn wire_counts(&self) -> BTreeMap<String, usize> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .wire_counts
-            .clone()
-    }
-
     pub fn redirect_leaked_credentials(&self) -> bool {
         let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         st.redirect_had_auth || st.redirect_had_cookie
@@ -336,8 +327,6 @@ fn handle_mock_request(
     {
         let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
         st.total_wire_requests += 1;
-        let bucket = format!("{host}:{path}");
-        *st.wire_counts.entry(bucket).or_insert(0) += 1;
         if let Some(pos) = st
             .fail_once_paths
             .iter()

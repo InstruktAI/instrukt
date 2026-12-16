@@ -535,17 +535,6 @@ impl Admitted {
             .find(|route| &route.company == company && route.connector.as_str() == connector)
     }
 
-    /// Admitted conversation routes whose ingress computer is `computer`.
-    pub fn conversation_routes_for_ingress(
-        &self,
-        computer: &crate::machine::MachineId,
-    ) -> Vec<&AdmittedConversationRoute> {
-        self.conversation_routes
-            .values()
-            .filter(|route| &route.ingress_computer == computer)
-            .collect()
-    }
-
     /// Admitted conversation routes whose destination computer is `computer`.
     pub fn conversation_routes_for_destination(
         &self,
@@ -553,7 +542,7 @@ impl Admitted {
     ) -> Vec<&AdmittedConversationRoute> {
         self.conversation_routes
             .values()
-            .filter(|route| &route.computer == computer)
+            .filter(|route| route.computer() == computer)
             .collect()
     }
 

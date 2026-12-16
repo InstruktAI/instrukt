@@ -1,11 +1,9 @@
-//! Bounded asynchronous intake for `POST /hooks/inbound/conversations/<route>`
-//! (`@architecture#Intake and acknowledgement` & `@architecture#Synchronous callers and cost`).
+//! Bounded asynchronous intake for `POST /hooks/inbound/conversations/<route>`.
 //!
 //! Dispatches off `webhooks.rs`'s serial HTTP accept loop into bounded,
 //! supervised Tokio tasks with immediate 503 overload refusal, monotonic
-//! deadline budgeting below Microsoft's 10–15s window, local JetStream PubAck
-//! or reciprocal-XKey remote Core NATS relay, drained shutdown, and post-reply
-//! outside-call meter handover.
+//! deadline budgeting, local JetStream PubAck or reciprocal-XKey remote Core
+//! NATS relay, drained shutdown, and post-reply outside-call meter handover.
 
 use std::io::Read as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,8 +11,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use instrukt_core::config::{
-    Configuration, ConversationRoute, NatsSettings, SecretSource, is_valid_route_token,
-    resolve_secret_from,
+    CONVERSATION_INGRESS_DEADLINE, CONVERSATION_INGRESS_MAX_BODY_BYTES,
+    CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES, CONVERSATION_INGRESS_MAX_HEADERS, Configuration,
+    ConversationRoute, NatsSettings, SecretSource, is_valid_route_token, resolve_secret_from,
 };
 use instrukt_core::home::Home;
 use instrukt_outside::CallMeter;
@@ -38,19 +37,85 @@ pub(super) const CONVERSATION_INGRESS_PREFIX: &str = "/hooks/inbound/conversatio
 /// HTTP 503 overload refusal.
 const MAX_CONCURRENT_CONVERSATION_REQUESTS: usize = 32;
 
-/// Single monotonic deadline covering body read, signature verification,
-/// key refresh, NATS connect/flush/exchange, PubAck, and response handoff
-/// (kept strictly below Microsoft Teams' 10–15s webhook timeout).
-pub(super) const CONVERSATION_INGRESS_DEADLINE: Duration = Duration::from_secs(8);
+/// Closed wire response vocabulary for push conversation HTTP intake.
+/// Public responses stay generic while internal diagnostics are logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IngressResponse {
+    Accepted,
+    Ignored,
+    BadRequest(&'static str),
+    Unauthorized,
+    NotFound,
+    MethodNotAllowed,
+    PayloadTooLarge,
+    UnsupportedMediaType,
+    Unavailable(&'static str),
+}
 
-/// Maximum raw HTTP body bytes accepted for a conversation webhook delivery.
-const MAX_CONVERSATION_BODY_BYTES: usize = 256 * 1024;
+impl IngressResponse {
+    fn status_and_body(self) -> (u16, &'static str) {
+        match self {
+            Self::Accepted => (200, "accepted\n"),
+            Self::Ignored => (200, "ignored\n"),
+            Self::BadRequest(body) => (400, body),
+            Self::Unauthorized => (401, "unauthorized\n"),
+            Self::NotFound => (404, "route not found\n"),
+            Self::MethodNotAllowed => (405, "POST required\n"),
+            Self::PayloadTooLarge => (413, "payload too large\n"),
+            Self::UnsupportedMediaType => (415, "application/json required\n"),
+            Self::Unavailable(body) => (503, body),
+        }
+    }
 
-/// Maximum header count accepted on a conversation webhook request.
-const MAX_CONVERSATION_HEADERS: usize = 64;
+    fn from_intake_error(route: &str, stage: &'static str, error: ConversationIntakeError) -> Self {
+        match error {
+            ConversationIntakeError::Unauthorized(reason) => {
+                tracing::warn!(
+                    event = "conversation_intake_unauthorized",
+                    %route,
+                    stage,
+                    reason = %reason,
+                );
+                Self::Unauthorized
+            }
+            ConversationIntakeError::Malformed(reason) => {
+                tracing::warn!(
+                    event = "conversation_intake_malformed",
+                    %route,
+                    stage,
+                    reason = %reason,
+                );
+                Self::BadRequest("malformed request\n")
+            }
+            ConversationIntakeError::Conflict(reason) => {
+                tracing::warn!(
+                    event = "conversation_intake_conflict",
+                    %route,
+                    stage,
+                    reason = %reason,
+                );
+                Self::NotFound
+            }
+            ConversationIntakeError::Unavailable(reason) => {
+                tracing::warn!(
+                    event = "conversation_intake_unavailable",
+                    %route,
+                    stage,
+                    error = %reason,
+                );
+                Self::Unavailable("temporarily unavailable\n")
+            }
+        }
+    }
 
-/// Maximum single header value length accepted (covers Bot Framework JWTs).
-const MAX_CONVERSATION_HEADER_BYTES: usize = 16 * 1024;
+    fn respond(self, request: Request) {
+        let (status, body) = self.status_and_body();
+        let response = Response::from_string(body).with_status_code(status);
+        if let Err(error) = request.respond(response) {
+            tracing::warn!(event = "conversation_webhook_response_failed", error = %error);
+        }
+    }
+}
 
 struct CachedEndpoints {
     local_url: String,
@@ -65,8 +130,8 @@ pub(super) struct ConversationIngressSupervisor {
     home: Home,
     computer: String,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
-    intake: Option<Arc<dyn ConversationIntake>>,
-    meter: Option<CallMeter>,
+    intake: Arc<dyn ConversationIntake>,
+    meter: CallMeter,
     permits: Arc<Semaphore>,
     in_flight: Arc<AtomicUsize>,
     drained: Arc<Notify>,
@@ -81,8 +146,8 @@ impl ConversationIngressSupervisor {
         home: Home,
         computer: String,
         clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
-        intake: Option<Arc<dyn ConversationIntake>>,
-        meter: Option<CallMeter>,
+        intake: Arc<dyn ConversationIntake>,
+        meter: CallMeter,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Self {
@@ -106,24 +171,35 @@ impl ConversationIngressSupervisor {
     /// sign-in returns, and generic webhooks responsive.
     pub(super) fn dispatch(&self, request: Request) {
         if *self.shutdown_rx.borrow() {
-            respond_plain(request, 503, "receiver shutting down\n");
+            IngressResponse::Unavailable("receiver shutting down\n").respond(request);
             return;
         }
         let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
-            respond_plain(request, 503, "conversation intake overloaded\n");
+            tracing::warn!(
+                event = "conversation_intake_overloaded",
+                "rejected conversation webhook due to concurrency limit"
+            );
+            IngressResponse::Unavailable("conversation intake overloaded\n").respond(request);
             return;
         };
-        let Ok(rt) = instrukt_outside::runtime::runtime() else {
-            drop(permit);
-            respond_plain(request, 503, "async runtime unavailable\n");
-            return;
+        let rt = match instrukt_outside::runtime::runtime() {
+            Ok(rt) => rt,
+            Err(error) => {
+                drop(permit);
+                tracing::warn!(
+                    event = "conversation_intake_runtime_unavailable",
+                    %error,
+                );
+                IngressResponse::Unavailable("async runtime unavailable\n").respond(request);
+                return;
+            }
         };
 
         let job = RequestJob {
             home: self.home.clone(),
             computer: self.computer.clone(),
             clock: Arc::clone(&self.clock),
-            intake: self.intake.clone(),
+            intake: Arc::clone(&self.intake),
             meter: self.meter.clone(),
             endpoints_cache: Arc::clone(&self.endpoints_cache),
             shutdown: self.shutdown_rx.clone(),
@@ -148,18 +224,32 @@ impl ConversationIngressSupervisor {
             return;
         }
         let Ok(rt) = instrukt_outside::runtime::runtime() else {
+            tracing::warn!(
+                event = "conversation_intake_drain_skipped",
+                remaining = self.in_flight.load(Ordering::Acquire),
+                "async runtime unavailable while draining in-flight conversation requests"
+            );
             return;
         };
         let in_flight = Arc::clone(&self.in_flight);
         let drained = Arc::clone(&self.drained);
         let grace = self.deadline;
         rt.block_on(async move {
-            let _ = tokio::time::timeout(grace, async move {
-                while in_flight.load(Ordering::Acquire) > 0 {
+            let wait_in_flight = Arc::clone(&in_flight);
+            if tokio::time::timeout(grace, async move {
+                while wait_in_flight.load(Ordering::Acquire) > 0 {
                     drained.notified().await;
                 }
             })
-            .await;
+            .await
+            .is_err()
+            {
+                tracing::warn!(
+                    event = "conversation_intake_drain_timed_out",
+                    remaining = in_flight.load(Ordering::Acquire),
+                    "in-flight conversation requests did not finish before shutdown drain deadline"
+                );
+            }
         });
     }
 }
@@ -181,8 +271,8 @@ struct RequestJob {
     home: Home,
     computer: String,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
-    intake: Option<Arc<dyn ConversationIntake>>,
-    meter: Option<CallMeter>,
+    intake: Arc<dyn ConversationIntake>,
+    meter: CallMeter,
     endpoints_cache: Arc<Mutex<Option<CachedEndpoints>>>,
     shutdown: watch::Receiver<bool>,
     budget: Duration,
@@ -204,22 +294,17 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     // 1. Validate HTTP method, exact route token, bounded headers, and JSON content type.
     let (route_token, authorization) = match parse_http_envelope(&request) {
         Ok(parsed) => parsed,
-        Err((status, body)) => {
-            respond_plain(request, status, body);
+        Err(response) => {
+            response.respond(request);
             return;
         }
-    };
-
-    let Some(intake) = intake else {
-        respond_plain(request, 503, "conversation intake unavailable\n");
-        return;
     };
 
     // 2. Read bounded HTTP body off the serial loop (spawn_blocking so blocking
     //    socket reads never stall Tokio worker threads).
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() || *shutdown.borrow() {
-        respond_plain(request, 503, "conversation intake timed out\n");
+        IngressResponse::Unavailable("conversation intake timed out\n").respond(request);
         return;
     }
     let read_result = tokio::select! {
@@ -234,12 +319,23 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     };
     let (request, body) = match read_result {
         Ok(Ok((req, Ok(body)))) => (req, body),
-        Ok(Ok((req, Err((status, msg))))) => {
-            respond_plain(req, status, msg);
+        Ok(Ok((req, Err(response)))) => {
+            response.respond(req);
             return;
         }
-        Ok(Err(_)) | Err(_) => {
-            // Task panicked or timed out reading the body; drop connection cleanly.
+        Ok(Err(error)) => {
+            tracing::warn!(
+                event = "conversation_intake_body_read_task_failed",
+                route = %route_token,
+                %error,
+            );
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(
+                event = "conversation_intake_body_read_timed_out",
+                route = %route_token,
+            );
             return;
         }
     };
@@ -254,12 +350,17 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     .await;
     let (route, nats_settings) = match route_lookup {
         Ok(Ok(found)) => found,
-        Ok(Err((status, msg))) => {
-            respond_plain(request, status, msg);
+        Ok(Err(response)) => {
+            response.respond(request);
             return;
         }
-        Err(_) => {
-            respond_plain(request, 503, "conversation route resolution failed\n");
+        Err(error) => {
+            tracing::warn!(
+                event = "conversation_route_resolution_task_failed",
+                route = %route_token,
+                %error,
+            );
+            IngressResponse::Unavailable("conversation route resolution failed\n").respond(request);
             return;
         }
     };
@@ -268,7 +369,7 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     //    single monotonic deadline (public route identity ONLY).
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() || *shutdown.borrow() {
-        respond_plain(request, 503, "conversation intake timed out\n");
+        IngressResponse::Unavailable("conversation intake timed out\n").respond(request);
         return;
     }
     let verify_fut = intake.verify_http(ConversationIngressRequest {
@@ -280,7 +381,7 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     let verified = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => {
-            respond_plain(request, 503, "receiver shutting down\n");
+            IngressResponse::Unavailable("receiver shutting down\n").respond(request);
             return;
         }
         res = tokio::time::timeout(remaining, verify_fut) => match res {
@@ -291,19 +392,9 @@ async fn handle_request(mut request: Request, job: RequestJob) {
         },
     };
 
-    let (status, reply_body): (u16, &'static str) = match verified {
-        Ok(ConversationVerifyOutcome::Ignored) => (200, "ignored\n"),
-        Err(ConversationIntakeError::Unauthorized) => (401, "unauthorized\n"),
-        Err(ConversationIntakeError::Malformed) => (400, "malformed request\n"),
-        Err(ConversationIntakeError::Conflict) => (404, "route not found\n"),
-        Err(ConversationIntakeError::Unavailable(reason)) => {
-            tracing::warn!(
-                event = "conversation_intake_unavailable",
-                route = %route.route,
-                error = %reason,
-            );
-            (503, "temporarily unavailable\n")
-        }
+    let response = match verified {
+        Ok(ConversationVerifyOutcome::Ignored) => IngressResponse::Ignored,
+        Err(error) => IngressResponse::from_intake_error(&route.route, "verify", error),
         Ok(ConversationVerifyOutcome::Addressed(submission)) => {
             let endpoints = cached_endpoints(&endpoints_cache, &nats_settings);
             if !route.is_remote() {
@@ -323,19 +414,23 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     };
 
     // 5. Respond to the provider FIRST, before outside-call meter handover.
-    respond_plain(request, status, reply_body);
+    response.respond(request);
 
     // 6. Hand off nonempty outside-call meter counts off the serial loop and
-    //    outside the provider deadline (`@architecture#Synchronous callers and cost`).
-    if let Some(meter) = meter
-        && !meter.is_empty()
-    {
+    //    outside the provider deadline.
+    if !meter.is_empty() {
         let snapshot = meter.drain();
         let now = clock();
-        let _ = tokio::task::spawn_blocking(move || {
+        if let Err(error) = tokio::task::spawn_blocking(move || {
             crate::outside_calls::record_handover(&home, snapshot, now);
         })
-        .await;
+        .await
+        {
+            tracing::warn!(
+                event = "conversation_intake_meter_handover_failed",
+                %error,
+            );
+        }
     }
 }
 
@@ -346,33 +441,50 @@ async fn accept_local(
     route: &ConversationRoute,
     submission: crate::interfaces::AcceptedConversationSubmission,
     deadline: Instant,
-) -> (u16, &'static str) {
+) -> IngressResponse {
+    let target = route.identity();
     let check = tokio::task::spawn_blocking({
         let home = home.clone();
         let intake = Arc::clone(intake);
-        let route = route.clone();
         let msg_id = submission.msg_id.clone();
         let payload = submission.payload.clone();
-        move || intake.validate_local_acceptance(&home, None, &route, &msg_id, &payload)
+        move || intake.validate_local_acceptance(&home, None, &target, &msg_id, &payload)
     })
     .await;
 
     match check {
         Ok(Ok(())) => {}
-        Ok(Err(ConversationIntakeError::Unauthorized)) => return (401, "unauthorized\n"),
-        Ok(Err(ConversationIntakeError::Malformed)) => return (400, "malformed request\n"),
-        Ok(Err(ConversationIntakeError::Conflict)) => return (404, "route not found\n"),
-        Ok(Err(ConversationIntakeError::Unavailable(_))) | Err(_) => {
-            return (503, "temporarily unavailable\n");
+        Ok(Err(error)) => {
+            return IngressResponse::from_intake_error(&route.route, "local_validate", error);
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "conversation_local_validate_task_failed",
+                route = %route.route,
+                %error,
+            );
+            return IngressResponse::Unavailable("temporarily unavailable\n");
         }
     }
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return (503, "temporarily unavailable\n");
+        tracing::warn!(
+            event = "conversation_local_deadline_expired",
+            route = %route.route,
+        );
+        return IngressResponse::Unavailable("temporarily unavailable\n");
     }
-    let Ok(client) = endpoints.local_endpoint_within(remaining).await else {
-        return (503, "temporarily unavailable\n");
+    let client = match endpoints.local_endpoint_within(remaining).await {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(
+                event = "conversation_local_nats_connect_failed",
+                route = %route.route,
+                %error,
+            );
+            return IngressResponse::Unavailable("temporarily unavailable\n");
+        }
     };
     match publish_local_conversation_within(
         &client,
@@ -382,14 +494,14 @@ async fn accept_local(
     )
     .await
     {
-        Ok(_) => (200, "accepted\n"),
+        Ok(_) => IngressResponse::Accepted,
         Err(error) => {
             tracing::warn!(
                 event = "conversation_local_publish_failed",
                 route = %route.route,
                 error = %error,
             );
-            (503, "temporarily unavailable\n")
+            IngressResponse::Unavailable("temporarily unavailable\n")
         }
     }
 }
@@ -401,9 +513,13 @@ async fn accept_remote(
     submission: crate::interfaces::AcceptedConversationSubmission,
     deadline: Instant,
     clock: &(dyn Fn() -> Timestamp + Send + Sync),
-) -> (u16, &'static str) {
-    let Some(pairing) = &route.pairing else {
-        return (404, "route not found\n");
+) -> IngressResponse {
+    let Some(pairing) = route.pairing() else {
+        tracing::warn!(
+            event = "conversation_remote_pairing_missing",
+            route = %route.route,
+        );
+        return IngressResponse::NotFound;
     };
     let secret_res = tokio::task::spawn_blocking({
         let home = home.clone();
@@ -413,15 +529,42 @@ async fn accept_remote(
     .await;
     let ingress_seed = match secret_res {
         Ok(Ok(seed)) => seed,
-        _ => return (503, "temporarily unavailable\n"),
+        Ok(Err(error)) => {
+            tracing::warn!(
+                event = "conversation_remote_key_resolve_failed",
+                route = %route.route,
+                %error,
+            );
+            return IngressResponse::Unavailable("temporarily unavailable\n");
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "conversation_remote_key_task_failed",
+                route = %route.route,
+                %error,
+            );
+            return IngressResponse::Unavailable("temporarily unavailable\n");
+        }
     };
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return (503, "temporarily unavailable\n");
+        tracing::warn!(
+            event = "conversation_remote_deadline_expired",
+            route = %route.route,
+        );
+        return IngressResponse::Unavailable("temporarily unavailable\n");
     }
-    let Ok(client) = endpoints.cluster_tls_endpoint_within(remaining).await else {
-        return (503, "temporarily unavailable\n");
+    let client = match endpoints.cluster_tls_endpoint_within(remaining).await {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(
+                event = "conversation_remote_cluster_connect_failed",
+                route = %route.route,
+                %error,
+            );
+            return IngressResponse::Unavailable("temporarily unavailable\n");
+        }
     };
     match send_remote_submission(
         &client,
@@ -437,46 +580,66 @@ async fn accept_remote(
     )
     .await
     {
-        Ok(()) => (200, "accepted\n"),
-        Err(RelayError::Rejected(_)) => (404, "route not found\n"),
-        Err(RelayError::InvalidConfig(_) | RelayError::Unavailable(_)) => {
-            (503, "temporarily unavailable\n")
+        Ok(()) => IngressResponse::Accepted,
+        Err(RelayError::Rejected(reason)) => {
+            tracing::warn!(
+                event = "conversation_remote_relay_rejected",
+                route = %route.route,
+                reason = %reason,
+            );
+            IngressResponse::NotFound
+        }
+        Err(RelayError::InvalidConfig(reason)) => {
+            tracing::warn!(
+                event = "conversation_remote_relay_misconfigured",
+                route = %route.route,
+                reason = %reason,
+            );
+            IngressResponse::Unavailable("temporarily unavailable\n")
+        }
+        Err(RelayError::Unavailable(reason)) => {
+            tracing::warn!(
+                event = "conversation_remote_relay_unavailable",
+                route = %route.route,
+                reason = %reason,
+            );
+            IngressResponse::Unavailable("temporarily unavailable\n")
         }
     }
 }
 
-fn parse_http_envelope(request: &Request) -> Result<(String, Option<String>), (u16, &'static str)> {
+fn parse_http_envelope(request: &Request) -> Result<(String, Option<String>), IngressResponse> {
     if request.method() != &Method::Post {
-        return Err((405, "POST required\n"));
+        return Err(IngressResponse::MethodNotAllowed);
     }
     let url = request.url();
     let Some(token) = url.strip_prefix(CONVERSATION_INGRESS_PREFIX) else {
-        return Err((404, "route not found\n"));
+        return Err(IngressResponse::NotFound);
     };
     if !is_valid_route_token(token) {
-        return Err((404, "route not found\n"));
+        return Err(IngressResponse::NotFound);
     }
 
-    if request.headers().len() > MAX_CONVERSATION_HEADERS {
-        return Err((400, "too many headers\n"));
+    if request.headers().len() > CONVERSATION_INGRESS_MAX_HEADERS {
+        return Err(IngressResponse::BadRequest("too many headers\n"));
     }
 
     let mut content_type: Option<&str> = None;
     let mut authorization: Option<String> = None;
     for header in request.headers() {
         let val = header.value.as_str();
-        if val.len() > MAX_CONVERSATION_HEADER_BYTES {
-            return Err((400, "header too large\n"));
+        if val.len() > CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES {
+            return Err(IngressResponse::BadRequest("header too large\n"));
         }
         let name = header.field.as_str().as_str();
         if name.eq_ignore_ascii_case("content-type") {
             if content_type.is_some() {
-                return Err((400, "duplicate content-type\n"));
+                return Err(IngressResponse::BadRequest("duplicate content-type\n"));
             }
             content_type = Some(val);
         } else if name.eq_ignore_ascii_case("authorization") {
             if authorization.is_some() {
-                return Err((401, "unauthorized\n"));
+                return Err(IngressResponse::Unauthorized);
             }
             authorization = Some(val.to_owned());
         }
@@ -488,29 +651,29 @@ fn parse_http_envelope(request: &Request) -> Result<(String, Option<String>), (u
             .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
     });
     if !is_json {
-        return Err((415, "application/json required\n"));
+        return Err(IngressResponse::UnsupportedMediaType);
     }
 
     if request
         .body_length()
-        .is_some_and(|len| len > MAX_CONVERSATION_BODY_BYTES)
+        .is_some_and(|len| len > CONVERSATION_INGRESS_MAX_BODY_BYTES)
     {
-        return Err((413, "payload too large\n"));
+        return Err(IngressResponse::PayloadTooLarge);
     }
 
     Ok((token.to_owned(), authorization))
 }
 
-fn read_bounded_body(request: &mut Request) -> Result<Vec<u8>, (u16, &'static str)> {
+fn read_bounded_body(request: &mut Request) -> Result<Vec<u8>, IngressResponse> {
     let mut body = Vec::new();
-    let limit = (MAX_CONVERSATION_BODY_BYTES + 1) as u64;
+    let limit = (CONVERSATION_INGRESS_MAX_BODY_BYTES + 1) as u64;
     request
         .as_reader()
         .take(limit)
         .read_to_end(&mut body)
-        .map_err(|_| (400, "unreadable body\n"))?;
-    if body.len() > MAX_CONVERSATION_BODY_BYTES {
-        return Err((413, "payload too large\n"));
+        .map_err(|_| IngressResponse::BadRequest("unreadable body\n"))?;
+    if body.len() > CONVERSATION_INGRESS_MAX_BODY_BYTES {
+        return Err(IngressResponse::PayloadTooLarge);
     }
     Ok(body)
 }
@@ -519,29 +682,34 @@ fn resolve_declared_route(
     home: &Home,
     computer: &str,
     route_token: &str,
-) -> Result<(ConversationRoute, NatsSettings), (u16, &'static str)> {
+) -> Result<(ConversationRoute, NatsSettings), IngressResponse> {
     let global = Configuration::load_global(home).map_err(|error| {
         tracing::warn!(event = "conversation_route_global_load_failed", error = %error);
-        (503, "temporarily unavailable\n")
+        IngressResponse::Unavailable("temporarily unavailable\n")
     })?;
     let ingress = global.ingress().map_err(|error| {
         tracing::warn!(event = "conversation_route_ingress_failed", error = %error);
-        (503, "temporarily unavailable\n")
+        IngressResponse::Unavailable("temporarily unavailable\n")
     })?;
     if ingress.computer.as_str() != computer {
         tracing::warn!(event = "conversation_route_computer_mismatch");
-        return Err((503, "temporarily unavailable\n"));
+        return Err(IngressResponse::Unavailable("temporarily unavailable\n"));
     }
-    let routes = global
-        .conversation_routes()
-        .map_err(|_| (404, "route not found\n"))?;
+    let routes = global.conversation_routes().map_err(|error| {
+        tracing::warn!(
+            event = "conversation_route_config_invalid",
+            route = %route_token,
+            %error,
+        );
+        IngressResponse::NotFound
+    })?;
     let route = routes
         .get(route_token)
         .cloned()
-        .ok_or((404, "route not found\n"))?;
+        .ok_or(IngressResponse::NotFound)?;
     let nats = global.nats().map_err(|error| {
         tracing::warn!(event = "conversation_route_nats_failed", error = %error);
-        (503, "temporarily unavailable\n")
+        IngressResponse::Unavailable("temporarily unavailable\n")
     })?;
     Ok((route, nats))
 }
@@ -567,11 +735,4 @@ fn cached_endpoints(
         endpoints: Arc::clone(&endpoints),
     });
     endpoints
-}
-
-fn respond_plain(request: Request, status: u16, body: &'static str) {
-    let response = Response::from_string(body).with_status_code(status);
-    if let Err(error) = request.respond(response) {
-        tracing::warn!(event = "conversation_webhook_response_failed", error = %error);
-    }
 }

@@ -55,11 +55,157 @@ pub struct Declaration {
     pub manifest: Option<&'static str>,
 }
 
+impl Declaration {
+    /// Canonical registration identity derived from `declared` for push kinds,
+    /// or `None` for outbound connection kinds or missing registration fields.
+    pub fn canonical_registration(&self, declared: &Declared) -> Option<String> {
+        let fields = self.transport.registration_fields();
+        if fields.is_empty() {
+            return None;
+        }
+        let mut map = BTreeMap::new();
+        for field in fields {
+            let value = declared.text(field)?.trim();
+            if value.is_empty() {
+                return None;
+            }
+            map.insert((*field).to_owned(), value.to_owned());
+        }
+        Some(canonical_registration(self.key, &map))
+    }
+}
+
+/// Canonical, unambiguous identity string for `(kind, registration)` sorted by
+/// field name and length-prefixed so distinct values never collide.
+pub fn canonical_registration(kind: &str, registration: &BTreeMap<String, String>) -> String {
+    let mut out = format!("{}:{kind}", kind.len());
+    for (field, value) in registration {
+        out.push('|');
+        out.push_str(&field.len().to_string());
+        out.push(':');
+        out.push_str(field);
+        out.push('=');
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+    }
+    out
+}
+
 /// One field of a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Field {
     pub name: &'static str,
     pub rule: Rule,
+}
+
+/// Syntactic format constraint enforced on [`Rule::Identifier`] and
+/// [`Rule::IdentifierSet`] values in schema, validation, and admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentifierFormat {
+    /// Any non-blank single-line identifier without control characters.
+    Plain,
+    /// Canonical hyphenated UUID/GUID (`8-4-4-4-12` hex digits).
+    Guid,
+    /// Slash-prefixed directory scope (for example `/` or `/<id>`).
+    DirectoryScope,
+    /// Exact `https://<host>[:<port>]` origin without credentials, path, query, or fragment.
+    HttpsOrigin,
+}
+
+impl IdentifierFormat {
+    /// Whether `value` satisfies this format.
+    pub fn is_valid(self, value: &str) -> bool {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || value.chars().any(char::is_control) {
+            return false;
+        }
+        match self {
+            Self::Plain => true,
+            Self::Guid => is_guid(trimmed),
+            Self::DirectoryScope => {
+                trimmed == "/"
+                    || trimmed.strip_prefix('/').is_some_and(|rest| {
+                        !rest.is_empty() && !rest.contains(['\'', ' ', '\t', '\r', '\n', '?', '#'])
+                    })
+            }
+            Self::HttpsOrigin => is_https_origin(trimmed),
+        }
+    }
+
+    /// ECMA-262 JSON Schema `pattern` corresponding to this format.
+    pub const fn json_schema_pattern(self) -> &'static str {
+        match self {
+            Self::Plain => "^[^\\n\\r]*\\S[^\\n\\r]*$",
+            Self::Guid => {
+                "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+            Self::DirectoryScope => "^/[^\\s'?#]*$",
+            Self::HttpsOrigin => "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$",
+        }
+    }
+
+    /// Short human-readable expectation phrase for validation findings.
+    pub const fn expected_description(self) -> &'static str {
+        match self {
+            Self::Plain => "a non-blank single-line identifier",
+            Self::Guid => "a valid GUID (8-4-4-4-12 hexadecimal)",
+            Self::DirectoryScope => "a directory scope starting with `/`",
+            Self::HttpsOrigin => "an exact HTTPS origin (`https://<host>`)",
+        }
+    }
+}
+
+fn is_guid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_https_origin(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.is_empty()
+        || rest.contains(['@', '/', '?', '#', '\\'])
+        || rest.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return false;
+    }
+    if let Some(port_str) = port {
+        let Ok(port_num) = port_str.parse::<u16>() else {
+            return false;
+        };
+        if port_num == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// What a field's value must be.
@@ -80,12 +226,14 @@ pub enum Rule {
     Identifier {
         required: bool,
         default: Option<&'static str>,
+        format: IdentifierFormat,
         meaning: &'static str,
     },
     /// A list of distinct non-blank single-line provider identifiers (such as
     /// security group IDs, directory role IDs, or allowed site IDs).
     IdentifierSet {
         required: bool,
+        format: IdentifierFormat,
         meaning: &'static str,
     },
 }

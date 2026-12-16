@@ -54,8 +54,8 @@ pub struct ServeRequest<'a> {
     pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     pub socket_activation: bool,
     pub prepared: Option<PreparedReceiver>,
-    pub conversation_intake: Option<Arc<dyn crate::interfaces::ConversationIntake>>,
-    pub meter: Option<instrukt_outside::CallMeter>,
+    pub conversation_intake: Arc<dyn crate::interfaces::ConversationIntake>,
+    pub meter: instrukt_outside::CallMeter,
     pub shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 }
 pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
@@ -106,11 +106,7 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             }
         }
     }
-    if ingress.url.is_some()
-        || global
-            .conversation_routes()
-            .is_ok_and(|routes| !routes.is_empty())
-    {
+    if ingress.url.is_some() || has_conversation_routes {
         demand = true;
     }
     for (name, config) in company_homes(&inspection)? {

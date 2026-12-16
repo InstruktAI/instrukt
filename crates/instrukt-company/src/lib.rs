@@ -17,6 +17,7 @@ pub type BuildKind =
         instrukt_outside::Gate,
         instrukt_outside::CallMeter,
         &str,
+        instrukt_connector::CallMode,
     ) -> Result<Box<dyn instrukt_connector::Kind>, instrukt_connector::ConnectorError>;
 
 /// One connector kind registered in a binary: its static declaration paired
@@ -30,7 +31,7 @@ pub struct RegisteredKind {
 
 #[cfg(test)]
 pub(crate) fn install_test_connectors() {
-    use instrukt_connector::{Declaration, Field, Rule, Transport};
+    use instrukt_connector::{Declaration, Field, IdentifierFormat, Rule, Transport};
 
     const PUSH_FIELDS: &[Field] = &[
         Field {
@@ -38,6 +39,7 @@ pub(crate) fn install_test_connectors() {
             rule: Rule::Identifier {
                 required: true,
                 default: None,
+                format: IdentifierFormat::Plain,
                 meaning: "tenant id",
             },
         },
@@ -46,6 +48,7 @@ pub(crate) fn install_test_connectors() {
             rule: Rule::Identifier {
                 required: true,
                 default: None,
+                format: IdentifierFormat::Plain,
                 meaning: "app id",
             },
         },

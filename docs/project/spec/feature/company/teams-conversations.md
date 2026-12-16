@@ -64,7 +64,10 @@ a message for context never starts a turn or authorizes its writer to act.
 No other chat or thread, private platform message or service notice enters
 that discussion. A failed required read is distinct from an empty discussion.
 Admission, context selection and explicit replies follow
-`project/instrukt/spec/feature/company/conversations`.
+`project/instrukt/spec/feature/company/conversations`. Personal chat answers
+are posted as native Teams Markdown; shared group-chat and channel answers are
+rendered in Adaptive Cards that carry authorship evidence so the connector can
+reconcile its own posts when reading discussion context.
 
 ### Files
 
@@ -106,6 +109,16 @@ or installed conversations. Schema inspection and validation are local.
 Each repeated attempt costs the requests it actually sends. Growth follows
 the registrations started and the batches, pages, files and posts needed
 for active requests. No periodic tenant scan contributes to the count.
+
+## Known caveats
+
+Shared group-chat and channel replies use Adaptive Cards rather than plain
+Markdown messages so each bot post carries structured authorship evidence
+readable back through Microsoft Graph. Teams Adaptive Card `TextBlock`
+elements support a narrower Markdown subset than personal chat (for example,
+no arbitrary HTML or complex nested tables) and enforce a fixed card payload
+size ceiling, so long or richly formatted shared-space answers split into
+bounded pieces and render within Adaptive Card formatting limits.
 
 ## Use cases
 

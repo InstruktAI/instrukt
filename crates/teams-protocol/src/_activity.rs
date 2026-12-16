@@ -11,10 +11,10 @@ use url::Url;
 use crate::_auth::VerifiedBotToken;
 use crate::_http::{ProtocolError, service_urls_match, validate_id, validate_service_url};
 
-/// Maximum age accepted for an inbound Teams activity timestamp (15 minutes).
+/// Maximum age accepted for an inbound Teams activity timestamp.
 pub const DEFAULT_MAX_ACTIVITY_AGE: SignedDuration = SignedDuration::from_mins(15);
 
-/// Maximum future skew accepted for an inbound Teams activity timestamp (5 minutes).
+/// Maximum future skew accepted for an inbound Teams activity timestamp.
 pub const DEFAULT_MAX_ACTIVITY_FUTURE: SignedDuration = SignedDuration::from_mins(5);
 
 /// Typed Teams conversation shape derived from a verified activity.
@@ -68,18 +68,63 @@ pub enum ActivityAttachment {
 }
 
 /// Verified Teams message activity ready for adapter translation.
+///
+/// Sealed so only [`verify_activity`] can construct a verified witness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedMessageActivity {
-    pub id: String,
-    pub tenant_id: String,
-    pub bot_app_id: String,
-    pub service_url: Url,
-    pub timestamp: Timestamp,
-    pub sender: ActivitySender,
-    pub conversation: ConversationShape,
-    pub text: String,
-    pub bot_mentioned: bool,
-    pub attachments: Vec<ActivityAttachment>,
+    id: String,
+    tenant_id: String,
+    bot_app_id: String,
+    service_url: Url,
+    timestamp: Timestamp,
+    sender: ActivitySender,
+    conversation: ConversationShape,
+    text: String,
+    bot_mentioned: bool,
+    attachments: Vec<ActivityAttachment>,
+    _sealed: (),
+}
+
+impl VerifiedMessageActivity {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    pub fn bot_app_id(&self) -> &str {
+        &self.bot_app_id
+    }
+
+    pub fn service_url(&self) -> &Url {
+        &self.service_url
+    }
+
+    pub fn timestamp(&self) -> Timestamp {
+        self.timestamp
+    }
+
+    pub fn sender(&self) -> &ActivitySender {
+        &self.sender
+    }
+
+    pub fn conversation(&self) -> &ConversationShape {
+        &self.conversation
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn bot_mentioned(&self) -> bool {
+        self.bot_mentioned
+    }
+
+    pub fn attachments(&self) -> &[ActivityAttachment] {
+        &self.attachments
+    }
 }
 
 /// Result of authenticating and classifying an inbound Teams activity.
@@ -185,7 +230,7 @@ pub fn verify_activity(
 ) -> Result<VerifiedActivity, ProtocolError> {
     let expected_tenant = validate_id(expected_tenant_id, "tenant id")?;
     let expected_app = validate_id(expected_bot_app_id, "bot app id")?;
-    if token.audience != expected_app {
+    if token.audience() != expected_app {
         return Err(ProtocolError::AuthFailed(
             "token audience does not match bot app id",
         ));
@@ -203,7 +248,7 @@ pub fn verify_activity(
         .as_deref()
         .ok_or(ProtocolError::InvalidInput("missing serviceUrl"))?;
     let service_url = validate_service_url(service_raw)?;
-    if !service_urls_match(&service_url, &token.service_url) {
+    if !service_urls_match(&service_url, token.service_url()) {
         return Err(ProtocolError::AuthFailed(
             "activity serviceUrl does not match token claim",
         ));
@@ -366,6 +411,7 @@ pub fn verify_activity(
             text: cleaned_text,
             bot_mentioned,
             attachments,
+            _sealed: (),
         },
     )))
 }

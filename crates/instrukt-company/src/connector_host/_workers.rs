@@ -418,26 +418,34 @@ async fn status_worker(connection: Arc<Connection>, mut stop: watch::Receiver<bo
         };
         match pass {
             Ok((connector, unfinished)) => {
-                if let Some(cause) = failing.take() {
-                    tracing::info!(target: LOG_TARGET, event = "connector_status_recovered", company = %company, cause = %cause);
-                }
-                let expected_reg = conversations::current_push_registration(
+                match conversations::current_push_registration(
                     &connection.current.get(),
                     company,
                     key,
-                )
-                .ok()
-                .flatten();
-                keep(
-                    connector.as_ref(),
-                    company,
-                    key,
-                    expected_reg.as_deref(),
-                    &unfinished,
-                    &mut state,
-                    &stop,
-                )
-                .await;
+                ) {
+                    Ok(expected_reg) => {
+                        if let Some(cause) = failing.take() {
+                            tracing::info!(target: LOG_TARGET, event = "connector_status_recovered", company = %company, cause = %cause);
+                        }
+                        keep(
+                            connector.as_ref(),
+                            company,
+                            key,
+                            expected_reg.as_deref(),
+                            &unfinished,
+                            &mut state,
+                            &stop,
+                        )
+                        .await;
+                    }
+                    Err(error) => {
+                        let cause = error.to_string();
+                        if failing.as_deref() != Some(cause.as_str()) {
+                            tracing::warn!(target: LOG_TARGET, event = "connector_status_registration_unavailable", company = %company, connector = %key, error = %cause);
+                            failing = Some(cause);
+                        }
+                    }
+                }
             }
             Err(cause) => {
                 if failing.as_deref() != Some(cause.as_str()) {

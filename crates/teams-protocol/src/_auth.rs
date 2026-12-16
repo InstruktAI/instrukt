@@ -45,7 +45,7 @@ pub const BOT_FRAMEWORK_SCOPE: &str = "https://api.botframework.com/.default";
 /// OAuth2 scope for Microsoft Graph API calls.
 pub const GRAPH_SCOPE: &str = "https://graph.microsoft.com/.default";
 
-/// Allowed clock skew on inbound Bot Connector JWT `nbf`/`exp` (5 minutes).
+/// Allowed clock skew on inbound Bot Connector JWT `nbf`/`exp`.
 const JWT_CLOCK_SKEW_SECS: i64 = 300;
 
 /// Maximum lifetime of cached Bot Framework signing keys before forced refresh.
@@ -57,7 +57,7 @@ const UNKNOWN_KID_REFRESH_COOLDOWN: SignedDuration = SignedDuration::from_secs(6
 /// Safety margin before cached outbound access token expiry.
 const TOKEN_EXPIRY_MARGIN_SECS: i64 = 60;
 
-/// Short lifetime of a generated Entra PS256 client assertion (5 minutes).
+/// Short lifetime of a generated Entra PS256 client assertion.
 const CLIENT_ASSERTION_LIFETIME_SECS: i64 = 300;
 
 /// Redacted OAuth2 bearer access token. Never leaks its value via `Debug`.
@@ -81,14 +81,38 @@ impl fmt::Debug for AccessToken {
 }
 
 /// Verified claims extracted from an inbound Bot Connector JWT.
-/// Carries no bearer material.
+/// Carries no bearer material and can only be constructed by
+/// [`BotTokenVerifier::verify_bearer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedBotToken {
-    pub audience: String,
-    pub service_url: Url,
-    pub kid: String,
-    pub issued_at: Option<Timestamp>,
-    pub expires_at: Timestamp,
+    audience: String,
+    service_url: Url,
+    kid: String,
+    issued_at: Option<Timestamp>,
+    expires_at: Timestamp,
+    _sealed: (),
+}
+
+impl VerifiedBotToken {
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    pub fn service_url(&self) -> &Url {
+        &self.service_url
+    }
+
+    pub fn kid(&self) -> &str {
+        &self.kid
+    }
+
+    pub fn issued_at(&self) -> Option<Timestamp> {
+        self.issued_at
+    }
+
+    pub fn expires_at(&self) -> Timestamp {
+        self.expires_at
+    }
 }
 
 #[derive(Deserialize)]
@@ -113,7 +137,23 @@ struct KeyCache {
     keys: HashMap<String, CachedKey>,
     fetched_at: Option<Timestamp>,
     last_unknown_refresh: Option<Timestamp>,
-    refreshing: bool,
+}
+
+/// RAII lease ensuring a cancelled key refresh always clears the in-flight
+/// slot and wakes waiting callers.
+struct RefreshFlightGuard<'a> {
+    slot: &'a std::sync::Mutex<Option<Arc<Notify>>>,
+    notify: Arc<Notify>,
+}
+
+impl Drop for RefreshFlightGuard<'_> {
+    fn drop(&mut self) {
+        *self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.notify.notify_waiters();
+    }
 }
 
 #[derive(Deserialize)]
@@ -135,7 +175,7 @@ pub struct BotTokenVerifier {
     transport: Arc<dyn HttpTransport>,
     clock: Clock,
     cache: Mutex<KeyCache>,
-    refresh_done: Notify,
+    in_flight: std::sync::Mutex<Option<Arc<Notify>>>,
 }
 
 impl BotTokenVerifier {
@@ -144,8 +184,21 @@ impl BotTokenVerifier {
             transport,
             clock,
             cache: Mutex::new(KeyCache::default()),
-            refresh_done: Notify::new(),
+            in_flight: std::sync::Mutex::new(None),
         }
+    }
+
+    fn claim_refresh_flight(&self) -> Result<Arc<Notify>, Arc<Notify>> {
+        let mut slot = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = slot.as_ref() {
+            return Err(Arc::clone(existing));
+        }
+        let notify = Arc::new(Notify::new());
+        *slot = Some(Arc::clone(&notify));
+        Ok(notify)
     }
 
     /// Verify `authorization` (`Bearer <jwt>`) for `expected_app_id` and
@@ -224,12 +277,13 @@ impl BotTokenVerifier {
             kid,
             issued_at,
             expires_at,
+            _sealed: (),
         })
     }
 
     async fn resolve_key(&self, kid: &str) -> Result<CachedKey, ProtocolError> {
         let now = (self.clock)();
-        let need_refresh = {
+        let refresh_for_unknown = {
             let cache = self.cache.lock().await;
             let fresh = cache
                 .fetched_at
@@ -238,21 +292,26 @@ impl BotTokenVerifier {
                 if let Some(key) = cache.keys.get(kid) {
                     return Ok(key.clone());
                 }
-                // Unknown kid on fresh cache: rate-limit refreshes.
-                let cooled = cache
-                    .last_unknown_refresh
-                    .is_none_or(|at| now.duration_since(at) >= UNKNOWN_KID_REFRESH_COOLDOWN);
-                if !cooled {
+                // Unknown kid on fresh cache: rate-limit refreshes against both
+                // the most recent successful fetch and any recent unknown-kid
+                // attempt.
+                let recently_refreshed = cache
+                    .fetched_at
+                    .is_some_and(|at| now.duration_since(at) < UNKNOWN_KID_REFRESH_COOLDOWN)
+                    || cache
+                        .last_unknown_refresh
+                        .is_some_and(|at| now.duration_since(at) < UNKNOWN_KID_REFRESH_COOLDOWN);
+                if recently_refreshed {
                     return Err(ProtocolError::AuthFailed("unknown signing kid"));
                 }
-                true
+                Some(true)
             } else {
-                true
+                Some(false)
             }
         };
 
-        if need_refresh {
-            self.refresh_keys(true).await?;
+        if let Some(for_unknown_kid) = refresh_for_unknown {
+            self.refresh_keys(for_unknown_kid).await?;
         }
 
         let now_after = (self.clock)();
@@ -271,31 +330,32 @@ impl BotTokenVerifier {
     }
 
     async fn refresh_keys(&self, for_unknown_kid: bool) -> Result<(), ProtocolError> {
-        loop {
-            let notified = self.refresh_done.notified();
-            {
-                let mut cache = self.cache.lock().await;
-                if !cache.refreshing {
-                    cache.refreshing = true;
-                    break;
+        let notify = loop {
+            match self.claim_refresh_flight() {
+                Ok(notify) => break notify,
+                Err(existing) => {
+                    let notified = existing.notified();
+                    notified.await;
+                    let now = (self.clock)();
+                    let cache = self.cache.lock().await;
+                    if cache
+                        .fetched_at
+                        .is_some_and(|at| now.duration_since(at) < JWKS_CACHE_TTL)
+                    {
+                        return Ok(());
+                    }
                 }
             }
-            notified.await;
-            let now = (self.clock)();
-            let cache = self.cache.lock().await;
-            if cache
-                .fetched_at
-                .is_some_and(|at| now.duration_since(at) < JWKS_CACHE_TTL)
-            {
-                return Ok(());
-            }
-        }
+        };
+        let _flight_guard = RefreshFlightGuard {
+            slot: &self.in_flight,
+            notify,
+        };
 
         let outcome = self.fetch_fresh_keys().await;
         let now = (self.clock)();
         {
             let mut cache = self.cache.lock().await;
-            cache.refreshing = false;
             match &outcome {
                 Ok(keys) => {
                     cache.keys = keys.clone();
@@ -311,7 +371,6 @@ impl BotTokenVerifier {
                 }
             }
         }
-        self.refresh_done.notify_waiters();
         outcome.map(|_| ())
     }
 

@@ -1,7 +1,5 @@
 //! The operations of a channel provider and of one company's connector, and
 //! the host's side they call back into.
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -185,6 +183,7 @@ pub trait SecretResolver: Send + Sync {
 }
 
 /// One channel provider.
+#[async_trait]
 pub trait Kind: Send + Sync {
     /// The fields its `connectors.<kind>` entry takes.
     fn declaration(&self) -> &'static Declaration;
@@ -198,16 +197,14 @@ pub trait Kind: Send + Sync {
     ) -> Result<Box<dyn Connector>, ConnectorError>;
     /// Verify and translate one inbound push HTTP delivery using ONLY the
     /// public [`IngressRoute`] identity (no company secrets).
-    fn verify_ingress<'a>(
-        &'a self,
-        _route: IngressRoute<'a>,
-        _authorization: Option<&'a str>,
-        _body: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<IngressOutcome, IngressVerifyError>> + Send + 'a>> {
-        Box::pin(async {
-            Err(IngressVerifyError::Malformed(
-                "this connector kind does not accept HTTP ingress".into(),
-            ))
-        })
+    async fn verify_ingress(
+        &self,
+        _route: IngressRoute<'_>,
+        _authorization: Option<&str>,
+        _body: &[u8],
+    ) -> Result<IngressOutcome, IngressVerifyError> {
+        Err(IngressVerifyError::Malformed(
+            "this connector kind does not accept HTTP ingress".into(),
+        ))
     }
 }

@@ -310,7 +310,9 @@ impl ConversationHandler {
                             receiving_session,
                         },
                         &incoming.text,
-                        validated.request_context(),
+                        validated
+                            .request_context()
+                            .with_incoming_attachments(&incoming.attachments),
                     )
                     .await
                 }
@@ -871,19 +873,15 @@ impl KeyedHandler for ConversationHandler {
         let scope = self
             .connector_policy(&admitted, &company, &wire.incoming.connector)
             .map_or(SessionScope::Conversation, |(_, _, scope)| scope);
-        let registration = current_push_registration(&admitted, &company, &wire.incoming.connector)
-            .ok()
-            .flatten()
-            .or_else(|| wire.incoming.registration.clone());
-        let storage_conv =
-            storage_conversation(&wire.incoming.conversation, registration.as_deref())
-                .unwrap_or_else(|_| wire.incoming.conversation.clone());
+        let registration = wire.incoming.registration.as_deref();
+        let storage_conv = storage_conversation(&wire.incoming.conversation, registration)
+            .map_err(|err| err.to_string())?;
         binding_key_for(
             &RunnerState::new(&self.home),
             &company,
             &wire.incoming.connector,
             &storage_conv,
-            registration.as_deref(),
+            registration,
             scope,
         )
         .map_err(|err| err.to_string())

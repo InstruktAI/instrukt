@@ -113,7 +113,7 @@ pub struct DeclaredConnector {
 /// units exercise both transports without naming any unshipped provider.
 #[cfg(test)]
 pub(crate) fn install_fixture() {
-    use instrukt_connector::{Field, Rule, Transport};
+    use instrukt_connector::{Field, IdentifierFormat, Rule, Transport};
     static SLACK_FIXTURE: Declaration = Declaration {
         key: "slack",
         transport: Transport::Connection,
@@ -158,6 +158,7 @@ pub(crate) fn install_fixture() {
                 rule: Rule::Identifier {
                     required: true,
                     default: None,
+                    format: IdentifierFormat::Plain,
                     meaning: "tenant identifier",
                 },
             },
@@ -166,6 +167,7 @@ pub(crate) fn install_fixture() {
                 rule: Rule::Identifier {
                     required: true,
                     default: None,
+                    format: IdentifierFormat::Plain,
                     meaning: "application identifier",
                 },
             },
@@ -180,6 +182,7 @@ pub(crate) fn install_fixture() {
                 name: "admin_group_ids",
                 rule: Rule::IdentifierSet {
                     required: false,
+                    format: IdentifierFormat::Plain,
                     meaning: "security group object IDs designating company administrators",
                 },
             },
@@ -188,6 +191,7 @@ pub(crate) fn install_fixture() {
                 rule: Rule::Identifier {
                     required: false,
                     default: Some("/"),
+                    format: IdentifierFormat::DirectoryScope,
                     meaning: "directory scope for active role assignments; `/` when omitted",
                 },
             },

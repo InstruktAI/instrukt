@@ -637,6 +637,7 @@ impl SlackKind {
         gate: Gate,
         meter: CallMeter,
         caller: &str,
+        _mode: instrukt_connector::CallMode,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
         SlackEndpoint::from_lookup_metered(lookup, gate, meter, caller)
             .map(|endpoint| Box::new(Self::new(endpoint)) as Box<dyn Kind>)
@@ -644,6 +645,7 @@ impl SlackKind {
     }
 }
 
+#[async_trait::async_trait]
 impl Kind for SlackKind {
     fn declaration(&self) -> &'static Declaration {
         &SLACK_DECLARATION
