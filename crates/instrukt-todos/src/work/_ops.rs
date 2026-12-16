@@ -18,8 +18,8 @@ use super::_attempts;
 use super::_diff::{DiffLine, diff_lines};
 use super::_error::WorkError;
 use super::_model::{
-    Artifact, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef, Version,
-    digest_of, valid_artifact_name,
+    Artifact, Claim, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef,
+    Version, digest_of, valid_artifact_name,
 };
 use super::_session::{ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of};
 use super::_stamps::{self, StampInputs, StampRequest};
@@ -823,8 +823,21 @@ impl Work {
                 }
             }
         }
-        if matches!(request, StampRequest::TaskFiringStarted { .. }) {
+        let mut task_start_override: Option<super::_attempts::ValidatedTaskStart> = None;
+        if let StampRequest::TaskFiringStarted { occurrence } = request {
             super::_attempts::require_task_approval(&record)?;
+            let caller = session.as_ref().ok_or_else(|| {
+                WorkError::refused(
+                    "recording a task firing start requires the preparing agent session",
+                )
+            })?;
+            task_start_override = Some(super::_attempts::validate_task_run_start(
+                &s,
+                index,
+                caller,
+                *occurrence,
+                None,
+            )?);
         }
         let base = s.base.clone();
         // A hotfix deferral's follow-up resolves among the project's open
@@ -836,20 +849,33 @@ impl Work {
             } => s.live_ref(slug).map(|todo| todo.reference()),
             _ => None,
         };
-        let resolved = _stamps::resolve(
-            request,
-            &record,
-            &StampInputs {
-                cwd,
-                project_root: &project.root,
-                base_branch: &base,
-                session: session.as_ref(),
-                now: s.now,
-                follow_up: follow_up.as_ref(),
-                completion: completion.map(|index| &record.bindings[index]),
-                workspace_head,
-            },
-        )?;
+        let resolved = if let Some(validated) = &task_start_override {
+            _stamps::Resolved {
+                fact: StampFact::TaskFiringStarted {
+                    occurrence: validated.occurrence,
+                },
+                branch: None,
+                actor: None,
+                already_recorded: validated.already_recorded,
+                releases_claim: false,
+                delivers_task: false,
+            }
+        } else {
+            _stamps::resolve(
+                request,
+                &record,
+                &StampInputs {
+                    cwd,
+                    project_root: &project.root,
+                    base_branch: &base,
+                    session: session.as_ref(),
+                    now: s.now,
+                    follow_up: follow_up.as_ref(),
+                    completion: completion.map(|index| &record.bindings[index]),
+                    workspace_head,
+                },
+            )?
+        };
         let actor = match resolved.actor {
             Some(actor) => actor,
             None => s.actor()?,
@@ -1000,8 +1026,10 @@ impl Work {
             source_comment_key: None,
             fact,
             at: s.now,
-            role: completion
-                .map(|index| record.bindings[index].role.clone())
+            role: task_start_override
+                .as_ref()
+                .and_then(|v| v.role.clone())
+                .or_else(|| completion.map(|index| record.bindings[index].role.clone()))
                 .or_else(|| role_of(&record, &actor))
                 .or_else(|| options.caller_role.cloned()),
             actor: actor.clone(),
@@ -1101,6 +1129,9 @@ impl Work {
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
         let todo_id = record.id.to_string();
+        let db_path = self.home.state_db_file();
+        let machine = s.machine()?;
+        let delivers_task = resolved.delivers_task;
         let decision_sequence = record.sequence + 1;
         let mut recorded_stamp = None;
         s.commit_with("stamped", |s| {
@@ -1125,6 +1156,23 @@ impl Work {
             if resolved.branch.is_some() {
                 record.branch = resolved.branch;
             }
+            if matches!(stamp.fact, StampFact::TaskFiringStarted { .. })
+                && let Some(caller) = session.as_ref()
+            {
+                match &mut record.claim {
+                    Some(claim) if claim.machine == machine && claim.session.is_none() => {
+                        claim.session = Some(caller.clone());
+                    }
+                    None => {
+                        record.claim = Some(Claim {
+                            machine: machine.clone(),
+                            session: Some(caller.clone()),
+                            at: now,
+                        });
+                    }
+                    _ => {}
+                }
+            }
             // Ruling H: a claim covers one occurrence's run; that run's
             // outcome (success or error) releases it, so the task returns
             // to pickup. Only the execution holding the claim releases it.
@@ -1133,6 +1181,20 @@ impl Work {
             }
             let mut stamp = stamp;
             stamp.sequence = record.next_sequence();
+            if let StampFact::TaskOutcome { occurrence, .. } = &stamp.fact {
+                for binding in &mut record.bindings {
+                    if binding.attempt.assignment == AssignmentKind::Task
+                        && binding.attempt.occurrence == Some(*occurrence)
+                        && binding.attempt.released_at.is_none()
+                    {
+                        binding.attempt.completion_sequence = Some(stamp.sequence);
+                        binding.attempt.released_at = Some(now);
+                    }
+                }
+                if delivers_task {
+                    record.status = TodoStatus::Delivered;
+                }
+            }
             if let Some(binding) = completion {
                 let attempt = &mut record.bindings[binding].attempt;
                 attempt.completion_sequence = Some(stamp.sequence);
@@ -1177,6 +1239,14 @@ impl Work {
             if let Some((log,events))=events {for event in events {log.append(tx,event)?;}}
             if let Some(content)=decision {
                 tx.execute("INSERT INTO approval_attention(todo_id,decision_sequence,content,state) VALUES (?1,?2,?3,'pending') ON CONFLICT DO NOTHING",instrukt_core::state_db::rusqlite::params![todo_id,decision_sequence,content]).map_err(instrukt_core::state_db::StateDbError::sqlite(std::path::Path::new(tx.path().unwrap_or(""))))?;
+            }
+            if delivers_task {
+                super::_mentions_db::prune_todo_mentions_in_tx(
+                    tx,
+                    &db_path,
+                    &project.slug,
+                    todo_id.as_str(),
+                )?;
             }
             Ok(())
         })?;
@@ -3391,5 +3461,313 @@ mod tests {
             rec.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateHeld { plan: Some(_) })
         ));
+    }
+
+    #[test]
+    fn task_run_reservation_early_start_delivery_and_late_receipt_refusal() {
+        use crate::work::_ports;
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            Claims, SessionBindings, TaskFirings, TaskRunReservationRequest,
+        };
+
+        let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
+        let slug = TodoSlug::parse("send-invoice").unwrap();
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let foreign = SessionRef::parse("t3:other-session").unwrap();
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Send invoice\n".into(),
+                kind: TodoKind::Task,
+                icebox: false,
+                after: vec![],
+                group: None,
+                schedule: None,
+                catch_up: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Plan v1\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let show1 = work.show(&project, &addr).unwrap();
+        let plan1 = crate::workflow::authorized_task_plan(&_ports::to_evidence(
+            show1.record.clone(),
+            vec![],
+        ))
+        .expect("authorized plan v1");
+        let role = RoleName::parse("task-preparer").unwrap();
+
+        // Reserve and verify idempotent re-reservation.
+        let req1 = TaskRunReservationRequest {
+            occurrence: occ,
+            writer: writer.clone(),
+            role: role.clone(),
+            plan: plan1,
+            timing_basis: "unscheduled".into(),
+        };
+        let res1 = work.reserve_task_run(&project, &slug, &req1).unwrap();
+        let res1_dup = work.reserve_task_run(&project, &slug, &req1).unwrap();
+        assert_eq!(res1.key, res1_dup.key);
+
+        // Foreign deliberate claim and replacement are refused.
+        assert!(
+            work.record_claim(
+                &project,
+                &slug,
+                &instrukt_runner::interfaces::Claimant::Session(foreign),
+            )
+            .is_err()
+        );
+        assert!(
+            work.check_dispatch_replacement(&project, &res1.key, &writer)
+                .is_err()
+        );
+
+        // Retire unsent reservation, revise plan, re-approve, and re-reserve same occurrence.
+        assert!(
+            work.cancel_unsent_task_run(&project, &slug, &res1.key, "superseded plan")
+                .unwrap()
+        );
+        work.write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Plan v2\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let show2 = work.show(&project, &addr).unwrap();
+        let plan2 = crate::workflow::authorized_task_plan(&_ports::to_evidence(
+            show2.record.clone(),
+            vec![],
+        ))
+        .expect("authorized plan v2");
+        let res2 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer: writer.clone(),
+                    role,
+                    plan: plan2,
+                    timing_basis: "unscheduled".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(res2.key, res1.key);
+
+        // Preparer stamps early start; runner's record_firing_started converges idempotently.
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::TaskFiringStarted {
+                occurrence: Some(occ),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        work.record_firing_started(&project, &slug, occ, &writer)
+            .unwrap();
+        let started_count = work
+            .show(&project, &addr)
+            .unwrap()
+            .record
+            .stamps
+            .iter()
+            .filter(|s| matches!(s.fact, StampFact::TaskFiringStarted { .. }))
+            .count();
+        assert_eq!(started_count, 1, "converged start must not duplicate stamp");
+
+        // Outcome success closes binding + claim and delivers unscheduled task without a commit.
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::TaskOutcome {
+                result: crate::evidence::TaskResult::Success,
+                reason: None,
+                occurrence: Some(occ),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let delivered_addr = TodoAddress {
+            slug: slug.clone(),
+            identity: Some(show2.record.id.as_str().to_owned()),
+        };
+        let done = work.show(&project, &delivered_addr).unwrap().record;
+        assert_eq!(done.status, TodoStatus::Delivered);
+        assert!(done.delivery.is_none(), "no invented git delivery commit");
+        assert!(done.claim.is_none());
+        assert!(
+            done.bindings
+                .iter()
+                .all(|b| b.attempt.released_at.is_some())
+        );
+
+        // Late start receipt after close is refused.
+        assert!(
+            work.record_firing_started(&project, &slug, occ, &writer)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn recurring_task_outcome_releases_and_admits_next_occurrence_while_refusing_stale() {
+        use crate::work::_ports;
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest,
+        };
+
+        let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
+        let slug = TodoSlug::parse("hourly-check").unwrap();
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let role = RoleName::parse("task-preparer").unwrap();
+        let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let occ2 = jiff::Timestamp::from_second(1_800_003_600).unwrap();
+
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Hourly check\n".into(),
+                kind: TodoKind::Task,
+                icebox: false,
+                after: vec![],
+                group: None,
+                schedule: Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+                catch_up: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Check health\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let plan = crate::workflow::authorized_task_plan(&_ports::to_evidence(
+            work.show(&project, &addr).unwrap().record,
+            vec![],
+        ))
+        .expect("authorized plan");
+
+        let res1 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ1,
+                    writer: writer.clone(),
+                    role: role.clone(),
+                    plan: plan.clone(),
+                    timing_basis: "cron".into(),
+                },
+            )
+            .unwrap();
+        work.record_firing_started(&project, &slug, occ1, &writer)
+            .unwrap();
+        // Once started, cancel_unsent_task_run refuses to retire it.
+        assert!(
+            !work
+                .cancel_unsent_task_run(&project, &slug, &res1.key, "too late")
+                .unwrap()
+        );
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::TaskOutcome {
+                result: crate::evidence::TaskResult::Success,
+                reason: None,
+                occurrence: Some(occ1),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let after1 = work.show(&project, &addr).unwrap().record;
+        assert_eq!(after1.status, TodoStatus::Active);
+        assert!(after1.claim.is_none());
+        assert!(
+            after1
+                .bindings
+                .iter()
+                .all(|b| b.attempt.released_at.is_some())
+        );
+
+        // Stale occurrence 1 start is refused; occurrence 2 reserves and starts cleanly.
+        assert!(
+            work.stamp(
+                &project,
+                &slug,
+                &StampRequest::TaskFiringStarted {
+                    occurrence: Some(occ1),
+                },
+                &repo_dir,
+                None,
+            )
+            .is_err()
+        );
+        let res2 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ2,
+                    writer: writer.clone(),
+                    role,
+                    plan,
+                    timing_basis: "cron".into(),
+                },
+            )
+            .unwrap();
+        assert_ne!(res1.key, res2.key);
+        work.record_firing_started(&project, &slug, occ2, &writer)
+            .unwrap();
     }
 }

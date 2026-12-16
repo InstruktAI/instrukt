@@ -269,6 +269,29 @@ pub struct AcceptedDispatch {
     pub occurrence: Option<Timestamp>,
 }
 
+/// Request to reserve a due task occurrence for its resolved preparing session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRunReservationRequest {
+    pub occurrence: Timestamp,
+    pub writer: SessionRef,
+    pub role: RoleName,
+    pub plan: AuthorizedTaskPlan,
+    pub timing_basis: String,
+}
+
+/// Persisted task-run reservation bound to the immutable todo ID, occurrence,
+/// exact preparing session, and authorized `task-plan` version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReservedTaskRun {
+    pub todo_id: TodoId,
+    pub key: String,
+    pub occurrence: Timestamp,
+    pub writer: SessionRef,
+    pub role: RoleName,
+    pub plan: AuthorizedTaskPlan,
+    pub timing_basis: String,
+}
+
 /// The work binding of a session, as work reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOwner {
@@ -340,6 +363,27 @@ pub trait SessionBindings: Send + Sync {
         todo: &TodoSlug,
         dispatch: &AcceptedDispatch,
     ) -> Result<(), WorkInterfaceError>;
+
+    /// Reserve a task occurrence for its resolved preparing session under the
+    /// runner's unassigned claim, rechecking current approval, prerequisites,
+    /// holds, and claim integrity inside the committing work session.
+    fn reserve_task_run(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        request: &TaskRunReservationRequest,
+    ) -> Result<ReservedTaskRun, WorkInterfaceError>;
+
+    /// Retire a proven-unsent task reservation (no `TaskFiringStarted` recorded
+    /// and still holding only the runner's unassigned claim), returning `true`
+    /// when a reservation was retired.
+    fn cancel_unsent_task_run(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        key: &str,
+        reason: &str,
+    ) -> Result<bool, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------

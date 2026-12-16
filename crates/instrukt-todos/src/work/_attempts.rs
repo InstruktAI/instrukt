@@ -7,9 +7,10 @@ use instrukt_core::{
     machine::MachineId,
 };
 use instrukt_runner::{
-    interfaces::{AssignmentKind, ProjectRef},
+    interfaces::{AssignmentKind, ProjectRef, TodoKind},
     keyed,
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::_session::Session;
@@ -196,6 +197,297 @@ pub(super) fn require_task_approval(record: &TodoRecord) -> Result<(), WorkError
         )));
     }
     Ok(())
+}
+
+/// Checks inside an open work `Session` that every expanded prerequisite of
+/// `record` has reached `TodoStatus::Delivered`, taking no second writer lock.
+pub(super) fn require_prerequisites_delivered(
+    s: &Session<'_>,
+    record: &TodoRecord,
+) -> Result<(), WorkError> {
+    let prereqs = super::_ports::expand(s, record);
+    for prereq in prereqs {
+        match prereq {
+            crate::evidence::Prerequisite::EmptyHolder(slug) => {
+                return Err(WorkError::refused(format!(
+                    "prerequisite group `{slug}` has no child todos delivered yet"
+                )));
+            }
+            crate::evidence::Prerequisite::Todo(slug) => {
+                let delivered = s
+                    .find(&slug, true)
+                    .is_some_and(|i| s.items[i].record.status == TodoStatus::Delivered);
+                if !delivered {
+                    return Err(WorkError::refused(format!(
+                        "prerequisite `{slug}` is not delivered yet"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validated decision of the single shared task-firing-start owner check
+/// (`record_dispatch`, `record_firing_started`, and CLI `--task-firing-started`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ValidatedTaskStart {
+    pub occurrence: Timestamp,
+    pub role: Option<RoleName>,
+    pub already_recorded: bool,
+}
+
+/// Converged owner check for starting a task firing. Verifies task kind,
+/// active unheld status, no withdrawal, delivered prerequisites, current human
+/// task-plan approval, exact preparer identity, claim ownership, and matching
+/// outstanding reservation / non-stale occurrence.
+pub(super) fn validate_task_run_start(
+    s: &Session<'_>,
+    index: usize,
+    caller: &SessionRef,
+    requested_occurrence: Option<Timestamp>,
+    expected_key: Option<&str>,
+) -> Result<ValidatedTaskStart, WorkError> {
+    use instrukt_runner::interfaces::{AssignmentKind, TaskSchedule};
+
+    let record = &s.items[index].record;
+    if record.kind != TodoKind::Task {
+        return Err(WorkError::refused(format!(
+            "task firings and outcomes are recorded on tasks; `{}` is a {}",
+            record.slug, record.kind
+        )));
+    }
+    let stale = |why: &str| {
+        WorkError::refused(format!(
+            "this firing start is stale: {why}; a start is recorded for the current occurrence only"
+        ))
+    };
+    if let Some(occ) = requested_occurrence {
+        if record.stamps.iter().any(|st| {
+            matches!(
+                &st.fact,
+                crate::evidence::StampFact::TaskOutcome { occurrence, .. } if *occurrence == occ
+            )
+        }) {
+            return Err(stale("that occurrence already has its outcome"));
+        }
+        if record.stamps.iter().any(|st| {
+            matches!(
+                &st.fact,
+                crate::evidence::StampFact::TaskFiringStarted { occurrence } if *occurrence > occ
+            )
+        }) {
+            return Err(stale("a later occurrence has started since"));
+        }
+    }
+    require_task_approval(record)?;
+    s.refuse_withdrawing(index)?;
+    if record.status != TodoStatus::Active {
+        return Err(WorkError::refused(format!(
+            "only active tasks can start a firing; `{}` is not active",
+            record.slug
+        )));
+    }
+    if record.hold.is_some() {
+        return Err(WorkError::refused(format!(
+            "`{}` is on hold; release the hold before starting a firing",
+            record.slug
+        )));
+    }
+    require_prerequisites_delivered(s, record)?;
+    let approved = crate::workflow::authorized_task_plan(&super::_ports::to_evidence(
+        record.clone(),
+        Vec::new(),
+    ))
+    .ok_or_else(|| {
+        WorkError::refused(format!(
+            "task approval is required before starting a task firing; record it with `instrukt todo stamp {} --task-approved --by human`",
+            record.slug
+        ))
+    })?;
+    let resolved_role = super::_ports::require_task_preparer(record, None, caller)?;
+    let machine = s.machine()?;
+    if let Some(claim) = &record.claim
+        && (claim.machine != machine
+            || claim
+                .session
+                .as_ref()
+                .is_some_and(|holder| holder != caller))
+    {
+        return Err(WorkError::refused(format!(
+            "`{}` is claimed elsewhere; only its preparing session can start its firing",
+            record.slug
+        )));
+    }
+
+    let unreleased_task =
+        record.bindings.iter().rev().find(|b| {
+            b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
+        });
+    let (occurrence, role) = if let Some(key) = expected_key {
+        let binding = record
+            .bindings
+            .iter()
+            .rev()
+            .find(|b| b.attempt.semantic_key == key)
+            .ok_or_else(|| WorkError::refused("the runtime result has no reserved assignment"))?;
+        if binding.attempt.released_at.is_some() {
+            return Err(stale("the reserved occurrence was already closed"));
+        }
+        if binding.attempt.assignment != AssignmentKind::Task
+            || binding.session.as_ref() != Some(caller)
+        {
+            return Err(WorkError::refused(
+                "the reserved assignment was bound to a different session",
+            ));
+        }
+        let occ = binding
+            .attempt
+            .occurrence
+            .ok_or_else(|| WorkError::refused("the reserved task assignment has no occurrence"))?;
+        if requested_occurrence.is_some_and(|req| req != occ) {
+            return Err(WorkError::refused(
+                "the runtime receipt occurrence does not match the reserved occurrence",
+            ));
+        }
+        if let (Some(d), Some(seq)) = (
+            binding.attempt.authorized_plan_digest.as_deref(),
+            binding.attempt.authorized_plan_sequence,
+        ) && (d != approved.digest || seq != approved.sequence)
+        {
+            return Err(WorkError::refused(
+                "the reserved occurrence belongs to a superseded task-plan version",
+            ));
+        }
+        if record.claim.is_none() {
+            return Err(WorkError::refused(
+                "the execution claim was released during dispatch",
+            ));
+        }
+        (occ, Some(binding.role.clone()))
+    } else if let Some(binding) = unreleased_task {
+        if binding.session.as_ref() != Some(caller) {
+            return Err(WorkError::refused(format!(
+                "outstanding occurrence belongs to `{}` rather than `{caller}`",
+                binding
+                    .session
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "another session".into())
+            )));
+        }
+        let occ = binding
+            .attempt
+            .occurrence
+            .ok_or_else(|| WorkError::refused("outstanding task assignment has no occurrence"))?;
+        if requested_occurrence.is_some_and(|req| req != occ) {
+            return Err(stale(
+                "the requested occurrence does not match the outstanding reserved occurrence",
+            ));
+        }
+        if let (Some(d), Some(seq)) = (
+            binding.attempt.authorized_plan_digest.as_deref(),
+            binding.attempt.authorized_plan_sequence,
+        ) && (d != approved.digest || seq != approved.sequence)
+        {
+            return Err(WorkError::refused(
+                "the outstanding occurrence belongs to a superseded task-plan version",
+            ));
+        }
+        (occ, Some(binding.role.clone()))
+    } else {
+        // Deliberate start without an active runner reservation: only unambiguous
+        // work is admitted.
+        let latest_open = record
+            .stamps
+            .iter()
+            .rev()
+            .find_map(|st| match &st.fact {
+                crate::evidence::StampFact::TaskFiringStarted { occurrence } => {
+                    Some((*occurrence, &st.actor))
+                }
+                _ => None,
+            })
+            .filter(|(occ, _)| {
+                !record.stamps.iter().any(|st| {
+                    matches!(
+                        &st.fact,
+                        crate::evidence::StampFact::TaskOutcome { occurrence: o, .. } if o == occ
+                    )
+                })
+            });
+        let occ = match requested_occurrence {
+            Some(occ) => occ,
+            None => match latest_open {
+                Some((occ, actor)) if actor == &crate::evidence::Actor::Session(caller.clone()) => {
+                    occ
+                }
+                Some(_) => {
+                    return Err(WorkError::refused(
+                        "another session already has an unresolved firing",
+                    ));
+                }
+                None => match &record.schedule {
+                    None => s.now,
+                    Some(TaskSchedule::At(at)) => *at,
+                    Some(TaskSchedule::Cron(_)) => {
+                        return Err(WorkError::refused(
+                            "recurring task has no outstanding occurrence; pass `--occurrence <RFC 3339>` or wait for runner pickup",
+                        ));
+                    }
+                },
+            },
+        };
+        (occ, resolved_role)
+    };
+
+    let mut latest_firing: Option<(Timestamp, &crate::evidence::Actor)> = None;
+    for st in &record.stamps {
+        if let crate::evidence::StampFact::TaskFiringStarted {
+            occurrence: started,
+        } = &st.fact
+        {
+            latest_firing = Some((*started, &st.actor));
+        }
+    }
+    let has_outcome = |occ: Timestamp| {
+        record.stamps.iter().any(|st| {
+            matches!(
+                &st.fact,
+                crate::evidence::StampFact::TaskOutcome { occurrence: o, .. } if *o == occ
+            )
+        })
+    };
+    if has_outcome(occurrence) {
+        return Err(stale("that occurrence already has its outcome"));
+    }
+    if let Some((latest_occ, latest_actor)) = latest_firing {
+        if latest_occ > occurrence {
+            return Err(stale("a later occurrence has started since"));
+        }
+        if latest_occ == occurrence {
+            if latest_actor == &crate::evidence::Actor::Session(caller.clone()) {
+                return Ok(ValidatedTaskStart {
+                    occurrence,
+                    role,
+                    already_recorded: true,
+                });
+            }
+            return Err(WorkError::refused(
+                "that occurrence was started by a different session",
+            ));
+        }
+        if !has_outcome(latest_occ) {
+            return Err(WorkError::refused(
+                "a prior occurrence still has no recorded outcome",
+            ));
+        }
+    }
+    Ok(ValidatedTaskStart {
+        occurrence,
+        role,
+        already_recorded: false,
+    })
 }
 fn native_selection(
     s: &Session<'_>,

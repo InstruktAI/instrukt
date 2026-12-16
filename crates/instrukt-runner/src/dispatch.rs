@@ -738,15 +738,17 @@ fn hold_failed_firing(
     {
         return;
     }
-    let session = RoleName::parse(TASK_RUNNER_ROLE)
-        .ok()
-        .and_then(|role| match work.bindings.session_binding(project, todo, &role) {
-            Ok(binding) => binding.map(|b| b.session),
-            Err(err) => {
-                tracing::warn!(event = "task_binding_unreadable", project = %project.slug, todo = %todo, error = %err);
-                None
-            }
-        });
+    let session = firing.session.clone().or_else(|| {
+        RoleName::parse(TASK_RUNNER_ROLE)
+            .ok()
+            .and_then(|role| match work.bindings.session_binding(project, todo, &role) {
+                Ok(binding) => binding.map(|b| b.session),
+                Err(err) => {
+                    tracing::warn!(event = "task_binding_unreadable", project = %project.slug, todo = %todo, error = %err);
+                    None
+                }
+            })
+    });
     let cause = HoldCause::TaskFailed {
         reason: reason
             .clone()

@@ -125,6 +125,9 @@ pub(crate) struct Resolved {
     /// The outcome ends the execution that holds the claim: the claim is
     /// released (a claim covers one occurrence's run).
     pub releases_claim: bool,
+    /// A successful one-off (unscheduled or `at`) task outcome delivers the
+    /// task record without a repository commit.
+    pub delivers_task: bool,
 }
 
 impl StampInputs<'_> {
@@ -146,6 +149,7 @@ pub(crate) fn resolve(
         actor: None,
         already_recorded: false,
         releases_claim: false,
+        delivers_task: false,
     };
     Ok(match request {
         StampRequest::PreparationVerdict { phase, verdict } => {
@@ -207,6 +211,7 @@ pub(crate) fn resolve(
                 actor: session.map(Actor::Session),
                 already_recorded: false,
                 releases_claim: false,
+                delivers_task: false,
             }
         }
         StampRequest::CarriedApproval { gate, from } => {
@@ -283,6 +288,7 @@ pub(crate) fn resolve(
                 actor: Some(earlier.actor.clone()),
                 already_recorded: false,
                 releases_claim: false,
+                delivers_task: false,
             }
         }
         StampRequest::IntentChecked { conversation } => plain(StampFact::IntentChecked {
@@ -340,6 +346,7 @@ pub(crate) fn resolve(
                 branch: record.branch.clone().or(Some(branch(inputs.cwd)?)),
                 already_recorded: false,
                 releases_claim: false,
+                delivers_task: false,
                 actor: None,
             }
         }
@@ -483,8 +490,18 @@ pub(crate) fn resolve(
             if mine.occurrence != latest {
                 return Err(stale("a later occurrence has started since"));
             }
+            if let Some(binding) = record.bindings.iter().rev().find(|b| {
+                b.attempt.assignment == AssignmentKind::Task
+                    && b.attempt.occurrence == Some(mine.occurrence)
+                    && b.attempt.released_at.is_none()
+            }) && binding.session.as_ref() != Some(caller)
+            {
+                return Err(stale(
+                    "the outstanding occurrence belongs to another session",
+                ));
+            }
             // The claim is this execution's: the runner's claim with this
-            // session bound as the task runner, or this session's own.
+            // session bound for this occurrence, or this session's own.
             let releases_claim = record
                 .claim
                 .as_ref()
@@ -497,6 +514,11 @@ pub(crate) fn resolve(
                             && b.attempt.released_at.is_none()
                     }),
                 });
+            let delivers_task = *result == TaskResult::Success
+                && !matches!(
+                    record.schedule,
+                    Some(instrukt_runner::interfaces::TaskSchedule::Cron(_))
+                );
             let occurrence = mine.occurrence;
             let reason = reason
                 .as_deref()
@@ -510,6 +532,7 @@ pub(crate) fn resolve(
             }
             Resolved {
                 releases_claim,
+                delivers_task,
                 ..plain(StampFact::TaskOutcome {
                     occurrence,
                     result: *result,
