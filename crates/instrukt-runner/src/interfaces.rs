@@ -425,8 +425,8 @@ pub enum MentionStanding {
     /// Active and unheld, but withheld from automatic pickup by
     /// `runner.autostart` with no orchestrator yet.
     NotStartedYet { kind: TodoKind },
-    /// Approved scheduled task running on its schedule (`Lane::TaskRun`).
-    ScheduledTask,
+    /// Approved task whose execution is owned by its preparing session (`Lane::TaskRun`).
+    ApprovedTask,
     /// Finalized (`--finalize-ready`) awaiting integration.
     Finalized,
 }
@@ -1104,7 +1104,7 @@ pub enum Lane {
     Prepare,
     /// Unified todo orchestrator lane (`todo-orchestrator`).
     Work,
-    /// An authorized task ready to run as `task-runner` when due
+    /// An authorized task ready to wake its preparing session when due
     /// (`task-timing`, "Task and schedule").
     TaskRun,
 }
@@ -1158,8 +1158,8 @@ pub enum WorkflowMentionStanding {
     InOrchestratorHands { waiting_for_human_approval: bool },
     /// Blocked on one or more undelivered prerequisites.
     BlockedOnPrerequisites { unmet: Vec<TodoSlug> },
-    /// Approved scheduled task running on its configured schedule.
-    ApprovedScheduledTask,
+    /// Approved task whose execution is owned by its preparing session.
+    ApprovedTask,
     /// Finalized (`--finalize-ready`) awaiting integration.
     FinalizedAwaitingIntegration,
     /// Active, unheld, unclaimed, and eligible for initial automatic pickup

@@ -407,7 +407,7 @@ impl WorkflowAssignments for Workflow {
             }));
         }
         if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
-            return Ok(Some(WorkflowMentionStanding::ApprovedScheduledTask));
+            return Ok(Some(WorkflowMentionStanding::ApprovedTask));
         }
         let others = related_evidence(self.evidence.as_ref(), project, &evidence)?;
         let observed = observe(&self.home, &project.root, &evidence, &others).map_err(|err| {

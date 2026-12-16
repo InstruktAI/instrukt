@@ -929,7 +929,6 @@ lock-free earlier-cited mention admission
 (`state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`)
 without any separate per-comment receipt table), native message identity when
 available, acceptance and entry evidence with its runtime source and
-
 observation time, and last failure. Each item retains its own source identity;
 event entries are always supplied as a bounded ordered batch (while each
 `github_mention` entry is delivered alone as a single-entry turn). One waiting

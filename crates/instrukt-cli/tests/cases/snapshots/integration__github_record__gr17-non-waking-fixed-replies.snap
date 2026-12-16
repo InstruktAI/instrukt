@@ -13,7 +13,7 @@ gr17-after:
 Todo `gr17-after` is waiting on undelivered prerequisites (gr17-main), so its agent was not woken.
 ===
 gr17-task:
-Todo `gr17-task` is an approved scheduled task running on its configured schedule, so its agent was not woken by mention.
+Todo `gr17-task` is an approved task; its execution is governed by task pickup and timing, so its agent was not woken by mention.
 ===
 gr17-done:
 Todo `gr17-done` is finalized and awaiting integration, so its agent was not woken.

@@ -90,7 +90,7 @@ pub(crate) fn build_mention_standing(
             WorkflowMentionStanding::BlockedOnPrerequisites { unmet } => {
                 MentionStanding::WaitingOnPrerequisites(unmet)
             }
-            WorkflowMentionStanding::ApprovedScheduledTask => MentionStanding::ScheduledTask,
+            WorkflowMentionStanding::ApprovedTask => MentionStanding::ApprovedTask,
             WorkflowMentionStanding::FinalizedAwaitingIntegration => MentionStanding::Finalized,
             WorkflowMentionStanding::AwaitingInitialPickup {
                 phase,
@@ -637,10 +637,9 @@ impl RunnerMentionGate<'_> {
                     todo.slug
                 ))
             }
-            WorkflowMentionStanding::ApprovedScheduledTask => StandingCheck::Blocked(format!(
-                "todo `{}` is an approved scheduled task",
-                todo.slug
-            )),
+            WorkflowMentionStanding::ApprovedTask => {
+                StandingCheck::Blocked(format!("todo `{}` is an approved task", todo.slug))
+            }
             WorkflowMentionStanding::FinalizedAwaitingIntegration => StandingCheck::Blocked(
                 format!("todo `{}` is finalized awaiting integration", todo.slug),
             ),

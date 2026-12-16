@@ -240,22 +240,6 @@ roles:
       - {profile: muse, model: default, effort: high, company_only: true}
       - {profile: opencode, model: anthropic/claude-sonnet-5-5, effort: high, company_only: true}
       - {profile: pi, model: default, effort: high, company_only: true}
-  task-runner:
-    github_app: author
-    class: agent
-    can: [read, worker, record, orchestrate]
-    candidates:
-      - {profile: antigravity, model: gemini-4-neon, effort: high}
-      - {profile: claude, model: claude-opus-5-5, effort: high}
-      - {profile: codex, model: gpt-6.3-astra, effort: high}
-      - {profile: acpRegistry, model: default, company_only: true}
-      - {profile: cursor, model: auto, effort: high, company_only: true}
-      - {profile: fx, model: default, effort: high, company_only: true}
-      - {profile: grok, model: grok-4.6, effort: high, company_only: true}
-      - {profile: kiro, model: claude-opus-5.5, effort: high, company_only: true}
-      - {profile: muse, model: default, effort: high, company_only: true}
-      - {profile: opencode, model: anthropic/claude-sonnet-5-5, effort: high, company_only: true}
-      - {profile: pi, model: default, effort: high, company_only: true}
   integrator:
     github_app: project
     class: standing

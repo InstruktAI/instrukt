@@ -33,7 +33,6 @@ roles:
   - todo-orchestrator
   - planner
   - task-preparer
-  - task-runner
   - integrator
   - builder
   - finalizer
@@ -151,7 +150,6 @@ impl Tracked {
             ("overview", "todo-orchestrator", true),
             ("plan", "planner", true),
             ("prepare-task", "task-preparer", true),
-            ("run-task", "task-runner", true),
             ("build", "builder", true),
             ("finalize", "finalizer", true),
             ("review-build", "build-reviewer", true),

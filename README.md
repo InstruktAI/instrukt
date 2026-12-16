@@ -80,7 +80,7 @@ Each line links to the section that explains it.
 | People in the loop | A person approves what gets built, can step into any session, and can co-review on GitHub. |
 | **[Events and standing agents](#events-and-standing-agents)** | |
 | Reactions to outside systems | A signed webhook or an observed change wakes a continuing agent that follows a procedure you wrote. |
-| Scheduled work | Prepared work runs at a set time or on a schedule, with a rule for missed runs. |
+| Prepared tasks | Prepared work runs once when eligible, at a set time, or on a recurring schedule, waking the conversation that prepared it. |
 | **[A company on its own computer](#a-company-on-its-own-computer)** | |
 | Agents in the team chat | Team members write or speak to the company's agents in Slack. |
 | Each person's own login | The agent calls the company's software as the person who asked, with that person's permissions. |
@@ -261,7 +261,7 @@ flowchart LR
 | Verification | verifier | yes | yes | yes |
 | Integrate | integrator | yes | yes | yes |
 
-A `task` changes no code. It performs a prepared action, once or on a schedule: an agent writes the plan, a person approves it, and then it runs.
+A `task` changes no code. It performs a prepared action, once or on a schedule: an agent writes the plan, a person approves it, and the runner wakes that preparing conversation in place when the task is due.
 
 ### From request to main
 
@@ -358,9 +358,9 @@ A new reaction takes one `webhooks:` entry, one secret and one committed procedu
 
 instrukt uses the same mechanism for its own upkeep. [`upstream-watch`](docs/domain/sdlc/procedure/upstream-watch.md) wakes when a watched upstream git ref moves, and [`lifecycle/integrate`](docs/domain/sdlc/procedure/lifecycle/integrate.md) wakes when `main` goes red.
 
-### Scheduled work
+### Prepared and scheduled tasks
 
-A `task` todo can carry a due time or a recurring schedule. instrukt decides what is due and what to do about a missed run; the operating system only wakes it once a minute. [Task timing →](docs/project/spec/feature/runner/task-timing.md)
+A `task` todo can run once as soon as it is approved and eligible, at a set time, or on a recurring schedule. instrukt wakes the conversation that prepared its plan and decides what is due and what to do about a missed run; the operating system only wakes it once a minute. [Task timing →](docs/project/spec/feature/runner/task-timing.md)
 
 [Event activation →](docs/project/spec/feature/runner/event-activation.md) · [Inbound webhooks →](docs/project/spec/feature/runner/inbound-webhook-endpoint-framework.md) · [Standing agents →](docs/project/spec/feature/runner/procedure-standing-agent.md)
 
@@ -489,7 +489,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 | Backup storage | Any S3-compatible object storage | `backup` |
 | Doctrine | The domains you adopt, fork or write | git |
 
-**Models.** A role's `candidates` list pairs each account profile with a model, reasoning effort and native settings. The runner tries eligible choices in order, even when a profile appears again later. An exhausted model stays unavailable at every effort on that account. Inspect inherited choices with `instrukt config show agents`, read the literal settings and revision with `instrukt config get --agents` and `instrukt config get --agents --revision`, then replace the role's list with `instrukt config patch --agents --revision <rev> --from-file <patch>`. Each fresh task firing uses its role. Existing sessions keep their selection. [Agent selection →](docs/project/spec/feature/configuration/agent-selection.md)
+**Models.** A role's `candidates` list pairs each account profile with a model, reasoning effort and native settings. The runner tries eligible choices in order, even when a profile appears again later. An exhausted model stays unavailable at every effort on that account. Inspect inherited choices with `instrukt config show agents`, read the literal settings and revision with `instrukt config get --agents` and `instrukt config get --agents --revision`, then replace the role's list with `instrukt config patch --agents --revision <rev> --from-file <patch>`. Existing sessions — including a task's preparing conversation across runs — keep their selection. [Agent selection →](docs/project/spec/feature/configuration/agent-selection.md)
 
 **Runtime.** Everything in instrukt talks to the runtime through one neutral interface, and only the command-line program knows the concrete adapter. [Runtime adapter →](docs/project/spec/feature/runtime/adapter.md)
 
