@@ -122,7 +122,7 @@ fn send_operator_alert_with(
                 let parts = super::_outbound::split(text, connector.limits().message_chars);
                 for part in &parts {
                     connector
-                        .answer(&resolved.conversation, part)
+                        .answer(&resolved.conversation, part, None)
                         .await
                         .map_err(company_error)?;
                 }

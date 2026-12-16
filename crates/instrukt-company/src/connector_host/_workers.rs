@@ -252,7 +252,7 @@ async fn deliver_notice(connection: &Connection, notice: &conversations::Notice)
     );
     if step == conversations::NoticeStep::Post {
         let outcome = connector
-            .unavailable_notice(&notice.conversation, &notice.sender)
+            .unavailable_notice(&notice.conversation, &notice.sender, conversations::NOTICE)
             .await
             .map_err(|error| error.to_string());
         tracing::info!(
@@ -451,7 +451,12 @@ async fn call(
     place: &Place,
     status: Option<&Status>,
 ) -> Option<Wait> {
-    match connector.status(place, status).await {
+    let text = status.map(|status| match status {
+        Status::Working => conversations::WORKING,
+        Status::Unavailable => conversations::UNAVAILABLE,
+        Status::Update(update) => update.as_str(),
+    });
+    match connector.status(place, text).await {
         Ok(()) => None,
         Err(error) => {
             tracing::debug!(target: LOG_TARGET, event = "connector_status_skipped", company = %company, connector = key, error = %error);
@@ -463,7 +468,7 @@ async fn call(
 #[cfg(test)]
 mod test_connector {
     use instrukt_connector::{
-        Admission, Captured, Connector, ConnectorError, Inbox, Limits, Place, Status,
+        Admission, CapturedSource, Connector, ConnectorError, ContextSelector, Inbox, Limits, Place,
     };
 
     pub(super) struct TestConnector {
@@ -486,28 +491,37 @@ mod test_connector {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: text.to_owned(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
             })
         }
         async fn answer(
             &self,
             _: &str,
             _: &str,
+            _: Option<&instrukt_connector::PostOrigin>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(instrukt_connector::AnswerReceipt::default())
         }
-        async fn turn_away(
-            &self,
-            _: &str,
-            _: instrukt_connector::RefusalReason,
-        ) -> Result<(), ConnectorError> {
+        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, conversation: &str, message: &str) -> Place {
@@ -517,7 +531,7 @@ mod test_connector {
                 Place(conversation.to_owned(), conversation.to_owned())
             }
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
             Ok(())
         }
     }

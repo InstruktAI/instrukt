@@ -32,9 +32,14 @@ pub fn message_id(company: &str, incoming: &Incoming) -> String {
     format!("conv:{}", hex::encode(hasher.finalize()))
 }
 
+/// Provider-neutral fallback label used only when neither display enrichment
+/// nor a connector-supplied fallback label is available.
+const FALLBACK_CONVERSATION_LABEL: &str = "conversation";
+
 pub(super) fn conversation_title(
     company: &str,
     display: Option<&ConversationDisplay>,
+    fallback_label: Option<&str>,
     text: &str,
     attachments: &[Attachment],
 ) -> String {
@@ -76,7 +81,13 @@ pub(super) fn conversation_title(
                 format!("{company} · #{channel} · \"\"")
             }
         }
-        None => format!("{company} · Slack thread"),
+        None => {
+            let label = fallback_label
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(FALLBACK_CONVERSATION_LABEL);
+            format!("{company} · {label}")
+        }
     }
 }
 
@@ -139,23 +150,45 @@ mod tests {
             conversation_title(
                 "acme",
                 Some(&display),
+                Some("Slack thread"),
                 "Please review the Q4 numbers",
                 &[attachment("voice.m4a", "audio/mp4")],
             ),
             conversation_title(
                 "acme",
                 Some(&display),
+                Some("Slack thread"),
                 "   ",
                 &[attachment("clip.ogg", "audio/ogg; codecs=opus")],
             ),
             conversation_title(
                 "acme",
                 Some(&display),
+                Some("Slack thread"),
                 "",
                 &[attachment("invoice\n2026.pdf", "application/pdf")],
             ),
-            conversation_title("acme", Some(&display), "", &[]),
+            conversation_title("acme", Some(&display), Some("Slack thread"), "", &[]),
         ];
         insta::assert_snapshot!("channel-conversation-titles", cases.join("\n"));
+    }
+
+    #[test]
+    fn fallback_titles_use_connector_label_or_neutral_default() {
+        let cases = [
+            conversation_title("acme", None, Some("Teams chat"), "", &[]),
+            conversation_title("acme", None, Some("Slack thread"), "", &[]),
+            conversation_title("acme", None, None, "", &[]),
+            conversation_title("acme", None, Some("   "), "", &[]),
+        ];
+        insta::assert_snapshot!(
+            cases.join("\n"),
+            @"
+        acme · Teams chat
+        acme · Slack thread
+        acme · conversation
+        acme · conversation
+        "
+        );
     }
 }

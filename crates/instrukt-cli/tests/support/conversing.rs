@@ -823,7 +823,7 @@ impl Company {
             .filter(|text| {
                 !text
                     .split_once(' ')
-                    .is_some_and(|(_, body)| body == instrukt_connector_slack::NOTICE)
+                    .is_some_and(|(_, body)| body == instrukt_company::conversations::NOTICE)
             })
             .collect()
     }

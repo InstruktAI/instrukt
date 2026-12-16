@@ -11,8 +11,8 @@ use instrukt_company::conversations::{
     AttemptStatus, FAILED_RETRY_DELAY, InboundConversationMessage, Ports, key,
 };
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError, Declaration,
-    Declared, Inbox, Incoming, Kind, Limits, Place, RefusalReason, SecretResolver, Status,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextSelector, Declaration, Declared, Inbox, Incoming, Kind, Limits, Place, SecretResolver,
 };
 use instrukt_core::config::{
     Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env,
@@ -96,21 +96,23 @@ impl Connector for StubConnector {
         _conversation: &str,
         _message: &str,
         _text: &str,
-    ) -> Result<Captured, ConnectorError> {
+        _selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
         Err(ConnectorError::new("unused in reattached retry test"))
     }
 
-    async fn answer(&self, _conversation: &str, _part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        _conversation: &str,
+        _part: &str,
+        _origin: Option<&instrukt_connector::PostOrigin>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         Err(AnswerError {
             cause: "unused in reattached retry test".into(),
         })
     }
 
-    async fn turn_away(
-        &self,
-        _conversation: &str,
-        _reason: RefusalReason,
-    ) -> Result<(), ConnectorError> {
+    async fn turn_away(&self, _conversation: &str, _text: &str) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -118,6 +120,7 @@ impl Connector for StubConnector {
         &self,
         _conversation: &str,
         _member: &str,
+        _text: &str,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -126,7 +129,7 @@ impl Connector for StubConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _state: Option<&Status>) -> Result<(), ConnectorError> {
+    async fn status(&self, _place: &Place, _text: Option<&str>) -> Result<(), ConnectorError> {
         Ok(())
     }
 }

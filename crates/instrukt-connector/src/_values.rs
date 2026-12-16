@@ -6,6 +6,123 @@ use instrukt_outside::Wait;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+/// Opaque, per-piece authorship evidence attached to an explicit reply or
+/// outreach post so the conversation core can distinguish the receiving
+/// session's own posts from other sessions sharing the same provider account.
+/// Carries only a fresh random nonce and a scoped comparison digest — never a
+/// stable session tag, raw session id, content, personal data or secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PostOrigin {
+    pub version: u8,
+    pub nonce: String,
+    pub digest: String,
+}
+
+impl std::fmt::Debug for PostOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostOrigin")
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a recognized provider authorship marker on an account post could not be
+/// used to identify the writing session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginMalformed {
+    MissingPayload,
+    InvalidVersion,
+    UnsupportedVersion,
+    InvalidNonce,
+    InvalidDigest,
+}
+
+impl OriginMalformed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingPayload => "missing_payload",
+            Self::InvalidVersion => "invalid_version",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::InvalidNonce => "invalid_nonce",
+            Self::InvalidDigest => "invalid_digest",
+        }
+    }
+}
+
+/// Authorship evidence extracted from a provider's earlier-message metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OriginEvidence {
+    /// Ordinary post carrying no authorship marker.
+    #[default]
+    Absent,
+    /// Recognized marker with syntactically valid bounded fields.
+    Present(PostOrigin),
+    /// Recognized marker whose fields were malformed or incomplete.
+    Malformed(OriginMalformed),
+}
+
+/// Whether an earlier message belongs to the addressed conversation itself or
+/// to surrounding discussion before a new conversation began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextScope {
+    /// Inside the addressed conversation (direct message or same thread).
+    Conversation,
+    /// Surrounding discussion outside the addressed conversation (e.g. channel
+    /// history preceding a new thread root).
+    Surrounding,
+}
+
+/// Cheap, pre-enrichment facts of one earlier message offered newest-first to
+/// the core context selector (`ContextSelector`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarlierFact<'a> {
+    /// Optional provider message id (used for deduplication and diagnostics).
+    pub id: Option<&'a str>,
+    /// Whether this connector's provider account posted the message.
+    pub own: bool,
+    /// Authorship evidence carried by the provider on an account post.
+    pub origin: &'a OriginEvidence,
+    /// Whether this record newly addressed the agent under the connector's rules.
+    pub addressed: bool,
+    /// Whether this record belongs to the conversation or surrounding discussion.
+    pub scope: ContextScope,
+}
+
+/// One provider-neutral earlier message with transient selection metadata
+/// (never serialized or sent to the runtime).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierCandidate {
+    pub message: Earlier,
+    pub origin: OriginEvidence,
+    pub addressed: bool,
+    pub scope: ContextScope,
+}
+
+impl EarlierCandidate {
+    pub fn fact(&self) -> EarlierFact<'_> {
+        EarlierFact {
+            id: self.message.id.as_deref(),
+            own: self.message.own,
+            origin: &self.origin,
+            addressed: self.addressed,
+            scope: self.scope,
+        }
+    }
+}
+
+/// Decision returned by the core context selector for one candidate offered
+/// newest-first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextDecision {
+    /// Keep this candidate for enrichment and continue scanning older records.
+    Take,
+    /// Omit this candidate and continue scanning older records.
+    Skip,
+    /// Stop scanning immediately without keeping this candidate or fetching
+    /// further pages.
+    Stop,
+}
+
 /// One earlier message of a conversation, kept with the addressed message
 /// it accompanies until that message is delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,13 +370,23 @@ pub enum ConversationDisplay {
     Direct(String),
 }
 
-/// An addressed message as the agent reads it, and what accompanies it.
+/// What a connector returns from [`crate::Connector::capture`]: optional
+/// presentation facts, an optional static fallback label used when no display
+/// enrichment is available, the addressed text with mentions rendered as names,
+/// and the earlier messages accepted by [`crate::ContextSelector`] in
+/// newest-first order. The company core reverses them and pairs them with the
+/// selector's limit and `left_out` flag to assemble [`Accompanying`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Captured {
+pub struct CapturedSource {
     pub display: Option<ConversationDisplay>,
+    /// Static connector-supplied fallback label used when `display` is absent
+    /// (e.g. `"Slack thread"`).
+    pub fallback_label: Option<String>,
     /// The addressed text, mentions written as names.
     pub text: String,
-    pub accompanying: Accompanying,
+    /// Selected earlier messages, newest first, matching every
+    /// [`ContextDecision::Take`] returned during capture.
+    pub selected_newest_first: Vec<Earlier>,
 }
 
 /// What a connector declares about its channel.
