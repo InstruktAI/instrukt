@@ -277,9 +277,12 @@ fn message_ts(m: &Value) -> Option<i64> {
     m.get("ts").and_then(Value::as_str).and_then(ts_micros)
 }
 
-/// Slack metadata event type carried on ordinary session posts (explicit replies
-/// and direct outreach), distinct from `instrukt_private`.
+/// Slack metadata event type and payload keys carried on ordinary session posts
+/// (explicit replies and direct outreach), distinct from `instrukt_private`.
 pub(crate) const SESSION_POST_METADATA_EVENT: &str = "instrukt_session_post";
+pub(crate) const SESSION_POST_VERSION_KEY: &str = "v";
+pub(crate) const SESSION_POST_NONCE_KEY: &str = "n";
+pub(crate) const SESSION_POST_DIGEST_KEY: &str = "d";
 
 /// Whether `message` carries Slack metadata `event_type: "instrukt_private"`,
 /// marking a private platform DM that must never accompany any turn to the agent.
@@ -312,21 +315,21 @@ fn decode_post_origin(message: &Value) -> OriginEvidence {
         return OriginEvidence::Malformed(OriginMalformed::MissingPayload);
     };
     let Some(version) = payload
-        .get("v")
+        .get(SESSION_POST_VERSION_KEY)
         .and_then(Value::as_str)
         .and_then(|v| v.parse::<u8>().ok())
     else {
         return OriginEvidence::Malformed(OriginMalformed::InvalidVersion);
     };
     let Some(nonce) = payload
-        .get("n")
+        .get(SESSION_POST_NONCE_KEY)
         .and_then(Value::as_str)
         .filter(|n| is_bounded_lower_hex(n, 64))
     else {
         return OriginEvidence::Malformed(OriginMalformed::InvalidNonce);
     };
     let Some(digest) = payload
-        .get("d")
+        .get(SESSION_POST_DIGEST_KEY)
         .and_then(Value::as_str)
         .filter(|d| is_bounded_lower_hex(d, 128))
     else {

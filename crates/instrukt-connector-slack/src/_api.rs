@@ -25,8 +25,9 @@ use crate::_outside::{
     ScopeCheckError, admission_answer, admission_transport, sdk_answer, token_key,
 };
 use crate::{
-    Me, SESSION_POST_METADATA_EVENT, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError,
-    WEB_API_TIMEOUT, split_conversation, ts_time,
+    Me, SESSION_POST_DIGEST_KEY, SESSION_POST_METADATA_EVENT, SESSION_POST_NONCE_KEY,
+    SESSION_POST_VERSION_KEY, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError, WEB_API_TIMEOUT,
+    split_conversation, ts_time,
 };
 
 /// Maximum per-request HTTP timeout for downloading a private Slack file.
@@ -424,9 +425,12 @@ impl SlackApi {
         let mut content = SlackMessageContent::new().with_markdown_text(markdown.into());
         if let Some(origin) = origin {
             let mut payload = std::collections::HashMap::with_capacity(3);
-            payload.insert("v".to_owned(), origin.version.to_string());
-            payload.insert("n".to_owned(), origin.nonce.clone());
-            payload.insert("d".to_owned(), origin.digest.clone());
+            payload.insert(
+                SESSION_POST_VERSION_KEY.to_owned(),
+                origin.version.to_string(),
+            );
+            payload.insert(SESSION_POST_NONCE_KEY.to_owned(), origin.nonce.clone());
+            payload.insert(SESSION_POST_DIGEST_KEY.to_owned(), origin.digest.clone());
             let metadata = SlackMessageMetadata::new(SESSION_POST_METADATA_EVENT.into())
                 .with_event_payload(payload);
             content = content.with_metadata(metadata);
