@@ -229,12 +229,12 @@ that conversation identifiable through the retained driver binding
 orchestrator replaces it. A reservation without a session and a worker's
 assignment never supply a conversation.
 
-Reflection derives the link afresh from the current record. It stores no
-link or conversation history and never announces the link in a comment or
-in the conversation. Without an identifiable orchestrator or a publishable
-link from `project/instrukt/spec/feature/runtime/adapter`, the description
-omits it. A temporary lookup failure leaves the issue update pending so a
-retry cannot erase a link merely because the runtime did not answer.
+For each issue write, reflection takes the orchestrator's session from the
+current record and renders the link supplied by
+`project/instrukt/spec/feature/runtime/adapter`. With no such session or
+no link, the same write proceeds without a link. Reflection stores no link
+or conversation history and never announces the link in a comment or in the
+conversation.
 <!-- /planned:orchestrator-thread-link-on-issue -->
 
 The issue's conversation belongs to the people working on the todo. It holds
