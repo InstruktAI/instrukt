@@ -670,30 +670,42 @@ mod tests {
     }
 
     #[test]
-    fn unprotected_or_disabled_protection_yields_empty_while_opaque_fails() {
+    fn unprotected_branch_yields_empty_requirements() {
         let unprotected = r#"{"protected":false}"#;
         assert!(
             parse_branch_requirements("u", unprotected)
                 .unwrap()
                 .is_empty()
         );
+    }
 
+    #[test]
+    fn disabled_branch_protection_yields_empty_requirements() {
         let disabled = r#"{"protected":true,"protection":{"enabled":false}}"#;
         assert!(parse_branch_requirements("u", disabled).unwrap().is_empty());
+    }
 
+    #[test]
+    fn branch_response_missing_protected_flag_fails() {
         let opaque_no_flag = r#"{"name":"main"}"#;
         assert!(parse_branch_requirements("u", opaque_no_flag).is_err());
+    }
 
+    #[test]
+    fn protected_branch_missing_protection_payload_fails() {
         let opaque_protected = r#"{"protected":true}"#;
         assert!(parse_branch_requirements("u", opaque_protected).is_err());
+    }
 
+    #[test]
+    fn enabled_protection_missing_required_check_lists_fails() {
         let missing_lists =
             r#"{"protected":true,"protection":{"enabled":true,"required_status_checks":{}}}"#;
         assert!(parse_branch_requirements("u", missing_lists).is_err());
     }
 
     #[test]
-    fn rules_walker_reads_multiple_pages_ignores_unrelated_rules_and_rejects_malformed() {
+    fn rules_walker_reads_multiple_pages_and_ignores_unrelated_rules() {
         let mut page1: Vec<serde_json::Value> = (0..99)
             .map(|_| serde_json::json!({"type": "deletion"}))
             .collect();
@@ -746,7 +758,10 @@ mod tests {
                 },
             ]
         );
+    }
 
+    #[test]
+    fn malformed_required_status_checks_rule_fails() {
         let malformed_rule = r#"[{"type":"required_status_checks","parameters":{}}]"#;
         assert!(parse_rules_page("u", malformed_rule).is_err());
     }
