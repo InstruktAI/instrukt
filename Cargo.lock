@@ -2414,10 +2414,12 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
+ "insta",
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runtime",
  "jiff 0.2.39",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -2425,6 +2427,7 @@ dependencies = [
  "tracing",
  "tungstenite 0.28.0",
  "url",
+ "uuid",
 ]
 
 [[package]]

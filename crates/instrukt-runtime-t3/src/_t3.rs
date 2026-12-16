@@ -87,11 +87,20 @@ impl T3 {
     }
 
     fn call(&self, args: &[&str], input: Option<&str>) -> Result<String, RuntimeError> {
+        self.call_within(args, input, self.timeout)
+    }
+
+    fn call_within(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, RuntimeError> {
         let mut invocation = Invocation::program("t3", args);
         if let Some(input) = input {
             invocation = invocation.input(input.as_bytes());
         }
-        let result = invocation.run(self.timeout)?;
+        let result = invocation.run(timeout)?;
         if !result.success {
             return Err(failure(
                 args.get(1).copied().unwrap_or("thread"),
@@ -119,10 +128,19 @@ impl T3 {
     }
 
     fn show(&self, session: &SessionRef, limit: usize) -> Result<Shown, RuntimeError> {
+        self.show_within(session, limit, self.timeout)
+    }
+
+    fn show_within(
+        &self,
+        session: &SessionRef,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Shown, RuntimeError> {
         if session.runtime.as_str() != "t3" {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
-        let result = self.call(
+        let result = self.call_within(
             &[
                 "thread",
                 "show",
@@ -133,6 +151,7 @@ impl T3 {
                 session.id.as_str(),
             ],
             None,
+            timeout,
         );
         let out = match result {
             Err(RuntimeError::Failed { detail, .. })
@@ -682,6 +701,21 @@ impl RuntimeAdapter for T3 {
         Ok(extract_http_link(&shown.thread.details))
     }
 
+    fn publishable_thread_link(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Option<String>, RuntimeError> {
+        // Bound the lookup to the adapter's read budget; confirmed-gone yields no link.
+        match self.show_within(session, 0, self.default_read_timeout()) {
+            Ok(shown) => Ok(extract_publishable_hosted_link(
+                &shown.thread.details,
+                session.id.as_str(),
+            )),
+            Err(err) if err.is_gone() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
         Ok(self)
     }
@@ -903,6 +937,43 @@ fn project_title(root: &Path, home: &Home) -> Option<String> {
         .map(|repository| repository.to_string())
 }
 
+// Matches T3's `hostedSegment`: only ASCII alphanumerics, `-`, and `_` stay unescaped.
+const HOSTED_SEGMENT: &percent_encoding::AsciiSet =
+    &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_');
+
+fn extract_publishable_hosted_link(
+    details: &serde_json::Map<String, serde_json::Value>,
+    expected_thread_id: &str,
+) -> Option<String> {
+    let raw = details
+        .get("link")?
+        .as_str()
+        .filter(|_| !expected_thread_id.is_empty())?;
+    let parsed = url::Url::parse(raw).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host_str() != Some("app.t3.codes")
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let mut segments = parsed.path_segments()?;
+    let (route, env_segment, _) = (segments.next()?, segments.next()?, segments.next()?);
+    if route != "threads" || segments.next().is_some() {
+        return None;
+    }
+    let env_id = uuid::Uuid::parse_str(env_segment).ok()?;
+    let encoded_thread = percent_encoding::utf8_percent_encode(expected_thread_id, HOSTED_SEGMENT);
+    let canonical = format!(
+        "https://app.t3.codes/threads/{}/{encoded_thread}",
+        env_id.hyphenated()
+    );
+    (raw == canonical && parsed.as_str() == canonical).then_some(canonical)
+}
+
 fn extract_http_link(details: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     let raw = details.get("link")?.as_str()?.trim();
     let parsed = url::Url::parse(raw).ok()?;
@@ -1041,6 +1112,90 @@ mod tests {
     fn extract_http_link_rejects_non_http_scheme() {
         assert_eq!(
             extract_http_link(&link_details(serde_json::json!("javascript:alert(1)"))),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_preserves_delegated_percent_encoding() {
+        let id = "thread:delegated-task:command%3Amcp%3A00000000-0000-4000-8000-000000000001%3Adelegate-task%3A00000000-0000-4000-8000-000000000002";
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/thread%3Adelegated-task%3Acommand%253Amcp%253A00000000-0000-4000-8000-000000000001%253Adelegate-task%253A00000000-0000-4000-8000-000000000002";
+        let link = extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), id)
+            .expect("canonical delegated link must be admitted");
+        insta::assert_snapshot!(
+            link,
+            @"https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/thread%3Adelegated-task%3Acommand%253Amcp%253A00000000-0000-4000-8000-000000000001%253Adelegate-task%253A00000000-0000-4000-8000-000000000002"
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_link_to_different_thread() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/other-thread";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "expected-id"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_non_https_scheme() {
+        let raw = "http://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_private_authority() {
+        let raw = "https://my-host.local/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_credentials() {
+        let raw = "https://user:pass@app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_query() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1?x=1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_fragment() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1#frag";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_extra_path_segment() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1/extra";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_non_canonical_environment_uuid() {
+        let raw = "https://app.t3.codes/threads/11111111222243338444555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
             None
         );
     }

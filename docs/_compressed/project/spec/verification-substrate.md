@@ -1,5 +1,5 @@
 ---
-source_sha256: 58e5cebe380c3418e03bb6fab41fa51ebe42a2c5d2313c6be389a5b64915dd7a
+source_sha256: 243646455ae1ff9360c8a9985a5bd8cfcb7f0b7c0d48725e8022db018a4295ee
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -8,6 +8,9 @@ model: gpt-6.3-astra
 - daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication -> built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, isolated relocatable runtime roots -> Tier 1/2 (isolated-root live smoke executing exact built candidate binary, inspecting filesystem/hook/lock/rendered output effects).
 - inbound webhooks and company Slack connector -> local loopback webhook receiver + ephemeral local NATS server as event transport -> Tier 1/2 (isolated-root smoke with candidate binary + ephemeral local NATS server + signed webhook payloads, or org sandbox Slack credential pool for live Slack delivery).
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
+### Conversation links in GitHub reflection
+- MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
+- blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.
 ### Machine MCP sign-in
 - MUST use synthetic host client, loopback OAuth and MCP service, candidate receiver and ephemeral NATS in one isolated slot; follow CLI link through receiver, check identity seen by service on subsequent invocation in separate process with same isolated home -- prove persisted login across processes (`project/instrukt/spec/feature/runner/mcp-access`).
 - blind spots = vendor registration, real browser consent and reach of remote revocation.

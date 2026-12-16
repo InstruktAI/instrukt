@@ -221,6 +221,20 @@ type retired `/instrukt approve` commands). Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
 
+The issue description gives a reader one Markdown link to the conversation
+of the last todo orchestrator to hold the claim. Releasing the claim leaves
+that conversation identifiable through the retained driver binding
+(`project/instrukt/spec/feature/work/dependencies-and-holds`). A new
+orchestrator replaces it. A reservation without a session and a worker's
+assignment never supply a conversation.
+
+Reflection derives the link afresh from the current record. It stores no
+link or conversation history and never announces the link in a comment or
+in the conversation. Without an identifiable orchestrator or a publishable
+link from `project/instrukt/spec/feature/runtime/adapter`, the description
+omits it. A temporary lookup failure leaves the issue update pending so a
+retry cannot erase a link merely because the runtime did not answer.
+
 The issue's conversation belongs to the people working on the todo. It holds
 their comments, the orchestrator's answers to comments that addressed it, and
 code's fixed replies and safety-screening escalation notices (Comments
@@ -880,6 +894,16 @@ And code posts one factual escalation notice as the project App on that issue or
 And a later mention on that issue or pull request does not post a second escalation notice for the same flagged comment
 But when the screening endpoint is temporarily unavailable
 Then handover waits and retries rather than delivering unscreened outside text or dropping the mention
+```
+
+### UC-GR19: Find the orchestrator's conversation from a todo's issue
+
+```gherkin
+Given a developer has access to the conversation of the orchestrator that last claimed a todo
+And the orchestrator has released the claim and its runtime supplies a publishable link
+When the developer reads the updated issue
+Then the description links once to that orchestrator's conversation
+And no comment announces the link
 ```
 
 ## Known caveats

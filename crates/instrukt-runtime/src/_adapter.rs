@@ -202,6 +202,17 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Ok(None)
     }
 
+    /// Stable HTTPS link for `session` that satisfies `public-surface-privacy`
+    /// and is safe as a Markdown destination, using an adapter-owned bounded wait.
+    /// Absent, gone, unsupported, or unsafe links yield `Ok(None)`; failed
+    /// observation returns `Err`.
+    fn publishable_thread_link(
+        &self,
+        _session: &SessionRef,
+    ) -> Result<Option<String>, RuntimeError> {
+        Ok(None)
+    }
+
     fn caller_identity(&self, env: &Env) -> Option<CallerIdentity> {
         self.lookup_caller(env)
     }
