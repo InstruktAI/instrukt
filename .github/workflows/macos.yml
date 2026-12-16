@@ -35,11 +35,37 @@ on:
         required: false
         type: string
         default: ""
-  # edge-release.yml passes ref for a green main head; release.yml omits it.
+  # edge-release.yml passes ref, optional selected packages, and
+  # edge_verified_sha for a green main head; release.yml omits them.
   workflow_call:
     inputs:
       ref:
         description: The revision to check; empty checks github.sha.
+        required: false
+        type: string
+        default: ""
+      rust_mode:
+        description: Rust package scope (workspace or selected); empty runs the workspace.
+        required: false
+        type: string
+        default: ""
+      rust_packages:
+        description: Space-separated selected Cargo package names when rust_mode is selected.
+        required: false
+        type: string
+        default: ""
+      rust_lib_mode:
+        description: Doctest scope (workspace, selected, or none); empty runs the workspace.
+        required: false
+        type: string
+        default: ""
+      rust_lib_packages:
+        description: Space-separated selected library package names when rust_lib_mode is selected.
+        required: false
+        type: string
+        default: ""
+      edge_verified_sha:
+        description: Exact 40-character commit SHA verified by an edge refresh; empty outside edge.
         required: false
         type: string
         default: ""
@@ -49,7 +75,7 @@ permissions:
 
 jobs:
   macos-check:
-    name: clippy, test, doctests (macos-latest)
+    name: ${{ inputs.edge_verified_sha != '' && format('clippy, test, doctests (macos-latest) [{0}]', inputs.edge_verified_sha) || 'clippy, test, doctests (macos-latest)' }}
     runs-on: macos-latest
     steps:
       - name: Check out trusted verification script
@@ -114,6 +140,11 @@ jobs:
           CI_MACOS_STT_TIMINGS: ${{ inputs.stt_timings }}
           CI_MACOS_TEST_FILTER: ${{ inputs.test_filter }}
           CI_MACOS_STT_TIMINGS_OUT: ${{ runner.temp }}/stt-timings-readout.txt
+          CI_MACOS_EDGE_VERIFIED_SHA: ${{ inputs.edge_verified_sha }}
+          CI_RUST_MODE: ${{ inputs.rust_mode }}
+          CI_RUST_PACKAGES: ${{ inputs.rust_packages }}
+          CI_RUST_LIB_MODE: ${{ inputs.rust_lib_mode }}
+          CI_RUST_LIB_PACKAGES: ${{ inputs.rust_lib_packages }}
         run: scripts/ci-macos.sh
       - name: Retain speech-to-text stand-in timings
         if: ${{ always() && inputs.stt_timings }}

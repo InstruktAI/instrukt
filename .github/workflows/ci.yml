@@ -67,6 +67,10 @@ jobs:
       graphify: ${{ steps.changes.outputs.graphify }}
       t3: ${{ steps.changes.outputs.t3 }}
       validate: ${{ steps.changes.outputs.validate }}
+      rust_mode: ${{ steps.changes.outputs.rust_mode }}
+      rust_lib_mode: ${{ steps.changes.outputs.rust_lib_mode }}
+      rust_packages: ${{ steps.changes.outputs.rust_packages }}
+      rust_lib_packages: ${{ steps.changes.outputs.rust_lib_packages }}
       precommit_skip: ${{ steps.changes.outputs.precommit_skip }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -150,6 +154,11 @@ jobs:
         run: scripts/commit-checks.sh --all-files
       - name: clippy and doctests
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
+        env:
+          CI_RUST_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_mode || '' }}
+          CI_RUST_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_packages || '' }}
+          CI_RUST_LIB_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_mode || '' }}
+          CI_RUST_LIB_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_packages || '' }}
         run: scripts/ci-ubuntu-build.sh
       - name: use-case coverage
         run: scripts/check-coverage.sh
@@ -192,7 +201,12 @@ jobs:
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: test archive
-        run: cargo nextest archive --workspace --locked --archive-file nextest-archive.tar.zst
+        env:
+          CI_RUST_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_mode || '' }}
+          CI_RUST_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_packages || '' }}
+          CI_RUST_LIB_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_mode || '' }}
+          CI_RUST_LIB_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_packages || '' }}
+        run: scripts/ci-packages.sh nextest-archive nextest-archive.tar.zst
       - name: Upload the test archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
