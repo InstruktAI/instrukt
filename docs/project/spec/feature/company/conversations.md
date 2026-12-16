@@ -50,30 +50,6 @@ runtime's internal database.
 
 ### What a connector supplies
 
-<!-- planned-change:conversation-context-in-core -->
-A connector is the code for one channel provider. For each message addressed
-to the agent it supplies the company home that declares it, a stable
-conversation identity, the sender's identity on that connector, whether its
-provider knows the sender as one of the company's own people, whether its
-provider knows the sender as a workspace administrator (`is_admin`), whether
-the conversation is a direct message (`is_direct`), the sender's
-name and, where the provider gives one, email address, the time the message
-was written, its text, the conversation's earlier messages its provider
-contract says accompany it, and whether that contract left earlier messages
-out. It posts the agent's answer to a conversation it carries, rendered as its
-provider contract says, and shows there the state of the person's message
-(working on it, or temporarily unavailable with the message saved) where its
-provider has a way to. It also sends a person it carries messages from a
-direct message that instrukt has for them alone, such as a sign-in link
-(`project/instrukt/spec/feature/runner/mcp-access`); that message goes
-nowhere else, starts no turn and accompanies no later message. Which messages
-count as
-addressed, who counts as the company's own, and what accompanies a message is
-each connector's own contract
-(`project/instrukt/spec/feature/company/slack-connector`). Everything else on this
-path is the same for every connector, whichever channel it speaks to
-(`project/instrukt/spec/domain/company`).
-<!-- change:conversation-context-in-core -->
 A connector translates one provider's messages. Within its declaring company
 it supplies stable connector, conversation, message and sender identities, time,
 text, direct-message flag, speaker name and available email, and the provider
@@ -88,7 +64,6 @@ provider's mention of the waiting person, posts replies and shows status where
 supported. A private platform message such as a sign-in link
 (`project/instrukt/spec/feature/runner/mcp-access`) goes only to its recipient,
 starts no turn and never enters context.
-<!-- /planned-change:conversation-context-in-core -->
 
 A connector also names the files an addressed message carried and fetches one
 of them when asked; what reaches the agent of a voice message or another file
@@ -110,19 +85,10 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   only unanswered work for ordered delivery. Retained explicit answers keep
   their posting state and identities; posting continues during a runtime
   outage.
-<!-- planned-change:conversation-context-in-core -->
-- Optional connector display facts supply a channel name or direct-message
-  counterpart. Company captures the readable title during message capture and
-  freezes it into the generation's request. Slack titles use company plus channel
-  and a shortened first-text preview, company plus DM counterpart, or company
-  plus `Slack thread` when enrichment is absent. Enrichment never controls identity
-  or delivery and requires no new mandatory provider scope.
-<!-- change:conversation-context-in-core -->
 - Company freezes the title into the generation's request. It combines the
   company with the channel and a shortened preview or with the direct-message
   counterpart. When neither is available it uses the connector's fallback
   label. Optional display facts affect neither identity nor delivery.
-<!-- /planned-change:conversation-context-in-core -->
 
 
 - The session works in the company's home
@@ -228,18 +194,6 @@ is `project/instrukt/spec/feature/company/message-attachments`.
 
 ### One addressed message, one turn
 
-<!-- planned-change:conversation-context-in-core -->
-On each delivery (first attempt or JetStream redelivery), the connector fetches
-accompanying earlier messages in the provider's thread or channel range up to
-the configured context limit (excluding provider notices and private platform
-messages, and including the omission note when the limit trims the selection),
-with no per-message context-read receipt tracking in durable storage
-(`sdlc/policy/state-storage`). An already-seen earlier message within the
-context limit can reappear as accompanying context across out-of-order
-arrivals, retries, or runner restarts. If the connector cannot read the required
-context, delivery fails back to JetStream for bounded retry and opens the
-in-memory unavailable interval until delivery succeeds.
-<!-- change:conversation-context-in-core -->
 For each fresh delivery, the conversation core considers only messages written
 before the addressed message. Within that conversation it starts strictly
 after the later of the previous addressed message and the last post written
@@ -267,7 +221,6 @@ identify the connector's account leaves the request waiting under the delivery
 failure rules. Fresh attempts can repeat eligible context after a retry,
 restart or out-of-order arrival. There is no record of which messages the
 agent has read (`sdlc/policy/state-storage`).
-<!-- /planned-change:conversation-context-in-core -->
 
 Each delivery sends through the selected runtime adapter's idempotent send
 boundary (`project/instrukt/spec/feature/runtime/adapter`) using a
@@ -284,23 +237,6 @@ Presence and automatic native succession rules still apply.
   turn. Messages of one conversation are delivered in the order they were
   written, as far as they have arrived; a later one waits until the session's
   current turn has finished.
-<!-- planned-change:conversation-context-in-core -->
-- The input is platform-framed with the company conversation envelopes owned by
-  `instrukt-company` (`system/policy/message-identity-headers`): a conversation
-  context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
-  accompanying earlier messages as data, each
-  with its speaker, canonical email address when the provider supplies one, and
-  time and with the agent's own earlier posts marked as
-  its own, and saying so when the connector left earlier messages out,
-  followed by a member envelope (`[Member (... · boundary)]`) carrying the
-  addressed message's text as the
-  connector supplies it and what the message carried
-  (`project/instrukt/spec/feature/company/message-attachments`), with
-  connector, conversation, member, canonical email address when the provider
-  supplies one, `admin`, `direct`, and time in its opening.
-  Both carry the delivery's boundary token, so a line inside them that looks
-  like an opening or a closing stays content.
-<!-- change:conversation-context-in-core -->
 - The input is platform-framed with the company conversation envelopes owned by
   `instrukt-company` (`system/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
@@ -314,7 +250,6 @@ Presence and automatic native succession rules still apply.
   supplies one, `admin`, `direct`, and time in its opening.
   Both carry the delivery's boundary token, so a line inside them that looks
   like an opening or a closing stays content.
-<!-- /planned-change:conversation-context-in-core -->
 - The speaker of a turn is the person who wrote its addressed message. Their
   connector identity, name, email address, administrator status (`is_admin`),
   and conversation direct-message flag (`is_direct`), as the provider gave them
@@ -366,19 +301,6 @@ is delivered and nothing is replied, and the cause shows in
 `instrukt events status`. A message that was admitted is delivered, and a turn
 that has started runs to its end.
 
-<!-- planned-change:conversation-context-in-core -->
-Under `admit: members`, a sender who is not one of the company's own gets one
-fixed `'not_own'` reply in that conversation, worded by the connector; under
-`admit: admins_only`, a sender who is not an authenticated workspace
-administrator (whether a non-admin member or not one of the company's own) gets
-one fixed `'not_admin'` reply in that conversation, worded by the connector. In
-both cases no session is started or woken and nothing is delivered. Each fixed
-reply is deduplicated once per `(sender, conversation, refusal reason)` in
-process memory for the running runner lifetime (`sdlc/policy/state-storage`);
-after a runner restart, a refused sender who addresses the agent again receives
-the fixed refusal reply once in the new runner lifetime. Such a person still
-appears in a context envelope as a speaker, by the name the connector gives.
-<!-- change:conversation-context-in-core -->
 The core selects the fixed refusal for the admission policy. Members-only
 admission tells outsiders that the agent answers workspace members only.
 Administrator-only admission tells non-administrators that it answers workspace
@@ -386,7 +308,6 @@ administrators only. A refusal starts or wakes no session and delivers no
 turn. The runner attempts each refusal once per sender, conversation and
 reason in its lifetime (`sdlc/policy/state-storage`). The same person's
 other contributions can still appear as context.
-<!-- /planned-change:conversation-context-in-core -->
 
 ### The answer back
 
@@ -519,38 +440,16 @@ own company and connector with no separate messaging queue or local outbox
   match a full workspace member of that connector, or when a `#channel` or
   conversation target is not reachable by that connector; a refused call posts
   nothing and names the unresolved target.
-<!-- planned-change:conversation-context-in-core -->
-- **Ordinary conversation continuity:** Unlike private platform notices such as
-  MCP sign-in links, an outreach message posted via `instrukt company message`
-  is an ordinary post from the company's agent in that direct message or
-  channel, so when a member addresses the agent in that conversation under the
-  connector's addressing rules (any reply in a direct message; a tagged message
-  in a channel), it reaches the agent as a normal addressed turn with the
-  outreach message visible as conversation context.
-<!-- change:conversation-context-in-core -->
 - **Ordinary conversation continuity.** When a member addresses the agent
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
   serves both conversations.
-<!-- /planned-change:conversation-context-in-core -->
 
 ### What a person experiences
 
 A person in a conversation hears about their request and their own world, never
 about instrukt's internals:
 
-<!-- planned-change:conversation-context-in-core -->
-| Moment | What the person sees |
-| --- | --- |
-| Their message is admitted | The connector's calm working status indication. |
-| The agent works on it, however long | The calm working status indication, or a short curated progress update if the agent published one via `instrukt company status`. |
-| A failure shows the agent cannot work on it | The indication that the assistant is temporarily unavailable and the message is saved, from the next status pass after its no-work interval opens. |
-| The agent has been unable to work on it for one minute | One message, worded by the connector, beginning with the person's mention: "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again." One best-effort attempt per person and conversation outage. |
-| The agent answers | The agent's explicit reply; the person never repeats their message. |
-| The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
-| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
-| They are not one of the company's own | The fixed reply above. |
-<!-- change:conversation-context-in-core -->
 | Moment | What the person sees |
 | --- | --- |
 | Their message is admitted | The calm working status indication. |
@@ -561,7 +460,6 @@ about instrukt's internals:
 | The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
 | A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
 | They are not one of the company's own | The fixed reply above. |
-<!-- /planned-change:conversation-context-in-core -->
 
 Nothing else is posted: no part names, no causes inside instrukt or the runtime,
 no error codes.
@@ -597,21 +495,6 @@ code-owned constants declared with the company conversation core
 
 ### After the agent was offline
 
-<!-- planned-change:conversation-context-in-core -->
-A connector reads back what was written while it was not connected
-(`project/instrukt/spec/feature/company/slack-connector`), using a minimal
-per-connector reconnect watermark in the primary state database together with
-JetStream native message-ID deduplication (with no separate read-back database,
-per-page cursor persistence, or multi-table gap-repair store). A message
-written within the answering bound that is addressed and not yet delivered is
-published onto the runner's NATS JetStream conversation lane under its
-deterministic provider message identity and answered like a live one; JetStream
-native deduplication drops repeats across overlapping or restarted scans. An
-older addressed message discovered between a previously saved watermark and the
-start of the answering bound is not answered and is named to the operator
-through anomaly notification
-(`project/instrukt/spec/feature/runner/anomaly-notification`).
-<!-- change:conversation-context-in-core -->
 A connector with history reads back what was written while disconnected
 (`project/instrukt/spec/feature/company/slack-connector`), using a minimal
 per-connector reconnect watermark in the primary state database together with
@@ -625,7 +508,6 @@ older addressed message discovered between a previously saved watermark and the
 start of the answering bound is not answered and is named to the operator
 through anomaly notification
 (`project/instrukt/spec/feature/runner/anomaly-notification`).
-<!-- /planned-change:conversation-context-in-core -->
 
 Read-back runs alongside the connection and live intake. An admitted offline
 message fetches accompanying context and uses the same deterministic idempotent

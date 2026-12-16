@@ -413,7 +413,6 @@ knowledge and never published.
   marks each file delivered or not delivered with its cause, and bounded
   JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
   transient attachment fetch, runtime upload or transcription unavailability.
-<!-- planned:conversation-context-in-core -->
 - **Conversation context.** The company core owns selection, omission and
   fixed member-facing text (`project/instrukt/spec/feature/company/conversations`).
   Connectors supply ordered earlier records with speaker, optional canonical
@@ -434,7 +433,6 @@ knowledge and never published.
   is the actual provider conversation even when sessions are shared. The
   runner owns retention and retry of the addressed input
   (`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`).
-<!-- /planned:conversation-context-in-core -->
 
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
