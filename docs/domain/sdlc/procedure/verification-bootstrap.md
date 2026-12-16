@@ -138,10 +138,10 @@ surface to its cheapest honest oracle and execution host using
    `verification/docker-compose.verify.yml`, or `verification/seed/`, then re-run
    from clean state until one command or CI run boots, seeds, and passes
    cleanly.
-6. Tear down any local probe slot completely (for Compose:
+6. Tear down each local probe slot through its declared lifecycle (for Compose:
    `docker compose -p verify-<slot> -f verification/docker-compose.verify.yml down -v`;
    for native/temp-home: kill process groups and remove temp dirs) and confirm
-   zero orphans remain.
+   its processes have ended.
 
 ### 4. Author Layer 1 and Layer 2 project fills
 
