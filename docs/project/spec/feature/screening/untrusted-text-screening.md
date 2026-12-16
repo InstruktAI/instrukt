@@ -70,9 +70,9 @@ Screening maps its inputs and the outcomes of
 <!-- change:llm-endpoint-failover -->
 - **Unsafe.** A flagged verdict, disagreement or an answer that cannot be
   read as a safety verdict makes the text `unsafe` with a short reason.
-  Screening never seeks a more favorable verdict from a fallback. If a
-  check exhausts its endpoints through failures, refusals or both, screening
-  also returns `unsafe` with a short, scrubbed reason. An individual
+  Screening never seeks a more favorable verdict from a fallback. When
+  every endpoint ends in a post-call refusal, screening returns `unsafe`
+  with a short, scrubbed reason. An individual
   endpoint refusal does not end a check while failover remains possible.
   Each attempt receives the complete set of fragments for that check.
 <!-- /planned-change:llm-endpoint-failover -->
@@ -93,8 +93,11 @@ Screening maps its inputs and the outcomes of
   `waiting` under `capability-free-calls`, screening returns no verdict.
   Unbounded callers wait for the check to resolve. Bounded callers receive
   the wait when the shared budget expires.
-- **Defect.** A defect outside endpoint exhaustion fails screening without
-  retrying and never reports `safe`.
+- **Defect.** Screening propagates a scrubbed `CallDefect` without retrying
+  or issuing a safety verdict. This includes exhaustion through operational
+  errors alone or alongside refusals when an error prevented completion.
+  The command exits unsuccessfully with empty stdout and reports the
+  scrubbed cause on stderr.
 <!-- /planned-change:llm-endpoint-failover -->
 
 Screening writes nothing to local storage for any outcome.

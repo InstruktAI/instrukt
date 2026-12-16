@@ -151,10 +151,12 @@ If no endpoint answers:
   for this call. A bounded caller receives the earliest wait when its
   budget expires. A zero budget allows one pass over ready endpoints
   without pausing.
-- Once no retry remains, a refusal returns `refused` with its reason.
-  If every endpoint failed with a non-retryable error, the call fails
-  with a scrubbed defect (`sdlc/principle/design-fundamentals`). Neither
-  outcome returns an answer.
+- Once no retry remains, the call returns `refused` with a reason only
+  if every endpoint ended in a post-call refusal. If all endpoints failed
+  operationally, or an operational error prevented completion alongside
+  refusals, the call returns a scrubbed `CallDefect` regardless of endpoint
+  order (`sdlc/principle/design-fundamentals`). Neither outcome returns
+  an answer.
 
 ### The endpoints
 
