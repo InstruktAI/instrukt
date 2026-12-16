@@ -119,7 +119,7 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.shell == 'false' }}
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
-        run: printf 'shellcheck: %s\n' "$STATUS_NOTE"
+        run: 'printf "%s: %s\n" "shellcheck" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
       - name: Read pinned test tools
@@ -366,7 +366,7 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.deps == 'false' }}
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
-        run: printf 'dependency audit: %s\n' "$STATUS_NOTE"
+        run: 'printf "%s: %s\n" "dependency audit" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -400,7 +400,7 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.graphify == 'false' }}
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
-        run: printf 'pinned Graphify contract: %s\n' "$STATUS_NOTE"
+        run: 'printf "%s: %s\n" "pinned Graphify contract" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -445,7 +445,7 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.t3 == 'false' }}
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
-        run: printf 'pinned T3 contract: %s\n' "$STATUS_NOTE"
+        run: 'printf "%s: %s\n" "pinned T3 contract" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
