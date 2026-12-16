@@ -1,5 +1,5 @@
 ---
-description: Outside pull requests are held to the project's stated bar by model-free checks, screened and assessed by a tool-less model, and put to an owner, with nothing outside-authored reaching a tool-capable agent or the project's secrets first.
+description: Outside pull requests are held to the project's stated bar by model-free checks, screened, assessed by a tool-less model as advice, and put to an owner to decide, with nothing outside-authored reaching a tool-capable agent or the project's secrets first.
 delivered_by: [outside-pr-intake]
 ---
 # Outside Contributions — Spec
@@ -12,7 +12,9 @@ the stages below. Model-free checks hold it to the mechanical part of the
 project's stated bar. Screening and a tool-less assessment read its text and
 judge the rest of the bar. The project's owners then receive the assessment
 and decide whether the project adopts it
-(`project/instrukt/spec/feature/work/contribution-adoption`).
+(`project/instrukt/spec/feature/work/contribution-adoption`). The assessment
+is advice to the owner. What the owner decides on is the pull request itself,
+which they read.
 
 Outside text and code are untrusted. Until an owner adopts a contribution,
 only three things read its text: the model-free checks, untrusted-text
@@ -23,6 +25,11 @@ runs only on GitHub's own runners, without the project's secrets and without
 write access to the repository, and never on a project computer. No todo
 orchestrator or other tool-capable agent session starts for an outside pull
 request before adoption.
+
+These limits bound what a stage can do when the text it reads manipulates it:
+a model without tools can return a wrong judgment and nothing else. They do
+not make a stage's outcome true. Neither a `safe` screening verdict nor a
+favourable assessment guarantees anything about the contribution.
 
 ## Canonical fields
 
@@ -69,7 +76,7 @@ reads. Each requirement is one of two kinds:
 | --- | --- | --- |
 | Model-free checks | Code only, deciding mechanical requirements | Pass, or a failing required check naming each unmet requirement. |
 | Screening | Untrusted-text screening | `safe` or `unsafe` (`project/instrukt/spec/feature/screening/untrusted-text-screening`). |
-| Assessment | One capability-free call, for a head screened `safe` | A summary, a safety assessment, a judgment of the bar's judged requirements, and a recommendation to adopt or decline. |
+| Assessment | One capability-free call, for a head screened `safe` | Advice to the owner: a summary, a view of whether the head is safe to adopt, a judgment of the bar's judged requirements, and a recommendation to adopt or decline. |
 | Put to an owner | Nothing further | The project's owners are addressed on the pull request with the outcome. |
 
 The model-free checks cover four things: the head's size and kind of
@@ -100,7 +107,8 @@ judged by the project's definition, not its own.
 
 What instrukt publishes about an outside contribution can contain text
 written by a model that read the contribution: the assessment, and a flagged
-verdict's reason. That text is marked as a model's judgment of outside text.
+verdict's reason. That text is marked as a model's judgment of outside text,
+given as advice.
 It never mentions a person, renders a link, or renders markup beyond what
 instrukt's own code adds around it. The owners are addressed by instrukt's
 own code, never by model-written text.
@@ -123,7 +131,7 @@ Then the new head is checked afresh and the check passes
 ```gherkin
 Given a project has opted in to outside contributions
 When an outside contributor's ready pull request passes the model-free checks
-Then the project's owners are addressed on the pull request with a summary, a safety assessment, a judgment of the bar's judged requirements and a recommendation to adopt or decline, marked as a model's judgment of outside text
+Then the project's owners are addressed on the pull request with a summary, a view of whether the head is safe to adopt, a judgment of the bar's judged requirements and a recommendation to adopt or decline, marked as a model's judgment of outside text given as advice
 And no tool-capable agent has read the pull request's text
 When the contributor pushes a new head
 Then the new head is checked, screened and assessed in its own right before it reaches the owners
@@ -133,11 +141,13 @@ Then the owners are addressed on the pull request with the head marked as flagge
 
 ## Known caveats
 
-- Screening lowers, but does not remove, the chance that a manipulative
-  contribution reaches an owner as `safe`. The assessment is the judgment of a
-  model that read outside text
+- Screening and the assessment guarantee nothing. Screening lowers, but does
+  not remove, the chance that a manipulative contribution reaches an owner as
+  `safe`. The assessment is the judgment of a model that read outside text,
+  and that text can steer it
   (`project/instrukt/spec/feature/screening/capability-free-calls`, Known
-  caveats).
+  caveats). The check before adoption is the owner's own reading of the pull
+  request.
 - The assessment and the owners' decisions are posted on the pull request, so
   on a public repository they are publicly visible.
 

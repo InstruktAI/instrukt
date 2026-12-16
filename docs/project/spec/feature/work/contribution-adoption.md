@@ -8,7 +8,8 @@ delivered_by: [outside-pr-intake]
 
 An owner decides what becomes of an outside contribution once it has been
 assessed (`project/instrukt/spec/feature/runner/outside-contributions`). They
-adopt it or decline it. Adoption makes the outside proposal the project's own
+adopt it or decline it. The assessment advises that decision and does not
+make it: the owner decides on their own reading of the pull request. Adoption makes the outside proposal the project's own
 work: a todo whose intent is the pull request and whose work carries the
 contributor's commits. From there the ordinary lifecycle takes it, with
 independent review, live verification and the integrator. Its pull request is
@@ -34,8 +35,10 @@ adopts and declines nothing. A decision applies to the head it was given on.
 While a newer head of the pull request has not been assessed and decided,
 the decision adopts nothing.
 
-An owner may adopt a head that screening flagged. The adoption is the owner's
-authorization for the project's agents to read that contribution.
+Adoption is the owner's authorization for the project's agents to read the
+contribution. It is the owner's to give for any head put to them, a head that
+screening flagged included, and no screening verdict or assessment gives it
+in their place.
 
 ### The adopted todo
 
