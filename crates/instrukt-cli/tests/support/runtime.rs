@@ -161,10 +161,15 @@ fn write_global_layer(
     } else {
         format!("modules: {{{modules}}}\n")
     };
+    let headroom = if extra.contains("disk_headroom_floor:") {
+        ""
+    } else {
+        "  disk_headroom_floor: 1\n"
+    };
     std::fs::write(
         file,
         format!(
-            "schema_version: {}\n{modules_line}runner:\n  runtime: t3\n{notify}{nats}{llm}{extra}",
+            "schema_version: {}\n{modules_line}runner:\n  runtime: t3\n{headroom}{notify}{nats}{llm}{extra}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

@@ -904,4 +904,53 @@ runner:
         assert_eq!(effective.runner_sweep()?, crate::config::DEFAULT_SWEEP);
         Ok(())
     }
+
+    #[test]
+    fn golden_v16_global_migrates_to_v17_preserving_settings_and_defaulting_disk_headroom()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let golden_v16 = "\
+schema_version: 16
+channel: edge
+modules:
+  history: false
+runner:
+  runtime: t3
+  notify: 'echo notify'
+  sweep: 15m
+  autostart:
+    enabled: true
+";
+        let upcycled = upcycle(yaml(golden_v16), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["channel"].as_str(), Some("edge"));
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(false));
+        assert_eq!(upcycled["runner"]["runtime"].as_str(), Some("t3"));
+        assert_eq!(upcycled["runner"]["notify"].as_str(), Some("echo notify"));
+        assert_eq!(upcycled["runner"]["sweep"].as_str(), Some("15m"));
+        assert_eq!(
+            upcycled["runner"]["autostart"]["enabled"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            upcycled["runner"].get("disk_headroom_floor").is_none(),
+            "omitted runner.disk_headroom_floor remains absent in migrated YAML"
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Global);
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        // Idempotent when upcycled again.
+        let second = upcycle(upcycled.clone(), LayerKind::Global, None);
+        assert_eq!(second, upcycled);
+
+        let home = crate::home::Home::at_user_home("/unused".into());
+        let effective = crate::config::Configuration::from_layers(&home, Some(upcycled), None)?;
+        assert_eq!(
+            effective.runner_disk_headroom()?,
+            crate::config::DiskHeadroomThresholds::default()
+        );
+        Ok(())
+    }
 }

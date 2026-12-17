@@ -212,7 +212,7 @@ fn machine(github: &FakeGitHub, session_env: Option<&str>) -> (TestEnv, Repo) {
         "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {api_url}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
     );
     let _ = session_env;
-    global.push_str("runner: {runtime: t3}\n");
+    global.push_str("runner: {runtime: t3, disk_headroom_floor: 1}\n");
     let path = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, global).unwrap();

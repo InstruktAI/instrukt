@@ -58,6 +58,10 @@ ruling to every testing instruction below. Author or change tests only where per
 the integration gate; project-owned hooks and CI retain their own checks. When no tests apply, report `N/A`
 with the governing contract.
 
+Before building binaries or containers, confirm at least 20 GiB of free
+disk space. If space falls below that floor before or during a build, follow
+the reclamation and stop conditions in `general/policy/shared-machine-resources`.
+
 **Remediation round.** When your brief names a findings artifact
 (`review-findings`, `verification-findings`, or the failure an integrate
 kickback returned), this round adjudicates and remediates those findings under

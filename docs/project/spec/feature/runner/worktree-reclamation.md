@@ -63,9 +63,15 @@ record in which no role attempt opens
 outside that section. An attempt that opens finds its worktree either still
 holding its output or no longer holding it, never while it is being emptied.
 
-Reclamation follows an invocation's dispatch and event work. No pickup, event
-reaction or command waits on a deletion, and output a stopped invocation left
-at a staging location is deleted by a later one.
+The regular pass follows dispatch and event work. Pickup, event reactions
+and commands do not wait on its deletions. It also deletes output
+left in staging by a stopped invocation. Pickup can wait for deletion only
+when `project/instrukt/spec/feature/runner/host-resource-admission` requests
+a bounded pass before dispatch. That pass uses the same safeguards for idle
+todo and waiting submitted worktrees. It reclaims only regenerable output
+and its owned staging remnants. Busy or unverified work stays in place.
+Whole worktree and branch release and the project maintenance assessment
+belong to the regular pass (`general/policy/shared-machine-resources`).
 
 ### Delivered worktrees
 

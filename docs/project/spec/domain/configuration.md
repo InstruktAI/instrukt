@@ -366,6 +366,21 @@ third `nightly` channel) in `~/.instrukt/instrukt.yaml`
 - **Does not own** — when a sweep runs, what it reads, and the last-sweep
   moment (`project/instrukt/spec/domain/runner`).
 
+### Disk headroom floor
+
+Configuration admits `runner.disk_headroom_floor` only in the global layer.
+The value is a positive integer in GiB. Both the floor and the recovery
+mark must fit in unsigned 64-bit bytes. Invalid values and misplaced keys
+are findings at the key. The global and editor schemas, editing, validation
+and effective reads share this rule and the schema's default
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+
+Only the global document version advances. Forward conversion preserves
+existing settings and leaves an omitted key absent
+(`project/instrukt/spec/feature/configuration/owned-files`). The admitted
+generation supplies typed thresholds to the runner, which owns their use
+in admission (`project/instrukt/spec/feature/runner/host-resource-admission`).
+
 ### MCP declarations and admission
 
 Configuration resolves a reusable client reference against the host

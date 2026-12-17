@@ -39,7 +39,7 @@ fn public_app_configuration_does_not_resolve_private_keys() {
     assert!(github.requests().unwrap().is_empty());
 }
 
-const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
+const MACHINE: &str = "schema_version: 17\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -47,7 +47,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 16\nblueprint:\n  engine: machine-engine\n",
+        "schema_version: 17\nblueprint:\n  engine: machine-engine\n",
     );
     let own = project(
         &env,
@@ -69,7 +69,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
 #[test]
 fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     let env = TestEnv::new();
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let own = project(
         &env,
         "own",
@@ -93,7 +93,7 @@ fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 16\nmodules:\n  history: false\n");
+    write_global(&env, "schema_version: 17\nmodules:\n  history: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -341,13 +341,13 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(env.normalized_stdout(&validated), @"");
-    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 16; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available");
+    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 17; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 17; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 17; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -369,7 +369,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 17; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
@@ -539,11 +539,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 17 is newer than this instrukt supports (16); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 18 is newer than this instrukt supports (17); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, newer than this instrukt supports (16); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 18, newer than this instrukt supports (17); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -1364,7 +1364,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
-        "schema_version: 16\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
+        "schema_version: 17\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
     );
     let global_findings =
         instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
@@ -1385,7 +1385,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         env.normalized_stdout(&global_validated)
     );
 
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let invalid_proj = project(
         &env,
         "invalid-proj",
@@ -1418,7 +1418,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
     // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
     let global_path = env.instrukt_home().join("instrukt.yaml");
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let global_before = std::fs::read(&global_path).unwrap();
     let global_rev = Revision::of(&global_before).to_string();
     let global_refused = env
@@ -2026,4 +2026,153 @@ fn user_task_runner_override_stays_isolated_from_task_preparer() {
             .all(|c| c["model"].as_str() != Some("claude-custom-legacy")),
         "task-runner override must never merge into task-preparer: {preparer_candidates:?}"
     );
+}
+
+#[test]
+fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let env = TestEnv::new();
+    let v16 = "schema_version: 16\nmodules:\n  history: false\nrunner:\n  sweep: 15m\n";
+    write_global(&env, v16);
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+
+    // Ordinary read refuses unmigrated v16 and leaves file untouched.
+    let refused = env
+        .run(env.home(), ["config", "get", "runner.disk_headroom_floor"])
+        .failure();
+    insta::assert_snapshot!(
+        env.normalized_stderr(&refused),
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 16, older than the current 17; migrate it with `instrukt install`"
+    );
+    assert_eq!(std::fs::read_to_string(&global_path)?, v16);
+
+    // Diagnostic validation inspects as 17 without rewriting.
+    let validated = env
+        .run(env.home(), ["config", "validate", "--global"])
+        .success();
+    insta::assert_snapshot!(
+        env.normalized_stderr(&validated),
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 16 inspected as 17; `instrukt install` converts it"
+    );
+    assert_eq!(std::fs::read_to_string(&global_path)?, v16);
+
+    // Protected upgrade converts v16 -> v17, preserves settings, leaves omitted key absent.
+    let upgraded = env
+        .run(
+            env.home(),
+            ["install", "--module", "conversations", "--json"],
+        )
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&upgraded.get_output().stdout)?;
+    let notices = report["notices"]
+        .as_array()
+        .ok_or("missing notices array")?;
+    assert!(
+        !notices.is_empty(),
+        "expected upgrade migration notice in report: {report}"
+    );
+    let migrated_text = std::fs::read_to_string(&global_path)?;
+    let migrated_yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text)?;
+    assert_eq!(migrated_yaml["schema_version"].as_u64(), Some(17));
+    assert_eq!(migrated_yaml["modules"]["history"].as_bool(), Some(false));
+    assert_eq!(migrated_yaml["runner"]["sweep"].as_str(), Some("15m"));
+    assert!(migrated_yaml["runner"].get("disk_headroom_floor").is_none());
+
+    // Effective read answers the production default floor.
+    let default_read = env
+        .run(env.home(), ["config", "get", "runner.disk_headroom_floor"])
+        .success();
+    assert_eq!(
+        env.normalized_stdout(&default_read).trim(),
+        instrukt_core::config::DEFAULT_DISK_HEADROOM_FLOOR_GIB.to_string()
+    );
+
+    // Second install is idempotent.
+    let second = env
+        .run(
+            env.home(),
+            ["install", "--module", "conversations", "--json"],
+        )
+        .success();
+    let second_report: serde_json::Value = serde_json::from_slice(&second.get_output().stdout)?;
+    let second_notices = second_report["notices"]
+        .as_array()
+        .ok_or("missing second notices array")?;
+    assert!(
+        second_notices.is_empty(),
+        "second install must emit no migration notice: {second_report}"
+    );
+    assert_eq!(std::fs::read_to_string(&global_path)?, migrated_text);
+
+    // Revisioned patch sets a custom floor cleanly.
+    let rev = env
+        .normalized_stdout(
+            &env.run(env.home(), ["config", "get", "--global", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    env.instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev])
+        .write_stdin("runner:\n  disk_headroom_floor: 42\n")
+        .assert()
+        .success();
+    let custom_read = env
+        .run(env.home(), ["config", "get", "runner.disk_headroom_floor"])
+        .success();
+    assert_eq!(env.normalized_stdout(&custom_read).trim(), "42");
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+
+    // A representative invalid patch is refused leaving the global file byte-identical.
+    let before_invalid = std::fs::read(&global_path)?;
+    let rev2 = env
+        .normalized_stdout(
+            &env.run(env.home(), ["config", "get", "--global", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    let failed = env
+        .instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev2])
+        .write_stdin("runner:\n  disk_headroom_floor: 0\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        env.normalized_stderr(&failed),
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: runner.disk_headroom_floor: must be a positive whole integer of at least 1 GiB"
+    );
+    assert_eq!(std::fs::read(&global_path)?, before_invalid);
+
+    // Project layer refuses runner.disk_headroom_floor leaving project file byte-identical.
+    let repo = project(
+        &env,
+        "headroom-proj",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: headroom-proj\nmodules: {{todos: false}}\n"
+        ),
+    );
+    let project_path = repo.path().join("instrukt.yaml");
+    let before_project = std::fs::read(&project_path)?;
+    let proj_rev = env
+        .normalized_stdout(
+            &env.run(repo.path(), ["config", "get", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    let proj_failed = env
+        .instrukt(repo.path())
+        .args(["config", "patch", "--revision", &proj_rev])
+        .write_stdin("runner:\n  disk_headroom_floor: 20\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        env.normalized_stderr(&proj_failed),
+        @"instrukt: refused; nothing was written: [TMP]/headroom-proj/instrukt.yaml: runner.disk_headroom_floor: not permitted in the project layer (global layer only)"
+    );
+    assert_eq!(std::fs::read(&project_path)?, before_project);
+
+    Ok(())
 }

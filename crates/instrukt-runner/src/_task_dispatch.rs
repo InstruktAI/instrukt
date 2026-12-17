@@ -865,6 +865,13 @@ pub(crate) fn dispatch_task(
         );
     }
 
+    if !cx
+        .host_admission
+        .admit_new_work(&project.slug, todo, assignment.autostart_phase)
+    {
+        return None;
+    }
+
     let (occurrence, catch_up) = match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
         Decision::Fire {
             occurrence,

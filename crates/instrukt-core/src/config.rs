@@ -20,6 +20,7 @@ mod _company;
 mod _company_document;
 mod _connectors;
 mod _conversation_routes;
+mod _disk_headroom;
 mod _edit;
 mod _effective;
 mod _error;
@@ -84,6 +85,11 @@ pub use _conversation_routes::{
     CONVERSATION_ROUTES_KEY, ConversationRoute, ConversationRouteDelivery,
     ConversationRouteIdentity, ResolvedRouteKey, RoutePairing, https_ingress_url_admitted,
     is_valid_route_token, is_valid_xkey_public, withholds_conversation_route,
+};
+pub use _disk_headroom::{
+    BYTES_PER_GIB, DEFAULT_DISK_HEADROOM_FLOOR_GIB, DISK_HEADROOM_RECOVERY_MARGIN_GIB,
+    DiskHeadroomRefusal, DiskHeadroomThresholds, MAX_DISK_HEADROOM_FLOOR_GIB,
+    MIN_DISK_HEADROOM_FLOOR_GIB, RUNNER_DISK_HEADROOM_FLOOR_KEY,
 };
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
