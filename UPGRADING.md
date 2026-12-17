@@ -2,6 +2,26 @@
 
 ## 0.1.0
 
+### Disk headroom for unattended work
+
+1. Install the published binary through the installer, then run
+   `instrukt install` on each computer. It backs up the home before
+   converting the global configuration from version 16 to 17. Existing
+   settings survive. No project or company document needs editing.
+2. Check `instrukt config get --global runner.disk_headroom_floor` for the
+   effective floor in GiB. To override it, use `instrukt config patch` on
+   the global layer. The runner can defer new unattended work immediately
+   after upgrade, including on computers without remote backup.
+3. For push alerts, check event transport and the notification route in
+   `instrukt events status`. Match a disk alert's occurrence to the latest
+   stall on the emitting computer before using its directory references.
+   Pickup resumes automatically when all monitored volumes reach the
+   recovery mark.
+
+For a downgrade, preserve subsequent changes and restore a global document
+compatible with the older binary from the pre-migration backup. Reconcile
+later edits before resuming the service. Keep the local event history.
+
 ### Feature intake by the todo-orchestrator
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
