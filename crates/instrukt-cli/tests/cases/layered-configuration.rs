@@ -2058,8 +2058,9 @@ llm:
         std::time::Duration::from_secs(30)
     );
 
-    // 2. Patching with a broken fallback entry (unresolved secret reference) is refused
-    //    and leaves the prior revision and effective configuration untouched.
+    // 2. Patching with a broken fallback entry (embedded URL password + unresolved secret
+    //    reference alongside a valid reachable secret on entry 0) is refused without
+    //    disclosing either secret and leaves the prior revision and effective config untouched.
     let valid_bytes = std::fs::read(&global_path).unwrap();
     let valid_rev = Revision::of(&valid_bytes).to_string();
     let invalid_fallback_patch = "\
@@ -2067,7 +2068,8 @@ llm:
   screening:
     - url: http://127.0.0.1:11434/v1
       model: local-primary
-    - url: https://fallback.example.test/v1
+      api_key: '${SCREENING_FALLBACK_KEY}'
+    - url: https://user:url-pass-synth@fallback.example.test/v1
       model: cloud-fallback
       api_key: '${MISSING_FALLBACK_KEY}'
 ";
@@ -2088,8 +2090,10 @@ llm:
     let refused_err = stderr(&env, &refused);
     insta::assert_snapshot!(
         refused_err,
-        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.api_key: `${MISSING_FALLBACK_KEY}` machine-local secrets.env: missing or blank required value; store it with `instrukt secrets set MISSING_FALLBACK_KEY`"
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.url: expected an absolute https URL (or loopback http URL) without embedded credentials, query or fragment; [TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.api_key: `${MISSING_FALLBACK_KEY}` machine-local secrets.env: missing or blank required value; store it with `instrukt secrets set MISSING_FALLBACK_KEY`"
     );
+    assert!(!refused_err.contains("sk-fallback-secret-synth"));
+    assert!(!refused_err.contains("url-pass-synth"));
     assert_eq!(std::fs::read(&global_path).unwrap(), valid_bytes);
     let still_ok = stdout(
         &env,
@@ -2098,15 +2102,22 @@ llm:
     );
     assert_eq!(still_ok, readback);
 
-    // 3. Independently load the invalid declaration in a separate isolated home to observe
-    //    indexed scrubbed validation findings and whole-purpose admission withholding.
+    // 3. Independently load the invalid declaration (with a reachable stored secret on entry 0
+    //    and embedded URL password + missing secret on entry 1) in a separate isolated home to
+    //    observe indexed scrubbed validation findings and whole-purpose admission withholding.
     let bad_env = TestEnv::new();
     let bad_home = instrukt_core::home::Home::at_user_home(bad_env.home().to_path_buf())
         .opened(instrukt_core::home::Opening::Read);
+    instrukt_core::config::set_secret(
+        &bad_home,
+        "SCREENING_PRIMARY_KEY",
+        "sk-bad-home-secret-synth",
+    )
+    .unwrap();
     write_global(
         &bad_env,
         &format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local-primary\n    - url: https://fallback.example.test/v1\n      model: cloud-fallback\n      api_key: '${{MISSING_FALLBACK_KEY}}'\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local-primary\n      api_key: '${{SCREENING_PRIMARY_KEY}}'\n    - url: https://user:url-pass-synth@fallback.example.test/v1\n      model: cloud-fallback\n      api_key: '${{MISSING_FALLBACK_KEY}}'\n"
         ),
     );
     let bad_val = bad_env
@@ -2114,46 +2125,66 @@ llm:
         .failure();
     // Exclude unrelated agents.yaml role-procedure warnings from this scenario's snapshot.
     let bad_out = stdout(&bad_env, &bad_val);
+    let bad_err = stderr(&bad_env, &bad_val);
     let bad_layer: Vec<_> = bad_out
         .lines()
         .filter(|line| !line.starts_with("[TMP]/home/.instrukt/agents.yaml:"))
         .collect();
-    insta::assert_snapshot!(
-        bad_layer.join("\n"),
-        @"[TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.api_key: `${MISSING_FALLBACK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set MISSING_FALLBACK_KEY`"
-    );
+    insta::assert_snapshot!(bad_layer.join("\n"), @"
+    [TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.url: expected an absolute https URL (or loopback http URL) without embedded credentials, query or fragment
+    [TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.api_key: `${MISSING_FALLBACK_KEY}` machine-local secrets.env: missing or blank required value; store it with `instrukt secrets set MISSING_FALLBACK_KEY`
+    ");
+    assert!(!bad_out.contains("sk-bad-home-secret-synth"));
+    assert!(!bad_out.contains("url-pass-synth"));
+    assert!(!bad_err.contains("sk-bad-home-secret-synth"));
+    assert!(!bad_err.contains("url-pass-synth"));
+
     let withheld = instrukt_core::config::inspect_global_screening(&bad_home).unwrap();
     assert!(
         matches!(
             withheld,
             instrukt_core::config::LlmAdmission::Withheld(ref findings)
-                if findings.iter().any(|f| f.key == "llm.screening.1.api_key")
+                if findings.iter().any(|f| f.key == "llm.screening.1.url")
+                    && findings.iter().any(|f| f.key == "llm.screening.1.api_key")
         ),
-        "expected whole-purpose withholding with indexed finding, got {withheld:?}"
+        "expected whole-purpose withholding with indexed findings, got {withheld:?}"
     );
+    let withheld_debug = format!("{withheld:?}");
+    assert!(!withheld_debug.contains("sk-bad-home-secret-synth"));
+    assert!(!withheld_debug.contains("url-pass-synth"));
 
-    // 4. Project layers and company homes cannot declare `llm` (refused by patch and validate,
+    // 4. Project layers and company homes cannot declare `llm` (refused by patch and validate
+    //    with reports naming the offending `llm` declaration and disclosing no secret value,
     //    never overriding the valid global screening configuration).
     let repo = project(
         &env,
         "cl18-proj",
-        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cl18-proj\n"),
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cl18-proj\nmodules:\n  todos: false\n"
+        ),
     );
     let proj_path = repo.path().join("instrukt.yaml");
     let proj_bytes = std::fs::read(&proj_path).unwrap();
     let proj_rev = Revision::of(&proj_bytes).to_string();
-    env.run(
-        repo.path(),
-        [
-            "config",
-            "patch",
-            "--revision",
-            &proj_rev,
-            "--yaml",
-            valid_patch,
-        ],
-    )
-    .failure();
+    let proj_patch = env
+        .run(
+            repo.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &proj_rev,
+                "--yaml",
+                valid_patch,
+            ],
+        )
+        .failure();
+    let proj_patch_err = stderr(&env, &proj_patch);
+    insta::assert_snapshot!(
+        proj_patch_err,
+        @"instrukt: refused; nothing was written: [TMP]/cl18-proj/instrukt.yaml: llm: not permitted in the project layer (global layer only)"
+    );
+    assert!(!proj_patch_err.contains("sk-fallback-secret-synth"));
     assert_eq!(std::fs::read(&proj_path).unwrap(), proj_bytes);
 
     let company_dir = env.instrukt_home().join("companies/acme");
@@ -2165,32 +2196,79 @@ llm:
     );
     std::fs::write(&company_path, &company_yaml).unwrap();
     let comp_rev = Revision::of(company_yaml.as_bytes()).to_string();
-    env.run(
-        env.home(),
-        [
-            "config",
-            "patch",
-            "--company",
-            "acme",
-            "--revision",
-            &comp_rev,
-            "--yaml",
-            valid_patch,
-        ],
-    )
-    .failure();
+    let comp_patch = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                &comp_rev,
+                "--yaml",
+                valid_patch,
+            ],
+        )
+        .failure();
+    let comp_patch_err = stderr(&env, &comp_patch);
+    insta::assert_snapshot!(
+        comp_patch_err,
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/companies/acme/company.yaml: llm: not permitted in a company home (global layer only)"
+    );
+    assert!(!comp_patch_err.contains("sk-fallback-secret-synth"));
     assert_eq!(
         std::fs::read_to_string(&company_path).unwrap(),
         company_yaml
     );
 
-    // Direct company/project files containing `llm` fail validation.
+    // Direct company/project files containing `llm` fail validation with reports naming `llm`
+    // and disclosing no secret value, while leaving global screening admission untouched.
     std::fs::write(&company_path, format!("{company_yaml}{valid_patch}")).unwrap();
-    env.run(env.home(), ["config", "validate", "--company", "acme"])
+    let comp_val = env
+        .run(env.home(), ["config", "validate", "--company", "acme"])
         .failure();
+    let comp_val_out = stdout(&env, &comp_val);
+    insta::assert_snapshot!(
+        comp_val_out,
+        @"[TMP]/home/.instrukt/companies/acme/company.yaml: llm: not permitted in a company home (global layer only)"
+    );
+    assert!(!comp_val_out.contains("sk-fallback-secret-synth"));
+
     repo.write(
         "instrukt.yaml",
-        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cl18-proj\n{valid_patch}"),
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cl18-proj\nmodules:\n  todos: false\n{valid_patch}"
+        ),
     );
-    env.run(repo.path(), ["config", "validate"]).failure();
+    let proj_val = env.run(repo.path(), ["config", "validate"]).failure();
+    let proj_val_out = stdout(&env, &proj_val);
+    let proj_val_layer: Vec<_> = proj_val_out
+        .lines()
+        .filter(|line| !line.starts_with("[TMP]/home/.instrukt/agents.yaml:"))
+        .collect();
+    insta::assert_snapshot!(
+        proj_val_layer.join("\n"),
+        @"[TMP]/cl18-proj/instrukt.yaml: llm: not permitted in the project layer (global layer only)"
+    );
+    assert!(!proj_val_out.contains("sk-fallback-secret-synth"));
+
+    // Valid global screening admission remains intact despite invalid project/company files.
+    let still_admitted = instrukt_core::config::inspect_global_screening(&home).unwrap();
+    let instrukt_core::config::LlmAdmission::Admitted(still_endpoints) = still_admitted else {
+        panic!("expected global screening admission to remain intact, got {still_admitted:?}");
+    };
+    assert_eq!(still_endpoints.len(), endpoints.len());
+    assert_eq!(
+        still_endpoints
+            .as_slice()
+            .iter()
+            .map(|e| (e.url.as_str(), e.model.as_str()))
+            .collect::<Vec<_>>(),
+        endpoints
+            .as_slice()
+            .iter()
+            .map(|e| (e.url.as_str(), e.model.as_str()))
+            .collect::<Vec<_>>()
+    );
 }
