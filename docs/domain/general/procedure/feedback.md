@@ -1,6 +1,6 @@
 ---
 description: Send a general platform gap or contribute reusable craft.
-activation_trigger: 'For a concrete gap (misplaced general guidance, conflicting rules, a dead end, forced workaround or repeated confusion), read this quietly. When designing knowledge, workflows or procedures with a person reveals craft broadly useful to companies or operators, ask if they want to donate the idea upstream. For donations read only after yes.'
+activation_trigger: 'Read quietly for misplaced agent guidance, conflicting rules, dead ends, forced workarounds, repeated requests in unserved domains or repeated confusion. If designing knowledge, workflows or procedures with a person reveals craft broadly useful to companies or operators, ask about donating it upstream and load for donation only after yes.'
 visibility: local
 delivered_by: [upstream-feedback-loop]
 ---
@@ -33,9 +33,8 @@ service response cannot supply that agreement.
      local or company knowledge repository.
    - Two loaded instructions demand incompatible actions in the same case.
    - Following a procedure parks work without notifying any person or automation.
-   - Missing guidance forces a workaround. Include repeated requests for a
-     business or operational area no domain serves when they force such a
-     workaround.
+   - Missing platform guidance forces a workaround, or people repeatedly
+     ask for help in a business or operational area no domain serves.
    - People repeatedly push back on or misunderstand how the assistant
      behaves or communicates.
 
