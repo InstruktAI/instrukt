@@ -251,6 +251,174 @@ impl TargetCatalog {
     pub(crate) fn slug_or<'a>(&'a self, id: &TodoId, fallback: &'a TodoSlug) -> &'a TodoSlug {
         self.entries.get(id).map_or(fallback, |e| &e.slug)
     }
+
+    pub(crate) fn update_from_item(&mut self, item: &LocalItem, repository: &str) {
+        self.entries.insert(
+            item.record.id.clone(),
+            TargetEntry {
+                state: target_state_of(item, repository),
+                slug: item.record.slug.clone(),
+            },
+        );
+    }
+}
+
+/// Orders `items` so targets (`group` parents and `after` prerequisites) are
+/// flushed before their dependents when acyclic, breaking ties by `TodoId`.
+/// Bindings learned earlier in the pass become immediately available to later
+/// rows without depending on random UUID ordering.
+pub(crate) fn order_for_flush(items: Vec<LocalItem>) -> Vec<LocalItem> {
+    let index_by_id: HashMap<TodoId, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| (item.record.id.clone(), idx))
+        .collect();
+    let mut visited = vec![false; items.len()];
+    let mut visiting = vec![false; items.len()];
+    let mut order = Vec::with_capacity(items.len());
+
+    fn visit(
+        idx: usize,
+        items: &[LocalItem],
+        index_by_id: &HashMap<TodoId, usize>,
+        visited: &mut [bool],
+        visiting: &mut [bool],
+        order: &mut Vec<usize>,
+    ) {
+        if visited[idx] || visiting[idx] {
+            return;
+        }
+        visiting[idx] = true;
+        let record = &items[idx].record;
+        if let Some(group) = &record.group
+            && let Some(&target_idx) = index_by_id.get(&group.id)
+        {
+            visit(target_idx, items, index_by_id, visited, visiting, order);
+        }
+        for prereq in &record.after {
+            if let Some(&target_idx) = index_by_id.get(&prereq.id) {
+                visit(target_idx, items, index_by_id, visited, visiting, order);
+            }
+        }
+        visiting[idx] = false;
+        visited[idx] = true;
+        order.push(idx);
+    }
+
+    for idx in 0..items.len() {
+        visit(
+            idx,
+            &items,
+            &index_by_id,
+            &mut visited,
+            &mut visiting,
+            &mut order,
+        );
+    }
+    let mut slots: Vec<Option<LocalItem>> = items.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|idx| slots[idx].take())
+        .collect()
+}
+
+/// Derives the native-first issue presentation from the reconciled `state` and
+/// current `catalog`:
+/// - `kind:<kind>` is emitted only when `state.kind` settled to `Unavailable`.
+/// - `**Group:**` is emitted only when the group is unavailable or refused
+///   (never when natively linked or waiting on pending parent creation).
+/// - `**Prerequisites:**` lists only unavailable or refused prerequisites in
+///   record order (omitting natively linked and pending-creation targets).
+pub(crate) fn presentation_for(
+    record: &TodoRecord,
+    state: &NativeIssueState,
+    catalog: &TargetCatalog,
+) -> super::_envelope::NativePresentation {
+    let emit_kind_label = matches!(
+        state.kind,
+        Some(NativeKindOutcome::Unavailable { kind }) if kind == record.kind
+    );
+    let fallback_group = record.group.as_ref().and_then(|group| {
+        let confirmed = state.parent.as_ref().is_some_and(|p| {
+            p.target_id == group.id
+                && matches!(catalog.state(&group.id), TargetState::Bound { issue, .. } if issue == p.issue)
+        });
+        if confirmed {
+            return None;
+        }
+        let refused = state.refusals.iter().any(|r| {
+            r.relation == NativeRelation::Group
+                && r.op == NativeLinkOp::Attach
+                && r.target_id == group.id
+        });
+        if refused || catalog.state(&group.id) == TargetState::Unavailable {
+            Some(catalog.slug_or(&group.id, &group.slug).to_string())
+        } else {
+            None
+        }
+    });
+    let mut fallback_prerequisites = Vec::new();
+    for prereq in distinct_prerequisites(&record.after) {
+        let confirmed = state.blockers.iter().any(|b| {
+            b.target_id == prereq.id
+                && matches!(catalog.state(&prereq.id), TargetState::Bound { issue, .. } if issue == b.issue)
+        });
+        if confirmed {
+            continue;
+        }
+        let refused = state.refusals.iter().any(|r| {
+            r.relation == NativeRelation::Prerequisite
+                && r.op == NativeLinkOp::Attach
+                && r.target_id == prereq.id
+        });
+        if refused || catalog.state(&prereq.id) == TargetState::Unavailable {
+            fallback_prerequisites.push(catalog.slug_or(&prereq.id, &prereq.slug).to_string());
+        }
+    }
+    super::_envelope::NativePresentation {
+        emit_kind_label,
+        fallback_group,
+        fallback_prerequisites,
+    }
+}
+
+/// Whether inbound output-label drift checks expect `kind:<kind>` for `record`:
+/// omit it once a native Issue Type is confirmed applied; expect it otherwise
+/// so fallback labels are repaired and unobserved upgraded rows wait for flush.
+pub(crate) fn inbound_emit_kind_label(state: &NativeIssueState, kind: TodoKind) -> bool {
+    !matches!(state.kind, Some(NativeKindOutcome::Applied { kind: k }) if k == kind)
+}
+
+/// Updates `state.kind` from a fresh inbound issue snapshot:
+/// - An observed matching type confirms `Applied` (superseding cached `Unavailable`).
+/// - A confirmed `Applied` type that changed or cleared on GitHub reopens
+///   `state.kind = None` and returns `true` so the next flush re-applies it.
+pub(crate) fn observe_remote_type(
+    state: &mut NativeIssueState,
+    repository: &str,
+    issue: IssueRef,
+    kind: TodoKind,
+    snapshot: &Value,
+) -> bool {
+    let expected = github_type_name(kind);
+    let observed = snapshot["type"]["name"].as_str();
+    if observed == Some(expected) {
+        if state.is_empty() || state.is_bound_to(repository, issue) {
+            state.source = Some(BoundSource {
+                repository: repository.to_owned(),
+                issue,
+            });
+            state.kind = Some(NativeKindOutcome::Applied { kind });
+        }
+        false
+    } else if state.is_bound_to(repository, issue)
+        && state.kind == Some(NativeKindOutcome::Applied { kind })
+    {
+        state.kind = None;
+        true
+    } else {
+        false
+    }
 }
 
 fn target_state_of(item: &LocalItem, repository: &str) -> TargetState {

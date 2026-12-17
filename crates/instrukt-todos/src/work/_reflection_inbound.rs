@@ -89,6 +89,25 @@ impl ReflectionSession<'_> {
         if defer_bidirectional_labels {
             self.defer_bidirectional_labels.insert(id.clone());
         }
+        if let Some(issue) = self.session.items[index].reflection.issue {
+            let kind = self.session.items[index].record.kind;
+            let mut native = self.session.items[index].reflection.native_issue.clone();
+            let reopened = super::_native_issue::observe_remote_type(
+                &mut native,
+                &self.repository,
+                issue,
+                kind,
+                &fresh.issue,
+            );
+            if native != self.session.items[index].reflection.native_issue || reopened {
+                self.session.amend(index, |r| {
+                    r.native_issue = native.clone();
+                    if reopened {
+                        r.pending = true;
+                    }
+                })?;
+            }
+        }
         self.restore_output_labels(index, &fresh.issue, defer_bidirectional_labels)?;
         let etag = (!events_outstanding).then_some(fresh_etag).flatten();
         tracing::debug!(
@@ -121,9 +140,15 @@ impl ReflectionSession<'_> {
         defer_bidirectional_labels: bool,
     ) -> Result<(), WorkError> {
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
+        let item = &self.session.items[index];
+        let emit_kind_label = super::_native_issue::inbound_emit_kind_label(
+            &item.reflection.native_issue,
+            item.record.kind,
+        );
         let expected = super::_envelope::expected_output_labels(
-            &self.session.items[index].record,
+            &item.record,
             irreversible_sign_off,
+            emit_kind_label,
         );
         if output_labels_drifted(&expected, snapshot, defer_bidirectional_labels) {
             self.session
@@ -811,7 +836,7 @@ mod tests {
     fn matching_structural_holder_labels_do_not_report_drift() {
         let mut holder = sample_record();
         holder.status = TodoStatus::StructuralHolder;
-        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false);
+        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false, true);
         let matching_holder_snapshot = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -831,7 +856,7 @@ mod tests {
     fn missing_structural_holder_status_label_reports_drift() {
         let mut holder = sample_record();
         holder.status = TodoStatus::StructuralHolder;
-        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false);
+        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false, true);
         let holder_missing_status = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -849,7 +874,7 @@ mod tests {
     #[test]
     fn stray_structural_holder_status_label_on_active_todo_reports_drift() {
         let active = sample_record();
-        let expected_active = super::super::_envelope::expected_output_labels(&active, false);
+        let expected_active = super::super::_envelope::expected_output_labels(&active, false, true);
         let active_with_stray_holder = json!({
             "labels": [
                 {"name": "instrukt"},
