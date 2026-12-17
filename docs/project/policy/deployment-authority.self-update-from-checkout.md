@@ -37,10 +37,11 @@ on a machine running `instrukt`.
 
 ## Enforcement
 
-The build script checks release requests. Self-update checks the source
-and destination before replacement. Development binaries refuse live homes
-and writes to the live installation. Review covers instructions, procedures
-and tooling.
+The build script fails a release-identity request outside the release profile
+without debug assertions, and fails malformed or mismatched commit inputs.
+Self-update checks the source and destination before replacement. Development
+binaries refuse live homes and writes to the live installation. Review covers
+instructions, procedures and tooling.
 
 ## Exceptions
 

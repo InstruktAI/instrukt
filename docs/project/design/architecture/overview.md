@@ -189,10 +189,11 @@ membership advertisement one shared source of truth
 Core compiles the live-home build identity and the version reported by
 the binary. Distribution supplies the published identity
 (`project/instrukt/spec/domain/distribution`). Runner supplies the local
-edge identity (`project/instrukt/spec/domain/runner`). Both use the release
-profile under `project/instrukt/policy/deployment-authority`. An identity
-string by itself grants no live-home access. The CLI, status, self-update
-and fleet advertisement all read the same compiled version.
+edge identity (`project/instrukt/spec/domain/runner`). Both require the release
+profile without debug assertions under `project/instrukt/policy/deployment-authority`,
+and a malformed or mismatched source commit or an invalid release-profile
+request fails the build. An identity string by itself grants no live-home access.
+The CLI, status, self-update and fleet advertisement all read the same compiled version.
 <!-- /planned-change:self-update-from-checkout -->
 
 Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
@@ -429,7 +430,8 @@ from the release workflow, and a malformed commit fails the build.
 `instrukt --version` prints `instrukt` followed by the compiled version,
 including the source-specific commit identity on published and local
 edge builds (`project/instrukt/spec/domain/distribution`,
-`project/instrukt/spec/domain/runner`).
+`project/instrukt/spec/domain/runner`). A malformed or mismatched source
+commit fails the build.
 <!-- /planned-change:self-update-from-checkout -->
 
 A command that fails ends with one readable line on stderr, `instrukt: `
