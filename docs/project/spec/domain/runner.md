@@ -2140,15 +2140,24 @@ installation subject and origin below, state delivery and the predecessor
 chain of Maintenance attention. Its `stalled` fact carries `stuck_state`,
 `floor_bytes`, `available_bytes` and `volume` for the least available
 confirmed low device, plus `directories` and `partial`. Byte counts are
-nonnegative integers. The volume is a local device identifier. Each entry
-in the `directories` array pairs an operator-safe `label` with an estimated
-`size_bytes`. The `partial` flag covers incomplete or unavailable results.
-The bounded ranking covers owned and project directories on that device.
-Labels use fixed categories and local ordinals.
-Paths, project identities, file names, contents and raw
-errors stay out of the fact and all its deliveries
-(`sdlc/policy/security-awareness`). The `recovered` fact carries the
-`stuck_state` it ends.
+nonnegative integers. The volume names the device and a monitored root
+on it, even when sizing fails. Each entry in the bounded `directories`
+ranking pairs a `label` for an owned directory or project root on that
+device with its estimated `size_bytes`. The `partial` flag covers incomplete
+or unavailable results. The `recovered` fact carries the `stuck_state` it ends.
+
+The home and its owned directories have fixed labels. Project references
+identify the registered directory on its device independently of registry
+order. The alert identifies the stall by occurrence and points to
+`instrukt events status` on the emitting computer. Its read-only
+`disk_headroom` section identifies the latest local stall by the same
+occurrence and resolves its volume and ranked labels to home directories and
+registered project slugs and checkout locations. A missing, changed,
+ambiguous or unreadable match is marked unresolved. Inspection never
+reclaims output or changes admission. Project names and paths stay local
+to inspection. Neither the fact nor its deliveries carry those names,
+paths, file contents, secrets or raw errors
+(`system/policy/information-boundaries`, `sdlc/policy/security-awareness`).
 
 Only the emitting computer's retained `operator-alert` reaction delivers
 the stall, through `project/instrukt/spec/feature/runner/anomaly-notification`.
