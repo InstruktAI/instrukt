@@ -255,12 +255,14 @@ no repeat attempt, and a changed target binding reopens its own link.
 
 Under `sdlc/policy/outside-call-cost`, a settled pass adds no calls,
 including at a sweep. A change costs at most one type assignment per
-affected issue and one mutation per link added, replaced or removed.
-An unavailable replacement can also require removing the old parent.
-Allow one identity read per distinct unresolved endpoint, one parent
-read and one read per page of blockers per affected child to settle
-uncertain results, and the ordinary issue read and update for changed
-presentation. Cost grows with affected issues, changed links and pages.
+affected issue — plus one type clear when a fallback to the kind label
+must remove a contradicting remote Issue Type — and one mutation per
+link added, replaced or removed. An unavailable replacement can also
+require removing the old parent. Allow one identity read per distinct
+unresolved endpoint, one parent read and one read per page of blockers
+per affected child to settle uncertain results, and the ordinary issue
+read and update for changed presentation. Cost grows with affected
+issues, changed links and pages.
 <!-- /planned:github-native-issue-links-and-types -->
 
 The issue description gives a reader one Markdown link to the conversation

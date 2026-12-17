@@ -7088,9 +7088,37 @@ fn changing_kind_to_unsupported_type_clears_stale_remote_issue_type() {
     "#
     );
 
+    let patches_before = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{issue_num}"))
+        .unwrap()
+        .len();
     project.ok(["update", "retyped-work", "--kind", "change"]);
     project.tick();
 
+    let all_patches = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{issue_num}"))
+        .unwrap();
+    let new_patches = &all_patches[patches_before..];
+    let type_patches = new_patches
+        .iter()
+        .filter(|req| {
+            serde_json::from_str::<serde_json::Value>(&req.body)
+                .ok()
+                .and_then(|v| v.as_object().map(|o| o.contains_key("type")))
+                .unwrap_or(false)
+        })
+        .count();
+    assert_eq!(
+        type_patches, 2,
+        "fallback after stale remote type must cost 1 type assignment + 1 type clear"
+    );
+    assert_eq!(
+        new_patches.len(),
+        3,
+        "fallback kind change must cost 2 type PATCHes + 1 presentation PATCH"
+    );
     assert_eq!(
         project.github.issue_type(REPOSITORY, issue_num).unwrap(),
         None,
