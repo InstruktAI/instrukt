@@ -5997,7 +5997,7 @@ fn clearing_managed_prerequisites_preserves_unowned_github_blockers() {
 }
 
 #[test]
-fn native_issue_idle_pass_and_refusal_cost_discipline() {
+fn settled_native_state_spends_zero_calls_on_idle_pass() {
     let mut project = Project::new();
     project
         .github
@@ -6007,7 +6007,6 @@ fn native_issue_idle_pass_and_refusal_cost_discipline() {
     project.env.set_env("INSTRUKT_NOW", &t0.to_string());
     project.create("cost-parent", "feature", "Parent.");
     project.create("cost-prereq", "change", "Prereq.");
-    project.create("cost-prereq-2", "change", "Second prereq.");
     tick_at(&mut project, t0);
 
     project.create("cost-missing", "change", "Missing.");
@@ -6048,9 +6047,6 @@ fn native_issue_idle_pass_and_refusal_cost_discipline() {
     let prereq = issue_by_title(&project, "cost-prereq")["number"]
         .as_u64()
         .unwrap();
-    let prereq_2 = issue_by_title(&project, "cost-prereq-2")["number"]
-        .as_u64()
-        .unwrap();
     assert_eq!(
         project.github.issue_parent(REPOSITORY, child).unwrap(),
         Some(parent)
@@ -6077,11 +6073,51 @@ fn native_issue_idle_pass_and_refusal_cost_discipline() {
         idle_reqs.is_empty(),
         "idle round between sweeps must send 0 GitHub HTTP requests: {idle_reqs:?}"
     );
+}
+
+#[test]
+fn replacing_native_prerequisite_uses_bounded_native_calls() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+    project.create("cost-prereq", "change", "Prereq.");
+    project.create("cost-prereq-2", "change", "Second prereq.");
+    tick_at(&mut project, t0);
+
+    project.ok([
+        "create",
+        "cost-child",
+        "Child whose prerequisite will be replaced.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "cost-prereq",
+    ]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+
+    let child = issue_by_title(&project, "cost-child")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq = issue_by_title(&project, "cost-prereq")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq_2 = issue_by_title(&project, "cost-prereq-2")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child).unwrap(),
+        vec![prereq]
+    );
 
     // A single prerequisite replacement makes only the bounded native calls
     // (1 DELETE + 1 POST, zero idle inventory GET /parent or GET /blocked_by).
     project.ok(["update", "cost-child", "--after", "cost-prereq-2"]);
-    let t_change = t0 + jiff::SignedDuration::from_mins(6);
+    let t_change = t0 + jiff::SignedDuration::from_mins(2);
     let charged_before_change = charged_github_calls_at(&mut project, t_change);
     let reqs_before_change = project.github.requests().unwrap().len();
     tick_at(&mut project, t_change);
