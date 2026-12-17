@@ -22,7 +22,10 @@ mod _meter;
 mod _report;
 mod _runtime;
 
-pub use _gate::{Backoff, BackoffError, CallerWait, Clock, Gate, Monotonic, Settings, Wait};
+pub use _gate::{
+    Backoff, BackoffError, CallerWait, Clock, Gate, Monotonic, Ordered, OrderedBudget,
+    OrderedDecision, OrderedFailure, Settings, Wait,
+};
 pub use _judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
 pub use _key::Key;
 pub use _meter::{
