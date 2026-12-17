@@ -6970,3 +6970,98 @@ fn gone_prerequisite_target_settles_per_link_without_blocking_reflection() {
         "settled 410 Gone target refusal must cost 0 repeat calls: {repeat_reqs:?}"
     );
 }
+
+#[test]
+fn refused_group_move_detaches_old_parent_without_retrying_refused_target() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("move-group-a", "feature", "Original parent group.");
+    project.create("move-group-b", "feature", "Replacement parent group.");
+    tick_at(&mut project, t0);
+    let group_a = issue_by_title(&project, "move-group-a")["number"]
+        .as_u64()
+        .unwrap();
+    let group_b = issue_by_title(&project, "move-group-b")["number"]
+        .as_u64()
+        .unwrap();
+
+    project.ok([
+        "create",
+        "move-child",
+        "Child moved to a group that refuses sub-issues.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "move-group-a",
+    ]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+    let child_num = issue_by_title(&project, "move-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child_num).unwrap(),
+        Some(group_a)
+    );
+
+    project.ok(["update", "move-child", "--group", "move-group-b"]);
+    project
+        .github
+        .respond_once(
+            "POST",
+            &format!("/issues/{group_b}/sub_issues"),
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Sub-issues disabled on target"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child_num).unwrap(),
+        None,
+        "refused group move must detach the old parent"
+    );
+    let body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Group:** move-group-b
+
+        ## Intent
+
+        Child moved to a group that refuses sub-issues.
+        "
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "move-child"])),
+        @"reflection: pending: GitHub refused group link to `move-group-b`: Sub-issues disabled on target"
+    );
+
+    // Next pass with no edits must NOT re-attempt the refused POST to move-group-b
+    // even though the old parent was detached while recording the refusal.
+    let reqs_before = project.github.requests().unwrap().len();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(4));
+    let repeat_reqs = &project.github.requests().unwrap()[reqs_before..];
+    assert!(
+        repeat_reqs.is_empty(),
+        "unchanged group-move refusal must send 0 repeat requests: {repeat_reqs:?}"
+    );
+}

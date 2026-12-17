@@ -480,11 +480,11 @@ impl NativePlan {
     }
 }
 
-fn parent_attach_id(parent: IssueRef, child: IssueRef, replace_parent: bool) -> String {
+fn parent_attach_id(parent: IssueRef, child: IssueRef) -> String {
     _reflect::request_identity(
         "POST",
         &format!("/issues/{}/sub_issues", parent.number),
-        &json!({"parent_id": parent.id, "sub_issue_id": child.id, "child_number": child.number, "replace_parent": replace_parent}),
+        &json!({"parent_id": parent.id, "sub_issue_id": child.id, "child_number": child.number}),
         None,
     )
 }
@@ -707,7 +707,7 @@ fn plan_parent(
                 return ParentAction::None;
             }
             let replace_parent = eff.parent.is_some();
-            let id = parent_attach_id(issue, source_issue, replace_parent);
+            let id = parent_attach_id(issue, source_issue);
             if eff.has_refusal(
                 (
                     NativeRelation::Group,
@@ -1145,7 +1145,7 @@ fn reconcile_parent(
             verified,
             replace_parent,
         } => {
-            let identity = parent_attach_id(target_issue, source_issue, replace_parent);
+            let identity = parent_attach_id(target_issue, source_issue);
             match validate_endpoint(gh, source, target_issue, verified, validated)? {
                 EndpointCheck::Valid(_) => {}
                 EndpointCheck::NotFound(detail) | EndpointCheck::WrongObject(detail) => {
