@@ -1670,12 +1670,14 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   `project/instrukt/design/architecture/outside-gate`). Count per home.
   Charge unauthenticated reads even on a 304. Busy and not-due passes
   add zero calls. A worker replaces the tick as caller for its pass.
+  For an unchanged channel and API URL, let *n* be
+  `ceil(1 hour / MIN_POLL_CADENCE)`.
   - **Release poll.** Each due poll costs one metadata request and one
     manifest download on a full release answer. A settled 304 costs one
-    request total. At five-minute cadence that is at most 12 regular
-    polls per hour per unchanged scope. A selected publication adds one
-    target archive. A long build rechecks at most once if due, using the
-    same budget. Neither projects nor commits multiply these reads.
+    request total. At most *n* regular polls run per hour. A selected
+    publication adds one target archive. A long build rechecks at most
+    once if due, using the same budget. Neither projects nor commits
+    multiply these reads.
   - **Remote ancestry.** Zero on an unchanged settled response. Each
     publication needing remote proof costs one edge tag read, one main
     ref read and at most two comparisons. Equality skips the corresponding
@@ -1683,7 +1685,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     of the distance between commits. Incomplete evidence can incur this
     cost again on a later due poll.
   - **Canonical Git.** At most one tip query per eligible due pass, zero
-    extra when shared. At idle this is at most 12 queries per hour. One
+    extra when shared. At idle this is at most *n* queries per hour. One
     admitted attempt adds one main fetch, at most one stable tag fetch,
     one final tip query and at most one delta fetch if main advanced.
     Charge each discovery and protocol request. Over Git HTTP v2 a tip
