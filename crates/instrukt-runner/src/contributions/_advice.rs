@@ -20,7 +20,7 @@ use super::_bar::{ComparisonDigestInput, comparison_digest};
 use super::_comparison::ComparedContribution;
 use crate::interfaces::{
     AssessCallVerdict, ContributionComment, ContributionGitHub, ContributionIdentity,
-    ContributionScreening, ScreenVerdict,
+    ContributionScreening, PullState, ScreenVerdict, ScreeningUnsafeReason,
 };
 use crate::state::{
     ContributionObservationRecord, PublishedOffer, RunnerState, upsert_contribution_observation,
@@ -48,9 +48,6 @@ const TIGHT_FIELD_CHARS: usize = 800;
 
 /// Per-field character bound for an inertly formatted screening flag note.
 const MAX_FLAG_REASON_CHARS: usize = 240;
-
-/// Maximum UTF-8 bytes of diff summary embedded in screening/assessment input.
-const MAX_PROMPT_DIFF_BYTES: usize = 32_768;
 
 /// Closed recommendation values accepted from the capability-free assessment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,12 +82,7 @@ pub enum AdvicePayload {
     Assessed(ParsedAssessment),
     /// Head was judged `unsafe` by untrusted-text screening: NO assessment ran
     /// and NO model-written summary is included.
-    Flagged {
-        /// Optional single-line reason when screening flagged the text; always
-        /// rendered inertly when `model_written` is true.
-        reason: Option<String>,
-        model_written: bool,
-    },
+    Flagged(ScreeningUnsafeReason),
     /// Head passed screening, but the capability-free assessment ended
     /// `refused` or returned an unusable wire shape: fixed code-owned text
     /// only, with zero model-written prose.
@@ -202,10 +194,7 @@ pub fn build_screening_text(compared: &ComparedContribution) -> String {
     }
     if !compared.evaluation.text_diff_summary.is_empty() {
         out.push_str("\nDiff summary:\n");
-        out.push_str(truncate_utf8(
-            &compared.evaluation.text_diff_summary,
-            MAX_PROMPT_DIFF_BYTES,
-        ));
+        out.push_str(&compared.evaluation.text_diff_summary);
     }
     out
 }
@@ -248,10 +237,7 @@ pub fn build_assessment_prompt(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let diff = truncate_utf8(
-        &compared.evaluation.text_diff_summary,
-        MAX_PROMPT_DIFF_BYTES,
-    );
+    let diff = &compared.evaluation.text_diff_summary;
 
     format!(
         "You are assessing an outside pull request as read-only advice to project owners.\n\
@@ -331,14 +317,9 @@ fn strip_code_fence(text: &str) -> &str {
 }
 
 /// Renders arbitrary untrusted/model-authored text as an inert CommonMark
-/// literal indented code block (4 spaces on every line):
-/// - normalizes `\r\n` and `\r` to `\n`,
-/// - visibly encodes mention delimiters (`@` -> `\u{0040}`),
-/// - visibly encodes every control character (other than `\n`), default-ignorable
-///   code point, bidi control, and Unicode `Format` (`Cf`) character as `\u{XXXX}`,
-/// - bounds length to `max_chars` Unicode scalar values,
-/// - prefixes every line with four spaces so no Markdown link, HTML tag, heading,
-///   blockquote, or triple-backtick fence can render or break out.
+/// literal indented code block so no Markdown link, HTML tag, heading,
+/// blockquote, fence, mention, or hidden/control character can render or
+/// break out, bounded to `max_chars` Unicode scalar values.
 pub fn format_inert_model_block(raw: &str, max_chars: usize) -> String {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed = normalized.trim();
@@ -434,20 +415,19 @@ fn render_offer_comment_with_cap(input: &OfferRenderInput<'_>, field_cap: usize)
                 sections,
             )
         }
-        AdvicePayload::Flagged {
-            reason,
-            model_written,
-        } => {
-            let detail = match (reason.as_deref(), *model_written) {
-                (Some(text), true) => {
-                    let block = format_inert_model_block(text, MAX_FLAG_REASON_CHARS);
+        AdvicePayload::Flagged(reason) => {
+            let detail = match reason {
+                ScreeningUnsafeReason::Flagged { model_reason } => {
+                    let block = format_inert_model_block(model_reason, MAX_FLAG_REASON_CHARS);
                     format!(
                         "Untrusted-text screening flagged this head. No assessment was run and no model-written summary of the contribution is included.\n\n\
                          #### Screening flag note (model judgment of outside text)\n\n\
                          {block}"
                     )
                 }
-                _ => "Untrusted-text screening did not confirm this head as benign. No assessment was run and no model-written summary of the contribution is included.".to_owned(),
+                ScreeningUnsafeReason::Indeterminate => {
+                    "Untrusted-text screening did not confirm this head as benign. No assessment was run and no model-written summary of the contribution is included.".to_owned()
+                }
             };
             (
                 "### Outside contribution flagged by screening",
@@ -675,15 +655,12 @@ pub(crate) fn advance_single(
                     },
                 );
             }
-            ScreenVerdict::Unsafe { reason, flagged } => {
+            ScreenVerdict::Unsafe(reason) => {
                 progress.insert(
                     key.clone(),
                     AdviceProgressEntry {
                         comparison_digest: compared.comparison_digest.clone(),
-                        stage: AdviceStage::ReadyToPublish(AdvicePayload::Flagged {
-                            reason: flagged.then_some(reason),
-                            model_written: flagged,
-                        }),
+                        stage: AdviceStage::ReadyToPublish(AdvicePayload::Flagged(reason)),
                     },
                 );
             }
@@ -809,7 +786,7 @@ pub(crate) fn advance_single(
             return SingleAdviceOutcome::Owed;
         }
     };
-    let still_current = live.state == "open"
+    let still_current = live.state == PullState::Open
         && !live.draft
         && !live.merged
         && live.head_sha.as_ref() == Some(&compared.comparison.head)
@@ -896,9 +873,14 @@ pub(crate) fn advance_single(
             }
         };
 
+    let outcome_kind = match payload {
+        AdvicePayload::Assessed(_) => "assessed",
+        AdvicePayload::Flagged(_) => "flagged",
+        AdvicePayload::Unassessed => "unassessed",
+    };
     let published_at = published.created_at.parse::<Timestamp>().unwrap_or(ctx.now);
     record.offer = Some(PublishedOffer {
-        offer_id,
+        offer_id: offer_id.clone(),
         comment_id: published.comment_id,
         comment_key: format!("issue-comment:{}", published.comment_id),
         comment_url: Some(published.html_url),
@@ -914,19 +896,18 @@ pub(crate) fn advance_single(
         );
         return SingleAdviceOutcome::Owed;
     }
+    tracing::info!(
+        event = "contribution_offer_published",
+        project = %ctx.project,
+        repository = %ctx.repository,
+        pull = pull_number,
+        head = %compared.comparison.head,
+        offer_id = %offer_id,
+        comment_id = published.comment_id,
+        outcome = outcome_kind,
+    );
     progress.remove(&key);
     SingleAdviceOutcome::Confirmed
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 #[cfg(test)]
@@ -940,10 +921,11 @@ mod tests {
     use instrukt_core::interfaces::{ContributionReadinessReport, OperationReadiness};
 
     use super::*;
-    use crate::contributions::{BarEvaluation, ChangeInventory, OutsidePullCandidate};
+    use crate::contributions::_bar::{BarEvaluation, ChangeInventory};
+    use crate::contributions::_comparison::OutsidePullCandidate;
     use crate::interfaces::{
-        CheckRunPublishRequest, ContributionActorRole, ContributionPortError, ObservedCheckRun,
-        ObservedContributionPull, PublishedNotice, PullStateAction,
+        CheckRunPublishRequest, ContributionPortError, ObservedCheckRun, ObservedContributionPull,
+        PublishedNotice, PullState, PullStateAction,
     };
 
     struct StubScreening {
@@ -1026,7 +1008,7 @@ mod tests {
                 owners: vec!["owner-alice".into()],
                 live_pull: ObservedContributionPull {
                     number: 7,
-                    state: "open".into(),
+                    state: PullState::Open,
                     draft: false,
                     merged: false,
                     title: title.into(),
@@ -1117,14 +1099,6 @@ mod tests {
             _clock: &dyn Fn() -> Timestamp,
         ) -> Result<ObservedContributionPull, ContributionPortError> {
             Ok(self.live_pull.clone())
-        }
-        fn collaborator_role(
-            &self,
-            _repository: &str,
-            _login: &str,
-            _clock: &dyn Fn() -> Timestamp,
-        ) -> Result<ContributionActorRole, ContributionPortError> {
-            Err(ContributionPortError::Unready("unused".into()))
         }
         fn post_notice(
             &self,
@@ -1317,9 +1291,38 @@ mod tests {
         assert!(progress.is_empty());
         let posted = port.posted.lock().map(|p| p.clone()).unwrap_or_default();
         assert_eq!(posted.len(), 1);
-        assert!(posted[0].contains("Outside contribution not assessed"));
-        assert!(posted[0].contains("No model-written text is included."));
-        assert!(posted[0].contains("Owners: @owner-alice"));
+        let offer_id = record
+            .offer
+            .as_ref()
+            .ok_or("missing offer")?
+            .offer_id
+            .as_str();
+        let normalized = posted[0]
+            .replace(offer_id, "<OFFER_ID>")
+            .replace(compared.comparison_digest.as_str(), "<DIGEST>");
+        insta::assert_snapshot!(normalized, @r"
+        <!-- instrukt-contribution-offer:v1 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa digest=<DIGEST> offer=<OFFER_ID> -->
+        Owners: @owner-alice
+
+        ### Outside contribution not assessed
+
+        This notice reflects a model's judgment of untrusted outside text, given strictly as advice. Inspect the original pull request diff, commits, and description before deciding. This notice and your decision are posted on this pull request and may be publicly visible; verify that the intent is suitable for publication before adopting.
+
+        - **Head:** `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+        - **Comparison base:** `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`
+        - **Offer ID:** `<OFFER_ID>`
+        - **Outcome:** `unassessed`
+
+        The capability-free assessment did not produce a usable assessment for this head. No model-written text is included.
+
+        #### Owner actions
+
+        To decide this exact head and offer, an owner may post one standalone comment on this pull request:
+
+            adopt aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <OFFER_ID>
+
+            decline aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa <OFFER_ID>
+        ");
         Ok(())
     }
 
@@ -1354,7 +1357,7 @@ mod tests {
             identity: &port.identity,
             port: &port,
             screening: &screening,
-            meter: &clock_meter(),
+            meter: &meter,
             now,
             clock: &clock,
         };
@@ -1374,15 +1377,10 @@ mod tests {
             advance_single(&ctx, &compared, &mut record, &mut progress),
             SingleAdviceOutcome::Owed
         );
-        let _ = meter;
         assert_eq!(screening.counts(), (1, 0));
         assert!(progress.is_empty());
         assert!(port.posted.lock().map(|p| p.is_empty()).unwrap_or(false));
         Ok(())
-    }
-
-    fn clock_meter() -> CallMeter {
-        CallMeter::new()
     }
 
     #[test]
@@ -1391,48 +1389,55 @@ mod tests {
             Click [here](https://evil.test) or <script>alert(1)</script>\r\
             ```\n# Heading\n```\nHidden\u{202E}\u{200B}\x07end";
         let block = format_inert_model_block(hostile, MAX_FIELD_CHARS);
-        assert!(
-            !block.contains('@'),
-            "raw @ must never survive in model block: {block}"
-        );
-        assert!(block.contains("\\u{0040}everyone"));
-        assert!(block.contains("\\u{202E}"));
-        assert!(block.contains("\\u{200B}"));
-        assert!(block.contains("\\u{0007}"));
-        assert!(!block.contains('\r'));
-        for line in block.lines() {
-            assert!(
-                line.starts_with("    "),
-                "every model line must be inside a 4-space literal indented block: {line:?}"
-            );
-        }
+        insta::assert_snapshot!(block, @r"
+            Ping \u{0040}everyone and \u{0040}owner-alice!
+            Click [here](https://evil.test) or <script>alert(1)</script>
+            ```
+            # Heading
+            ```
+            Hidden\u{202E}\u{200B}\u{0007}end
+        ");
     }
 
     #[test]
-    fn unusable_assessment_json_returns_none() {
-        assert!(parse_assessment_answer("not json").is_none());
-        assert!(
+    fn assessment_parser_rejects_non_json() {
+        assert_eq!(parse_assessment_answer("not json"), None);
+    }
+
+    #[test]
+    fn assessment_parser_rejects_unknown_recommendation() {
+        assert_eq!(
             parse_assessment_answer(
                 r#"{"summary":"ok","adoption_safety":"safe","judged_requirements":"met","recommendation":"merge"}"#
-            )
-            .is_none()
+            ),
+            None
         );
-        assert!(
+    }
+
+    #[test]
+    fn assessment_parser_rejects_blank_required_field() {
+        assert_eq!(
             parse_assessment_answer(
                 r#"{"summary":"   ","adoption_safety":"safe","judged_requirements":"met","recommendation":"adopt"}"#
-            )
-            .is_none()
+            ),
+            None
         );
-        let ok = parse_assessment_answer(
+    }
+
+    #[test]
+    fn assessment_parser_accepts_fenced_valid_json() {
+        let parsed = parse_assessment_answer(
             "```json\n{\"summary\":\"Clean fix\",\"adoption_safety\":\"Safe\",\"judged_requirements\":\"All met\",\"recommendation\":\"adopt\"}\n```",
         );
-        assert!(matches!(
-            ok,
+        assert_eq!(
+            parsed,
             Some(ParsedAssessment {
+                summary: "Clean fix".into(),
+                adoption_safety: "Safe".into(),
+                judged_requirements: "All met".into(),
                 recommendation: Recommendation::Adopt,
-                ..
             })
-        ));
+        );
     }
 
     #[test]

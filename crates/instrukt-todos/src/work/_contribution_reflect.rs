@@ -22,7 +22,9 @@ use std::collections::HashMap;
 use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::CommitSha;
-use instrukt_runner::interfaces::{ContributionComment, ContributionGitHub, PullStateAction};
+use instrukt_runner::interfaces::{
+    ContributionComment, ContributionGitHub, PullState, PullStateAction,
+};
 use jiff::Timestamp;
 
 use super::_contribution_github::WorkContributionGitHub;
@@ -268,7 +270,7 @@ fn reflect_adopted(
         let live = port
             .fetch_pull(repo, pr, clock)
             .map_err(|err| WorkError::refused(err.to_string()))?;
-        if live.state.eq_ignore_ascii_case("open") {
+        if live.state == PullState::Open {
             port.set_pull_state(repo, pr, PullStateAction::Close, clock)
                 .map_err(|err| WorkError::refused(err.to_string()))?;
         }
@@ -330,7 +332,7 @@ fn reflect_declined(
     // 3. Close only when still open, then re-observe to detect if the close
     //    overtook a concurrent push; reopen and clear the superseded decline
     //    if so.
-    if live.state.eq_ignore_ascii_case("open") {
+    if live.state == PullState::Open {
         let closed_view = port
             .set_pull_state(repo, pr, PullStateAction::Close, clock)
             .map_err(|err| WorkError::refused(err.to_string()))?;
@@ -369,8 +371,8 @@ mod tests {
     use instrukt_core::interfaces::{ContributionReadinessReport, OperationReadiness};
     use instrukt_core::state_db::StateDb;
     use instrukt_runner::interfaces::{
-        CheckRunPublishRequest, ContributionActorRole, ContributionIdentity, ContributionPortError,
-        ObservedCheckRun, ObservedContributionPull, PublishedNotice, TodoKind,
+        CheckRunPublishRequest, ContributionIdentity, ContributionPortError, ObservedCheckRun,
+        ObservedContributionPull, PublishedNotice, TodoKind,
     };
 
     use super::*;
@@ -505,15 +507,6 @@ mod tests {
             .ok_or_else(|| ContributionPortError::Unavailable("no pull seeded".into()))
         }
 
-        fn collaborator_role(
-            &self,
-            _repository: &str,
-            _login: &str,
-            _clock: &dyn Fn() -> Timestamp,
-        ) -> Result<ContributionActorRole, ContributionPortError> {
-            Err(ContributionPortError::Unavailable("unused".into()))
-        }
-
         fn post_notice(
             &self,
             _repository: &str,
@@ -588,15 +581,18 @@ mod tests {
                 .front()
                 .cloned()
                 .ok_or_else(|| ContributionPortError::Unavailable("no pull seeded".into()))?;
-            pull.state = action.github_state().to_owned();
+            pull.state = match action {
+                PullStateAction::Close => PullState::Closed,
+                PullStateAction::Reopen => PullState::Open,
+            };
             Ok(pull)
         }
     }
 
-    fn pull_view(number: u64, state: &str, head: &CommitSha) -> ObservedContributionPull {
+    fn pull_view(number: u64, state: PullState, head: &CommitSha) -> ObservedContributionPull {
         ObservedContributionPull {
             number,
-            state: state.to_owned(),
+            state,
             draft: false,
             merged: false,
             title: "Outside change".into(),
@@ -670,7 +666,8 @@ mod tests {
             )?;
             tx.commit()?;
         }
-        let port_closed = StubContributionPort::new(vec![pull_view(10, "closed", &head_a)]);
+        let port_closed =
+            StubContributionPort::new(vec![pull_view(10, PullState::Closed, &head_a)]);
         // Seed a spoofed marker from another user AND a verified bot marker.
         if let Ok(mut comments) = port_closed.comments.lock() {
             comments.push(ContributionComment {
@@ -758,9 +755,9 @@ mod tests {
         let wrote_flag = Arc::clone(&concurrent_wrote);
         let mut port_race = StubContributionPort::new(vec![
             // First fetch before close: still head_a (open).
-            pull_view(11, "open", &head_a),
+            pull_view(11, PullState::Open, &head_a),
             // Re-observation after close: head_b arrived during the close!
-            pull_view(11, "closed", &head_b),
+            pull_view(11, PullState::Closed, &head_b),
         ]);
         port_race.delay_hook = Some(Arc::new(move || {
             // Simulate a concurrent local SQLite write while remote HTTP is in flight.
@@ -860,7 +857,8 @@ mod tests {
             )?;
             tx.commit()?;
         }
-        let port_delivered = StubContributionPort::new(vec![pull_view(12, "closed", &head_a)]);
+        let port_delivered =
+            StubContributionPort::new(vec![pull_view(12, PullState::Closed, &head_a)]);
         let settlement_12 = load_settlement_for_source(&home, &project, "acme/demo", 12)?
             .ok_or("missing settlement 12")?;
         reflect_one_settlement(

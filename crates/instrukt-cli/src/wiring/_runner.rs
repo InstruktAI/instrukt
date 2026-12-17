@@ -9,7 +9,9 @@ use instrukt_core::home::Home;
 use instrukt_outside::{CallMeter, CallerWait, Gate, Report};
 use instrukt_runner::event_log::DbEventLog;
 use instrukt_runner::events::EventLog;
-use instrukt_runner::interfaces::{AssessCallVerdict, ContributionScreening, ScreenVerdict};
+use instrukt_runner::interfaces::{
+    AssessCallVerdict, ContributionScreening, ScreenVerdict, ScreeningUnsafeReason,
+};
 use instrukt_runner::state::RunnerState;
 use instrukt_screening::{
     CallOutcome, SafeOutcome, UnsafeCause, call_async_metered, is_safe_metered,
@@ -60,10 +62,12 @@ impl ContributionScreening for CliContributionScreening {
             &|| false,
         ) {
             Ok(SafeOutcome::Safe) => ScreenVerdict::Safe,
-            Ok(SafeOutcome::Unsafe { reason, cause }) => ScreenVerdict::Unsafe {
-                reason,
-                flagged: cause == UnsafeCause::Flagged,
-            },
+            Ok(SafeOutcome::Unsafe { reason, cause }) => ScreenVerdict::Unsafe(match cause {
+                UnsafeCause::Flagged => ScreeningUnsafeReason::Flagged {
+                    model_reason: reason,
+                },
+                _ => ScreeningUnsafeReason::Indeterminate,
+            }),
             Ok(SafeOutcome::Waiting(wait)) => ScreenVerdict::Waiting(wait.to_string()),
             Ok(SafeOutcome::Refused(refusal)) => ScreenVerdict::Refused(refusal.to_string()),
             Ok(SafeOutcome::Stopped) => ScreenVerdict::Stopped,

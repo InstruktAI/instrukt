@@ -9,7 +9,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Instant;
 
 use instrukt_core::github::{AppError, Credential};
 use instrukt_core::ids::{CommitSha, ProjectSlug};
@@ -17,19 +16,17 @@ use instrukt_core::interfaces::{ContributionReadiness as _, ContributionReadines
 use instrukt_core::state_db::StateRead;
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::interfaces::{
-    CheckRunPublishRequest, ContributionActorRole, ContributionComment, ContributionGitHub,
-    ContributionIdentity, ContributionPortError, ObservedCheckRun, ObservedContributionPull,
-    PublishedNotice, PullStateAction,
+    CheckRunPublishRequest, ContributionComment, ContributionGitHub, ContributionIdentity,
+    ContributionPortError, ObservedCheckRun, ObservedContributionPull, PublishedNotice, PullState,
+    PullStateAction,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::_apps::GitHubAccess;
-use super::_github::{
-    GitHub, GitHubError, MAX_PAGES, decode, link_admitted, log, meter_raw_response,
-};
+use super::_github::{GitHub, GitHubError, decode};
 use super::_github_surfaces::{
-    ConditionalList, encode_path_segment, encode_query_value, parse_next_link,
+    ConditionalList, encode_path_segment, encode_query_value, is_bot_actor,
 };
 
 /// Work's implementation of [`ContributionGitHub`], backed by [`GitHubAccess`].
@@ -200,25 +197,6 @@ impl ContributionGitHub for WorkContributionGitHub {
         parse_pull(repository, &value)
     }
 
-    fn collaborator_role(
-        &self,
-        repository: &str,
-        login: &str,
-        clock: &dyn Fn() -> Timestamp,
-    ) -> Result<ContributionActorRole, ContributionPortError> {
-        let gh = self
-            .access
-            .contribution_read_client(repository, clock)
-            .map_err(map_app_error)?;
-        let role = gh.collaborator_role(login).map_err(map_github_error)?;
-        Ok(ContributionActorRole {
-            login: role.login,
-            is_admin: role.permission.is_admin(),
-            can_write: role.permission.can_write(),
-            is_bot: role.is_bot,
-        })
-    }
-
     fn post_notice(
         &self,
         repository: &str,
@@ -321,62 +299,11 @@ impl ContributionGitHub for WorkContributionGitHub {
 
 fn list_check_runs(gh: &GitHub, sha: &str, check_name: &str) -> Result<Vec<Value>, GitHubError> {
     let path = format!(
-        "/commits/{}/check-runs?check_name={}&per_page=100",
+        "/commits/{}/check-runs?check_name={}",
         encode_path_segment(sha),
         encode_query_value(check_name)
     );
-    let crab = gh.octocrab()?;
-    let base_uri: http::Uri = gh
-        .api()
-        .parse()
-        .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
-    let route = gh.repo_route(&path);
-    let meter = gh.meter();
-    let call_key = gh.call_key();
-    let started = Instant::now();
-    let (status, mut next_link, text) = gh.call("GET", &path, async move {
-        let response = meter_raw_response(&meter, &call_key, crab._get(route).await)?;
-        let status = response.status().as_u16();
-        let next = parse_next_link(response.headers());
-        let response = octocrab::map_github_error(response).await?;
-        let text = crab.body_to_string(response).await?;
-        Ok((status, next, text))
-    })?;
-    log(status, "GET", &path, started);
-    let mut runs = decode_check_runs_page(&path, &text)?;
-    let mut pages = 1usize;
-    while let Some(next) = next_link.take() {
-        if !link_admitted(&base_uri, &next) {
-            return Err(GitHubError::Decode {
-                path: path.clone(),
-                message: "GitHub pagination link changed scheme or origin".to_owned(),
-            });
-        }
-        if pages >= MAX_PAGES {
-            return Err(GitHubError::Decode {
-                path: path.clone(),
-                message: format!("check-runs listing exceeded {MAX_PAGES} pages"),
-            });
-        }
-        pages += 1;
-        let crab = gh.octocrab()?;
-        let next_route = next.to_string();
-        let meter = gh.meter();
-        let call_key = gh.call_key();
-        let started = Instant::now();
-        let (page_status, page_next, page_text) = gh.call("GET", &path, async move {
-            let response = meter_raw_response(&meter, &call_key, crab._get(next_route).await)?;
-            let status = response.status().as_u16();
-            let next = parse_next_link(response.headers());
-            let response = octocrab::map_github_error(response).await?;
-            let text = crab.body_to_string(response).await?;
-            Ok((status, next, text))
-        })?;
-        log(page_status, "GET", &path, started);
-        runs.extend(decode_check_runs_page(&path, &page_text)?);
-        next_link = page_next;
-    }
-    Ok(runs)
+    gh.list_from_with(&path, gh.repo_route(&path), decode_check_runs_page)
 }
 
 fn decode_check_runs_page(path: &str, text: &str) -> Result<Vec<Value>, GitHubError> {
@@ -478,9 +405,10 @@ fn parse_pull(
     })?;
     let state = value["state"]
         .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ContributionPortError::Incomplete("pull request missing state".to_owned()))?
-        .to_owned();
+        .and_then(PullState::parse)
+        .ok_or_else(|| {
+            ContributionPortError::Incomplete("pull request missing or invalid state".to_owned())
+        })?;
     let draft = value["draft"].as_bool().unwrap_or(false);
     let merged = value["merged"].as_bool().unwrap_or(false);
     let title = value["title"].as_str().unwrap_or_default().to_owned();
@@ -517,12 +445,10 @@ fn parse_pull(
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let author_is_bot = value["user"]["type"]
-        .as_str()
-        .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
-        || author_login
-            .as_deref()
-            .is_some_and(|login| login.to_ascii_lowercase().ends_with("[bot]"));
+    let author_is_bot = is_bot_actor(
+        value["user"]["type"].as_str(),
+        author_login.as_deref().unwrap_or(""),
+    );
     let author_association = value["author_association"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -577,10 +503,7 @@ fn parse_comment(value: &Value) -> Result<ContributionComment, ContributionPortE
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let author_is_bot = value["user"]["type"]
-        .as_str()
-        .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
-        || author_login.to_ascii_lowercase().ends_with("[bot]");
+    let author_is_bot = is_bot_actor(value["user"]["type"].as_str(), &author_login);
     let created_at = value["created_at"].as_str().unwrap_or_default().to_owned();
     let updated_at = value["updated_at"]
         .as_str()

@@ -1,11 +1,8 @@
 //! Standing-delivery guard withholding raw GitHub events for projects that
 //! declare `github.contribution_bar` (`project/instrukt/spec/feature/runner/outside-contributions`).
 
-use instrukt_core::config::{
-    Admitted, RawRouteReadiness, event_type_in_domains, raw_route_readiness_for_entries,
-};
+use instrukt_core::config::Admitted;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::index::IndexEntry;
 use instrukt_core::state_db::rusqlite::params;
 
 use crate::events::{EventEnvelope, EventHome};
@@ -36,12 +33,7 @@ fn parse_exact_home(home: &str) -> EventHome {
     EventHome::Unknown
 }
 
-pub(super) fn is_blocked(
-    admitted: &Admitted,
-    exact_home: &str,
-    envelope: &str,
-    declaration: &IndexEntry,
-) -> bool {
+pub(super) fn is_blocked(admitted: &Admitted, exact_home: &str, envelope: &str) -> bool {
     let any_declared = admitted
         .projects()
         .iter()
@@ -53,31 +45,7 @@ pub(super) fn is_blocked(
         return true;
     };
     let home = parse_exact_home(exact_home);
-    if crate::consumers::raw_contribution_route_blocks(admitted, &event, Some(&home)) {
-        return true;
-    }
-    if let EventHome::Project(slug) = &home
-        && let Some(project) = admitted
-            .projects()
-            .iter()
-            .find(|project| &project.slug == slug && project.contributions.is_declared())
-    {
-        let Ok(domains) = project.config.github_webhook_domains() else {
-            return true;
-        };
-        if !domains.is_empty() && event_type_in_domains(&event.event_type, &domains) {
-            return !matches!(
-                raw_route_readiness_for_entries(
-                    &domains,
-                    Some(slug),
-                    std::slice::from_ref(declaration),
-                    &[],
-                ),
-                RawRouteReadiness::Ready
-            );
-        }
-    }
-    false
+    crate::consumers::raw_contribution_route_blocks(admitted, &event, Some(&home))
 }
 
 pub(super) fn withhold(
@@ -170,29 +138,22 @@ pub(super) fn unstarted_opening_blocked(
             let on_sql = state::sql(path);
             let mut query = conn
                 .prepare(
-                    "SELECT exact_home, envelope, declaration
+                    "SELECT exact_home, envelope
                      FROM standing_deliveries
                      WHERE responsibility = ?1 AND state = 'selected' AND target IS NULL",
                 )
                 .map_err(&on_sql)?;
             query
                 .query_map([responsibility], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(&on_sql)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(&on_sql)
         })?
         .unwrap_or_default();
-    for (home, envelope, declaration) in rows {
-        let Ok(declaration) = serde_json::from_str::<IndexEntry>(&declaration) else {
-            return Ok(true);
-        };
-        if is_blocked(admitted, &home, &envelope, &declaration) {
+    for (home, envelope) in rows {
+        if is_blocked(admitted, &home, &envelope) {
             return Ok(true);
         }
     }

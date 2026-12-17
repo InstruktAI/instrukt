@@ -111,11 +111,37 @@ pub struct ObservedCheckRun {
     pub output_summary: Option<String>,
 }
 
+/// Closed pull-request lifecycle state decoded once at the GitHub boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullState {
+    Open,
+    Closed,
+}
+
+impl PullState {
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw.eq_ignore_ascii_case("open") {
+            Some(Self::Open)
+        } else if raw.eq_ignore_ascii_case("closed") {
+            Some(Self::Closed)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+}
+
 /// Targeted live observation of one pull request under `Operation::ContributionRead`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedContributionPull {
     pub number: u64,
-    pub state: String,
+    pub state: PullState,
     pub draft: bool,
     pub merged: bool,
     pub title: String,
@@ -133,15 +159,6 @@ pub struct ObservedContributionPull {
     pub author_is_bot: bool,
     pub author_association: Option<String>,
     pub updated_at: String,
-}
-
-/// Collaborator permission and bot standing for one GitHub login.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContributionActorRole {
-    pub login: String,
-    pub is_admin: bool,
-    pub can_write: bool,
-    pub is_bot: bool,
 }
 
 /// One PR conversation comment returned in chronological order.
@@ -282,15 +299,6 @@ pub trait ContributionGitHub: Send + Sync {
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<ObservedContributionPull, ContributionPortError>;
 
-    /// Live collaborator permission check for one login under
-    /// `Operation::ContributionRead`.
-    fn collaborator_role(
-        &self,
-        repository: &str,
-        login: &str,
-        clock: &dyn Fn() -> Timestamp,
-    ) -> Result<ContributionActorRole, ContributionPortError>;
-
     /// Posts a conversation notice on `pull_request` under
     /// `Operation::ContributionNotice` (`issues: write`).
     fn post_notice(
@@ -321,15 +329,27 @@ pub trait ContributionGitHub: Send + Sync {
     ) -> Result<ObservedContributionPull, ContributionPortError>;
 }
 
+/// Why untrusted-text screening judged a contribution head `unsafe`.
+///
+/// Trust marking is structural: model-written text can exist only inside
+/// [`Self::Flagged`], so the renderer always renders it inertly and cannot
+/// represent a contradictory trust/text pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreeningUnsafeReason {
+    /// A screening model flagged the text and supplied a model-authored note.
+    Flagged { model_reason: String },
+    /// Screening could not confirm benignity without a model flag note (cutoff,
+    /// invalid verdict, or endpoint rejection); publish fixed code-owned text only.
+    Indeterminate,
+}
+
 /// Result of stateless untrusted-text screening on outside contribution text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScreenVerdict {
     /// Both independent screening checks returned `benign`.
     Safe,
     /// At least one screening check flagged or could not confirm benignity.
-    /// `flagged == true` means `reason` is model-authored untrusted text;
-    /// `flagged == false` means a fixed non-model reason (cutoff/invalid/rejected).
-    Unsafe { reason: String, flagged: bool },
+    Unsafe(ScreeningUnsafeReason),
     /// Screening endpoint was transiently unavailable; leave owed and never
     /// address owners unscreened.
     Waiting(String),

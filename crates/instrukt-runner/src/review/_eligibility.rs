@@ -81,7 +81,26 @@ pub(crate) enum Ineligible {
 }
 
 /// The associations GitHub reports for a trusted human author.
-const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+pub(crate) const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+
+/// Whether `pull`'s head lives in `repository` (`Some(true)`), in a fork or
+/// deleted fork (`Some(false)`), or lacks `head.repo.full_name` on a non-null
+/// `head.repo` object (`None`).
+pub(crate) fn is_same_repo_pull(pull: &Value, repository: &str) -> Option<bool> {
+    let head_repo = &pull["head"]["repo"];
+    if head_repo.is_null() {
+        Some(false)
+    } else {
+        head_repo["full_name"]
+            .as_str()
+            .map(|full_name| full_name.eq_ignore_ascii_case(repository))
+    }
+}
+
+/// Whether `association` identifies a trusted same-repository human author.
+pub(crate) fn is_trusted_human_association(association: &str) -> bool {
+    TRUSTED_ASSOCIATIONS.contains(&association)
+}
 
 /// Whether `pull` of `repository` is reviewed automatically.
 pub(crate) fn eligibility(
@@ -97,7 +116,7 @@ pub(crate) fn eligibility(
     if todo_pulls.contains(&number) {
         return Err(Ineligible::OwnedByTodo);
     }
-    if pull["head"]["repo"]["full_name"].as_str() != Some(repository) {
+    if is_same_repo_pull(pull, repository) != Some(true) {
         return Err(Ineligible::Fork);
     }
     let user = &pull["user"];
@@ -114,7 +133,7 @@ pub(crate) fn eligibility(
         Some("User") => {
             if !pull["author_association"]
                 .as_str()
-                .is_some_and(|association| TRUSTED_ASSOCIATIONS.contains(&association))
+                .is_some_and(is_trusted_human_association)
             {
                 return Err(Ineligible::UntrustedAuthor);
             }

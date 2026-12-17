@@ -477,3 +477,39 @@ impl ContributionProject {
         run
     }
 }
+
+/// Parsed offer marker extracted by CLI integration tests from a published
+/// project-App offer comment using the production marker delimiters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedOfferMarker {
+    pub head_sha: instrukt_core::ids::CommitSha,
+    pub comparison_digest: instrukt_core::ids::ComparisonDigest,
+    pub offer_id: instrukt_core::ids::OfferId,
+}
+
+pub fn parse_offer_marker(body: &str) -> Option<ParsedOfferMarker> {
+    use instrukt_runner::contributions::{OFFER_MARKER_PREFIX, OFFER_MARKER_SUFFIX};
+
+    let start = body.find(OFFER_MARKER_PREFIX)?;
+    let rest = &body[start + OFFER_MARKER_PREFIX.len()..];
+    let end = rest.find(OFFER_MARKER_SUFFIX)?;
+    let inner = &rest[..end];
+
+    let mut head_sha = None;
+    let mut comparison_digest = None;
+    let mut offer_id = None;
+    for part in inner.split_whitespace() {
+        if let Some(v) = part.strip_prefix("head=") {
+            head_sha = instrukt_core::ids::CommitSha::parse(v).ok();
+        } else if let Some(v) = part.strip_prefix("digest=") {
+            comparison_digest = instrukt_core::ids::ComparisonDigest::parse(v).ok();
+        } else if let Some(v) = part.strip_prefix("offer=") {
+            offer_id = instrukt_core::ids::OfferId::parse(v).ok();
+        }
+    }
+    Some(ParsedOfferMarker {
+        head_sha: head_sha?,
+        comparison_digest: comparison_digest?,
+        offer_id: offer_id?,
+    })
+}

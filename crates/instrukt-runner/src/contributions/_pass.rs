@@ -127,7 +127,18 @@ pub(crate) fn prepare(
     }
 
     let persisted = load_persisted_for_repo(state, &considered.project.slug, repository);
-    let read_heads = load_read_heads(state, &considered.project.slug).unwrap_or_default();
+    let (read_heads, read_heads_unreadable) = match load_read_heads(state, &considered.project.slug)
+    {
+        Ok(heads) => (heads, false),
+        Err(error) => {
+            tracing::warn!(
+                event = "contribution_read_heads_unreadable",
+                project = %considered.project.slug,
+                error = %error
+            );
+            (BTreeMap::new(), true)
+        }
+    };
     let candidate_needs_neutral = candidate.is_some_and(|sha| {
         !persisted.values().any(|rec| &rec.head_sha == sha)
             && read_heads.get(&(
@@ -140,6 +151,7 @@ pub(crate) fn prepare(
         || trigger.owed.contributions_listing
         || !trigger.owed.contribution_pulls.is_empty()
         || trigger.owed.contributions_readiness_unmet
+        || read_heads_unreadable
         || candidate_needs_neutral;
 
     if trigger_owed {
@@ -240,7 +252,6 @@ fn cached_needs_work(
         todo_pulls: &todo_pulls,
         settled_pulls: &settled_pulls,
         own_app_bots: &identity.configured_bots,
-        trusted_bots: &[],
     };
     let mut active_outside = BTreeSet::new();
     let mut non_outside_heads = BTreeSet::new();
@@ -397,7 +408,6 @@ pub(crate) fn pass(
         todo_pulls: &todo_pulls,
         settled_pulls: &settled_pulls,
         own_app_bots: &identity.configured_bots,
-        trusted_bots: &[],
     };
 
     let mut active_outside: BTreeMap<u64, OutsidePullCandidate> = BTreeMap::new();
@@ -608,6 +618,15 @@ pub(crate) fn pass(
                     result.completed = false;
                     continue;
                 }
+                tracing::info!(
+                    event = "contribution_compared",
+                    project = %project,
+                    repository = %repository,
+                    pull = pull_number,
+                    head = %compared.comparison.head,
+                    bar_passed = compared.evaluation.passed(),
+                    changed_bytes = compared.evaluation.changed_bytes,
+                );
                 current_records.insert(pull_number, record);
                 trigger.owed.contribution_pulls.remove(&pull_number);
                 result.compared.push(compared);

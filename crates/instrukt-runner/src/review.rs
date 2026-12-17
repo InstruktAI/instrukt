@@ -24,6 +24,7 @@ use crate::events::Event;
 use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
+pub(crate) use _eligibility::{is_same_repo_pull, is_trusted_human_association};
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
 pub(crate) use _observation::{
     ObservationRequest, PullObservation, load_cached as load_cached_pulls, needs_live_listing,

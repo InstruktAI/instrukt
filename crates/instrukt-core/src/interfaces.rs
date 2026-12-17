@@ -342,13 +342,6 @@ pub struct ContributionReadinessReport {
 }
 
 impl ContributionReadinessReport {
-    pub fn all_met(&self) -> bool {
-        self.read.is_met()
-            && self.check.is_met()
-            && self.notice.is_met()
-            && self.disposition.is_met()
-    }
-
     pub fn operations(&self) -> [(&'static str, &OperationReadiness); 4] {
         [
             ("read", &self.read),

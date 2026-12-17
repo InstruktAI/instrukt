@@ -111,6 +111,7 @@ pub fn aggregate_head_check(inputs: &[HeadCheckInput]) -> AggregatedHeadCheck {
     }
 
     miss_lines.sort();
+    miss_lines.dedup();
     passing_prs.sort_unstable();
     passing_prs.dedup();
     incomplete_prs.sort_unstable();
@@ -304,9 +305,27 @@ pub(crate) fn publish_checks(
             .flatten()
             .find_map(|pr| records_by_pr.get(pr).and_then(|rec| rec.check_run_id));
 
-        let published_id = match publish_or_recover_check(ctx, sha, &ext_id, existing_id, &desired)
-        {
-            Ok(id) => id,
+        let recover_existing = existing_id.is_none() && pass_result.removed_shas.contains(sha);
+        let published_id = match publish_or_recover_check(
+            ctx,
+            sha,
+            &ext_id,
+            existing_id,
+            recover_existing,
+            &desired,
+        ) {
+            Ok(id) => {
+                tracing::info!(
+                    event = "contribution_check_published",
+                    project = %ctx.project,
+                    repository = %ctx.repository,
+                    head = %sha,
+                    check_run_id = id,
+                    status = desired.status.as_str(),
+                    conclusion = desired.conclusion.map(CheckRunConclusion::as_str).unwrap_or("none"),
+                );
+                id
+            }
             Err(error) => {
                 tracing::warn!(
                     event = "contribution_check_publish_failed",
@@ -362,8 +381,17 @@ pub(crate) fn publish_checks(
             continue;
         }
         let ext_id = check_external_id(ctx.repository, sha);
-        match publish_or_recover_check(ctx, sha, &ext_id, None, &neutral_desired) {
-            Ok(_) => {
+        let recover_existing = pass_result.removed_shas.contains(sha);
+        match publish_or_recover_check(ctx, sha, &ext_id, None, recover_existing, &neutral_desired)
+        {
+            Ok(id) => {
+                tracing::info!(
+                    event = "contribution_neutral_check_published",
+                    project = %ctx.project,
+                    repository = %ctx.repository,
+                    head = %sha,
+                    check_run_id = id,
+                );
                 new_neutral_heads.push((key, sha.clone()));
             }
             Err(error) => {
@@ -401,14 +429,16 @@ fn publish_or_recover_check(
     sha: &CommitSha,
     ext_id: &str,
     known_id: Option<u64>,
+    recover_existing: bool,
     desired: &AggregatedHeadCheck,
 ) -> Result<u64, ContributionPortError> {
-    // When no run ID is locally confirmed, inspect existing check runs under
-    // verified project App identity to recover after crashes or avoid duplicate
-    // neutral/identical writes.
+    // Only inspect existing runs via `list_check_runs` when transitioning an
+    // already-checked SHA (e.g. a removed outside PR on a shared head) without
+    // a local run ID; brand-new neutral and first outside publications issue a
+    // single charged creation POST matching the outside-call budget.
     let existing_id = if let Some(id) = known_id {
         Some(id)
-    } else {
+    } else if recover_existing {
         let runs = ctx.port.list_check_runs(
             ctx.repository,
             sha,
@@ -423,6 +453,8 @@ fn publish_or_recover_check(
         } else {
             None
         }
+    } else {
+        None
     };
 
     let request = CheckRunPublishRequest {
@@ -466,15 +498,19 @@ mod tests {
         let combined = aggregate_head_check(&[passing.clone(), failing]);
         assert_eq!(combined.status, CheckRunStatus::Completed);
         assert_eq!(combined.conclusion, Some(CheckRunConclusion::Failure));
-        assert!(combined.summary.contains("PR #11"));
-        assert!(combined.summary.contains("required-section"));
-        assert!(!combined.summary.contains("PR #12"));
+        insta::assert_snapshot!(combined.summary, @r"
+        Unmet mechanical contribution-bar requirements:
+        - PR #11: required-section
+        ");
 
         // Removing the failing PR recomputes the shared SHA to Success.
         let after_removal = aggregate_head_check(&[passing]);
         assert_eq!(after_removal.status, CheckRunStatus::Completed);
         assert_eq!(after_removal.conclusion, Some(CheckRunConclusion::Success));
-        assert!(after_removal.summary.contains("#12"));
+        insta::assert_snapshot!(
+            after_removal.summary,
+            @"Mechanical contribution-bar requirements met for PR #12."
+        );
     }
 
     #[test]
@@ -497,8 +533,187 @@ mod tests {
         let failed = aggregate_head_check(&[failing, incomplete]);
         assert_eq!(failed.status, CheckRunStatus::Completed);
         assert_eq!(failed.conclusion, Some(CheckRunConclusion::Failure));
-        assert!(failed.summary.contains("PR #7"));
-        assert!(failed.summary.contains("#6"));
+        insta::assert_snapshot!(failed.summary, @r"
+        Unmet mechanical contribution-bar requirements:
+        - PR #7: size-limit
+
+        Comparisons still outstanding for PR #6.
+        ");
+    }
+
+    #[test]
+    fn new_neutral_head_publishes_with_single_post_and_no_pre_list()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{Arc, Mutex};
+
+        use instrukt_core::github::{Bot, Credential};
+        use instrukt_core::home::Home;
+        use instrukt_core::interfaces::{ContributionReadinessReport, OperationReadiness};
+
+        use crate::interfaces::{
+            ContributionComment, ObservedContributionPull, PublishedNotice, PullStateAction,
+        };
+
+        struct CountingPort {
+            identity: ContributionIdentity,
+            list_calls: Mutex<usize>,
+            publish_calls: Mutex<usize>,
+        }
+
+        impl ContributionGitHub for CountingPort {
+            fn readiness(&self, _repository: &str, _now: Timestamp) -> ContributionReadinessReport {
+                ContributionReadinessReport {
+                    project_app_id: Some(1),
+                    project_bot: Some(self.identity.project_bot.clone()),
+                    read: OperationReadiness::Met,
+                    check: OperationReadiness::Met,
+                    notice: OperationReadiness::Met,
+                    disposition: OperationReadiness::Met,
+                }
+            }
+            fn project_identity(&self) -> Result<ContributionIdentity, ContributionPortError> {
+                Ok(self.identity.clone())
+            }
+            fn read_token(
+                &self,
+                _repository: &str,
+                _now: Timestamp,
+            ) -> Result<Arc<Credential>, ContributionPortError> {
+                Err(ContributionPortError::Unready("unused".into()))
+            }
+            fn todo_pulls(
+                &self,
+                _project: &ProjectSlug,
+            ) -> Result<BTreeSet<u64>, ContributionPortError> {
+                Ok(BTreeSet::new())
+            }
+            fn settled_pulls(
+                &self,
+                _project: &ProjectSlug,
+                _repository: &str,
+            ) -> Result<BTreeSet<u64>, ContributionPortError> {
+                Ok(BTreeSet::new())
+            }
+            fn list_check_runs(
+                &self,
+                _repository: &str,
+                _sha: &CommitSha,
+                _check_name: &str,
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<Vec<ObservedCheckRun>, ContributionPortError> {
+                if let Ok(mut n) = self.list_calls.lock() {
+                    *n += 1;
+                }
+                Ok(Vec::new())
+            }
+            fn publish_check_run(
+                &self,
+                _repository: &str,
+                request: &CheckRunPublishRequest,
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<ObservedCheckRun, ContributionPortError> {
+                let id = if let Ok(mut n) = self.publish_calls.lock() {
+                    *n += 1;
+                    *n as u64
+                } else {
+                    1
+                };
+                Ok(ObservedCheckRun {
+                    id,
+                    name: request.name.clone(),
+                    head_sha: request.head_sha.as_str().to_owned(),
+                    external_id: Some(request.external_id.clone()),
+                    status: request.status.as_str().to_owned(),
+                    conclusion: request.conclusion.map(|c| c.as_str().to_owned()),
+                    app_id: Some(self.identity.project_app_id),
+                    app_slug: Some("project-bot".into()),
+                    output_title: Some(request.title.clone()),
+                    output_summary: Some(request.summary.clone()),
+                })
+            }
+            fn resolve_owners(
+                &self,
+                _repository: &str,
+                _configured_approvers: &[String],
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<Vec<String>, ContributionPortError> {
+                Ok(Vec::new())
+            }
+            fn fetch_pull(
+                &self,
+                _repository: &str,
+                _pull_request: u64,
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<ObservedContributionPull, ContributionPortError> {
+                Err(ContributionPortError::Unready("unused".into()))
+            }
+            fn post_notice(
+                &self,
+                _repository: &str,
+                _pull_request: u64,
+                _body: &str,
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<PublishedNotice, ContributionPortError> {
+                Err(ContributionPortError::Unready("unused".into()))
+            }
+            fn list_pr_comments(
+                &self,
+                _repository: &str,
+                _pull_request: u64,
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<Vec<ContributionComment>, ContributionPortError> {
+                Ok(Vec::new())
+            }
+            fn set_pull_state(
+                &self,
+                _repository: &str,
+                _pull_request: u64,
+                _action: PullStateAction,
+                _clock: &dyn Fn() -> Timestamp,
+            ) -> Result<ObservedContributionPull, ContributionPortError> {
+                Err(ContributionPortError::Unready("unused".into()))
+            }
+        }
+
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let project = ProjectSlug::parse("demo")?;
+        let sha = CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
+        let bot = Bot {
+            id: 9001,
+            node_id: "BOT_9001".into(),
+            login: "project-bot[bot]".into(),
+        };
+        let port = CountingPort {
+            identity: ContributionIdentity {
+                project_app_id: 1,
+                project_bot: bot.clone(),
+                configured_bots: vec![bot],
+            },
+            list_calls: Mutex::new(0),
+            publish_calls: Mutex::new(0),
+        };
+        let now: Timestamp = "2026-12-17T10:00:00Z".parse()?;
+        let clock = || now;
+        let read_heads = BTreeMap::new();
+        let ctx = CheckPublishContext {
+            state: &state,
+            project: &project,
+            repository: "acme/demo",
+            identity: &port.identity,
+            port: &port,
+            candidate: Some(&sha),
+            read_heads: &read_heads,
+            now,
+            clock: &clock,
+        };
+        let pass_result = ContributionPassResult::default();
+        let mut records = BTreeMap::new();
+        assert!(publish_checks(&ctx, &pass_result, &mut records));
+        assert_eq!(*port.list_calls.lock().map_err(|e| e.to_string())?, 0);
+        assert_eq!(*port.publish_calls.lock().map_err(|e| e.to_string())?, 1);
+        Ok(())
     }
 
     #[test]

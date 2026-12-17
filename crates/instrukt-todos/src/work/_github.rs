@@ -298,6 +298,15 @@ impl GitHub {
     }
 
     fn list_from(&self, path: &str, base_route: String) -> Result<Vec<Value>, GitHubError> {
+        self.list_from_with(path, base_route, super::_github_surfaces::decode_array)
+    }
+
+    pub(crate) fn list_from_with(
+        &self,
+        path: &str,
+        base_route: String,
+        decode_page: impl Fn(&str, &str) -> Result<Vec<Value>, GitHubError>,
+    ) -> Result<Vec<Value>, GitHubError> {
         let crab = self.octocrab()?;
         let base_uri: http::Uri = self
             .api
@@ -316,7 +325,7 @@ impl GitHub {
             let text = crab.body_to_string(response).await?;
             Ok((status, next, text))
         })?;
-        let mut items = super::_github_surfaces::decode_array(path, &first_text)?;
+        let mut items = decode_page(path, &first_text)?;
         let mut pages = 1usize;
         let mut last_status = first_status;
         while let Some(next) = next_link.take() {
@@ -346,7 +355,7 @@ impl GitHub {
                 Ok((status, next, text))
             })?;
             last_status = page_status;
-            items.extend(super::_github_surfaces::decode_array(path, &page_text)?);
+            items.extend(decode_page(path, &page_text)?);
             next_link = page_next;
         }
         log(last_status, "GET", path, started);

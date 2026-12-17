@@ -2,12 +2,12 @@
 //! decline, placement, review entry, ancestry enforcement, and delivery
 //! (`project/instrukt/spec/feature/work/contribution-adoption`).
 
+use crate::fixtures::contributions::{
+    ContributionProject, ModelReply, REPOSITORY, parse_offer_marker,
+};
+use crate::fixtures::runtime as runtime_fixture;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::StateRead;
-use instrukt_runner::contributions::parse_offer_marker;
-
-use crate::fixtures::contributions::{ContributionProject, ModelReply, REPOSITORY};
-use crate::fixtures::runtime as runtime_fixture;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

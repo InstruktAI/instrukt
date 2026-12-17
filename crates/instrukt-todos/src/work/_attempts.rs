@@ -1318,16 +1318,23 @@ impl Work {
             })?;
         }
         if matches!(admission, Admission::Bound { .. }) {
-            // Reconcile any interrupted custody-pin release for an already
-            // confirmed placement.
-            let _ = super::_contributions::release_adopted_pin_if_confirmed(
+            // Best-effort reconciliation of any interrupted custody-pin release
+            // on an already-bound placement: the placement itself is already
+            // valid, so log and defer retry to the next placement/rebind.
+            if let Err(err) = super::_contributions::release_adopted_pin_if_confirmed(
                 s.home(),
                 project,
                 &s.items[index].record,
                 &branch,
                 path.as_deref(),
                 s.now,
-            );
+            ) {
+                tracing::warn!(
+                    event = "contribution_pin_release_reconcile_failed",
+                    todo = %s.items[index].record.slug,
+                    error = %err
+                );
+            }
         }
         if admission == Admission::Place {
             let now = s.now;

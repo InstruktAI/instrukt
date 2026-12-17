@@ -1,9 +1,11 @@
 //! Real-binary CLI integration scenarios for outside contribution intake
 //! (`project/instrukt/spec/feature/runner/outside-contributions`).
 
-use instrukt_runner::contributions::{CONTRIBUTION_BAR_CHECK_NAME, parse_offer_marker};
+use instrukt_runner::contributions::CONTRIBUTION_BAR_CHECK_NAME;
 
-use crate::fixtures::contributions::{ContributionProject, ModelReply, PROJECT_APP, REPOSITORY};
+use crate::fixtures::contributions::{
+    ContributionProject, ModelReply, PROJECT_APP, REPOSITORY, parse_offer_marker,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -53,22 +55,13 @@ fn contributor_corrects_missing_requirements() -> TestResult {
     let summary = bar_run["output"]["summary"]
         .as_str()
         .ok_or("missing check-run output summary")?;
-    assert!(
-        summary.contains(&format!("PR #{pr_number}")),
-        "summary must name affected PR: {summary}"
-    );
-    assert!(
-        summary.contains("required-section (`## Verification`)"),
-        "summary must name missing section: {summary}"
-    );
-    assert!(
-        summary.contains("protected-path (`instrukt.yaml`"),
-        "PR editing its own instrukt.yaml must still be judged by committed bar: {summary}"
-    );
-    assert!(
-        summary.contains("hidden-character (U+202E"),
-        "summary must name hidden bidi character: {summary}"
-    );
+    let normalized_summary = summary.replace(&format!("PR #{pr_number}"), "PR #<NUM>");
+    insta::assert_snapshot!(normalized_summary, @r"
+    Unmet mechanical contribution-bar requirements:
+    - PR #<NUM>: hidden-character
+    - PR #<NUM>: protected-path
+    - PR #<NUM>: required-section
+    ");
     assert_eq!(
         project.model.request_count(),
         0,

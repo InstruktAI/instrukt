@@ -254,7 +254,7 @@ pub(crate) fn deliver_pending(
     let mut groups = std::collections::BTreeMap::<String, (Option<String>, Vec<Pending>)>::new();
     for item in pending(&state)? {
         let (key, subject) = responsibility(&item)?;
-        if _raw_guard::is_blocked(&admitted, &item.home, &item.envelope, &item.declaration) {
+        if _raw_guard::is_blocked(&admitted, &item.home, &item.envelope) {
             _raw_guard::withhold(&state, &key, &item.event, &item.procedure, &item.home)?;
             tracing::warn!(
                 event = "standing_raw_contribution_withheld",
@@ -366,7 +366,7 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
         .map_err(|error| SessionsError::Refused(error.to_string()))?;
     let mut allowed = Vec::with_capacity(pending.len());
     for item in pending {
-        if _raw_guard::is_blocked(&admitted, &item.home, &item.envelope, &item.declaration) {
+        if _raw_guard::is_blocked(&admitted, &item.home, &item.envelope) {
             _raw_guard::withhold(
                 state,
                 responsibility,

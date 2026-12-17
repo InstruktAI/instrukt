@@ -14,7 +14,7 @@ use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::OperationReadiness;
 use instrukt_runner::interfaces::{
     CheckRunConclusion, CheckRunPublishRequest, CheckRunStatus, ContributionGitHub as _,
-    ContributionPortError, PullStateAction,
+    ContributionPortError, PullState, PullStateAction,
 };
 use instrukt_test_support::github::{CannedResponse, FakeGitHub, PullSeed};
 use instrukt_todos::work::{GitHubAccess, WorkContributionGitHub};
@@ -91,7 +91,7 @@ fn scoped_project_app_operations_succeed_and_never_use_author_or_reviewer_tokens
 
     let readiness = port.readiness(REPO, now());
     assert!(
-        readiness.all_met(),
+        readiness.operations().iter().all(|(_, op)| op.is_met()),
         "expected all 4 operations ready: {readiness:?}"
     );
     assert_eq!(readiness.project_app_id, Some(1));
@@ -157,9 +157,9 @@ fn scoped_project_app_operations_succeed_and_never_use_author_or_reviewer_tokens
     assert_eq!(comments[0].author_login, "instruktai[bot]");
 
     let closed = port.set_pull_state(REPO, pr, PullStateAction::Close, &now)?;
-    assert_eq!(closed.state, "closed");
+    assert_eq!(closed.state, PullState::Closed);
     let reopened = port.set_pull_state(REPO, pr, PullStateAction::Reopen, &now)?;
-    assert_eq!(reopened.state, "open");
+    assert_eq!(reopened.state, PullState::Open);
 
     // Verify no author or reviewer App token ever touched check runs or contribution routes.
     let requests = github.requests()?;
@@ -252,7 +252,7 @@ fn missing_grant_withholds_only_the_affected_capability() -> Result<(), Box<dyn 
     let notice = port.post_notice(REPO, pr, "Notice still works.", &now)?;
     assert!(notice.comment_id > 0);
     let closed = port.set_pull_state(REPO, pr, PullStateAction::Close, &now)?;
-    assert_eq!(closed.state, "closed");
+    assert_eq!(closed.state, PullState::Closed);
     Ok(())
 }
 

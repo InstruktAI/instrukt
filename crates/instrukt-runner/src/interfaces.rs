@@ -33,9 +33,9 @@
 mod _contributions;
 pub use _contributions::{
     AssessCallVerdict, CheckRunConclusion, CheckRunPublishRequest, CheckRunStatus,
-    ContributionActorRole, ContributionComment, ContributionGitHub, ContributionIdentity,
-    ContributionPortError, ContributionScreening, ObservedCheckRun, ObservedContributionPull,
-    PublishedNotice, PullStateAction, ScreenVerdict,
+    ContributionComment, ContributionGitHub, ContributionIdentity, ContributionPortError,
+    ContributionScreening, ObservedCheckRun, ObservedContributionPull, PublishedNotice, PullState,
+    PullStateAction, ScreenVerdict, ScreeningUnsafeReason,
 };
 mod _conversation_intake;
 pub use _conversation_intake::{

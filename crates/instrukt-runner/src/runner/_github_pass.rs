@@ -402,15 +402,18 @@ pub(super) fn github_pass(
                     .owed
                     .retain_review_notices(trigger.notices, trigger.sweep);
                 review_ok = false;
+            } else if !trigger.owed.review_readiness_unmet {
+                review_prepared_for_pass = prepared_review;
             }
         }
     }
 
     let contributions_ready = contributions_owed && contributions_read_token.is_some();
-    let review_needs_pulls = review_prepared_for_pass.as_ref().is_some_and(|prepared| {
-        crate::review::needs_live_listing(trigger, opened_proposals.pulls_changed)
-            || !prepared.has_classified()
-    });
+    let review_needs_pulls = review_ready_token.is_some()
+        && review_prepared_for_pass.as_ref().is_some_and(|prepared| {
+            crate::review::needs_live_listing(trigger, opened_proposals.pulls_changed)
+                || !prepared.has_classified()
+        });
     let shared_listing_needed = review_needs_pulls || contributions_ready;
 
     // One shared conditional pull-request listing serves automatic review,
@@ -473,7 +476,9 @@ pub(super) fn github_pass(
     if let Some(prepared) = review_prepared_for_pass
         && (shared_pulls.is_some() || !review_needs_pulls)
     {
-        let review_pulls = if contributions_ready {
+        let review_pulls = if review_ready_token.is_none() {
+            None
+        } else if contributions_ready {
             shared_pulls.clone()
         } else {
             shared_pulls.take()

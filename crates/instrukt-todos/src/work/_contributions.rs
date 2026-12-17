@@ -535,7 +535,10 @@ fn verify_live_pull_matches_observation(
     obs: &ContributionObservationRecord,
     bar: &ContributionBar,
 ) -> Option<(String, String)> {
-    if live["state"].as_str() != Some("open")
+    if live["state"]
+        .as_str()
+        .and_then(instrukt_runner::interfaces::PullState::parse)
+        != Some(instrukt_runner::interfaces::PullState::Open)
         || live["draft"] == Value::Bool(true)
         || live["merged"] == Value::Bool(true)
     {

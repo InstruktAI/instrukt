@@ -13,10 +13,7 @@ use instrukt_core::ids::{CommitSha, ComparisonDigest};
 use serde_json::Value;
 
 use super::_bar::{self, BarEvaluation};
-
-/// The GitHub associations that identify a trusted same-repository human author,
-/// matching `pull-request-review` (`review/_eligibility.rs`).
-const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+use crate::review::{is_same_repo_pull, is_trusted_human_association};
 
 /// Verified local and App-identity context required to classify every open PR
 /// before fork routing.
@@ -25,8 +22,6 @@ pub struct ClassificationContext<'a> {
     pub settled_pulls: &'a BTreeSet<u64>,
     /// Own configured GitHub App bots (project App, author App, reviewer App).
     pub own_app_bots: &'a [Bot],
-    /// Additional trusted bot identities configured for automatic review.
-    pub trusted_bots: &'a [Bot],
 }
 
 /// One open pull request classified as an outside contribution eligible for
@@ -143,38 +138,23 @@ pub fn classify_pull(
         };
     };
 
-    // Determine whether head lives in the configured base repository or a fork.
-    // Note: GitHub returns `head.repo: null` for a deleted fork, which is a fork.
-    let head_repo_val = &pull["head"]["repo"];
-    let same_repo = if head_repo_val.is_null() {
-        false
-    } else if let Some(full_name) = head_repo_val["full_name"].as_str() {
-        full_name.eq_ignore_ascii_case(repository)
-    } else {
+    // Share the same-repository and trusted-author predicates with automatic review.
+    let Some(same_repo) = is_same_repo_pull(pull, repository) else {
         return ContributionPullClass::Unresolved {
             number: Some(number),
             reason: "pull request `head.repo` is missing `full_name`".into(),
         };
     };
 
-    if same_repo {
-        match user_type {
-            "User" => {
-                let Some(assoc) = pull["author_association"].as_str() else {
-                    return ContributionPullClass::Unresolved {
-                        number: Some(number),
-                        reason: "same-repository human author is missing `author_association`"
-                            .into(),
-                    };
-                };
-                if TRUSTED_ASSOCIATIONS.contains(&assoc) {
-                    return ContributionPullClass::TrustedSameRepo { number };
-                }
-            }
-            "Bot" if ctx.trusted_bots.iter().any(|bot| bot.matches(user)) => {
-                return ContributionPullClass::TrustedSameRepo { number };
-            }
-            _ => {}
+    if same_repo && user_type == "User" {
+        let Some(assoc) = pull["author_association"].as_str() else {
+            return ContributionPullClass::Unresolved {
+                number: Some(number),
+                reason: "same-repository human author is missing `author_association`".into(),
+            };
+        };
+        if is_trusted_human_association(assoc) {
+            return ContributionPullClass::TrustedSameRepo { number };
         }
     }
 
@@ -235,11 +215,259 @@ pub fn compare_candidate(
         body: &candidate.body,
         bar,
     });
-    let evaluation = _bar::evaluate(&comparison, &candidate.title, &candidate.body, bar);
+    let evaluation = _bar::evaluate(&comparison, &candidate.title, &candidate.body, bar)
+        .map_err(|err| ComparisonError::ResourceLimit(err.to_string()))?;
     Ok(ComparedContribution {
         candidate,
         comparison,
         comparison_digest: digest,
         evaluation,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    struct SampleActor<'a> {
+        user_type: &'a str,
+        login: &'a str,
+        id: u64,
+        node_id: &'a str,
+        assoc: Option<&'a str>,
+    }
+
+    fn bar() -> ContributionBar {
+        ContributionBar {
+            max_changed_bytes: 100,
+            required_headings: vec!["## Problem".into()],
+            protected_paths: Vec::new(),
+            judged_requirements: Vec::new(),
+            dependency_bots: vec![Bot {
+                login: "dependabot[bot]".into(),
+                id: 49_699_333,
+                node_id: "MDM6Qm90NDk2OTkzMzM=".into(),
+            }],
+        }
+    }
+
+    fn sample_pr(number: u64, draft: bool, actor: SampleActor<'_>, head_repo: Value) -> Value {
+        json!({
+            "number": number,
+            "draft": draft,
+            "title": "Sample PR",
+            "body": "## Problem\nFix.\n",
+            "html_url": format!("https://github.com/acme/widget/pull/{number}"),
+            "author_association": actor.assoc,
+            "user": {
+                "type": actor.user_type,
+                "login": actor.login,
+                "id": actor.id,
+                "node_id": actor.node_id,
+            },
+            "head": {
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "ref": "feature",
+                "repo": head_repo,
+            },
+            "base": {
+                "ref": "main",
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            }
+        })
+    }
+
+    fn run_classify(pr: &Value) -> ContributionPullClass {
+        let todo_pulls = BTreeSet::from([3u64]);
+        let settled_pulls = BTreeSet::from([2u64]);
+        let own_bots = vec![Bot {
+            login: "acme-reviewer[bot]".into(),
+            id: 1001,
+            node_id: "BOT_OWN".into(),
+        }];
+        let ctx = ClassificationContext {
+            todo_pulls: &todo_pulls,
+            settled_pulls: &settled_pulls,
+            own_app_bots: &own_bots,
+        };
+        classify_pull(pr, "acme/widget", &bar(), &ctx)
+    }
+
+    fn outsider() -> SampleActor<'static> {
+        SampleActor {
+            user_type: "User",
+            login: "ext",
+            id: 10,
+            node_id: "U10",
+            assoc: Some("NONE"),
+        }
+    }
+
+    #[test]
+    fn draft_pull_is_classified_as_draft() {
+        let pr = sample_pr(
+            1,
+            true,
+            outsider(),
+            json!({ "full_name": "outsider/widget" }),
+        );
+        assert_eq!(run_classify(&pr), ContributionPullClass::Draft);
+    }
+
+    #[test]
+    fn settled_pull_stays_excluded_even_on_fork_push() {
+        let pr = sample_pr(
+            2,
+            false,
+            outsider(),
+            json!({ "full_name": "outsider/widget" }),
+        );
+        assert_eq!(
+            run_classify(&pr),
+            ContributionPullClass::Settled { number: 2 }
+        );
+    }
+
+    #[test]
+    fn todo_owned_pull_is_classified_as_todo_owned() {
+        let pr = sample_pr(3, false, outsider(), json!({ "full_name": "acme/widget" }));
+        assert_eq!(
+            run_classify(&pr),
+            ContributionPullClass::TodoOwned { number: 3 }
+        );
+    }
+
+    #[test]
+    fn declared_dependency_bot_is_classified_as_dependency_bot() {
+        let pr = sample_pr(
+            4,
+            false,
+            SampleActor {
+                user_type: "Bot",
+                login: "dependabot[bot]",
+                id: 49_699_333,
+                node_id: "MDM6Qm90NDk2OTkzMzM=",
+                assoc: Some("NONE"),
+            },
+            json!({ "full_name": "acme/widget" }),
+        );
+        assert_eq!(
+            run_classify(&pr),
+            ContributionPullClass::DependencyBot { number: 4 }
+        );
+    }
+
+    #[test]
+    fn own_configured_app_bot_is_classified_as_own_app_bot() {
+        let pr = sample_pr(
+            5,
+            false,
+            SampleActor {
+                user_type: "Bot",
+                login: "acme-reviewer[bot]",
+                id: 1001,
+                node_id: "BOT_OWN",
+                assoc: Some("NONE"),
+            },
+            json!({ "full_name": "acme/widget" }),
+        );
+        assert_eq!(
+            run_classify(&pr),
+            ContributionPullClass::OwnAppBot { number: 5 }
+        );
+    }
+
+    #[test]
+    fn same_repo_collaborator_human_is_trusted() {
+        let pr = sample_pr(
+            6,
+            false,
+            SampleActor {
+                user_type: "User",
+                login: "alice",
+                id: 20,
+                node_id: "U20",
+                assoc: Some("COLLABORATOR"),
+            },
+            json!({ "full_name": "acme/widget" }),
+        );
+        assert_eq!(
+            run_classify(&pr),
+            ContributionPullClass::TrustedSameRepo { number: 6 }
+        );
+    }
+
+    #[test]
+    fn missing_author_association_on_same_repo_is_unresolved() {
+        let pr = sample_pr(
+            8,
+            false,
+            SampleActor {
+                user_type: "User",
+                login: "alice",
+                id: 20,
+                node_id: "U20",
+                assoc: None,
+            },
+            json!({ "full_name": "acme/widget" }),
+        );
+        assert!(matches!(
+            run_classify(&pr),
+            ContributionPullClass::Unresolved {
+                number: Some(8),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn fork_pull_from_owner_routes_to_outside() {
+        let pr = sample_pr(
+            9,
+            false,
+            SampleActor {
+                user_type: "User",
+                login: "owner-fork",
+                id: 30,
+                node_id: "U30",
+                assoc: Some("OWNER"),
+            },
+            json!({ "full_name": "outsider/widget" }),
+        );
+        assert!(matches!(
+            run_classify(&pr),
+            ContributionPullClass::Outside(c) if c.number == 9
+        ));
+    }
+
+    #[test]
+    fn deleted_fork_with_null_head_repo_routes_to_outside() {
+        let pr = sample_pr(10, false, outsider(), Value::Null);
+        assert!(matches!(
+            run_classify(&pr),
+            ContributionPullClass::Outside(c) if c.number == 10
+        ));
+    }
+
+    #[test]
+    fn same_repo_first_time_contributor_routes_to_outside() {
+        let pr = sample_pr(
+            11,
+            false,
+            SampleActor {
+                user_type: "User",
+                login: "first-timer",
+                id: 32,
+                node_id: "U32",
+                assoc: Some("FIRST_TIME_CONTRIBUTOR"),
+            },
+            json!({ "full_name": "acme/widget" }),
+        );
+        assert!(matches!(
+            run_classify(&pr),
+            ContributionPullClass::Outside(c) if c.number == 11
+        ));
+    }
 }

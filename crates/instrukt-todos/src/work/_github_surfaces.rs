@@ -346,15 +346,13 @@ impl GitHub {
                 .or_insert(login);
         }
         let mut owners: BTreeMap<String, String> = BTreeMap::new();
-        for (lower, login) in candidates {
+        for login in candidates.into_values() {
             let role = self.collaborator_role(&login)?;
             if is_project_owner(&role, &role.login, configured_approvers) {
                 let canonical = role.login;
                 owners
                     .entry(canonical.to_ascii_lowercase())
                     .or_insert(canonical);
-            } else {
-                let _ = lower;
             }
         }
         Ok(owners.into_values().collect())
@@ -858,6 +856,10 @@ fn record_writer(
 
 pub(super) fn is_bot_login(login: &str) -> bool {
     login.to_ascii_lowercase().ends_with("[bot]")
+}
+
+pub(super) fn is_bot_actor(user_type: Option<&str>, login: &str) -> bool {
+    user_type.is_some_and(|t| t.eq_ignore_ascii_case("Bot")) || is_bot_login(login)
 }
 
 pub(super) fn decode_array(path: &str, text: &str) -> Result<Vec<Value>, GitHubError> {
