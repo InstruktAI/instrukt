@@ -173,7 +173,7 @@ The outside contribution path composes through the review gate in
 
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
-| configuration → runner | Customer / Supplier | Admitted project contribution bar and dependency automation identities |
+| configuration → runner | Customer / Supplier | Admitted project contribution bar, dependency automation identities, serving computer and subscription readiness |
 | screening → runner | Customer / Supplier | Stateless screening and capability-free calls through the runner's host |
 | work → runner | Customer / Supplier | GitHub identity, readiness, publication, source disposition and decision admission |
 | runner → work | Published language | Current contribution comparison and offer identity |

@@ -716,6 +716,20 @@ responsibility is distinct from its configured role class.
 <!-- planned:outside-pr-intake -->
 #### Outside contribution
 
+The project has one serving computer for intake, publication and
+settlement, colocated with the project's work record. The runner uses
+the reacting computer with ingress and the configuration selection
+for sweep-only operation. Other computers leave that responsibility
+there even when their own sweeps observe the same head.
+
+The runner consumes configuration's admission for the current sources
+and subscriptions (`project/instrukt/spec/domain/configuration`).
+It checks for a changed generation before intake and before accepting
+a raw contribution event for a procedure. While intake is configured,
+an incompatible route remains withheld from session delivery even when
+the conflict suspends intake. Signed change notices still reach the
+machine reader. Unrelated subscriptions keep their normal reach.
+
 An observation belongs to one project repository and pull request. The
 runner classifies the pull request once for intake and automatic review
 (`project/instrukt/spec/feature/runner/outside-contributions`,
