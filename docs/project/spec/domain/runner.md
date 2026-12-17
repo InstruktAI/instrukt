@@ -761,21 +761,25 @@ represents resource pressure
 (`project/instrukt/spec/feature/runner/work-dispatch`).
 
 Disk admission takes its thresholds from
-`project/instrukt/spec/domain/configuration`. Its measurement set comes
-from the home and publication's registered checkouts, independent of
-project configuration or module admission. Each sampling pass measures
-unprivileged available bytes once per distinct filesystem device. On a
-low reading the runner asks reclamation for relief and samples the whole
-set again. Only the resulting readings decide the episode under
-`project/instrukt/spec/feature/runner/host-resource-admission`.
+`project/instrukt/spec/domain/configuration`. Each pass includes the home
+and every registered checkout present as a directory, independent of
+project configuration or module admission. A confirmed absent checkout or
+one replaced by a non-directory is reported locally and skipped, just as
+in project admission. Its registration alone cannot block pickup or
+recovery. A returning directory participates in the next sample.
 
-A confirmed low volume suffices to open an episode. A missing measurement
-cannot establish a shortage or prove all volumes clear. With incomplete
-evidence the runner defers new work, reports the observation failure and
-tries again on the next wake. An unreadable standing or failed transition
-write likewise leaves pickup deferred. A committed transition needs no
-transport acknowledgement to take effect. Samples and the decision expire
-with the wake (`sdlc/policy/state-storage`).
+The runner measures unprivileged available bytes once per distinct device.
+On a low reading it asks reclamation for relief and samples the whole set
+again. A confirmed low volume after relief suffices to open an episode
+(`project/instrukt/spec/feature/runner/host-resource-admission`).
+
+Failure to inspect the home, establish which checkouts exist or measure
+a monitored device leaves evidence incomplete. The runner reports the
+affected root and cause locally, defers new work and retries on the next
+wake. Uncertainty alone neither opens nor clears an episode. An unreadable
+standing or failed transition write likewise leaves pickup deferred.
+A committed transition needs no transport acknowledgement to take effect.
+Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
 <!-- /planned:disk-headroom-guard -->
 
 #### Standing-agent session binding
