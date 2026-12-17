@@ -111,7 +111,7 @@ pub fn events_status_json(home: &Home) -> serde_json::Value {
                         "inspect `last_error` and run `instrukt install --check` and `instrukt install`; pre-migration backups remain under `~/.instrukt/backups/pre-migrate-*`",
                     ),
                     Some(UpdateFailureStage::Install) => Some(
-                        "inspect `last_error`; the previous binary remains intact and will retry on the next due poll, or run the release installer manually",
+                        "inspect `last_error`; the previous binary remains intact, newer published releases remain eligible as fallback, and a changed canonical main revision or resolved prerequisite retries on a later due pass",
                     ),
                     Some(UpdateFailureStage::Poll) | None => Some(
                         "inspect `last_error` and restore access to GitHub Releases or repair global configuration",

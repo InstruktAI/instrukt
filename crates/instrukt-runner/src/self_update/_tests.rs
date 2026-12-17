@@ -350,7 +350,7 @@ fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
     };
 
     let mut poll_up = make_failed(UpdateFailureStage::Poll);
-    settle_failure_after_poll(&mut poll_up, &PollAction::UpToDate);
+    settle_failure_after_poll(&mut poll_up, &PollAction::UpToDate, false);
     assert_eq!(poll_up.last_outcome, Some(UpdateOutcome::Ok));
     assert_eq!(poll_up.failure_stage, None);
     assert_eq!(poll_up.last_error, None);
@@ -373,7 +373,7 @@ fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
         assets: Vec::new(),
     }));
     let mut poll_offer = make_failed(UpdateFailureStage::Poll);
-    settle_failure_after_poll(&mut poll_offer, &dummy_install);
+    settle_failure_after_poll(&mut poll_offer, &dummy_install, false);
     assert_eq!(poll_offer.last_outcome, Some(UpdateOutcome::Ok));
     assert_eq!(poll_offer.failure_stage, None);
     assert_eq!(
@@ -394,12 +394,22 @@ fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_cl
     };
 
     let mut install_up = make_failed(UpdateFailureStage::Install);
-    settle_failure_after_poll(&mut install_up, &PollAction::UpToDate);
+    settle_failure_after_poll(&mut install_up, &PollAction::UpToDate, false);
     assert_eq!(install_up.last_outcome, Some(UpdateOutcome::Ok));
     assert_eq!(install_up.failure_stage, None);
     assert_eq!(
         install_up.notified_failure_episode.as_deref(),
         Some(format!("install:{active}").as_str())
+    );
+
+    // When a local obstruction still holds, an unchanged published UpToDate
+    // must NOT clear the recorded Install failure.
+    let mut local_blocked = make_failed(UpdateFailureStage::Install);
+    settle_failure_after_poll(&mut local_blocked, &PollAction::UpToDate, true);
+    assert_eq!(local_blocked.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(
+        local_blocked.failure_stage,
+        Some(UpdateFailureStage::Install)
     );
 
     let dummy_install = PollAction::Install(Box::new(InstallTarget {
@@ -416,7 +426,7 @@ fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_cl
         assets: Vec::new(),
     }));
     let mut install_offer = make_failed(UpdateFailureStage::Install);
-    settle_failure_after_poll(&mut install_offer, &dummy_install);
+    settle_failure_after_poll(&mut install_offer, &dummy_install, false);
     assert_eq!(install_offer.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(
         install_offer.failure_stage,
@@ -424,12 +434,12 @@ fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_cl
     );
 
     let mut converge = make_failed(UpdateFailureStage::Converge);
-    settle_failure_after_poll(&mut converge, &PollAction::UpToDate);
+    settle_failure_after_poll(&mut converge, &PollAction::UpToDate, false);
     assert_eq!(converge.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(converge.failure_stage, Some(UpdateFailureStage::Converge));
 
     let mut assessment = make_failed(UpdateFailureStage::Assessment);
-    settle_failure_after_poll(&mut assessment, &PollAction::UpToDate);
+    settle_failure_after_poll(&mut assessment, &PollAction::UpToDate, false);
     assert_eq!(assessment.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(
         assessment.failure_stage,
@@ -440,7 +450,205 @@ fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_cl
     settle_failure_after_poll(
         &mut poll_unavail,
         &PollAction::TemporaryUnavailable("503".into()),
+        false,
     );
     assert_eq!(poll_unavail.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(poll_unavail.failure_stage, Some(UpdateFailureStage::Poll));
+}
+
+#[test]
+fn local_edge_poll_rejects_older_caches_etag_then_rejoins_at_equality_with_newer_main() {
+    let target = host_target_triple().unwrap();
+    let sha_a = "1".repeat(40);
+    let sha_b = "2".repeat(40);
+    let sha_c = "3".repeat(40);
+    let sum = "a".repeat(64);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let base_bg = base.clone();
+    let sha_a_bg = sha_a.clone();
+    let sha_b_bg = sha_b.clone();
+    let sha_c_bg = sha_c.clone();
+    let server = std::thread::spawn(move || {
+        let respond = |mut stream: std::net::TcpStream,
+                       status: &str,
+                       etag: Option<&str>,
+                       body: &str| {
+            let etag_hdr = etag.map(|e| format!("ETag: {e}\r\n")).unwrap_or_default();
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{etag_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        };
+        let mut phase = 0usize;
+        // Phase 1: release(edge.A) + SHA256SUMS + ref/tags/edge(A) + ref/heads/main(B) + compare(A..B=ahead) + compare(B..A=behind) = 6 reqs
+        // Phase 2: conditional 304 on edge.A = 1 req (0 ancestry calls!)
+        // Phase 3: release(edge.B) + SHA256SUMS + ref/tags/edge(B) + ref/heads/main(C) + compare(B..C=ahead) [active==B elides 2nd compare!] = 5 reqs
+        for _ in 0..12 {
+            let (stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let mut s = stream;
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("");
+            let has_etag_a = req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().contains("if-none-match: \"etag-a\""));
+
+            if path == "/repos/InstruktAI/instrukt/releases/tags/edge" {
+                phase += 1;
+                if phase == 1 {
+                    let body = serde_json::json!({
+                        "tag_name": "edge",
+                        "draft": false,
+                        "prerelease": true,
+                        "assets": [
+                            {"name": "SHA256SUMS", "browser_download_url": format!("{base_bg}/dl/sums-a"), "updated_at": "2030-01-01T10:00:00Z"},
+                            {"name": format!("instrukt-v0.1.0-edge.{}-{target}.tar.gz", &sha_a_bg[..12]), "browser_download_url": format!("{base_bg}/dl/a.tar.gz")}
+                        ]
+                    }).to_string();
+                    respond(s, "200 OK", Some("\"etag-a\""), &body);
+                } else if phase == 2 {
+                    assert!(
+                        has_etag_a,
+                        "expected conditional If-None-Match on settled older edge"
+                    );
+                    respond(s, "304 Not Modified", None, "");
+                } else {
+                    let body = serde_json::json!({
+                        "tag_name": "edge",
+                        "draft": false,
+                        "prerelease": true,
+                        "assets": [
+                            {"name": "SHA256SUMS", "browser_download_url": format!("{base_bg}/dl/sums-b"), "updated_at": "2030-01-01T11:00:00Z"},
+                            {"name": format!("instrukt-v0.1.0-edge.{}-{target}.tar.gz", &sha_b_bg[..12]), "browser_download_url": format!("{base_bg}/dl/b.tar.gz")}
+                        ]
+                    }).to_string();
+                    respond(s, "200 OK", Some("\"etag-b\""), &body);
+                }
+            } else if path == "/dl/sums-a" {
+                let text = format!(
+                    "{sum}  instrukt-v0.1.0-edge.{}-{target}.tar.gz\n",
+                    &sha_a_bg[..12]
+                );
+                respond(s, "200 OK", None, &text);
+            } else if path == "/dl/sums-b" {
+                let text = format!(
+                    "{sum}  instrukt-v0.1.0-edge.{}-{target}.tar.gz\n",
+                    &sha_b_bg[..12]
+                );
+                respond(s, "200 OK", None, &text);
+            } else if path == "/repos/InstruktAI/instrukt/git/ref/tags/edge" {
+                let sha = if phase == 1 { &sha_a_bg } else { &sha_b_bg };
+                respond(
+                    s,
+                    "200 OK",
+                    None,
+                    &serde_json::json!({"object":{"sha": sha, "type": "commit"}}).to_string(),
+                );
+            } else if path == "/repos/InstruktAI/instrukt/git/ref/heads/main" {
+                let sha = if phase == 1 { &sha_b_bg } else { &sha_c_bg };
+                respond(
+                    s,
+                    "200 OK",
+                    None,
+                    &serde_json::json!({"object":{"sha": sha, "type": "commit"}}).to_string(),
+                );
+            } else if path.contains(&format!("{sha_a_bg}...{sha_b_bg}"))
+                || path.contains(&format!("{sha_b_bg}...{sha_c_bg}"))
+            {
+                respond(
+                    s,
+                    "200 OK",
+                    None,
+                    &serde_json::json!({"status": "ahead"}).to_string(),
+                );
+            } else if path.contains(&format!("{sha_b_bg}...{sha_a_bg}")) {
+                respond(
+                    s,
+                    "200 OK",
+                    None,
+                    &serde_json::json!({"status": "behind"}).to_string(),
+                );
+            } else {
+                panic!("unexpected loopback request path: {path}");
+            }
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: edge\ngithub:\n  api_url: {base}\n"
+    );
+    fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
+    let config = Configuration::load_global(&home).unwrap();
+    let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
+    let mut state = SelfUpdateState::default();
+    let active = format!("0.1.0+local.{sha_b}");
+
+    let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+    let meter = instrukt_outside::CallMeter::new();
+    let cx0 = PassContext {
+        home: &home,
+        config: &config,
+        env: &env,
+        company: None,
+        meter: Some(&meter),
+        now: t0,
+    };
+
+    // Pass 1: older edge.A must not displace local.B, and ETag is retained.
+    assert_eq!(
+        poll_channel(&cx0, &mut state, &active, None),
+        PollAction::UpToDate
+    );
+    assert_eq!(state.etag.as_deref(), Some("\"etag-a\""));
+
+    // Pass 2: settled 304 costs 1 release read and 0 ancestry reads.
+    let t1: Timestamp = "2030-01-01T12:06:00Z".parse().unwrap();
+    let cx1 = PassContext { now: t1, ..cx0 };
+    assert_eq!(
+        poll_channel(&cx1, &mut state, &active, None),
+        PollAction::UpToDate
+    );
+
+    // Pass 3: edge.B catches up (even with newer main C) -> rejoin wins with 1 compare elided.
+    let t2: Timestamp = "2030-01-01T12:12:00Z".parse().unwrap();
+    let cx2 = PassContext { now: t2, ..cx0 };
+    let PollAction::Install(install) = poll_channel(&cx2, &mut state, &active, None) else {
+        panic!("expected rejoin Install for equal-commit published edge");
+    };
+    assert_eq!(
+        install.expected_release,
+        format!("0.1.0+edge.{}", &sha_b[..12])
+    );
+    assert!(state.etag.is_none());
+
+    server.join().unwrap();
+
+    // Verify per-caller accounting distinguishes release vs ancestry calls.
+    let snap = meter.drain();
+    let release_calls: u64 = snap
+        .counts
+        .iter()
+        .filter(|r| r.caller == "runner.self_update")
+        .map(|r| r.count)
+        .sum();
+    let ancestry_calls: u64 = snap
+        .counts
+        .iter()
+        .filter(|r| r.caller == _ancestry::ANCESTRY_CALLER && r.charged)
+        .map(|r| r.count)
+        .sum();
+    assert_eq!(release_calls, 5); // 3 release metadata + 2 SHA256SUMS
+    assert_eq!(ancestry_calls, 7); // 4 in pass 1 + 0 in pass 2 + 3 in pass 3
 }

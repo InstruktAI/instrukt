@@ -4,6 +4,7 @@
 //! (`project/instrukt/spec/feature/runner/self-update`).
 
 pub(crate) mod _admit;
+pub(crate) mod _ancestry;
 pub(crate) mod _checkout;
 pub(crate) mod _install;
 pub(crate) mod _poll;
@@ -28,15 +29,17 @@ use crate::state::RunnerState;
 use crate::transport::EventScope;
 
 pub use _admit::{
-    AdmissionError, EdgeDecision, EdgeManifest, ParsedChecksum, ReleaseAsset, ReleaseRecord,
-    SUPPORTED_TARGETS, StableDecision, StableRelease, evaluate_edge, evaluate_stable,
-    has_reached_held, host_target_triple, parse_checksum_for_target,
+    AdmissionError, Ancestry, BuildIdentityVersion, EdgeAdmissionInput, EdgeDecision, EdgeManifest,
+    EdgeSourceDecision, ParsedChecksum, ReleaseAsset, ReleaseRecord, SUPPORTED_TARGETS,
+    StableDecision, StableRelease, decide_edge_update, evaluate_edge, evaluate_stable,
+    has_reached_held, host_target_triple, parse_build_identity, parse_checksum_for_target,
 };
 pub use _poll::RELEASE_REPOSITORY;
 pub use _standing::{Standing, events_status_json};
 pub use _state::{
-    ConvergenceStage, HeldRelease, MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence,
-    STATE_SCHEMA_VERSION, SelfUpdateState, UpdateOutcome, read_state, write_state,
+    ConvergenceStage, FailedLocalBuild, HeldRelease, LocalFailureCause,
+    MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, STATE_SCHEMA_VERSION, SelfUpdateState,
+    UpdateOutcome, read_state, write_state,
 };
 
 /// Verified release target selected by channel admission for installation.
@@ -117,6 +120,162 @@ pub struct PassContext<'a> {
     pub now: Timestamp,
 }
 
+/// Parsed published `edge` release metadata and target manifest retained
+/// between observation and combined settlement.
+#[derive(Debug, Clone)]
+pub(crate) struct ObservedEdgeRelease {
+    pub manifest: EdgeManifest,
+    pub release: ReleaseRecord,
+    pub checksums: String,
+    pub etag: Option<String>,
+}
+
+impl ObservedEdgeRelease {
+    pub(crate) fn into_install_target(self, edge: EdgeManifest) -> InstallTarget {
+        let archive_url = self
+            .release
+            .assets
+            .iter()
+            .find(|a| a.name == edge.archive_name)
+            .map(|a| a.download_url.clone());
+        let checksums_url = self
+            .release
+            .assets
+            .iter()
+            .find(|a| a.name == "SHA256SUMS")
+            .map(|a| a.download_url.clone())
+            .unwrap_or_default();
+        InstallTarget {
+            channel: ReleaseChannel::Edge,
+            expected_release: edge.identity,
+            tag: self.release.tag_name,
+            checksums_url,
+            preloaded_checksums: Some(self.checksums),
+            archive_url,
+            archive_name: Some(edge.archive_name),
+            expected_sha256: Some(edge.sha256),
+            asset_updated_at: edge.asset_updated_at,
+            response_etag: self.etag,
+            assets: self.release.assets,
+        }
+    }
+}
+
+/// Result of observing the published `edge` release without committing the
+/// ETag validator or settling prior failures yet.
+#[derive(Debug, Clone)]
+pub(crate) enum EdgeObservation {
+    NotDue,
+    NotModified,
+    Observed(Box<ObservedEdgeRelease>),
+    TemporaryUnavailable(String),
+    Failed(String),
+}
+
+/// Observes the published `edge` release without settling `state.etag` or
+/// clearing prior failures, so callers can combine it with local canonical
+/// `main` evidence before committing a single decision.
+pub(crate) fn observe_edge_release(
+    cx: &PassContext<'_>,
+    state: &mut SelfUpdateState,
+    api_url: &str,
+    gate: Option<&instrukt_outside::Gate>,
+    allow_etag: bool,
+) -> EdgeObservation {
+    let PassContext { now, meter, .. } = *cx;
+    match _poll::poll_releases_with_etag_mode(
+        ReleaseChannel::Edge,
+        api_url,
+        state,
+        now,
+        gate,
+        meter,
+        allow_etag,
+    ) {
+        _poll::PollResult::NotDue => EdgeObservation::NotDue,
+        _poll::PollResult::NotModified { next_poll_at } => {
+            record_poll_scope(state, ReleaseChannel::Edge, api_url);
+            state.last_checked_at = Some(now);
+            state.next_poll_at = Some(next_poll_at);
+            EdgeObservation::NotModified
+        }
+        _poll::PollResult::TemporaryUnavailable {
+            reason,
+            next_poll_at,
+        } => {
+            let redacted = _state::redact_error(&reason);
+            record_poll_scope(state, ReleaseChannel::Edge, api_url);
+            state.last_checked_at = Some(now);
+            state.next_poll_at = Some(next_poll_at);
+            tracing::warn!(
+                event = "self_update_poll_unavailable",
+                channel = ReleaseChannel::Edge.as_str(),
+                reason = %redacted,
+                next_poll_at = %next_poll_at,
+            );
+            EdgeObservation::TemporaryUnavailable(redacted)
+        }
+        _poll::PollResult::Failed {
+            reason,
+            next_poll_at,
+        } => {
+            let redacted = _state::redact_error(&reason);
+            record_poll_scope(state, ReleaseChannel::Edge, api_url);
+            state.last_checked_at = Some(now);
+            state.next_poll_at = Some(next_poll_at);
+            record_poll_failure(state, &redacted, now);
+            EdgeObservation::Failed(redacted)
+        }
+        _poll::PollResult::Edge {
+            release,
+            checksums,
+            checksums_updated_at,
+            etag,
+            next_poll_at,
+        } => {
+            record_poll_scope(state, ReleaseChannel::Edge, api_url);
+            state.last_checked_at = Some(now);
+            state.next_poll_at = Some(next_poll_at);
+            let target = match host_target_triple() {
+                Ok(target) => target,
+                Err(error) => {
+                    state.etag = None;
+                    let redacted = _state::redact_error(&error.to_string());
+                    record_poll_failure(state, &redacted, now);
+                    return EdgeObservation::Failed(redacted);
+                }
+            };
+            let parsed = match parse_checksum_for_target(&checksums, target) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    state.etag = None;
+                    let redacted = _state::redact_error(&error.to_string());
+                    record_poll_failure(state, &redacted, now);
+                    return EdgeObservation::Failed(redacted);
+                }
+            };
+            let manifest = EdgeManifest {
+                identity: parsed.identity,
+                archive_name: parsed.archive_name,
+                sha256: parsed.sha256,
+                asset_updated_at: checksums_updated_at,
+            };
+            EdgeObservation::Observed(Box::new(ObservedEdgeRelease {
+                manifest,
+                release,
+                checksums,
+                etag,
+            }))
+        }
+        _poll::PollResult::Stable { .. } => {
+            state.etag = None;
+            let reason = "unexpected stable response while polling edge channel".to_owned();
+            record_poll_failure(state, &reason, now);
+            EdgeObservation::Failed(reason)
+        }
+    }
+}
+
 /// Polls GitHub Releases for `channel`, updates `state` with ETag/cadence and
 /// any held breaking release (emitting `instrukt.installation.release_held` and
 /// unattended `runner.notify` anomaly as required), and returns the next
@@ -139,6 +298,10 @@ pub fn poll_channel(
             return PollAction::Failed(reason);
         }
     };
+    if channel != ReleaseChannel::Edge {
+        // Switching away from edge drops local-edge applicability.
+        state.failed_local_build = None;
+    }
     let api_url = match config.github_api_url() {
         Ok(url) => url.trim().trim_end_matches('/').to_owned(),
         Err(error) => {
@@ -147,6 +310,14 @@ pub fn poll_channel(
             return PollAction::Failed(reason);
         }
     };
+
+    if channel == ReleaseChannel::Edge {
+        let obs = observe_edge_release(cx, state, &api_url, gate, true);
+        let action = settle_published_edge_only(cx, state, active_release, &api_url, obs);
+        let local_obstruction_holds = state.failed_local_build.is_some();
+        settle_failure_after_poll(state, &action, local_obstruction_holds);
+        return action;
+    }
 
     let action = match _poll::poll_releases(channel, &api_url, state, now, gate, meter) {
         _poll::PollResult::NotDue => PollAction::NotDue,
@@ -239,102 +410,184 @@ pub fn poll_channel(
                 }
             }
         }
-        _poll::PollResult::Edge {
-            release,
-            checksums,
-            checksums_updated_at,
-            etag,
-            next_poll_at,
-        } => {
-            record_poll_scope(state, channel, &api_url);
-            state.last_checked_at = Some(now);
-            state.next_poll_at = Some(next_poll_at);
-            let target = match host_target_triple() {
-                Ok(target) => target,
-                Err(error) => {
-                    state.etag = None;
-                    let redacted = _state::redact_error(&error.to_string());
-                    record_poll_failure(state, &redacted, now);
-                    return PollAction::Failed(redacted);
-                }
-            };
-            let parsed = match parse_checksum_for_target(&checksums, target) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    state.etag = None;
-                    let redacted = _state::redact_error(&error.to_string());
-                    record_poll_failure(state, &redacted, now);
-                    return PollAction::Failed(redacted);
-                }
-            };
-            let manifest = EdgeManifest {
-                identity: parsed.identity.clone(),
-                archive_name: parsed.archive_name.clone(),
-                sha256: parsed.sha256.clone(),
-                asset_updated_at: checksums_updated_at.clone(),
-            };
-            match evaluate_edge(
-                active_release,
-                &manifest,
-                &state.applied_edge_identities,
-                state.last_applied_asset_updated_at.as_deref(),
+        _poll::PollResult::Edge { .. } => {
+            state.etag = None;
+            let reason = "unexpected edge response while polling stable channel".to_owned();
+            record_poll_failure(state, &reason, now);
+            PollAction::Failed(reason)
+        }
+    };
+    settle_failure_after_poll(state, &action, false);
+    action
+}
+
+fn settle_published_edge_only(
+    cx: &PassContext<'_>,
+    state: &mut SelfUpdateState,
+    active_release: &str,
+    api_url: &str,
+    obs: EdgeObservation,
+) -> PollAction {
+    let observed = match obs {
+        EdgeObservation::NotDue => return PollAction::NotDue,
+        EdgeObservation::NotModified => return PollAction::UpToDate,
+        EdgeObservation::TemporaryUnavailable(reason) => {
+            return PollAction::TemporaryUnavailable(reason);
+        }
+        EdgeObservation::Failed(reason) => return PollAction::Failed(reason),
+        EdgeObservation::Observed(observed) => *observed,
+    };
+
+    let active_id = match parse_build_identity(active_release) {
+        Ok(id) => id,
+        Err(error) => {
+            state.etag = None;
+            let redacted = _state::redact_error(&error.to_string());
+            record_poll_failure(state, &redacted, cx.now);
+            return PollAction::Failed(redacted);
+        }
+    };
+    if let BuildIdentityVersion::LocalEdge { ref sha40, .. } = active_id
+        && state
+            .failed_local_build
+            .as_ref()
+            .is_some_and(|failed| failed.commit == *sha40)
+    {
+        state.failed_local_build = None;
+    }
+
+    let pub_id = match parse_build_identity(&observed.manifest.identity) {
+        Ok(id) => id,
+        Err(error) => {
+            state.etag = None;
+            let redacted = _state::redact_error(&error.to_string());
+            record_poll_failure(state, &redacted, cx.now);
+            return PollAction::Failed(redacted);
+        }
+    };
+
+    let (published_on_main, published_vs_active) = match (&active_id, &pub_id) {
+        (
+            BuildIdentityVersion::LocalEdge {
+                core: active_core,
+                sha40: active_sha40,
+            },
+            BuildIdentityVersion::PublishedEdge {
+                core: pub_core,
+                sha12: pub_sha12,
+            },
+        ) if pub_core >= active_core => {
+            match _ancestry::prove_published_against_local_remote(
+                api_url,
+                active_sha40,
+                pub_sha12,
+                cx.now,
+                cx.meter,
             ) {
-                Ok(EdgeDecision::UpToDate) => {
-                    state.etag = etag;
-                    PollAction::UpToDate
+                Ok(proof) => {
+                    state.next_poll_at = Some(
+                        state
+                            .next_poll_at
+                            .map_or(proof.next_poll_at, |cur| cur.max(proof.next_poll_at)),
+                    );
+                    (
+                        Some(proof.published_on_main),
+                        Some(proof.published_vs_active),
+                    )
                 }
-                Ok(EdgeDecision::Update(edge)) => {
+                Err(_ancestry::RemoteAncestryError::TemporaryUnavailable {
+                    reason,
+                    next_poll_at,
+                }) => {
                     state.etag = None;
-                    let archive_url = release
-                        .assets
-                        .iter()
-                        .find(|a| a.name == edge.archive_name)
-                        .map(|a| a.download_url.clone());
-                    let checksums_url = release
-                        .assets
-                        .iter()
-                        .find(|a| a.name == "SHA256SUMS")
-                        .map(|a| a.download_url.clone())
-                        .unwrap_or_default();
-                    PollAction::Install(Box::new(InstallTarget {
-                        channel: ReleaseChannel::Edge,
-                        expected_release: edge.identity,
-                        tag: release.tag_name,
-                        checksums_url,
-                        preloaded_checksums: Some(checksums),
-                        archive_url,
-                        archive_name: Some(edge.archive_name),
-                        expected_sha256: Some(edge.sha256),
-                        asset_updated_at: edge.asset_updated_at,
-                        response_etag: etag,
-                        assets: release.assets,
-                    }))
+                    state.next_poll_at = Some(
+                        state
+                            .next_poll_at
+                            .map_or(next_poll_at, |cur| cur.max(next_poll_at)),
+                    );
+                    let redacted = _state::redact_error(&reason);
+                    tracing::warn!(
+                        event = "self_update_ancestry_unavailable",
+                        reason = %redacted,
+                        next_poll_at = %next_poll_at,
+                    );
+                    return PollAction::TemporaryUnavailable(redacted);
                 }
-                Err(error) => {
+                Err(_ancestry::RemoteAncestryError::Defect {
+                    reason,
+                    next_poll_at,
+                }) => {
                     state.etag = None;
-                    let redacted = _state::redact_error(&error.to_string());
-                    record_poll_failure(state, &redacted, now);
-                    PollAction::Failed(redacted)
+                    state.next_poll_at = Some(
+                        state
+                            .next_poll_at
+                            .map_or(next_poll_at, |cur| cur.max(next_poll_at)),
+                    );
+                    let redacted = _state::redact_error(&reason);
+                    record_poll_failure(state, &redacted, cx.now);
+                    return PollAction::Failed(redacted);
                 }
             }
         }
+        _ => (None, None),
     };
-    settle_failure_after_poll(state, &action);
-    action
+
+    let input = EdgeAdmissionInput {
+        active_raw: active_release,
+        active: &active_id,
+        published: Some(&observed.manifest),
+        published_on_main,
+        published_vs_active,
+        observed_tip: None,
+        tip_vs_active: None,
+        tip_vs_published: None,
+        local_blocked: false,
+        failed_local: state.failed_local_build.as_ref(),
+        available_disk_bytes: None,
+        applied_history: &state.applied_edge_identities,
+        last_applied_asset_updated_at: state.last_applied_asset_updated_at.as_deref(),
+    };
+    match decide_edge_update(&input) {
+        Ok(EdgeSourceDecision::UpToDate { withhold_etag }) => {
+            state.etag = if withhold_etag { None } else { observed.etag };
+            PollAction::UpToDate
+        }
+        Ok(EdgeSourceDecision::InstallPublished(edge)) => {
+            state.etag = None;
+            PollAction::Install(Box::new(observed.into_install_target(edge)))
+        }
+        Ok(EdgeSourceDecision::BuildLocal { .. }) => {
+            state.etag = None;
+            PollAction::UpToDate
+        }
+        Err(error) => {
+            state.etag = None;
+            let redacted = _state::redact_error(&error.to_string());
+            record_poll_failure(state, &redacted, cx.now);
+            PollAction::Failed(redacted)
+        }
+    }
 }
 
 /// Ends a recorded failure only when the stage it names proceeds again,
 /// leaving `notified_failure_episode` intact (`runner` domain, *A recorded
-/// failure stands only while it holds*).
-fn settle_failure_after_poll(state: &mut SelfUpdateState, action: &PollAction) {
+/// failure stands only while it holds*). When a local-build obstruction still
+/// holds on `edge`, an unchanged published `UpToDate` must not clear the
+/// recorded `Install` failure.
+fn settle_failure_after_poll(
+    state: &mut SelfUpdateState,
+    action: &PollAction,
+    local_obstruction_holds: bool,
+) {
     if state.last_outcome != Some(UpdateOutcome::Failed) {
         return;
     }
     let clears = match action {
-        PollAction::UpToDate => matches!(
-            state.failure_stage,
-            Some(UpdateFailureStage::Poll | UpdateFailureStage::Install)
-        ),
+        PollAction::UpToDate => match state.failure_stage {
+            Some(UpdateFailureStage::Poll) => true,
+            Some(UpdateFailureStage::Install) => !local_obstruction_holds,
+            _ => false,
+        },
         PollAction::Install(_) => state.failure_stage == Some(UpdateFailureStage::Poll),
         PollAction::NotDue | PollAction::TemporaryUnavailable(_) | PollAction::Failed(_) => false,
     };

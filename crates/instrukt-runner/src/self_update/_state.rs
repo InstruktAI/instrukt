@@ -68,6 +68,73 @@ impl From<&HeldRelease> for HeldReleaseSummary {
     }
 }
 
+/// Typed cause of a failed or blocked local canonical `main` build attempt.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LocalFailureCause {
+    /// Missing host verification prerequisite or launch refusal; rechecked
+    /// cheaply on later due passes without fetching source or dependencies.
+    Preflight,
+    /// Insufficient disk headroom; retrying the same tip requires at least
+    /// `required_free_bytes` available on the affected volume.
+    Disk { required_free_bytes: u64 },
+    /// Host release compilation failed on this exact canonical commit.
+    Build,
+    /// Host workspace test suite failed on this exact canonical commit.
+    Test,
+}
+
+/// Bounded external-bookkeeping record of the most recent failed local
+/// canonical `main` build (`project/instrukt/spec/domain/runner`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FailedLocalBuild {
+    pub commit: String,
+    pub cause: LocalFailureCause,
+}
+
+impl FailedLocalBuild {
+    pub fn validate(&self) -> Result<(), String> {
+        if !is_full_commit_sha(&self.commit) {
+            return Err(format!(
+                "failed_local_build.commit must be 40 lowercase hex chars (got `{}`)",
+                self.commit
+            ));
+        }
+        if let LocalFailureCause::Disk {
+            required_free_bytes,
+        } = self.cause
+            && required_free_bytes == 0
+        {
+            return Err("failed_local_build disk budget must be positive".into());
+        }
+        Ok(())
+    }
+
+    /// Whether this failed revision suppresses rebuilding `tip` without a
+    /// changed canonical commit (for `Build`/`Test`) or without meeting the
+    /// recorded headroom threshold (for `Disk`). `Preflight` is rechecked
+    /// cheaply on every due pass.
+    pub fn blocks_same_tip(&self, tip: &str, available_bytes: Option<u64>) -> bool {
+        if self.commit != tip {
+            return false;
+        }
+        match self.cause {
+            LocalFailureCause::Build | LocalFailureCause::Test => true,
+            LocalFailureCause::Disk {
+                required_free_bytes,
+            } => available_bytes.is_none_or(|avail| avail < required_free_bytes),
+            LocalFailureCause::Preflight => false,
+        }
+    }
+}
+
+pub(crate) fn is_full_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Bounded local self-update bookkeeping persisted atomically (`0600`) under
 /// `state/self-update.lock` outside `state/instrukt.db`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -113,6 +180,8 @@ pub struct SelfUpdateState {
     pub last_error: Option<String>,
     #[serde(default)]
     pub pending_convergence: Option<PendingConvergence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_local_build: Option<FailedLocalBuild>,
 }
 
 impl Default for SelfUpdateState {
@@ -139,6 +208,7 @@ impl Default for SelfUpdateState {
             failure_stage: None,
             last_error: None,
             pending_convergence: None,
+            failed_local_build: None,
         }
     }
 }
@@ -223,6 +293,14 @@ pub fn read_state(home: &Home) -> Result<Option<SelfUpdateState>, UpdateStanding
                 STATE_SCHEMA_VERSION,
                 instrukt_core::INSTALLER_COMMAND
             ),
+        });
+    }
+    if let Some(ref failed) = state.failed_local_build
+        && let Err(reason) = failed.validate()
+    {
+        return Err(UpdateStandingError {
+            path: raw_path,
+            reason: format!("invalid self-update state: {reason}"),
         });
     }
     Ok(Some(state))
