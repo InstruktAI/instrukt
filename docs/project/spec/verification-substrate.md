@@ -40,8 +40,21 @@ toolchain, linker, Python and test server required by
 `project/instrukt/spec/domain/runner`. Keep the machine's disk floor intact
 (`general/policy/shared-machine-resources`).
 
-This surface shows replacement, assessment and standing across wakes. It
-cannot establish live release authority, a production service restart,
+Keep the slot alive beyond the launching tick. Hold host work at a
+controlled barrier so a second wake can advance while the first update
+is running. Observe the worker's terminal effect and reap the slot's
+processes before teardown. For a systemd user timer, isolate `systemd-run`
+alongside the other scheduler commands. A recording substitute can show
+the requested handoff. Only a disposable native manager can establish
+survival after the wake job exits.
+
+Loopback Git HTTP and sparse registry fixtures expose request counts
+inside tool operations for comparison with the caller totals in
+`instrukt status` (`project/instrukt/design/architecture/outside-gate`).
+Keep traffic and credentials out of the evidence.
+
+This surface shows replacement, assessment and standing across wakes.
+It cannot establish live release authority, a production service restart,
 hosted schedule delivery or the peak cost of compiling the full product.
 <!-- /planned:self-update-from-checkout -->
 

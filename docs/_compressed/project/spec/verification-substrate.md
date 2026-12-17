@@ -1,5 +1,5 @@
 ---
-source_sha256: 7210c20387c6abe4a5716d0d07f3f9d4b92fd8f30e393cb8d2449e681bf0c93e
+source_sha256: 7d169fdd27e7954122d3d55f705c7124e98aa3cc43c86b248c81286166fb9a2f
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -10,6 +10,8 @@ model: gpt-6.3-astra
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
 ### Local self-update
 - MUST use isolated runner slot, explicit private install dir, adopted temp checkout and separate bare Git repo; route canonical remote at Git process boundary, release and ancestry answers over loopback; small locked workspace with real host tests and development executable keeps run finite; supply native toolchain, linker, Python and test server (`project/instrukt/spec/domain/runner`); keep disk floor (`general/policy/shared-machine-resources`).
+- MUST keep slot alive past launching tick, hold host work at controlled barrier for second wake to advance during update, observe terminal worker effect and reap slot processes before teardown; systemd user timer -> isolate `systemd-run` with scheduler commands; recording substitute shows requested handoff, only disposable native manager establishes survival after wake job exits.
+- loopback Git HTTP and sparse registry fixtures expose requests inside tool operations for comparison with `instrukt status` caller totals (`project/instrukt/design/architecture/outside-gate`); NEVER include traffic or credentials in evidence.
 - shows replacement, assessment and standing across wakes; blind spots = live release authority, production service restart, hosted schedule delivery, peak full-product compilation cost.
 ### Conversation links in GitHub reflection
 - MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
