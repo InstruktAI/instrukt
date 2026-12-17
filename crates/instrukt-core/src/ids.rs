@@ -117,6 +117,14 @@ identifier!(
 );
 
 identifier!(
+    /// Fresh identifier published with one assessed outside-contribution offer.
+    OfferId,
+    "offer id",
+    is_offer_id,
+    "16 lowercase hexadecimal characters"
+);
+
+identifier!(
     /// A published knowledge domain (`general`, `sdlc`, …), or `system`, which is
     /// addressed like one.
     DomainName,
@@ -228,6 +236,13 @@ impl std::borrow::Borrow<str> for ProfileName {
 }
 fn is_nonblank(value: &str) -> bool {
     !value.trim().is_empty()
+}
+
+fn is_offer_id(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// One session of one runtime, written `{runtime}:{id}`: the form artifact

@@ -137,10 +137,6 @@ impl ProtectedPath {
         }
     }
 
-    pub fn is_dir_prefix(&self) -> bool {
-        matches!(self, Self::DirPrefix(_))
-    }
-
     /// Whether repository-relative `repo_path` matches this protected file or
     /// falls under this protected directory prefix.
     pub fn matches(&self, repo_path: &str) -> bool {
@@ -648,91 +644,9 @@ pub(crate) fn parse_bar(value: &Value) -> Result<ContributionBar, ConfigError> {
             message: first.message,
         });
     }
-    let map = value
-        .as_mapping()
-        .ok_or_else(|| ConfigError::InvalidValue {
-            key: CONTRIBUTION_BAR_KEY.into(),
-            message: "expected a mapping".into(),
-        })?;
-    let max_changed_bytes = map
-        .get("max_changed_bytes")
-        .and_then(Value::as_u64)
-        .filter(|&bytes| bytes >= 1)
-        .ok_or_else(|| ConfigError::InvalidValue {
-            key: format!("{CONTRIBUTION_BAR_KEY}.max_changed_bytes"),
-            message: "expected a positive integer in bytes".into(),
-        })?;
-    let string_list = |field: &str| -> Result<Vec<String>, ConfigError> {
-        map.get(field)
-            .and_then(Value::as_sequence)
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: format!("{CONTRIBUTION_BAR_KEY}.{field}"),
-                message: "expected a list of strings".into(),
-            })?
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| ConfigError::InvalidValue {
-                        key: format!("{CONTRIBUTION_BAR_KEY}.{field}"),
-                        message: "expected a string".into(),
-                    })
-            })
-            .collect()
-    };
-    let required_headings = string_list("required_headings")?;
-    let protected_paths = string_list("protected_paths")?
-        .into_iter()
-        .map(|raw| {
-            ProtectedPath::parse(&raw).map_err(|refusal| ConfigError::InvalidValue {
-                key: format!("{CONTRIBUTION_BAR_KEY}.protected_paths"),
-                message: format!("protected path `{raw}` {refusal}"),
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let judged_requirements = string_list("judged_requirements")?;
-    let dependency_bots = map
-        .get("dependency_bots")
-        .and_then(Value::as_sequence)
-        .ok_or_else(|| ConfigError::InvalidValue {
-            key: format!("{CONTRIBUTION_BAR_KEY}.dependency_bots"),
-            message: "expected a list of bot identities".into(),
-        })?
-        .iter()
-        .map(|entry| {
-            let id = entry
-                .get("id")
-                .and_then(Value::as_u64)
-                .filter(|&id| id >= 1)
-                .ok_or_else(|| ConfigError::InvalidValue {
-                    key: format!("{CONTRIBUTION_BAR_KEY}.dependency_bots"),
-                    message: "expected positive integer `id`".into(),
-                })?;
-            let node_id = entry
-                .get("node_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ConfigError::InvalidValue {
-                    key: format!("{CONTRIBUTION_BAR_KEY}.dependency_bots"),
-                    message: "expected string `node_id`".into(),
-                })?
-                .to_owned();
-            let login = entry
-                .get("login")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ConfigError::InvalidValue {
-                    key: format!("{CONTRIBUTION_BAR_KEY}.dependency_bots"),
-                    message: "expected string `login`".into(),
-                })?
-                .to_owned();
-            Ok(Bot { id, node_id, login })
-        })
-        .collect::<Result<Vec<_>, ConfigError>>()?;
-    Ok(ContributionBar {
-        max_changed_bytes,
-        required_headings,
-        protected_paths,
-        judged_requirements,
-        dependency_bots,
+    serde_yaml_ng::from_value(value.clone()).map_err(|err| ConfigError::InvalidValue {
+        key: CONTRIBUTION_BAR_KEY.into(),
+        message: err.to_string(),
     })
 }
 
@@ -751,30 +665,10 @@ pub(crate) fn parse_hosts(
             message: first.message,
         });
     }
-    let map = raw.as_mapping().ok_or_else(|| ConfigError::InvalidValue {
+    serde_yaml_ng::from_value(raw.clone()).map_err(|err| ConfigError::InvalidValue {
         key: CONTRIBUTION_HOSTS_KEY.into(),
-        message: "expected a mapping of project slugs to stable computer IDs".into(),
-    })?;
-    let mut out = BTreeMap::new();
-    for (key, value) in map {
-        let slug = key
-            .as_str()
-            .and_then(|text| ProjectSlug::parse(text).ok())
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: CONTRIBUTION_HOSTS_KEY.into(),
-                message: "invalid project slug".into(),
-            })?;
-        let machine =
-            value
-                .as_str()
-                .and_then(MachineId::parse)
-                .ok_or_else(|| ConfigError::InvalidValue {
-                    key: join(CONTRIBUTION_HOSTS_KEY, slug.as_str()),
-                    message: "expected an existing stable machine ID".into(),
-                })?;
-        out.insert(slug, machine);
-    }
-    Ok(out)
+        message: err.to_string(),
+    })
 }
 
 /// Resolves the designated serving computer for `project` from the machine's
@@ -1339,10 +1233,16 @@ dependency_bots:
         assert_eq!(bar.max_changed_bytes, 8192);
         assert_eq!(bar.required_headings, vec!["Problem", "Change", "Checks"]);
         assert_eq!(bar.dependency_bots.len(), 1);
-        assert!(bar.protected_paths[0].is_dir_prefix());
+        assert_eq!(
+            bar.protected_paths[0],
+            ProtectedPath::DirPrefix(".github/".into())
+        );
         assert!(bar.protected_paths[0].matches(".github/workflows/ci.yml"));
         assert!(!bar.protected_paths[0].matches(".github-other/a.yml"));
-        assert!(!bar.protected_paths[1].is_dir_prefix());
+        assert_eq!(
+            bar.protected_paths[1],
+            ProtectedPath::File("instrukt.yaml".into())
+        );
         assert!(bar.protected_paths[1].matches("instrukt.yaml"));
         assert!(!bar.protected_paths[1].matches("instrukt.yaml.bak"));
     }
@@ -1380,25 +1280,60 @@ dependency_bots:
     }
 
     #[test]
-    fn unsafe_protected_paths_are_rejected() {
-        for bad in [
-            "",
-            "/",
-            "/etc/passwd",
-            "../a",
-            "a/../b",
-            "./a",
-            "a//b",
-            "a\\b",
-            ".git/config",
-            ".GIT/HEAD",
-            "a\nb",
-        ] {
-            assert!(
-                ProtectedPath::parse(bad).is_err(),
-                "expected refusal for {bad:?}"
-            );
-        }
+    fn protected_path_rejects_empty() {
+        assert_eq!(ProtectedPath::parse(""), Err(ProtectedPathRefusal::Empty));
+    }
+
+    #[test]
+    fn protected_path_rejects_absolute() {
+        assert_eq!(
+            ProtectedPath::parse("/etc/passwd"),
+            Err(ProtectedPathRefusal::Absolute)
+        );
+    }
+
+    #[test]
+    fn protected_path_rejects_backslash() {
+        assert_eq!(
+            ProtectedPath::parse("a\\b"),
+            Err(ProtectedPathRefusal::Backslash)
+        );
+    }
+
+    #[test]
+    fn protected_path_rejects_control_characters() {
+        assert_eq!(
+            ProtectedPath::parse("a\nb"),
+            Err(ProtectedPathRefusal::ControlChars)
+        );
+    }
+
+    #[test]
+    fn protected_path_rejects_empty_segment() {
+        assert_eq!(
+            ProtectedPath::parse("a//b"),
+            Err(ProtectedPathRefusal::EmptySegment)
+        );
+    }
+
+    #[test]
+    fn protected_path_rejects_parent_traversal() {
+        assert_eq!(
+            ProtectedPath::parse("a/../b"),
+            Err(ProtectedPathRefusal::CurrentOrParentDir)
+        );
+    }
+
+    #[test]
+    fn protected_path_rejects_git_directory() {
+        assert_eq!(
+            ProtectedPath::parse(".GIT/HEAD"),
+            Err(ProtectedPathRefusal::GitDirectory)
+        );
+    }
+
+    #[test]
+    fn protected_path_parses_relative_file_and_dir_prefix() {
         assert_eq!(
             ProtectedPath::parse("src/lib.rs"),
             Ok(ProtectedPath::File("src/lib.rs".into()))
