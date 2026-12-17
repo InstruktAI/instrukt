@@ -50,6 +50,17 @@ changes this map in the same delivery.
 | Counting what instrukt spends on an outside service, and telling the operator before an allowance runs out | The outside gate's call count, fed by every caller where its call leaves, long-lived loops and one-shot commands alike. The runner keeps the count in `state/instrukt.db`, shows it in `instrukt status`, and notifies an allowance the service says is nearly spent as an anomaly. | `project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/anomaly-notification`, `sdlc/policy/outside-call-cost` |
 | Remembering which material was already taken in, extracted or read, and what it produced | One content-identity source record per host: in a company's knowledge repository, one file per source under `sources/`, named by the 64 hexadecimal digits of the source's content identity and committed beside the knowledge it produced; in a living workspace, the source record in its envelope, written by `instrukt workspace`. Raw material is never stored by instrukt. | `general/spec/source-records`, `project/instrukt/spec/domain/company`, `project/instrukt/spec/domain/workspace` |
 
+<!-- planned:disk-headroom-guard -->
+**Host resources at pickup.** The runner's host-resource admission is the
+single home for local resource ceilings on unattended work. It joins
+configuration's admitted settings and publication's checkout locations to
+the runner's pickup decision. It uses worktree reclamation for relief,
+maintenance attention for episode history and the retained operator alert
+consumer for delivery
+(`project/instrukt/spec/feature/runner/host-resource-admission`,
+`project/instrukt/spec/domain/runner`).
+<!-- /planned:disk-headroom-guard -->
+
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.
