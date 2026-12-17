@@ -2,6 +2,14 @@
 
 ## 0.1.0
 
+### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
+
+Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
+same effort, in the same place in its order, except `architect`, which keeps
+Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
+the candidates it sets. To keep Fable 5.2 in a role, name it in your own
+`roles.<role>.candidates` with `instrukt config patch --agents`.
+
 ### Feature intake by the todo-orchestrator
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
