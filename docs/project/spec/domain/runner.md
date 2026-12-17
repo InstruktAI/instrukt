@@ -1592,13 +1592,19 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
 <!-- planned:self-update-from-checkout -->
 - **Preparing a local candidate** (`project/instrukt/policy/deployment-authority`,
   `general/policy/shared-machine-resources`):
-  - Only the installed runner on `edge` with an adopted checkout of this
-    repository and a working host Rust toolchain prepares a local install.
+  - A local install requires `edge`, an adopted checkout of this repository
+    and a working host Rust toolchain. Only the installed runner operating
+    on the live home can prepare a live install.
     Registration and adoption establish eligibility. The runner obtains
     the commit from canonical remote `refs/heads/main` independently of the
     checkout's branch, index, working files, tracking refs and Git settings.
-    Checkout maintenance stays separate. Neither an isolated home nor a
-    development build can issue a live candidate.
+    Checkout maintenance stays separate.
+  - With an isolated home and an explicit isolated install directory
+    admitted by the deployment guard, the same pass can build, test and
+    replace a development binary there. It compares against the installed
+    target's reported identity when present. The running binary still
+    reports its own compiled version. A development build or isolated home
+    can neither request live build authority nor replace a live target.
   - One bounded attempt occupies the existing self-update pass and lock.
     Busy wakes enqueue nothing. The next pass samples the newest tip.
     New descendants do not invalidate work in progress. A candidate that
