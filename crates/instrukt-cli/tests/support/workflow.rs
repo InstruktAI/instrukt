@@ -116,11 +116,11 @@ impl Crew {
         let mut project = Project::new();
         let runtime = FakeRuntime::new(&project.env, "agent", false);
         let global = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off'}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ngithub:\n  api_url: {}\nrunner: {{runtime: t3, notify: 'off', disk_headroom_floor: 1}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             project.github.url()
         );
         std::fs::write(project.env.instrukt_home().join("instrukt.yaml"), global).unwrap();
-        project.github.configure(&project.env);
+        project.env.configure_github(&project.github);
         let flavor = Flavor::publish(&project.env);
         project.repo.write(
             "instrukt.yaml",

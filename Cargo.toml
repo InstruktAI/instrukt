@@ -8,11 +8,14 @@ members = [
     "crates/instrukt-runtime-t3",
     "crates/instrukt-runner",
     "crates/instrukt-todos",
+    "crates/instrukt-test-support",
     "crates/instrukt-connector",
     "crates/instrukt-company",
     "crates/instrukt-connector-slack",
+    "crates/instrukt-connector-teams",
     "crates/instrukt-outside",
     "crates/instrukt-screening",
+    "crates/teams-protocol",
 ]
 
 [workspace.package]
@@ -37,8 +40,10 @@ instrukt-todos = { path = "crates/instrukt-todos", version = "0.1.0" }
 instrukt-connector = { path = "crates/instrukt-connector", version = "0.1.0" }
 instrukt-company = { path = "crates/instrukt-company", version = "0.1.0" }
 instrukt-connector-slack = { path = "crates/instrukt-connector-slack", version = "0.1.0" }
+instrukt-connector-teams = { path = "crates/instrukt-connector-teams", version = "0.1.0" }
 instrukt-outside = { path = "crates/instrukt-outside", version = "0.1.0" }
 instrukt-screening = { path = "crates/instrukt-screening", version = "0.1.0" }
+teams-protocol = { path = "crates/teams-protocol", version = "0.1.0" }
 instrukt-ai-logging = "=0.10.3"
 
 anyhow = "1"
@@ -60,6 +65,7 @@ futures-util = "0.3"
 tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 percent-encoding = "2"
+uuid = { version = "1", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 clap = { version = "4", features = ["derive", "wrap_help"] }
 hex = "0.4"
@@ -67,6 +73,7 @@ include_dir = { version = "0.7.4", default-features = false }
 hmac = "=0.12.1"
 nkeys = { version = "=0.4.5", default-features = false }
 httpdate = "=1.0.3"
+html5gum = "=0.9.2"
 form_urlencoded = "=1.2.3"
 dotenvy = "=0.15.7"
 jiff = { version = "0.2", features = ["serde"] }
@@ -95,6 +102,8 @@ tracing = "0.1"
 walkdir = "2"
 
 # test-only
+aws-lc-rs = "=1.19.0"
+instrukt-test-support = { path = "crates/instrukt-test-support", version = "0.1.0" }
 assert_cmd = "2"
 insta = { version = "1", features = ["yaml", "json", "filters"] }
 multer = "3"

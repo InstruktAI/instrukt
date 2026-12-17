@@ -363,8 +363,10 @@ to pre-satisfy:
 - **Tests** — Apply the project ruling and `sdlc/policy/testing` to the plan's
   test evidence. Check each scenario's binding and each internal test's eligibility
   and owner. Where a task adds no test, assess its reason against the same contract.
-- **Security**: name the validation point, the auth check, and the task that
-  adds them.
+- **Security** — Apply the shared security lane
+  (`sdlc/policy/definition-of-done-lanes`). Locate applicable validation
+  and authorization, the tasks delivering changed protections and the
+  planned evidence for the affected path.
 - **Documentation (hard gate)**: name the prepare-authored pending snippet and
   section, or the plan's `doc_impact_none` or `doc_deferred` disposition
   (`sdlc/procedure/lifecycle/prepare/plan-draft`); no work-phase documentation
@@ -422,6 +424,12 @@ to pre-satisfy:
   and the spec section — each with the task that delivers it.
 - **Browser-based frontend or web UI**: name the task that delivers the changed
   flow; live browser verification runs in the downstream `verifier` stage
+  (`sdlc/policy/live-verification`).
+- **Layer 3 verification boundary**: reject as `Critical` any
+  `implementation-plan` that prescribes `verifier`'s Layer 3
+  `verification-plan` or oracle, invents external credential requirements
+  absent from Layer 1 (`project/<project>/spec/verification-substrate`), or
+  dictates when `verifier` must return `BLOCKED`
   (`sdlc/policy/live-verification`).
 - **Reuse / duplication** (`code` Duplication item 4, `paradigm` Component reuse item 2,
   `simplify`): these produce no deliverable artifact, so verdict them against the

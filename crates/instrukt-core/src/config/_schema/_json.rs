@@ -172,6 +172,13 @@ fn render_schema_text(
     {
         render_object_properties(&format!("{prefix}.<index>"), items, out);
     }
+    if let Some(variants) = schema.get("anyOf").and_then(|v| v.as_array()) {
+        for variant in variants {
+            if variant.get("properties").is_some() {
+                render_schema_text(prefix, variant, required, out);
+            }
+        }
+    }
 }
 
 fn render_object_properties(prefix: &str, schema: &serde_json::Value, out: &mut Vec<String>) {
@@ -368,6 +375,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Mcp => super::super::_mcp::mcp_json_schema(layer),
         Shape::McpClients => super::super::_mcp::mcp_clients_json_schema(),
         Shape::IngressUrl => json!({ "type": "string", "format": "uri" }),
+        Shape::ConversationRoutes => super::super::_conversation_routes::editor_schema(),
         Shape::Connectors => super::super::_company::connectors_schema(),
         Shape::MachineId => json!({"type": "string", "pattern": "^[0-9a-f]{16,64}$"}),
         Shape::Port => json!({"type": "integer", "minimum": 1, "maximum": 65535}),
@@ -445,12 +453,12 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             json!({
                 "type": "string",
                 "pattern": super::super::_thread_retention::WINDOW_PATTERN,
-                "enum": super::super::_thread_retention::allowed_values(),
                 "default": super::super::_thread_retention::OFF,
             }),
             &super::super::_thread_retention::window_contract(),
         ),
         Shape::SweepCadence => super::super::_sweep::json_schema(),
+        Shape::DiskHeadroomFloor => super::super::_disk_headroom::json_schema(),
         Shape::Backup => super::super::_backup::json_schema(),
         Shape::Llm => super::super::_llm::json_schema(),
         Shape::ReleaseChannel => super::super::_channel::json_schema(),

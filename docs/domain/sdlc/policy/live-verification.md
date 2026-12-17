@@ -55,6 +55,13 @@ Classify every clean candidate HEAD by runtime or behavioral surface risk and bl
 - **Upstream substrate readiness (`Prepare`):** Before implementation begins, compare planned surfaces against Layer 1 and include any required Layer 1 pending update, verification-stack/seeder update, or declared blind spot inside the implementation plan.
 - **Downstream dynamic plan (`Post-Build`):** After the candidate commit exists, derive Layer 3 from approved intent, the actual git diff, Layer 1, and Layer 2.
 
+For an admitted live check of a changed security boundary, choose observations
+that distinguish the protected outcome from blanket refusal. Confirm the
+intended operation still succeeds and check the affected recipient or effect
+independently where the approved scope permits. Use isolated synthetic data.
+Record any unobservable part as a limit on the claim
+(`sdlc/policy/security-awareness`, `general/principle/verification-independence`).
+
 ### Orthogonal dual verification and three-stage separation
 
 Live verification (`verifier`) operates as the black-box dual of static white-box `build-reviewer` against the exact committed candidate HEAD before finalization, separated into three stages:

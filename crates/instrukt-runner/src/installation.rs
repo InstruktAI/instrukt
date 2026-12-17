@@ -4,19 +4,28 @@
 //! records what installation wrote.
 mod _backup;
 mod _demand;
+mod _documents;
 mod _event_status;
 pub(crate) mod _launch;
-mod _legacy_review;
 mod _nats;
 mod _package;
+mod _participants;
 mod _proposals;
+mod _retired;
+pub(crate) mod _rotation;
 mod _services;
+mod _stores;
 mod _transcription;
-pub(crate) mod _upgrade;
+mod _upgrade;
 use crate::install::{Scheduler, WakeUp};
+pub use _demand::CommandDemand;
 use _demand::Demand;
 pub use _event_status::events_status;
-pub use _upgrade::{BackupStep, MigrationError, UnsafePath, Upgraded};
+pub use _participants::{
+    BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant,
+    MigrationSources, ReadBack, UnsafePath,
+};
+pub use _upgrade::Upgraded;
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
     config::{Configuration, Env},
@@ -42,10 +51,10 @@ pub enum InstallationError {
     #[error(transparent)]
     State(#[from] crate::state::StateError),
     #[error("live-home upgrade failed: {0}")]
-    Migration(#[source] Box<_upgrade::MigrationError>),
+    Migration(#[source] Box<MigrationError>),
 }
-impl From<_upgrade::MigrationError> for InstallationError {
-    fn from(error: _upgrade::MigrationError) -> Self {
+impl From<MigrationError> for InstallationError {
+    fn from(error: MigrationError) -> Self {
         Self::Migration(Box::new(error))
     }
 }
@@ -245,9 +254,8 @@ pub struct Request<'a> {
     /// The company hosted here, whose conversations section the report
     /// shows; none shows none.
     pub company: Option<&'a dyn crate::interfaces::CompanyPorts>,
-    /// The SQLite stores of contexts outside the runner, which the upgrade
-    /// boundary backs up and migrates with the runner's own.
-    pub module_stores: Vec<instrukt_core::state_db::Store>,
+    /// Cloneable declarations inspected against the home of this invocation.
+    pub migrations: MigrationSources,
     /// Whether the upgrade boundary migrated this home before convergence:
     /// a registered runner service then restarts onto it, whichever module
     /// the install names.
@@ -260,6 +268,46 @@ pub struct Request<'a> {
     pub meter: &'a instrukt_outside::CallMeter,
 }
 
+/// Upgrade and convergence acquire independent locks. Rebuild the request
+/// after entering writing so it uses the current home and clock.
+pub fn install<C, E>(
+    context: &mut C,
+    check: bool,
+    defer_runner_restart: bool,
+    upgrade_home: impl FnOnce(&C) -> Result<Upgraded, E>,
+    enter_writing: impl FnOnce(&mut C) -> Result<(), E>,
+    apply: impl FnOnce(
+        &C,
+        &dyn Fn(&Request<'_>) -> Result<Report, InstallationError>,
+    ) -> Result<Report, E>,
+) -> Result<Report, E> {
+    let upgraded = if check {
+        Upgraded::default()
+    } else {
+        let upgraded = upgrade_home(context)?;
+        enter_writing(context)?;
+        upgraded
+    };
+    let mut report = apply(context, &|request| {
+        let mut report = converge(&Request {
+            check,
+            migrated: upgraded.migrated,
+            defer_runner_restart,
+            ..request.clone()
+        })?;
+        if !check
+            && !defer_runner_restart
+            && report.healthy()
+            && let Some(snapshot) = upgraded.rotation_snapshot.as_ref()
+        {
+            _rotation::retire_after_direct_install(request, snapshot, &mut report.notices);
+        }
+        Ok(report)
+    })?;
+    report.notices.splice(0..0, upgraded.notices);
+    Ok(report)
+}
+
 /// The upgrade boundary of an existing home: backs up, then migrates,
 /// everything an earlier release left behind
 /// (`project/instrukt/spec/feature/runner/module-installation`). Runs before
@@ -269,7 +317,9 @@ pub fn upgrade(request: &Request<'_>) -> Result<Upgraded, InstallationError> {
         &request.home.locks_dir().join("installation.lock"),
         std::time::Duration::from_secs(30),
     )?;
-    _upgrade::upgrade(request)
+    Ok(request
+        .migrations
+        .migrate(request.home, request.company, request.now)?)
 }
 /// A failed resource leaves completed resources recorded, so a rerun repairs
 /// observed drift rather than trusting the previous overall outcome.
@@ -316,7 +366,10 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     }
     let global = Configuration::load_global(request.home)?;
     if request.check {
-        _upgrade::findings(request, &mut report)?;
+        request
+            .migrations
+            .inspect(request.home, request.company, false)?
+            .findings(&mut report);
     }
     if matches!(request.scope, InstallScope::All | InstallScope::Todos) {
         graphify(request, &demand.blueprint, &mut report);

@@ -27,9 +27,9 @@ use crate::evidence::{TodoEvidence, TodoStatus, WorkEvidence};
 use super::_flavor::{Flavor, FlavorError};
 use super::_observe::{ObservationError, observe};
 use super::_provider::{
-    PrerequisiteStanding, TodoLedger, derive_ledger, dispatch_phase, finalize_handoff_pending,
-    live_role_attempt, progress_fingerprint, standings, task_approval_satisfied,
-    waiting_for_human_approval,
+    PrerequisiteStanding, TodoLedger, authorized_task_plan, derive_ledger, dispatch_phase,
+    finalize_handoff_pending, live_role_attempt, progress_fingerprint, standings,
+    task_approval_satisfied, waiting_for_human_approval,
 };
 
 /// What deliberate pickup did about the execution claim before reading facts.
@@ -353,12 +353,16 @@ impl WorkflowAssignments for Workflow {
         let autostart_phase = dispatch_phase(&evidence);
         let work_gate_released =
             crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts);
-        if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
+        if evidence.kind == TodoKind::Task
+            && let Some(plan) = authorized_task_plan(&evidence)
+        {
             return Ok(Some(Assignment {
                 lane: Lane::TaskRun,
                 orchestrator: None,
+                authorized_task_plan: Some(plan),
                 state,
                 holder: published.holder,
+                held: published.held,
                 waits_on_person: published.waits_on_person,
                 role_attempt_live,
                 autostart_phase,
@@ -368,8 +372,10 @@ impl WorkflowAssignments for Workflow {
         Ok(Some(Assignment {
             lane: Lane::Work,
             orchestrator: Some(reading.flavor.orchestrator().clone()),
+            authorized_task_plan: None,
             state,
             holder: published.holder,
+            held: published.held,
             waits_on_person: published.waits_on_person,
             role_attempt_live,
             autostart_phase,
@@ -403,7 +409,7 @@ impl WorkflowAssignments for Workflow {
             }));
         }
         if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
-            return Ok(Some(WorkflowMentionStanding::ApprovedScheduledTask));
+            return Ok(Some(WorkflowMentionStanding::ApprovedTask));
         }
         let others = related_evidence(self.evidence.as_ref(), project, &evidence)?;
         let observed = observe(&self.home, &project.root, &evidence, &others).map_err(|err| {
@@ -443,10 +449,12 @@ impl WorkflowAssignments for Workflow {
 }
 
 /// What an assignment publishes about who drives the todo: the session
-/// holding its execution claim, and whether it waits on a person.
+/// holding its execution claim, whether it carries a dispatch hold, and
+/// whether it waits on a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Published {
     holder: Option<SessionRef>,
+    held: bool,
     waits_on_person: bool,
 }
 
@@ -470,14 +478,18 @@ fn record_admits(evidence: &TodoEvidence, holder: Option<&SessionRef>) -> bool {
 /// while no claim is held and an approval gate waits for a human: do not
 /// re-dispatch until the approval arrives. An admitted unclaimed record is
 /// never held, so its person wait is exactly that approval gate; a held
-/// record's wait is decided by the hold without reading approval history.
+/// record waiting on a person decides its wait without reading approval
+/// history, while a condition-held record still checks whether a human
+/// approval gate waits.
 fn published(
     evidence: &TodoEvidence,
     holder: Option<SessionRef>,
     irreversible_sign_off: bool,
 ) -> Option<Published> {
-    let shown = crate::work::ShownStatus::of(evidence.status, evidence.hold.is_some());
-    let Ok(waits_on_person) = crate::work::waits_on_person(shown, || {
+    let held = evidence.hold.is_some();
+    let hold_needs_human = evidence.hold.as_ref().is_some_and(|h| h.needs_human);
+    let shown = crate::work::ShownStatus::of(evidence.status, held);
+    let Ok(waits_on_person) = crate::work::waits_on_person(shown, hold_needs_human, || {
         Ok::<_, Infallible>(waiting_for_human_approval(evidence, irreversible_sign_off))
     });
     if evidence.claim.is_none() && waits_on_person {
@@ -485,6 +497,7 @@ fn published(
     }
     Some(Published {
         holder,
+        held,
         waits_on_person,
     })
 }
@@ -719,29 +732,56 @@ mod tests {
             admit(&at_prd_approval().claimed().build()),
             Some(Published {
                 holder: holder.clone(),
+                held: false,
                 waits_on_person: true,
             })
         );
         assert_eq!(admit(&at_prd_approval().build()), None);
         assert_eq!(
-            admit(&at_prd_approval().held().claimed().build()),
+            admit(&at_prd_approval().held_for_person().claimed().build()),
             Some(Published {
                 holder: holder.clone(),
+                held: true,
+                waits_on_person: true,
+            })
+        );
+        assert_eq!(
+            admit(&at_prd_approval().held_for_condition().claimed().build()),
+            Some(Published {
+                holder: holder.clone(),
+                held: true,
                 waits_on_person: true,
             })
         );
 
-        let held_and_claimed = todo(TodoKind::Change).held().claimed().build();
+        let person_held_claimed = todo(TodoKind::Change).held_for_person().claimed().build();
         assert_eq!(
-            admit(&held_and_claimed),
+            admit(&person_held_claimed),
+            Some(Published {
+                holder: holder.clone(),
+                held: true,
+                waits_on_person: true,
+            })
+        );
+
+        let condition_held_claimed = todo(TodoKind::Change)
+            .held_for_condition()
+            .claimed()
+            .build();
+        assert_eq!(
+            admit(&condition_held_claimed),
             Some(Published {
                 holder,
-                waits_on_person: true,
+                held: true,
+                waits_on_person: false,
             })
         );
 
-        let held_unclaimed = todo(TodoKind::Change).held().build();
-        assert_eq!(admit(&held_unclaimed), None);
+        let person_held_unclaimed = todo(TodoKind::Change).held_for_person().build();
+        assert_eq!(admit(&person_held_unclaimed), None);
+
+        let condition_held_unclaimed = todo(TodoKind::Change).held_for_condition().build();
+        assert_eq!(admit(&condition_held_unclaimed), None);
     }
 
     #[test]

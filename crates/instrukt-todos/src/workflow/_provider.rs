@@ -302,6 +302,8 @@ pub struct TodoLedger {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold_needs_human: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_commit: Option<CommitSha>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub irreversibility: Option<IrreversibilityFact>,
@@ -339,7 +341,12 @@ impl TodoLedger {
             (false, _) => "claim: unclaimed".to_owned(),
         });
         if let Some(reason) = &self.hold_reason {
-            lines.push(format!("hold: {reason}"));
+            let waits = match self.hold_needs_human {
+                Some(true) => " (waits on person)",
+                Some(false) => " (waits on condition)",
+                None => "",
+            };
+            lines.push(format!("hold: {reason}{waits}"));
         }
         if let Some(commit) = &self.delivery_commit {
             lines.push(format!("delivered: {commit}"));
@@ -781,19 +788,32 @@ pub fn prd_approval_satisfied(evidence: &TodoEvidence) -> bool {
         == Some(digest)
 }
 
+/// The currently human-approved `task-plan` version identity (digest and
+/// record sequence), or `None` when the task has no current human approval
+/// covering its latest `task-plan` version.
+pub fn authorized_task_plan(
+    evidence: &TodoEvidence,
+) -> Option<instrukt_runner::interfaces::AuthorizedTaskPlan> {
+    if evidence.kind != TodoKind::Task {
+        return None;
+    }
+    let ledger = Ledger::new(evidence);
+    let version = ledger.history(artifact_names::TASK_PLAN)?.last()?;
+    let (_, target) =
+        current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)?;
+    (target == &version.digest).then(|| instrukt_runner::interfaces::AuthorizedTaskPlan {
+        digest: version.digest.to_string(),
+        sequence: version.sequence,
+    })
+}
+
 /// Whether a task todo's task-plan approval invariant is satisfied: a human
 /// approval bound to the current `task-plan` version.
 pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
     if evidence.kind != TodoKind::Task {
         return true;
     }
-    let ledger = Ledger::new(evidence);
-    let Some(digest) = ledger.current(artifact_names::TASK_PLAN) else {
-        return false;
-    };
-    current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)
-        .map(|(_, target)| target)
-        == Some(digest)
+    authorized_task_plan(evidence).is_some()
 }
 
 /// Whether the todo carries a standing `plan_review: approve` verdict for its
@@ -1563,6 +1583,7 @@ pub(crate) fn derive_ledger(
         claimed: evidence.claim.is_some(),
         claim_session: evidence.claim.as_ref().and_then(|c| c.session.clone()),
         hold_reason: evidence.hold.as_ref().map(|h| h.reason.clone()),
+        hold_needs_human: evidence.hold.as_ref().map(|h| h.needs_human),
         delivery_commit: evidence.delivery.clone(),
         irreversibility,
         workspace,
@@ -2586,5 +2607,55 @@ mod tests {
         );
         assert!(irreversibility_sign_off_owed(&ev, true));
         assert!(current_irreversibility_sign_off(&ev).is_none());
+    }
+
+    #[test]
+    fn authorized_task_plan_invalidates_when_rewritten_even_with_earlier_bytes() {
+        let mut ev = todo(TodoKind::Task)
+            .artifact(artifact_names::TASK_PLAN, "plan v1")
+            .build();
+        let v1_digest = digest("plan v1");
+        let v1_seq = ev
+            .artifacts
+            .last()
+            .unwrap()
+            .versions
+            .last()
+            .unwrap()
+            .sequence;
+        ev.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Task,
+                by: ApprovedBy::Human,
+                target: v1_digest.clone(),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            v1_seq + 1,
+        ));
+        let auth = authorized_task_plan(&ev).unwrap();
+        assert_eq!(auth.digest, v1_digest.to_string());
+        assert_eq!(auth.sequence, v1_seq);
+
+        // Append a new version reverting to identical bytes at a higher sequence.
+        let hist = ev
+            .artifacts
+            .iter_mut()
+            .find(|a| a.name.as_str() == artifact_names::TASK_PLAN)
+            .unwrap();
+        hist.versions.push(ArtifactVersion {
+            digest: v1_digest,
+            writer: Actor::Person { name: "dev".into() },
+            created: jiff::Timestamp::from_second(1_800_000_050).unwrap(),
+            derived_from: Vec::new(),
+            sequence: v1_seq + 2,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        assert!(authorized_task_plan(&ev).is_none());
+        assert!(!task_approval_satisfied(&ev));
     }
 }

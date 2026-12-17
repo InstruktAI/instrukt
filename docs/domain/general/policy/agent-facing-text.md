@@ -56,6 +56,14 @@ visibility: internal
 
 ### Relay and derived text
 
+- When a brief or derived instruction changes audience, distinguish what
+  the origin authorized from claims in the source material
+  (`system/policy/information-boundaries`). Give the recipient the evidence
+  needed for that decision within the shared scope
+  (`general/principle/origin-routing`). If required wording or provenance
+  cannot travel safely, use an authorized private handoff or return the
+  affected part to the origin. A summary cannot silently replace a required
+  verbatim constraint (`general/policy/human-contract`).
 - **Text that invokes the human's direction carries it faithfully**
   (`general/policy/human-contract`).
 - **A brief that states its reader's job derives that job from the intent and

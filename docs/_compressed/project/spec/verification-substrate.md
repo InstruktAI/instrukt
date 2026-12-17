@@ -1,6 +1,6 @@
 ---
-source_sha256: c7fd4245d85815cad6bea639b0fcb23cfa94ef8f80316840d2e4593f7cff3e27
-model: gemini-4-neon
+source_sha256: b1803edde7f4d598a5fe361514a89c2f73462bb5970d7d0d92bdbac9ec864165
+model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
 ### System archetypes and cheapest honest oracles
@@ -8,6 +8,15 @@ model: gemini-4-neon
 - daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication -> built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, isolated relocatable runtime roots -> Tier 1/2 (isolated-root live smoke executing exact built candidate binary, inspecting filesystem/hook/lock/rendered output effects).
 - inbound webhooks and company Slack connector -> local loopback webhook receiver + ephemeral local NATS server as event transport -> Tier 1/2 (isolated-root smoke with candidate binary + ephemeral local NATS server + signed webhook payloads, or org sandbox Slack credential pool for live Slack delivery).
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
+### Conversation links in GitHub reflection
+- MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
+- blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.
+### Machine MCP sign-in
+- MUST use synthetic host client, loopback OAuth and MCP service, candidate receiver and ephemeral NATS in one isolated slot; follow CLI link through receiver, check identity seen by service on subsequent invocation in separate process with same isolated home -- prove persisted login across processes (`project/instrukt/spec/feature/runner/mcp-access`).
+- blind spots = vendor registration, real browser consent and reach of remote revocation.
+### Teams conversation intake
+- MUST use local webhook and daemon slots, synthetic company declarations, temporary credentials, isolated NATS and loopback receiver. Split placement -> separate roots, TLS-first cluster endpoint and distinct local stores. Observe destination stream acceptance and runtime delivery, separate reply process on same destination home. Keep private keys and message bodies in slot (`sdlc/policy/security-awareness`).
+- MUST exercise client boundary with signed exchanges against controlled Microsoft service double, preserve production trust and endpoint checks, record where candidate cannot reach double. No declared Teams sandbox. Local blind spots = public routing, real consent, file sharing, preservation of bot identity and card content in history.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges); CI macOS-runner-only surface class -> execution host = `ci` via trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` (`candidate_ref`, `candidate_sha`, optional `test_filter`, optional `stt_timings`).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

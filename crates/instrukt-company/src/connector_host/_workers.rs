@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
-use instrukt_connector::{Connector, PermissionCheck, Place, Status};
+use instrukt_connector::{Connector, PermissionCheck, Place, RequestContext, Status};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
 
@@ -70,6 +70,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 pub(super) async fn supervise(
     connection: Arc<Connection>,
     admitted_permission: AdmittedPermission,
+    is_push: bool,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), String> {
     if *stop.borrow() {
@@ -78,21 +79,27 @@ pub(super) async fn supervise(
     let (shutdown, stopping) = watch::channel(false);
     let scans = Arc::new(Notify::new());
     let mut workers = JoinSet::new();
-    workers.spawn({
-        let (connection, stopping, scans) = (
-            Arc::clone(&connection),
-            stopping.clone(),
-            Arc::clone(&scans),
-        );
-        async move {
-            listen(&connection, stopping, scans).await;
-            "listener"
-        }
-    });
+    if is_push {
+        // Push connectors receive traffic through the HTTP ingress endpoint,
+        // not a long-lived outward listener or reconnect read-back loop.
+        connection.state(conversations::ConnectionState::Connected, None);
+    } else {
+        workers.spawn({
+            let (connection, stopping, scans) = (
+                Arc::clone(&connection),
+                stopping.clone(),
+                Arc::clone(&scans),
+            );
+            async move {
+                listen(&connection, stopping, scans).await;
+                "listener"
+            }
+        });
+    }
     workers.spawn({
         let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
         async move {
-            status_worker(&connection, stopping).await;
+            status_worker(connection, stopping).await;
             "status"
         }
     });
@@ -117,10 +124,12 @@ pub(super) async fn supervise(
             "permission-recheck"
         });
     }
-    workers.spawn(async move {
-        _read_back::worker(&connection, stopping, &scans).await;
-        "read-back"
-    });
+    if !is_push {
+        workers.spawn(async move {
+            _read_back::worker(&connection, stopping, &scans).await;
+            "read-back"
+        });
+    }
 
     let result = tokio::select! {
         biased;
@@ -236,6 +245,28 @@ async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<b
 /// Decide in memory, then make one best-effort provider post without a lock.
 async fn deliver_notice(connection: &Connection, notice: &conversations::Notice) {
     let Connection { company, key, .. } = connection;
+    let current_reg = match conversations::current_push_registration(
+        &connection.current.get(),
+        company,
+        key,
+    ) {
+        Ok(reg) => reg,
+        Err(error) => {
+            tracing::debug!(target: LOG_TARGET, event = "conversation_notice_skipped", company = %company, connector = key, error = %error);
+            return;
+        }
+    };
+    if let Some(expected) = current_reg.as_deref()
+        && (notice.registration.as_deref() != Some(expected) || notice.reply_reference.is_none())
+    {
+        tracing::debug!(
+            target: LOG_TARGET,
+            event = "conversation_notice_skipped_stale_registration",
+            company = %company,
+            connector = key,
+        );
+        return;
+    }
     let connector = match connection.open() {
         Ok(connector) => connector,
         Err(error) => {
@@ -251,8 +282,17 @@ async fn deliver_notice(connection: &Connection, notice: &conversations::Notice)
         connection.connectors.now(),
     );
     if step == conversations::NoticeStep::Post {
+        let context = RequestContext::new(
+            notice.registration.as_deref(),
+            notice.reply_reference.as_deref(),
+        );
         let outcome = connector
-            .unavailable_notice(&notice.conversation, &notice.sender)
+            .unavailable_notice(
+                conversations::provider_conversation(&notice.conversation),
+                &notice.sender,
+                conversations::NOTICE,
+                context,
+            )
             .await
             .map_err(|error| error.to_string());
         tracing::info!(
@@ -328,41 +368,84 @@ fn status_pass(
     StatusPass { set, clear }
 }
 
+#[derive(Default, Clone)]
+struct PlaceContext {
+    registration: Option<String>,
+    reply_reference: Option<String>,
+}
+
+impl PlaceContext {
+    fn as_request_context(&self) -> RequestContext<'_> {
+        RequestContext::new(
+            self.registration.as_deref(),
+            self.reply_reference.as_deref(),
+        )
+    }
+}
+
+#[derive(Default)]
+struct StatusState {
+    attempted: HashMap<Place, (Instant, Status)>,
+    contexts: HashMap<Place, PlaceContext>,
+    owed: Owed<Place>,
+}
+
 /// The status for one company, a courtesy kept on a best-effort basis apart
-/// from conversation delivery, so no status call holds a message. Reads the
-/// in-memory `EphemeralTracker` and lock-free `state/company-turn-status/`
-/// files on `STATUS_TICK` and on admission/state transitions.
-async fn status_worker(connection: &Connection, mut stop: watch::Receiver<bool>) {
-    let Connection {
-        home, company, key, ..
-    } = connection;
-    let mut attempted: HashMap<Place, (Instant, Status)> = HashMap::new();
-    let mut owed = Owed::default();
+/// from conversation delivery, so no status call holds a message. Each tick
+/// or notification takes one snapshot with file and database reads off the
+/// async executor before making any provider calls.
+async fn status_worker(connection: Arc<Connection>, mut stop: watch::Receiver<bool>) {
+    let Connection { company, key, .. } = connection.as_ref();
+    let mut state = StatusState::default();
     let mut failing: Option<String> = None;
     while !*stop.borrow() {
-        let pass = connection
-            .open()
-            .map_err(|error| error.to_string())
-            .map(|connector| {
-                let unfinished =
-                    conversations::unfinished(&connection.ephemeral, home, company, key);
-                (connector, unfinished)
-            });
+        let pass = match connection.open() {
+            Ok(connector) => {
+                let source = Arc::clone(&connection);
+                tokio::task::spawn_blocking(move || {
+                    conversations::unfinished(
+                        &source.ephemeral,
+                        &source.home,
+                        &source.company,
+                        &source.key,
+                    )
+                })
+                .await
+                .map(|unfinished| (connector, unfinished))
+                .map_err(|error| format!("status snapshot failed: {error}"))
+            }
+            Err(error) => Err(error.to_string()),
+        };
         match pass {
             Ok((connector, unfinished)) => {
-                if let Some(cause) = failing.take() {
-                    tracing::info!(target: LOG_TARGET, event = "connector_status_recovered", company = %company, cause = %cause);
-                }
-                keep(
-                    connector.as_ref(),
+                match conversations::current_push_registration(
+                    &connection.current.get(),
                     company,
                     key,
-                    &unfinished,
-                    &mut attempted,
-                    &mut owed,
-                    &stop,
-                )
-                .await;
+                ) {
+                    Ok(expected_reg) => {
+                        if let Some(cause) = failing.take() {
+                            tracing::info!(target: LOG_TARGET, event = "connector_status_recovered", company = %company, cause = %cause);
+                        }
+                        keep(
+                            connector.as_ref(),
+                            company,
+                            key,
+                            expected_reg.as_deref(),
+                            &unfinished,
+                            &mut state,
+                            &stop,
+                        )
+                        .await;
+                    }
+                    Err(error) => {
+                        let cause = error.to_string();
+                        if failing.as_deref() != Some(cause.as_str()) {
+                            tracing::warn!(target: LOG_TARGET, event = "connector_status_registration_unavailable", company = %company, connector = %key, error = %cause);
+                            failing = Some(cause);
+                        }
+                    }
+                }
             }
             Err(cause) => {
                 if failing.as_deref() != Some(cause.as_str()) {
@@ -388,7 +471,10 @@ fn wanted(
     let mut served: BTreeMap<Place, Vec<&Status>> = BTreeMap::new();
     for message in unfinished {
         served
-            .entry(connector.place(&message.conversation, &message.message))
+            .entry(connector.place(
+                conversations::provider_conversation(&message.conversation),
+                &message.message,
+            ))
             .or_default()
             .push(&message.status);
     }
@@ -398,40 +484,92 @@ fn wanted(
         .collect()
 }
 
+fn place_contexts(
+    connector: &dyn Connector,
+    unfinished: &[conversations::Unfinished],
+) -> HashMap<Place, PlaceContext> {
+    let mut out: HashMap<Place, PlaceContext> = HashMap::new();
+    for message in unfinished {
+        let place = connector.place(
+            conversations::provider_conversation(&message.conversation),
+            &message.message,
+        );
+        let entry = out.entry(place).or_default();
+        if entry.reply_reference.is_none() || message.reply_reference.is_some() {
+            entry.registration = message.registration.clone();
+            entry.reply_reference = message.reply_reference.clone();
+        }
+    }
+    out
+}
+
 /// One status pass on `connector`: set what stays and is due or changed,
 /// clear once what no longer stays. Each call's outcome is only logged.
 async fn keep(
     connector: &dyn Connector,
     company: &ProjectSlug,
     key: &str,
+    expected_registration: Option<&str>,
     unfinished: &[conversations::Unfinished],
-    attempted: &mut HashMap<Place, (Instant, Status)>,
-    owed: &mut Owed<Place>,
+    state: &mut StatusState,
     stop: &watch::Receiver<bool>,
 ) {
     let wanted = wanted(connector, unfinished);
+    let contexts = place_contexts(connector, unfinished);
     let now = Instant::now();
     let refresh = connector.limits().working_refresh;
-    let pass = status_pass(&wanted, attempted, owed, now, refresh);
+    let pass = status_pass(&wanted, &state.attempted, &mut state.owed, now, refresh);
     for (place, status) in pass.set {
         if *stop.borrow() {
             return;
         }
-        let wait = call(connector, company, key, &place, Some(&status)).await;
-        if wait.is_none() {
-            attempted.insert(place.clone(), (now, status));
+        let ctx = contexts.get(&place).cloned().unwrap_or_default();
+        if let Some(expected) = expected_registration
+            && (ctx.registration.as_deref() != Some(expected) || ctx.reply_reference.is_none())
+        {
+            continue;
         }
-        owed.answered(place, wait.as_ref());
+        let wait = call(
+            connector,
+            company,
+            key,
+            &place,
+            Some(&status),
+            ctx.as_request_context(),
+        )
+        .await;
+        if wait.is_none() {
+            state.attempted.insert(place.clone(), (now, status));
+            state.contexts.insert(place.clone(), ctx);
+        }
+        state.owed.answered(place, wait.as_ref());
     }
     for place in pass.clear {
         if *stop.borrow() {
             return;
         }
-        let wait = call(connector, company, key, &place, None).await;
-        if wait.is_none() {
-            attempted.remove(&place);
+        let ctx = state.contexts.get(&place).cloned().unwrap_or_default();
+        if let Some(expected) = expected_registration
+            && (ctx.registration.as_deref() != Some(expected) || ctx.reply_reference.is_none())
+        {
+            state.attempted.remove(&place);
+            state.contexts.remove(&place);
+            continue;
         }
-        owed.answered(place, wait.as_ref());
+        let wait = call(
+            connector,
+            company,
+            key,
+            &place,
+            None,
+            ctx.as_request_context(),
+        )
+        .await;
+        if wait.is_none() {
+            state.attempted.remove(&place);
+            state.contexts.remove(&place);
+        }
+        state.owed.answered(place, wait.as_ref());
     }
 }
 
@@ -443,8 +581,14 @@ async fn call(
     key: &str,
     place: &Place,
     status: Option<&Status>,
+    context: RequestContext<'_>,
 ) -> Option<Wait> {
-    match connector.status(place, status).await {
+    let text = status.map(|status| match status {
+        Status::Working => conversations::WORKING,
+        Status::Unavailable => conversations::UNAVAILABLE,
+        Status::Update(update) => update.as_str(),
+    });
+    match connector.status(place, text, context).await {
         Ok(()) => None,
         Err(error) => {
             tracing::debug!(target: LOG_TARGET, event = "connector_status_skipped", company = %company, connector = key, error = %error);
@@ -456,7 +600,8 @@ async fn call(
 #[cfg(test)]
 mod test_connector {
     use instrukt_connector::{
-        Admission, Captured, Connector, ConnectorError, Inbox, Limits, Place, Status,
+        Admission, CapturedSource, Connector, ConnectorError, ContextSelector, Inbox, Limits,
+        Place, RequestContext,
     };
 
     pub(super) struct TestConnector {
@@ -479,28 +624,46 @@ mod test_connector {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: RequestContext<'_>,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: text.to_owned(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
+                attachments: None,
             })
         }
         async fn answer(
             &self,
             _: &str,
             _: &str,
+            _: Option<&instrukt_connector::PostOrigin>,
+            _: RequestContext<'_>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(instrukt_connector::AnswerReceipt::default())
         }
         async fn turn_away(
             &self,
             _: &str,
-            _: instrukt_connector::RefusalReason,
+            _: &str,
+            _: RequestContext<'_>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, conversation: &str, message: &str) -> Place {
@@ -510,7 +673,12 @@ mod test_connector {
                 Place(conversation.to_owned(), conversation.to_owned())
             }
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
     }
@@ -549,6 +717,8 @@ mod tests {
                     sender: "USTEVEN".to_owned(),
                     since: None,
                     status: status.clone(),
+                    registration: None,
+                    reply_reference: None,
                 },
             )
             .collect()

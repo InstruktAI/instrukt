@@ -28,17 +28,10 @@ entry, initial state and first input version in one transaction. Omitting
 grouping refuses the write. `--kind bug` is refused with the address of the
 bug-report command. `--human-involved true|false` records audit attribution.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-`--after <slugs>` records prerequisites. `--hold --reason <text>` records a
-dispatch hold in the creation transaction. `--icebox` sets the initial status
-to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
-sets an optional agent preference.
-<!-- change:hold-records-who-it-waits-on -->
 `--after <slugs>` records prerequisites. `--hold --reason <text> --needs-human <true|false>`
 records a dispatch hold in the creation transaction. `--icebox` sets the initial status
-to iceboxed. For a task, `--agent <name> [--tier light|standard|strong|premium]`
-sets an optional agent preference.
-<!-- /planned-change:hold-records-who-it-waits-on -->
+to iceboxed.
+
 
 ### Kinds
 
@@ -87,7 +80,7 @@ The questions, each with the sources it names:
 
 | Question | What the filer faces |
 | --- | --- |
-| Fix in context or file | Is the repair documentation-only, or a bounded code change of about five minutes: the approach known, the edit bounded, needing neither a plan, a builder nor a handoff (`sdlc/policy/todo-creation-discipline`)? Then the filer makes it at once in a short-lived one-off worktree and nothing is filed; finding it supplies the authority. A change whose correctness is contested belongs in the lifecycle. A company's agent never holds repair authority: for it the answer is always to report. |
+| Fix in context or file | Is the repair documentation-only, or a bounded code change of about five minutes: the approach known, the edit bounded, needing neither a plan, a builder nor a handoff (`general/policy/commits`)? Then the filer makes it at once in a short-lived one-off worktree and nothing is filed; finding it supplies the authority. A change whose correctness is contested belongs in the lifecycle. A company's agent never holds repair authority: for it the answer is always to report. |
 | Bug or change | Which current contract does the behaviour break? A failure shows that something happened, not that it is wrong. Where no current contract states otherwise it is not a bug: file a change with `instrukt todo create <slug> <content> --kind change --approved` only when the behaviour is wanted, and otherwise file nothing. A report whose premise is that nothing followed up first establishes whether the sanctioned recovery was attempted. |
 | Validity | Has the intended outcome converged? A todo enters the lifecycle once its outcome has converged (`sdlc/policy/todo-creation-discipline`); contracts still to be written or reviewed are preparation work and never delay filing. An outcome still forming is not filed through this door yet. |
 | Evidence | An occurrence or a dangerous path in hand (`sdlc/concept/defect-evidence`). The report puts the observations and their addresses first, and keeps any causal account apart from them: each transition with its evidence, the alternatives checked and what remains unknown, or that the cause is not established. |
@@ -107,7 +100,7 @@ is neither delivered nor removed, with its slug, status and phase. Like
 
 ### Task schedule
 
-A task record holds a one-off `at` or recurring `cron` schedule and its
+A task record may hold a one-off `at` or recurring `cron` schedule and its
 missed-run policy, `catch_up: once` by default or `skip`, set at creation with
 `--catch-up once|skip`. Creation sets the
 schedule with `--schedule <value>`; `instrukt todo update <slug> --schedule <value>` changes it afterwards (an empty value clears it). Values use an
@@ -115,8 +108,27 @@ ISO-8601 instant for `at` or `cron:<minute hour day month weekday>` for `cron`.
 Timing and firing decisions belong to the runner; work retains the schedule
 and task-firing stamps.
 
-A task record carries an optional agent/model preference. Dispatch consults
-that task preference before the role mapping in `~/.instrukt/agents.yaml`.
+### Task execution identity
+
+Resolve the current plan version's writer against the task's retained
+session evidence, including the direct driver and a released child that
+completed preparation. The writer's scoped native identity survives
+unclaim, settlement, an approval recorded elsewhere and upgrade. An
+unambiguous recorded session writer is evidence even on a task without
+a separate preparation attempt. Preserve it for thread retention while
+the task is open. An approver, creator or latest role binding alone cannot
+identify the preparer. Missing or contradictory evidence stays unresolved.
+
+An occurrence reserves the execution claim for that writer without
+reactivating preparation. Keep the approved version, occurrence and
+session together until the run is resolved. Unclaim or a changed plan
+cannot silently transfer outstanding work. Reconcile uncertain delivery
+before retiring a superseded reservation.
+
+A task has no model preference. Creation and updates accept neither
+`--agent` nor `--tier`. The selection returned for a worker assignment
+is evidence of that assignment. New selections follow
+`project/instrukt/spec/feature/configuration/agent-selection`.
 
 ### Reads and changes
 
@@ -135,6 +147,10 @@ the execution claim remains held. `instrukt todo list` and
 contact GitHub; they show the todos as this computer's record holds them. When
 and what is read from GitHub is the contract in
 `project/instrukt/spec/feature/work/github-record`.
+
+The active listing separates the selected project's GitHub sorting
+reference (`project/instrukt/spec/feature/work/github-record`) from its
+work entries.
 
 `instrukt todo update <slug>` changes supported metadata. A rename preserves
 durable identity and updates references. A kind change reroutes preparation
@@ -158,12 +174,16 @@ supplied role, attempt number, stable semantic key and display title.
 Repository assignments capture the recorded worktree, branch and current
 clean head. Task child assignments omit Git coordinates.
 
-At most one workspace or child reservation is open per todo. An identical
-reservation retry returns its retained inputs. Unresolved dispatch suppresses
-another start until `--not-started --attempt <n> --reason <text>` records
-no-start evidence. The reply can include `prior_session`, the latest earlier
-session bound for the same role on that runtime, with the retained attempt
-number, dispatching session and selection when recorded.
+At most one workspace or child reservation is open per todo. While a
+dispatch is unresolved, an identical reservation request returns the
+captured assignment and denies a second start. Recording
+`--not-started --attempt <n> --reason <text>` permits a fresh selection
+under `project/instrukt/spec/feature/runner/work-dispatch` on the same
+attempt and semantic key. If selection fails the reservation stays open
+with its no-start evidence. Success records the selection and consumes
+that permission together. The reply can include `prior_session`, the latest
+earlier session bound for the same role on that runtime, with the retained
+attempt number, dispatching session and selection when recorded.
 
 `instrukt todo bind <slug> --role <role> --attempt <n> --session <runtime:id>
 [--worktree <path>] [--branch <branch>] [--base <sha>]` associates a native
@@ -187,28 +207,16 @@ retained failure. A refusal leaves the attempt open.
 
 ### Supported metadata and listing selections
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-`instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
-`--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
-`--hold --reason <text>`, `--release`, `--unclaim` and, for a task,
-`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
-semantics remain in the dependencies-and-holds spec. `--force` permits
-permanent orphan-artifact handling during a kind migration; it grants no
-general bypass of claims, holds or review.
-Listing selections expose the iceboxed, removed and delivered sets described
-above; the active set remains the default.
-<!-- change:hold-records-who-it-waits-on -->
 `instrukt todo update <slug>` admits `--slug <new-slug>`, `--kind <kind>`,
 `--schedule <value>`, `--group <parent>`, `--after <dependencies>`,
 `--hold --reason <text> --needs-human <true|false>`, `--needs-human <true|false>`
-alone on a held todo, `--release`, `--unclaim` and, for a task,
-`--agent <name> [--tier light|standard|strong|premium]`. Relationship and hold
+alone on a held todo, `--release`, `--unclaim`. Relationship and hold
 semantics remain in the dependencies-and-holds spec. `--force` permits
 permanent orphan-artifact handling during a kind migration; it grants no
 general bypass of claims, holds or review.
 Listing selections expose the iceboxed, removed and delivered sets described
 above; the active set remains the default.
-<!-- /planned-change:hold-records-who-it-waits-on -->
+
 
 ### Parking, withdrawal and delivery
 

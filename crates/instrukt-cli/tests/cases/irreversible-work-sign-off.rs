@@ -65,7 +65,7 @@ fn show_json(tracked: &Tracked, slug: &str) -> Result<serde_json::Value> {
 fn first_issue_number(tracked: &Tracked) -> Result<u64> {
     tracked
         .github
-        .issues(REPOSITORY)
+        .issues(REPOSITORY)?
         .first()
         .and_then(|issue| issue["number"].as_u64())
         .context("expected reflected issue number")
@@ -74,7 +74,7 @@ fn first_issue_number(tracked: &Tracked) -> Result<u64> {
 fn issue_labels(tracked: &Tracked, number: u64) -> Result<Vec<String>> {
     let issue = tracked
         .github
-        .issue(REPOSITORY, number)
+        .issue(REPOSITORY, number)?
         .context("expected reflected issue")?;
     let labels = issue["labels"]
         .as_array()
@@ -88,7 +88,7 @@ fn issue_labels(tracked: &Tracked, number: u64) -> Result<Vec<String>> {
 fn issue_body(tracked: &Tracked, number: u64) -> Result<String> {
     let issue = tracked
         .github
-        .issue(REPOSITORY, number)
+        .issue(REPOSITORY, number)?
         .context("expected reflected issue")?;
     issue["body"]
         .as_str()
@@ -99,14 +99,14 @@ fn issue_body(tracked: &Tracked, number: u64) -> Result<String> {
 fn board_fields_text(tracked: &Tracked, number: u64) -> Result<String> {
     let issue = tracked
         .github
-        .issue(REPOSITORY, number)
+        .issue(REPOSITORY, number)?
         .context("expected reflected issue")?;
     let node = issue["node_id"]
         .as_str()
         .context("expected issue node_id")?;
     let mut fields = tracked
         .github
-        .project_items("acme", 1)
+        .project_items("acme", 1)?
         .into_iter()
         .find(|(n, _)| n == node)
         .context("expected board item for reflected issue")?
@@ -730,7 +730,7 @@ fn project_override_isolates_irreversible_sign_off_and_unclassified_work_proceed
     // Second project in the same isolated home omits `workflow.irreversible_sign_off` (inherits false)
     // and reuses the `acme` workflow domain already published by `demo`.
     let beta = tracked.env.git_repo("beta");
-    tracked.github.add_repo("acme/beta");
+    tracked.github.add_repo("acme/beta").unwrap();
     beta.write(
         "instrukt.yaml",
         &format!(
@@ -937,7 +937,15 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
         .assert()
         .success();
     let held_slug = "fix-held-destructive-repair";
-    tracked.todo(["update", held_slug, "--hold", "--reason", "manual hold"]);
+    tracked.todo([
+        "update",
+        held_slug,
+        "--hold",
+        "--reason",
+        "manual hold",
+        "--needs-human",
+        "true",
+    ]);
     tracked.todo([
         "stamp",
         held_slug,
@@ -972,6 +980,7 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
     let issue_num = tracked
         .github
         .issues(REPOSITORY)
+        .unwrap()
         .into_iter()
         .find(|issue| issue["title"].as_str() == Some(slug))
         .and_then(|issue| issue["number"].as_u64())
@@ -988,20 +997,27 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
     // (`on-hold` + `work_gate_held`) is placed because `runner.autostart.work.bug` is false.
     tracked
         .github
-        .set_collaborator_permission(REPOSITORY, "alice", "admin");
-    tracked.github.edit_issue(REPOSITORY, issue_num, |issue| {
-        issue.labels.retain(|l| l != "needs-sign-off");
-    });
-    tracked.github.seed_event(
-        REPOSITORY,
-        issue_num,
-        serde_json::json!({
-            "event": "unlabeled",
-            "label": {"name": "needs-sign-off"},
-            "actor": {"login": "alice", "id": 100, "node_id": "U_100", "type": "User"},
-            "created_at": "2026-11-06T12:00:00Z"
-        }),
-    );
+        .set_collaborator_permission(REPOSITORY, "alice", "admin")
+        .unwrap();
+    tracked
+        .github
+        .edit_issue(REPOSITORY, issue_num, |issue| {
+            issue.labels.retain(|l| l != "needs-sign-off");
+        })
+        .unwrap();
+    tracked
+        .github
+        .seed_event(
+            REPOSITORY,
+            issue_num,
+            serde_json::json!({
+                "event": "unlabeled",
+                "label": {"name": "needs-sign-off"},
+                "actor": {"login": "alice", "id": 100, "node_id": "U_100", "type": "User"},
+                "created_at": "2026-11-06T12:00:00Z"
+            }),
+        )
+        .unwrap();
 
     tracked.tick_sweep();
     assert_eq!(
@@ -1166,6 +1182,7 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
         tracked
             .github
             .artifacts(REPOSITORY, issue_num)
+            .unwrap()
             .into_iter()
             .find(|a| {
                 a["artifact"]["name"].as_str()
@@ -1209,29 +1226,38 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
         .assert()
         .success();
 
-    tracked.github.edit_issue(REPOSITORY, issue_num, |issue| {
-        issue.labels.retain(|l| l != "needs-sign-off");
-        issue.labels.push("on-hold".to_owned());
-    });
-    let event_id = tracked.github.seed_event(
-        REPOSITORY,
-        issue_num,
-        serde_json::json!({
-            "event": "unlabeled",
-            "label": {"name": "needs-sign-off"},
-            "actor": {"login": "alice", "id": 301, "node_id": "U_301", "type": "User"},
-            "created_at": "2026-11-06T13:00:00Z"
-        }),
-    );
-    tracked.github.respond_once(
-        "GET",
-        "/collaborators/alice/permission",
-        CannedResponse {
-            status: 500,
-            headers: vec![],
-            body: serde_json::json!({"message": "transient error"}),
-        },
-    );
+    tracked
+        .github
+        .edit_issue(REPOSITORY, issue_num, |issue| {
+            issue.labels.retain(|l| l != "needs-sign-off");
+            issue.labels.push("on-hold".to_owned());
+        })
+        .unwrap();
+    let event_id = tracked
+        .github
+        .seed_event(
+            REPOSITORY,
+            issue_num,
+            serde_json::json!({
+                "event": "unlabeled",
+                "label": {"name": "needs-sign-off"},
+                "actor": {"login": "alice", "id": 301, "node_id": "U_301", "type": "User"},
+                "created_at": "2026-11-06T13:00:00Z"
+            }),
+        )
+        .unwrap();
+    tracked
+        .github
+        .respond_once(
+            "GET",
+            "/collaborators/alice/permission",
+            CannedResponse {
+                status: 500,
+                headers: vec![],
+                body: serde_json::json!({"message": "transient error"}),
+            },
+        )
+        .unwrap();
 
     // During deferred sweep: artifact upload is skipped, both remote bidirectional labels are
     // preserved, pending remains 1, and sign_off_reflected stays 1.
@@ -1259,7 +1285,8 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
     // so the action is recorded without an approval stamp, flush uploads plan v2, and needs-sign-off is restored.
     tracked
         .github
-        .set_collaborator_permission(REPOSITORY, "alice", "admin");
+        .set_collaborator_permission(REPOSITORY, "alice", "admin")
+        .unwrap();
     tracked.tick_sweep();
 
     let recorded_actions: i64 = db.query_row(
@@ -1293,7 +1320,15 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     tracked.repo.commit("config: remove board declaration");
 
     prepare_change(&tracked, "toggle-held", "Plan: irreversible toggle test.");
-    tracked.todo(["update", "toggle-held", "--hold", "--reason", "manual hold"]);
+    tracked.todo([
+        "update",
+        "toggle-held",
+        "--hold",
+        "--reason",
+        "manual hold",
+        "--needs-human",
+        "true",
+    ]);
     tracked.todo([
         "stamp",
         "toggle-held",
@@ -1357,11 +1392,12 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     assert_eq!(reflected_after, 1);
 
     // Subsequent tick with no further changes issues zero PATCH requests to the issue.
-    tracked.github.clear_requests();
+    tracked.github.clear_requests().unwrap();
     tracked.tick();
     let patches = tracked
         .github
-        .requests_to("PATCH", &format!("/issues/{issue_num}"));
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{issue_num}"))
+        .unwrap();
     assert!(
         patches.is_empty(),
         "steady-state tick after mid-flight sync must issue zero issue PATCH calls: {patches:?}"

@@ -10,8 +10,9 @@ The company context lets a company's people talk to the company's agent where
 they already talk. It owns the
 connectors that carry addressed messages in and explicit replies and direct
 outreach out, canonical speaker email framing in conversation envelopes,
-reachable target discovery (`instrukt company targets`), direct outreach
-(`instrukt company message`), curated working status (`instrukt company status`),
+workspace member and reachable channel discovery (`instrukt company members`,
+`instrukt company channels`), direct outreach (`instrukt company message`),
+curated working status (`instrukt company status`),
 the conversations those messages belong to (each bound to one agent session in
 the company's home), the decision of who is answered, and fail-closed active-turn
 speaker resolution and live turn reconciliation over the runtime adapter's
@@ -228,6 +229,46 @@ snapshot, rather than opening conversation tables. This boundary follows
 - **Lifecycle:** Declared in the company home under `connectors.<name>`; hosted
   while `instrukt run` runs; ends when the declaration is removed.
 
+#### Incoming conversation requests
+
+A push connector supplies a verifier for the public identity in a route and
+a translator for the corresponding home declaration. The verifier needs no
+posting credential. Only the matching home accepts its addressed result,
+under the local company and connector names. Acceptance and subsequent use
+require the same provider identity. Changing a registration cannot transfer
+pending messages, reply destinations or session authority to its replacement
+(`sdlc/policy/security-awareness`). Runner owns the handoff
+(`project/instrukt/spec/domain/runner`).
+
+The Teams adapter binds the tenant and bot to the admitted route. It carries
+the verified conversation reference with the message, including the service
+destination and the containing chat or channel and thread as applicable.
+The stable conversation identity excludes the changeable service address.
+Company records an optional credential-free reply reference with the
+addressed turn at dispatch. A separate posting process reads that reference
+for the active turn or, outside that turn, the latest admitted destination
+of the selected conversation. A missing or ambiguous required reference
+precludes posting. The reference retires with its turn
+(`project/instrukt/spec/feature/work/state-database`).
+Reply operations use only the verified destination under the matching declaration.
+It translates directory evidence, message history and file references into
+the shared connector vocabulary under
+`project/instrukt/spec/feature/company/teams-conversations`.
+
+The adapter verifies a channel file's effective grants against the current
+audience. For a site-local group it resolves membership only on the verified
+site of that channel, using a separate read credential scoped to selected
+sites. It counts only identified principals with proven coverage. Neither
+the folder location nor a group name establishes permission
+(`sdlc/policy/security-awareness`).
+
+An admitted message can require its provider record to complete its file
+list. The connector supplies that ordered list before attachment preparation,
+even when the notification named no files. The core distinguishes an
+unavailable record from a complete empty list. File references remain
+credential-free and only the fetch operation takes file content
+(`project/instrukt/spec/feature/company/message-attachments`).
+
 #### Company host
 
 - **Root entity:** One company's hosting environment under
@@ -383,20 +424,19 @@ knowledge and never published.
 ## Ownership boundary
 
 - **Owns:** connectors and their hosting; the provider-neutral connector
-  interface (including context email enrichment, reachable target discovery,
-  and outreach target resolution); conversation bindings, canonical speaker
-  email envelope framing, per-message turn delivery and live turn-completion
-  reconciliation over `runtime`'s `read_state`, who is answered, the fixed
-  reply to someone who is not, bounded failed-turn retry exhaustion, explicit
-  direct explicit replies (`instrukt company reply`), reachable target
-  discovery (`instrukt company targets`), direct outreach
-  (`instrukt company message`), direct connector posting (including terminal
-  error replies), curated working status (`instrukt company status`),
-  fail-closed active-turn speaker resolution and its `SpeakerError` type,
-  the meaning and
-  writes of the conversation tables of
-  `project/instrukt/spec/feature/work/state-database`, and curated turn status
-  files (`state/company-turn-status/`).
+  interface (including context email enrichment, workspace member discovery,
+  reachable channel discovery, and outreach target resolution); conversation
+  bindings, canonical speaker email envelope framing, per-message turn delivery
+  and live turn-completion reconciliation over `runtime`'s `read_state`, who is
+  answered, the fixed reply to someone who is not, bounded failed-turn retry
+  exhaustion, direct explicit replies (`instrukt company reply`), workspace
+  member and reachable channel discovery (`instrukt company members`,
+  `instrukt company channels`), direct outreach (`instrukt company message`),
+  direct connector posting (including terminal error replies), curated working
+  status (`instrukt company status`), fail-closed active-turn speaker resolution
+  and its `SpeakerError` type, the meaning and writes of the conversation tables
+  of `project/instrukt/spec/feature/work/state-database`, and curated turn
+  status files (`state/company-turn-status/`).
   Also owns provider-neutral message-attachment routing (`audio/*` classified as
   voice messages and transcribed in message order; non-audio files named by name
   and media type and their content delivered readable to the turn), the
@@ -413,6 +453,27 @@ knowledge and never published.
   marks each file delivered or not delivered with its cause, and bounded
   JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
   transient attachment fetch, runtime upload or transcription unavailability.
+- **Conversation context.** The company core owns selection, omission and
+  fixed member-facing text (`project/instrukt/spec/feature/company/conversations`).
+  Connectors supply ordered earlier records with speaker, optional canonical
+  email, time, text, authorship, addressing and whether the record belongs to
+  the conversation or its surrounding discussion. Connectors identify
+  posts by their provider account. They exclude provider notices and
+  private platform messages before offering records. The core tells the
+  connector when it has enough. Reconnect deduplication uses the connector's
+  opaque conversation and message identities.
+- **Session authorship.** The core supplies an opaque per-post marker for
+  each piece of an explicit reply or outreach. A connector carries that
+  marker with the post and returns it as evidence on earlier records from
+  its account. Only the core compares it with the receiving session, within
+  the same company and named connector. A shared account alone establishes
+  no session identity. A marker grants no authority.
+- **Sources of earlier records.** The same transient selection accepts a
+  finite range supplied by a connector or records read in pages. The scope
+  is the actual provider conversation even when sessions are shared. The
+  runner owns retention and retry of the addressed input
+  (`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`).
+
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime
@@ -428,11 +489,12 @@ knowledge and never published.
     message intake, admission, context capture (carrying optional canonical
     `email` on both admitted senders and accompanying earlier messages),
     posting, private direct messages, and status, the interface defines
-    provider-neutral target discovery (`list_targets`, returning reachable
-    channels with opaque `id`, display `name`, optional parent `group` for
-    hierarchical messaging platforms, canonical `#`-prefixed `--to` `address`,
-    and privacy flag, plus full workspace members with `id`, `name`, optional
-    canonical `email`, and `is_admin`) and target resolution (`resolve_target`,
+    provider-neutral member discovery (`list_members`, returning full workspace
+    members with `id`, `name`, optional canonical `email`, and `is_admin`),
+    channel discovery (`list_channels`, returning reachable joined channels with
+    opaque `id`, display `name`, optional parent `group` for hierarchical
+    messaging platforms, canonical `#`-prefixed `--to` `address`, and privacy
+    flag), and target resolution (`resolve_target`,
     translating a parsed `TargetSpec` — canonical `Email`, `#`-prefixed
     `Channel` path including hierarchical names, or opaque `Conversation`
     fallback — into a verified reachable `ResolvedTarget` whose opaque
@@ -507,14 +569,18 @@ knowledge and never published.
     the active addressed turn's conversation), and atomically writes the
     validated progress line to `state/company-turn-status/<binding-digest>.json`
     without acquiring any database or writer lock.
-  - The reachable target discovery operation (`instrukt company targets`),
-    admitted under `company-reply`, which verifies an active company
-    conversation binding via lock-free WAL snapshot, opens that binding's
+  - The workspace member discovery operation (`instrukt company members`) and
+    reachable channel discovery operation (`instrukt company channels`), both
+    admitted under `company-reply`, each verifying an active company
+    conversation binding via lock-free WAL snapshot, opening that binding's
     declared `(company, connector)` with company-scoped secrets through the
-    registered connector kind, calls `Connector::list_targets`, and outputs
-    reachable channels (with canonical `#`-prefixed `--to` addresses, optional
-    group labels, and opaque IDs) and full workspace members (with canonical
-    email addresses) without writing local state or acquiring `state/writer.lock`.
+    registered connector kind, calling `Connector::list_members` or
+    `Connector::list_channels` respectively, and outputting full workspace
+    members (with canonical email addresses and `is_admin`) or reachable joined
+    channels (with canonical `#`-prefixed `--to` addresses, optional group
+    labels, privacy, and opaque IDs) without changing conversation state.
+    Connector I/O holds no writer lock. After output, recording outside-call
+    counts can wait for the writer lock (`project/instrukt/design/architecture/outside-gate`).
   - The direct outreach operation (`instrukt company message`), admitted under
     `company-reply`, which verifies an active company conversation binding via
     lock-free WAL snapshot, opens that binding's declared `(company, connector)`,
@@ -543,11 +609,11 @@ knowledge and never published.
   their settings, members and resolved secrets, and the declared connectors;
   work supplies the state database's file, writer lock and migrations. These
   relationships are specified in the context map position below.
-- **Implementation roots:** `instrukt-company` (the conversation core, direct
-  outbound replies and outreach, curated status, and connector host),
-  `instrukt-connector` (the connector interface and the declaration data),
-  `instrukt-connector-slack` (the Slack connector). Their place among the
-  crates is `project/instrukt/design/architecture/overview`.
+- **Implementation roots:** `instrukt-company` (conversation core, outbound
+  operations, status and connector host), `instrukt-connector` (connector
+  interface and declarations), `instrukt-connector-slack` and
+  `instrukt-connector-teams` (provider adapters). The Teams adapter consumes
+  `teams-protocol` through the boundary in `project/instrukt/design/architecture/overview`.
 
 `instrukt company list` shares the `company` CLI namespace and is not this
 context's: it lists the computer's recognised company homes and belongs to
@@ -592,7 +658,8 @@ Knowledge proposals extend this boundary:
   | Store | Nature | Owner | Loss cost | Medium and write isolation | Scope, bound and retirement |
   | --- | --- | --- | --- | --- | --- |
   | `state/company-turn-status/<binding-digest>.json` | Authoritative latest curated working status for one active addressed turn (`session`, `input_id`, `company`, `connector`, `conversation`, validated non-empty bounded single-line `text`, and `updated_at`), where `<binding-digest>` is the lowercase hexadecimal SHA-256 of `<company>\0<connector>\0<binding_conversation>`. | This context; single writer is `instrukt company status`. | Low: working indicator degrades to the default calm line. | Bounded single-record atomic JSON file written whole with owner-only permissions, symlink refusal, and zero database or writer lock. The connector host's status loop reads lock-free without mutating or unlinking the file, ignores entries whose `(session, input_id)` do not match the active turn, and warns and falls back to the default calm line on malformed or unknown-schema JSON. | Per home (`INSTRUKT_HOME`), excluded from home backup (`project/instrukt/spec/feature/runner/home-backup`). Bounded to at most one small file per conversation binding, overwritten in place by later status updates. |
-  | Minimal restart-surviving conversation tables in `state/instrukt.db` (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) | Authoritative conversation-to-session bindings (`connected_conversations`, retaining the captured opening `RuntimeStart` request for idempotent keyed start replay and opening-turn `ColdMembership`), active-turn speaker correlation, retry/attempt disambiguation, and post-effect reply settlement (`conversation_turns`, carrying zero raw message body text), per-connector reconnect watermarks (`connector_watermarks`, absent/`NULL` until a brand-new connector's first scan completes), and cross-process connector connection status (`connector_states`) (`project/instrukt/spec/feature/work/state-database`). Inbound queuing, deduplication, and failed-turn retry timing live on NATS JetStream (`INSTRUKT_CONVERSATIONS`); refusal dedupe, unavailable intervals, and active unfinished status tracking live ephemerally in runner process memory. | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost conversation-to-session bindings and active-turn speaker correlation; `connector_watermarks` loss falls back to the bounded reconnect scan relying on JetStream's 7-day deduplication window; must be preserved. | Shared SQLite WAL state database written in short transactions under `state/writer.lock` strictly outside external network I/O by the connector host, the keyed conversation consumer handler, and post-effect settlement in `instrukt company reply`. No dedicated `state/connector-read-back.sqlite` database exists. Read-only and non-settling synchronous callers (`instrukt mcp`, `post-commit` proposals, `instrukt company status`, `instrukt company targets`, `instrukt company message`) read lock-free via WAL snapshot and never acquire `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup (`project/instrukt/spec/feature/runner/home-backup`). `connector_watermarks` and `connector_states` are strictly 1 row per declared `(company, connector)` (pruned on connector removal). `conversation_turns` separates current unsettled turns (`settled_at IS NULL`, bounded by `max_ack_pending`, never pruned by retention) from settled history (`settled_at IS NOT NULL`, bounded to 30 days after `settled_at` — exceeding the 7-day status failure window — and at most 1,000 settled rows per binding, pruned in bounded batches of up to 100 rows per periodic maintenance pass while marking `connected_conversations.turns_pruned = 1` so `ColdMembership` fails safe to `Unavailable`, and pruned on connector removal). Legacy `state/connector-read-back.sqlite` and 7 retired SQLite tables retire at schema migration 51. |
+  | Minimal restart-surviving conversation tables in `state/instrukt.db` (`connected_conversations`, `conversation_turns`, `connector_watermarks`, `connector_states`) | Authoritative conversation-to-session bindings (`connected_conversations`, retaining the captured opening `RuntimeStart` request for idempotent keyed start replay and opening-turn `ColdMembership`), active-turn speaker correlation, retry/attempt disambiguation, and post-effect reply settlement (`conversation_turns`, carrying zero raw message body text), per-connector reconnect watermarks (`connector_watermarks`, absent/`NULL` until a brand-new connector's first scan completes), and cross-process connector connection status (`connector_states`) (`project/instrukt/spec/feature/work/state-database`). Inbound queuing, deduplication, and failed-turn retry timing live on NATS JetStream (`INSTRUKT_CONVERSATIONS`); refusal dedupe, unavailable intervals, and active unfinished status tracking live ephemerally in runner process memory. | This context (meaning and writes); work owns `state/instrukt.db`'s file, `state/writer.lock`, and migrations. | Lost conversation-to-session bindings and active-turn speaker correlation; `connector_watermarks` loss falls back to the bounded reconnect scan relying on JetStream's 7-day deduplication window; must be preserved. | Shared SQLite WAL state database written in short transactions under `state/writer.lock` strictly outside external network I/O by the connector host, the keyed conversation consumer handler, and post-effect settlement in `instrukt company reply`. No dedicated `state/connector-read-back.sqlite` database exists. Read-only and non-settling synchronous callers (`instrukt mcp`, `post-commit` proposals, `instrukt company status`, `instrukt company members`, `instrukt company channels`, `instrukt company message`) read these tables via WAL snapshot without taking `state/writer.lock`. | Per home (`INSTRUKT_HOME`), covered by home backup (`project/instrukt/spec/feature/runner/home-backup`). `connector_watermarks` and `connector_states` are strictly 1 row per declared `(company, connector)` (pruned on connector removal). `conversation_turns` separates current unsettled turns (`settled_at IS NULL`, bounded by `max_ack_pending`, never pruned by retention) from settled history (`settled_at IS NOT NULL`, bounded to 30 days after `settled_at` — exceeding the 7-day status failure window — and at most 1,000 settled rows per binding, pruned in bounded batches of up to 100 rows per periodic maintenance pass while marking `connected_conversations.turns_pruned = 1` so `ColdMembership` fails safe to `Unavailable`, and pruned on connector removal). Legacy `state/connector-read-back.sqlite` and 7 retired SQLite tables retire at schema migration 51. |
+  | Verified reply reference on `conversation_turns` | Authoritative, credential-free correlation of a turn with its provider registration, audience and service destination. | Company owns the reference and writes it at dispatch. Work owns the schema and migration. | A separate reply process or a restarted handler cannot recover an authenticated service address from a conversation ID alone. Without a required reference, posting stops. | The dispatch transaction writes the reference under the state database writer lock. The posting process takes a WAL snapshot by turn or latest admitted target before network I/O (`project/instrukt/spec/feature/work/state-database`). | Per home, at most one bounded reference per dispatched turn. The turn's retention and removal also retire its reference. |
   | `.instrukt/proposals/<commit_sha>.json` in the company's home, kept out of the repository by the home's ignore lines | Authoritative: who asked for each recorded commit, learned only while the turn is in progress. | This context; written only by its recording operation (and legacy upgrade migration). | Lost intent, failing closed: an administrator's pending proposal is no longer admitted and waits for a person. | Lock-free per-commit atomic JSON files written whole beside their previous version and renamed into place with owner-only permissions (`0600` files in `0700` directory) and symlink refusal — zero SQLite database, lock file, or schema migration. Concurrent committing sessions produce distinct commit SHAs and never contend on a shared file or lock. | The company's home, self-contained and isolated from host `state/instrukt.db` so it moves cleanly with the company guest's backup (`project/instrukt/design/architecture/company-hosting`). Bounded by the recorded commits a local branch, remote-tracking branch or worktree's `HEAD` still holds and the remote-tracking canonical branch does not contain, retired by unlinking under the Lifecycle rule above. Any legacy `.instrukt/knowledge-proposals.db` from an earlier release is migrated to flat JSON files and removed at the backup-first upgrade boundary (`instrukt install`, `project/instrukt/spec/feature/runner/module-installation`); an unreadable file or unmigrated legacy database fails closed and is left as found, since nothing rebuilds it. |
 
 - **Allowed dependencies:** runtime supplies live `read_state` with structured
@@ -609,6 +676,8 @@ The company context emits no events.
   — ask a company's agent where the team talks, be answered there by the one session that knows the conversation.
 - **Slack connector** — [project/instrukt/spec/feature/company/slack-connector](../feature/company/slack-connector.md)
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
+- **Teams conversations** — [project/instrukt/spec/feature/company/teams-conversations](../feature/company/teams-conversations.md)
+  — ask privately or bring the agent into a shared discussion with its files.
 
 - **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
   — speak to the company's agent with a voice message and be answered as if typed; send it other files and it reads them.
@@ -616,6 +685,9 @@ The company context emits no events.
   — a call carries the login of the person being answered; this context supplies who that person is.
 
 ## Governing designs and decisions
+
+- [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md) — choice of Microsoft protocol client and transport boundary.
+- [project/instrukt/adr/0011-resolve-channel-site-groups](../../adr/0011-resolve-channel-site-groups.md) — resolution of site-local grants for channel files.
 
 - [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
 - [project/instrukt/adr/0005-per-company-linux-guest-isolation](../../adr/0005-per-company-linux-guest-isolation.md) — why each company is isolated in its own full Linux guest rather than host-orchestrated thin Docker containers.
@@ -672,6 +744,7 @@ The company context emits no events.
   `instrukt-outside::Gate`
   (`project/instrukt/design/architecture/outside-gate`).
 
-## Known caveats
+## See Also
 
-- Slack is the one connector. Other channels and help desks are outside instrukt.
+- [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md)
+- [project/instrukt/adr/0011-resolve-channel-site-groups](../../adr/0011-resolve-channel-site-groups.md)

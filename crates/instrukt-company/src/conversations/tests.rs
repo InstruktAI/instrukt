@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use super::_availability::curated_status;
 use super::_cold_history::{membership, packet_for};
 use super::_delivery::{opening_procedure, opening_procedure_for_role};
 use super::_ephemeral::EphemeralTracker;
@@ -215,6 +216,19 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         replied_at,
         updated_at: t0,
     }
+}
+
+#[test]
+fn answered_turn_contributes_no_curated_status_while_still_dispatched() {
+    let mut turn = sample_turn("dispatch", None);
+    let progress = || "Finishing the checks".to_owned();
+    assert!(matches!(
+        curated_status(progress(), Some(&turn)),
+        Some(Status::Update(_))
+    ));
+
+    turn.replied_at = Some(turn.updated_at + SignedDuration::from_secs(1));
+    assert!(curated_status(progress(), Some(&turn)).is_none());
 }
 
 #[test]
@@ -739,6 +753,8 @@ fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
         vec![Notice {
             conversation: "C1".into(),
             sender: "USTEVEN".into(),
+            registration: None,
+            reply_reference: None,
         }]
     );
     assert_eq!(
@@ -831,6 +847,7 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
                 dispatch_command_id: Some(&format!("cmd-old-{i:03}")),
                 boundary: "0123456789abcdef0123456789abcdef",
                 packet_ref: None,
+                reply_reference: None,
                 now: ts,
             },
         )
@@ -855,6 +872,7 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
             dispatch_command_id: Some("cmd-recent"),
             boundary: "0123456789abcdef0123456789abcdef",
             packet_ref: None,
+            reply_reference: None,
             now: recent,
         },
     )
@@ -879,6 +897,7 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
             dispatch_command_id: Some("cmd-unsettled"),
             boundary: "0123456789abcdef0123456789abcdef",
             packet_ref: None,
+            reply_reference: None,
             now: old,
         },
     )
@@ -936,7 +955,6 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     let state = RunnerState::new(&home);
     let mut db = StateDb::open(&home).unwrap();
     let start_req = serde_json::to_string(&RuntimeStart {
-        preferences: Vec::new(),
         selection: None,
         selection_evidence: None,
         checkout: std::path::PathBuf::from("/tmp/acme"),
@@ -951,7 +969,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             command_id: "cmd-open".into(),
             existing_worktree: None,
         }),
-        profiles: Default::default(),
+        candidates: None,
     })
     .unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
@@ -984,6 +1002,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             dispatch_command_id: Some("cmd-1"),
             boundary: "0123456789abcdef0123456789abcdef",
             packet_ref: Some("pkt-1"),
+            reply_reference: None,
             now,
         },
     )
@@ -1078,14 +1097,13 @@ mod turn_file_flow {
 
     use async_trait::async_trait;
     use instrukt_connector::{
-        Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
-        Declaration, FetchedAttachment, Inbox, Incoming, Limits, Place, RefusalReason, Sender,
-        Status,
+        Admission, Attachment, AttachmentFetchError, CapturedSource, Connector, ConnectorError,
+        ContextSelector, FetchedAttachment, Inbox, Incoming, Limits, Place, Sender,
     };
     use instrukt_core::config::{
         Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Env,
         GLOBAL_SCHEMA_VERSION, MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration,
-        TurnFileLimits, install_connector_declarations, install_runtime_declarations,
+        TurnFileLimits, install_runtime_declarations,
     };
     use instrukt_core::home::Home;
     use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
@@ -1102,9 +1120,11 @@ mod turn_file_flow {
     use tokio::sync::watch;
 
     use super::super::_attachments::{PreparedAttachment, prepare_attachments, turn_files};
+    use super::super::_context::Captured;
     use super::super::_delivery::{
-        DeliveryContext, FramedDelivery, ReplaySend, execute_rollover, execute_succeed,
-        frame_delivery, replay_dispatched_send, start_conversation_session,
+        DeliveryContext, DispatchStep, FramedDelivery, ReplaySend, dispatch_once_blocking,
+        execute_rollover, execute_succeed, frame_delivery, replay_dispatched_send,
+        start_conversation_session,
     };
     use super::super::_store::{Conversation, TurnKey, ensure_binding, reread};
     use super::super::_transcribe::{AudioInput, TranscribeError, Transcriber};
@@ -1140,14 +1160,6 @@ mod turn_file_flow {
         legacy_history_normalizer: None,
     };
     static TEST_RUNTIMES: [&RuntimeDeclaration; 1] = [&TEST_RUNTIME];
-    static SLACK_DECLARATION: Declaration = Declaration {
-        key: "slack",
-        message_chars: 12_000,
-        fields: &[],
-        setup: "",
-        manifest: None,
-    };
-    static TEST_CONNECTORS: [&Declaration; 1] = [&SLACK_DECLARATION];
 
     struct RecordingConnector {
         fetches: AtomicUsize,
@@ -1170,30 +1182,57 @@ mod turn_file_flow {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, t: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            t: &str,
+            _: instrukt_connector::RequestContext<'_>,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: t.into(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
+                attachments: None,
             })
         }
         async fn answer(
             &self,
             _: &str,
             _: &str,
+            _: Option<&instrukt_connector::PostOrigin>,
+            _: instrukt_connector::RequestContext<'_>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(Default::default())
         }
-        async fn turn_away(&self, _: &str, _: RefusalReason) -> Result<(), ConnectorError> {
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: &str,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn fetch_attachment(
@@ -1202,6 +1241,7 @@ mod turn_file_flow {
             _: &str,
             _: &Attachment,
             _: usize,
+            _: instrukt_connector::RequestContext<'_>,
         ) -> Result<FetchedAttachment, AttachmentFetchError> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             Ok(FetchedAttachment {
@@ -1409,7 +1449,7 @@ mod turn_file_flow {
     impl Fixture {
         async fn new(fail_first_create: bool) -> Self {
             install_runtime_declarations(&TEST_RUNTIMES);
-            install_connector_declarations(&TEST_CONNECTORS);
+            crate::install_test_connectors();
             let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
             let home = Home::at_user_home(root.path().to_path_buf());
             let acme = ProjectSlug::parse("acme").unwrap();
@@ -1452,6 +1492,7 @@ mod turn_file_flow {
                 &acme,
                 "slack",
                 "D1",
+                None,
                 &role,
                 instrukt_core::config::SessionScope::Conversation,
             )
@@ -1482,6 +1523,8 @@ mod turn_file_flow {
                     size: Some(26),
                     locator: None,
                 }],
+                registration: None,
+                reply_reference: None,
             };
             let prepared: Arc<[PreparedAttachment]> = Arc::from(
                 prepare_attachments(
@@ -1491,6 +1534,7 @@ mod turn_file_flow {
                     Some(&LIMITS),
                     &k,
                     &incoming.attachments,
+                    instrukt_connector::RequestContext::default(),
                 )
                 .await
                 .unwrap(),
@@ -1503,8 +1547,10 @@ mod turn_file_flow {
             };
             let captured = Captured {
                 display: None,
+                fallback_label: Some("Slack thread".into()),
                 text: incoming.text.clone(),
                 accompanying: Default::default(),
+                attachments: None,
             };
             let framed =
                 frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
@@ -1583,6 +1629,61 @@ mod turn_file_flow {
             )
             .unwrap();
         assert!(!stored_req.contains("SECRET_COMPANY_PDF_CONTENT"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_returns_receiver_changed_when_unbound_binding_acquires_session_after_framing()
+    {
+        let f = Fixture::new(false).await;
+        let new_session: SessionRef = "t3:s-successor".parse().unwrap();
+        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false)
+            .unwrap();
+        let step = dispatch_once_blocking(&f.delivery_ctx());
+        assert!(matches!(step, DispatchStep::ReceiverChanged));
+        assert!(f.adapter.created_files.lock().unwrap().is_empty());
+        assert!(f.adapter.dispatched_files.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_returns_receiver_changed_when_binding_switches_session_after_framing() {
+        let mut f = Fixture::new(false).await;
+        let new_session: SessionRef = "t3:s-successor".parse().unwrap();
+        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false)
+            .unwrap();
+        f.binding.session = Some("t3:s-old".parse().unwrap());
+        let step = dispatch_once_blocking(&f.delivery_ctx());
+        assert!(matches!(step, DispatchStep::ReceiverChanged));
+        assert!(f.adapter.created_files.lock().unwrap().is_empty());
+        assert!(f.adapter.dispatched_files.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn enriched_display_replaces_connector_fallback_title() {
+        let f = Fixture::new(false).await;
+        let read_title = || -> Option<String> {
+            let db = StateDb::open(&f.home).unwrap();
+            db.conn()
+                .query_row(
+                    "SELECT display_title FROM connected_conversations WHERE company='acme' AND connector='slack' AND conversation='D1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(read_title().as_deref(), Some("acme · Slack thread"));
+
+        let enriched = Captured {
+            display: Some(instrukt_connector::ConversationDisplay::Direct(
+                "Ada".into(),
+            )),
+            fallback_label: Some("Slack thread".into()),
+            text: f.incoming.text.clone(),
+            accompanying: Default::default(),
+            attachments: None,
+        };
+        let _ =
+            frame_delivery(&f.state, &f.binding, &f.incoming, &f.sender, &enriched, &[]).unwrap();
+        assert_eq!(read_title().as_deref(), Some("acme · DM with Ada"));
     }
 
     #[tokio::test]

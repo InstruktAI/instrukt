@@ -16,17 +16,15 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
 use instrukt_core::ids::{CommitSha, RoleName, SessionRef, SnippetId, TodoSlug};
-use instrukt_runner::interfaces::{
-    AgentPreference, CatchUp, ProjectRef, TaskSchedule, Tier, TodoKind,
-};
+use instrukt_runner::interfaces::{CatchUp, ProjectRef, TaskSchedule, TodoKind};
 use instrukt_todos::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactName, BuildVerdict, DriftClass, HoldSource,
     ModelProvenance, PreparationReview, ReviewVerdict, StampFact, TaskResult, TodoStatus,
     VerificationDisposition,
 };
 use instrukt_todos::work::{
-    CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, Outcome,
-    ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
+    CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, ManualHold,
+    Outcome, ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
     describe,
 };
 use jiff::{SignedDuration, Timestamp};
@@ -187,12 +185,21 @@ struct CreateArgs {
     /// Set the initial status to iceboxed.
     #[arg(long)]
     icebox: bool,
-    /// Record a dispatch hold with the todo. Requires `--reason`.
-    #[arg(long, requires = "reason", conflicts_with = "icebox")]
+    /// Record a dispatch hold with the todo. Requires `--reason` and `--needs-human`.
+    #[arg(long, requires_all = ["reason", "needs_human"], conflicts_with = "icebox")]
     hold: bool,
     /// The reason recorded for the dispatch hold.
-    #[arg(long, requires = "hold")]
+    #[arg(long, requires_all = ["hold", "needs_human"])]
     reason: Option<String>,
+    /// Whether the dispatch hold waits on a person (`true`) or a condition (`false`).
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolValueParser::new(),
+        value_name = "true|false",
+        requires_all = ["hold", "reason"]
+    )]
+    needs_human: Option<bool>,
     /// Prerequisite todos, as comma-separated slugs.
     #[arg(long, value_name = "SLUGS")]
     after: Option<String>,
@@ -205,12 +212,6 @@ struct CreateArgs {
     /// A task's missed-run policy.
     #[arg(long, value_name = "once|skip")]
     catch_up: Option<CatchUpArg>,
-    /// A task's preferred agent.
-    #[arg(long, value_name = "NAME")]
-    agent: Option<instrukt_core::ids::ProfileName>,
-    /// The preferred profile's model-chain tier.
-    #[arg(long, value_name = "light|standard|strong|premium", requires = "agent")]
-    tier: Option<TierArg>,
     /// Audit-only: whether a human was involved in filing.
     #[arg(
         long,
@@ -257,24 +258,27 @@ struct UpdateArgs {
     /// Replace its prerequisites (comma-separated slugs); empty clears them.
     #[arg(long, value_name = "SLUGS")]
     after: Option<String>,
-    /// Place a dispatch hold; needs `--reason`.
-    #[arg(long, requires = "reason")]
+    /// Place a dispatch hold; needs `--reason` and `--needs-human`.
+    #[arg(long, requires_all = ["reason", "needs_human"])]
     hold: bool,
     /// Why the work must wait.
     #[arg(long, requires = "hold")]
     reason: Option<String>,
+    /// Whether the dispatch hold waits on a person (`true`) or a condition (`false`);
+    /// required with `--hold`, or standalone to update an existing hold in place.
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolValueParser::new(),
+        value_name = "true|false"
+    )]
+    needs_human: Option<bool>,
     /// Release the dispatch hold.
     #[arg(long)]
     release: bool,
     /// Release the execution claim.
     #[arg(long)]
     unclaim: bool,
-    /// A task's preferred agent.
-    #[arg(long, value_name = "NAME")]
-    agent: Option<instrukt_core::ids::ProfileName>,
-    /// The preferred profile's model-chain tier.
-    #[arg(long, value_name = "light|standard|strong|premium", requires = "agent")]
-    tier: Option<TierArg>,
     /// Permit orphaning artifacts in a kind change.
     #[arg(long)]
     force: bool,
@@ -417,13 +421,13 @@ struct StampArgs {
     /// The tracked follow-up todo a hotfix deferral names.
     #[arg(long, value_name = "SLUG", requires = "verification")]
     follow_up: Option<TodoSlug>,
-    /// A task firing starts: the run of `--occurrence`, or now.
+    /// A task firing starts: the unambiguous current occurrence, or `--occurrence`.
     #[arg(long)]
     task_firing_started: bool,
-    /// A task execution's result.
+    /// A task execution's result (success delivers a one-off task; error holds it).
     #[arg(long, value_name = "success|error")]
     task_outcome: Option<OutcomeArg>,
-    /// The scheduled occurrence associated with a firing start or outcome.
+    /// The occurrence associated with a task firing start or outcome.
     #[arg(long, value_name = "RFC 3339")]
     occurrence: Option<jiff::Timestamp>,
 }
@@ -464,15 +468,6 @@ enum CatchUpArg {
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
-enum TierArg {
-    Strong,
-    Premium,
-    Standard,
-    Light,
-}
-
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-#[value(rename_all = "snake_case")]
 enum VerdictArg {
     Approve,
     NeedsWork,
@@ -485,7 +480,7 @@ enum VerdictArg {
     clippy::enum_variant_names,
     reason = "the values are the phase names `--phase` takes"
 )]
-enum PhaseArg {
+pub(crate) enum PhaseArg {
     PrdReview,
     ArchitectureReview,
     PlanReview,
@@ -645,6 +640,16 @@ impl Session<'_> {
                 }
                 for entry in &listing.entries {
                     ctx.out.line(&list_line(entry))?;
+                }
+                // Conditional on recorded board presence so developers can still
+                // read the sorting reference after unattended setup.
+                if matches!(selection, Selection::Active) && listing.has_board {
+                    ctx.out.text(
+                        "\nGitHub Projects — sorting reference for new views missing the “Updated” sort\n\
+                         “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).\n\
+                         “Needs you” table — “Updated” descending (newest first) only.\n\
+                         The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.\n",
+                    )?;
                 }
                 Ok(ExitCode::SUCCESS)
             }
@@ -845,12 +850,18 @@ impl Session<'_> {
                 CatchUpArg::Once => CatchUp::Once,
                 CatchUpArg::Skip => CatchUp::Skip,
             }),
-            agent: args.agent.map(|agent| AgentPreference {
-                agent,
-                tier: args.tier.map(tier),
-            }),
             human_involved: args.human_involved,
-            hold: args.hold.then(|| args.reason.unwrap_or_default()),
+            hold: if args.hold {
+                let Some(needs_human) = args.needs_human else {
+                    bail!("`--hold` requires `--needs-human <true|false>`");
+                };
+                Some(ManualHold {
+                    reason: args.reason.unwrap_or_default(),
+                    needs_human,
+                })
+            } else {
+                None
+            },
         };
         if request.kind == TodoKind::Bug {
             bail!("bug records are created by `instrukt bugs report '<description>'`");
@@ -882,6 +893,20 @@ impl Session<'_> {
     }
 
     fn update(&self, args: UpdateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        let (hold, hold_needs_human) = if args.hold {
+            let Some(needs_human) = args.needs_human else {
+                bail!("`--hold` requires `--needs-human <true|false>`");
+            };
+            (
+                Some(ManualHold {
+                    reason: args.reason.unwrap_or_default(),
+                    needs_human,
+                }),
+                None,
+            )
+        } else {
+            (None, args.needs_human)
+        };
         let request = UpdateRequest {
             slug: args.new_slug,
             kind: args.kind,
@@ -906,13 +931,10 @@ impl Session<'_> {
                 })
                 .transpose()?,
             after: args.after.as_deref().map(|v| slugs(Some(v))).transpose()?,
-            hold: args.hold.then(|| args.reason.unwrap_or_default()),
+            hold,
+            hold_needs_human,
             release: args.release,
             unclaim: args.unclaim,
-            agent: args.agent.map(|agent| AgentPreference {
-                agent,
-                tier: args.tier.map(tier),
-            }),
             force: args.force,
         };
         let events = crate::wiring::event_log(ctx)?;
@@ -1258,15 +1280,6 @@ fn slugs(list: Option<&str>) -> anyhow::Result<Vec<TodoSlug>> {
         .collect()
 }
 
-fn tier(arg: TierArg) -> Tier {
-    match arg {
-        TierArg::Strong => Tier::Strong,
-        TierArg::Premium => Tier::Premium,
-        TierArg::Standard => Tier::Standard,
-        TierArg::Light => Tier::Light,
-    }
-}
-
 /// The reflection line every change prints.
 pub(crate) fn reflection<T>(ctx: &mut Ctx, outcome: &Outcome<T>) -> anyhow::Result<ExitCode> {
     for path in &outcome.docs_changed {
@@ -1367,17 +1380,34 @@ fn render_view(
         None => "claim: not held".to_owned(),
     });
     out.push(match &record.hold {
-        Some(hold) => format!(
-            "hold: {} ({}, by {}, {})",
-            hold.reason,
-            match hold.source {
-                HoldSource::Manual => "manual",
-                HoldSource::GitHub => "github",
-                HoldSource::Automatic => "automatic",
-            },
-            actor(&hold.by),
-            time(hold.at)
-        ),
+        Some(hold) => {
+            let waits = if hold.needs_human {
+                "waits on person"
+            } else {
+                "waits on condition"
+            };
+            let wait_provenance =
+                if hold.needs_human_by != hold.by || hold.needs_human_at != hold.at {
+                    format!(
+                        " — stated by {} at {}",
+                        actor(&hold.needs_human_by),
+                        time(hold.needs_human_at)
+                    )
+                } else {
+                    String::new()
+                };
+            format!(
+                "hold: {} ({}, {waits}{wait_provenance}, by {}, {})",
+                hold.reason,
+                match hold.source {
+                    HoldSource::Manual => "manual",
+                    HoldSource::GitHub => "github",
+                    HoldSource::Automatic => "automatic",
+                },
+                actor(&hold.by),
+                time(hold.at)
+            )
+        }
         None => "hold: none".to_owned(),
     });
     if let Some(group) = &record.group {
@@ -1409,24 +1439,6 @@ fn render_view(
                 CatchUp::Once => "once",
                 CatchUp::Skip => "skip",
             }
-        ));
-    }
-    if let Some(agent) = &record.agent {
-        out.push(format!(
-            "agent: {}{}",
-            agent.agent,
-            agent
-                .tier
-                .map(|t| format!(
-                    " ({})",
-                    match t {
-                        Tier::Strong => "strong",
-                        Tier::Premium => "premium",
-                        Tier::Standard => "standard",
-                        Tier::Light => "light",
-                    }
-                ))
-                .unwrap_or_default()
         ));
     }
     if let Some(delivery) = &record.delivery {
@@ -1464,6 +1476,16 @@ fn render_view(
                     .unwrap_or_else(|| "start pending".into())
             ));
             out.push(format!("    key: {}", a.semantic_key));
+            if let Some(occurrence) = a.occurrence {
+                out.push(format!("    occurrence: {}", time(occurrence)));
+            }
+            if let Some(instrukt_runner::interfaces::TaskRunAuthorization::Authorized {
+                plan,
+                ..
+            }) = &a.task_run
+            {
+                out.push(format!("    plan: {} (#{})", plan.digest, plan.sequence));
+            }
             if let Some(branch) = &a.branch {
                 out.push(format!(
                     "    branch: {branch}; base: {}",
@@ -1932,5 +1954,86 @@ fn status_word(status: TodoStatus) -> &'static str {
         TodoStatus::StructuralHolder => "structural holder",
         TodoStatus::Delivered => "delivered",
         TodoStatus::Removed => "withdrawn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{TodoArgs, TodoCommand};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        todo: TodoArgs,
+    }
+
+    #[test]
+    fn create_hold_requires_explicit_needs_human_with_no_default() {
+        assert!(
+            Cli::try_parse_from([
+                "todo",
+                "create",
+                "demo",
+                "Intent.",
+                "--kind",
+                "change",
+                "--approved",
+                "--hold",
+                "--reason",
+                "waiting",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "todo",
+                "create",
+                "demo",
+                "Intent.",
+                "--kind",
+                "change",
+                "--approved",
+                "--needs-human",
+                "false",
+            ])
+            .is_err()
+        );
+        let parsed = Cli::try_parse_from([
+            "todo",
+            "create",
+            "demo",
+            "Intent.",
+            "--kind",
+            "change",
+            "--approved",
+            "--hold",
+            "--reason",
+            "waiting",
+            "--needs-human",
+            "false",
+        ])
+        .unwrap();
+        let TodoCommand::Create(args) = parsed.todo.command else {
+            panic!("expected create command");
+        };
+        assert!(args.hold);
+        assert_eq!(args.needs_human, Some(false));
+    }
+
+    #[test]
+    fn update_hold_requires_needs_human_and_standalone_needs_human_parses() {
+        assert!(
+            Cli::try_parse_from(["todo", "update", "demo", "--hold", "--reason", "waiting",])
+                .is_err()
+        );
+        let parsed =
+            Cli::try_parse_from(["todo", "update", "demo", "--needs-human", "false"]).unwrap();
+        let TodoCommand::Update(args) = parsed.todo.command else {
+            panic!("expected update command");
+        };
+        assert!(!args.hold);
+        assert_eq!(args.needs_human, Some(false));
     }
 }

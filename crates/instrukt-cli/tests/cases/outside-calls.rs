@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::common::github::{CannedResponse, CheckRun, Conclusion, StatusState};
 use crate::fixtures::documented::sync;
-use crate::fixtures::flavor::{REPOSITORY, Tracked};
+use crate::fixtures::flavor::{REPOSITORY, Tracked, outside_caller_counts, outside_service};
 use crate::fixtures::reviewed::Reviewed;
 use crate::fixtures::webhooks as hooks;
 
@@ -96,22 +96,12 @@ fn status_json_at(reviewed: &Reviewed, at: jiff::Timestamp) -> anyhow::Result<Va
 }
 
 fn find_service<'a>(report: &'a Value, service: &str) -> anyhow::Result<&'a Value> {
-    report["outside_calls"]["services"]
-        .as_array()
-        .ok_or_else(|| anyhow!("missing outside_calls.services array: {report}"))?
-        .iter()
-        .find(|entry| entry["service"].as_str() == Some(service))
+    outside_service(report, service)
         .ok_or_else(|| anyhow!("missing outside_calls service `{service}` in {report}"))
 }
 
 fn caller_charged(service: &Value, caller: &str) -> u64 {
-    service["top_callers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["caller"].as_str() == Some(caller))
-        .and_then(|entry| entry["charged"].as_u64())
-        .unwrap_or(0)
+    outside_caller_counts(service, caller).0
 }
 
 #[test]
@@ -123,7 +113,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     // Apps::issue) and observes open PRs (200 charged).
     reviewed.tick_at(t0).success();
 
-    let first_requests = reviewed.github.requests();
+    let first_requests = reviewed.github.requests().unwrap();
     let expected_first_charged = u64::try_from(
         first_requests
             .iter()
@@ -133,7 +123,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     let first_app_issuances = u64::try_from(
         first_requests
             .iter()
-            .filter(|req| req.path.ends_with("/access_tokens"))
+            .filter(|req| req.issues_token())
             .count(),
     )?;
     let first_app_requests = u64::try_from(
@@ -141,9 +131,9 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
             .iter()
             .filter(|req| {
                 req.path == "/app"
-                    || req.path.ends_with("/installation")
-                    || req.path.ends_with("/access_tokens")
-                    || req.path.starts_with("/installation/repositories")
+                    || req.path == format!("/repos/{REPOSITORY}/installation")
+                    || req.issues_token()
+                    || req.path == "/installation/repositories"
                     || req.path == "/graphql"
             })
             .count(),
@@ -184,7 +174,7 @@ fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::
     let t1 = t0 + jiff::SignedDuration::from_mins(35);
     reviewed.tick_at(t1).success();
 
-    let all_after_t1 = reviewed.github.requests();
+    let all_after_t1 = reviewed.github.requests().unwrap();
     let expected_charged_t1 =
         u64::try_from(all_after_t1.iter().filter(|req| req.status != 304).count())?;
     let expected_uncharged_t1 =
@@ -219,20 +209,23 @@ fn nearing_allowance_notifies_once_per_reset_window() -> anyhow::Result<()> {
     assert!(reviewed.rt.notifications().is_empty());
 
     // Tick 2 (past the 30m sweep cadence): inject <= 20% x-ratelimit-remaining on GET /app.
-    reviewed.github.respond_once(
-        "GET",
-        "/app",
-        CannedResponse {
-            status: 200,
-            headers: vec![
-                ("x-ratelimit-limit".into(), "5000".into()),
-                ("x-ratelimit-remaining".into(), "900".into()),
-                ("x-ratelimit-reset".into(), reset_epoch.to_string()),
-                ("x-ratelimit-resource".into(), "core".into()),
-            ],
-            body: json!({"id": 1, "slug": "instrukt-project"}),
-        },
-    );
+    reviewed
+        .github
+        .respond_once(
+            "GET",
+            "/app",
+            CannedResponse {
+                status: 200,
+                headers: vec![
+                    ("x-ratelimit-limit".into(), "5000".into()),
+                    ("x-ratelimit-remaining".into(), "900".into()),
+                    ("x-ratelimit-reset".into(), reset_epoch.to_string()),
+                    ("x-ratelimit-resource".into(), "core".into()),
+                ],
+                body: json!({"id": 1, "slug": "instrukt-project"}),
+            },
+        )
+        .unwrap();
     let t1 = t0 + jiff::SignedDuration::from_mins(35);
     reviewed.tick_at(t1).success();
 
@@ -315,31 +308,6 @@ fn one_shot_is_safe_hands_over_exact_llm_count_to_status() -> anyhow::Result<()>
     Ok(())
 }
 
-fn caller_counts(service: &Value, caller: &str) -> (u64, u64) {
-    service["top_callers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["caller"].as_str() == Some(caller))
-        .map_or((0, 0), |entry| {
-            (
-                entry["charged"].as_u64().unwrap_or(0),
-                entry["uncharged"].as_u64().unwrap_or(0),
-            )
-        })
-}
-
-fn tracked_status_at(tracked: &Tracked, at: &str) -> anyhow::Result<Value> {
-    let out = tracked
-        .env
-        .instrukt(tracked.repo.path())
-        .env("INSTRUKT_NOW", at)
-        .args(["status", "--json"])
-        .assert()
-        .success();
-    Ok(serde_json::from_slice(&out.get_output().stdout)?)
-}
-
 fn setup_ci_tracked(
     with_webhook: bool,
     with_dependency: bool,
@@ -359,7 +327,7 @@ fn setup_ci_tracked(
     let main_head = project.repo.head();
     project
         .github
-        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success)?;
     if with_dependency {
         project.repo.git(["checkout", "-q", "-b", "renovate/dep"]);
         project.repo.write("dep.txt", "dep\n");
@@ -370,7 +338,7 @@ fn setup_ci_tracked(
         project.repo.git(["checkout", "-q", "main"]);
         project
             .github
-            .set_check_run(REPOSITORY, &dep_head, "ci", CheckRun::InProgress);
+            .set_check_run(REPOSITORY, &dep_head, "ci", CheckRun::InProgress)?;
     }
     project.repo.git(["checkout", "-q", "-b", "integrate"]);
     project.repo.write("candidate.txt", "candidate\n");
@@ -379,7 +347,7 @@ fn setup_ci_tracked(
     project.repo.git(["checkout", "-q", "main"]);
     project
         .github
-        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress);
+        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress)?;
     Ok((project, candidate))
 }
 
@@ -387,15 +355,17 @@ fn setup_ci_tracked(
 fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyhow::Result<()> {
     let (mut project, candidate) = setup_ci_tracked(true, true)?;
 
-    // Start sweep reads canonical main, candidate, and renovate/dep.
+    // Start sweep reads 3 commits (2 requests each) plus 1 canonical branch and 1 rules page.
     project.tick_at("2030-01-10T12:00:00Z").success();
-    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
-    let (ci_charged_before, _) = caller_counts(find_service(&before, "github")?, "runner.ci");
+    let before = project.status_json_at("2030-01-10T12:00:00Z");
+    let (ci_charged_before, ci_uncharged_before) =
+        outside_caller_counts(find_service(&before, "github")?, "runner.ci");
     assert_eq!(
-        ci_charged_before, 6,
-        "start sweep reads 3 active commits (2 requests each): {before}"
+        ci_charged_before, 8,
+        "start sweep reads 3 active commits (6 calls) + branch + rules (2 calls): {before}"
     );
-    let requests_before = project.github.requests().len();
+    assert_eq!(ci_uncharged_before, 0);
+    let requests_before = project.github.requests().unwrap().len();
 
     let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
     let machine = instrukt_core::machine::machine_id(&home)?
@@ -404,12 +374,15 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
     let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
 
     // Update ONLY candidate CI and deliver a signed check_run notice for it.
-    project.github.set_check_run(
-        REPOSITORY,
-        &candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     let payload = json!({
         "action": "completed",
         "repository": {"full_name": REPOSITORY},
@@ -430,29 +403,63 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
 
     project.tick_at("2030-01-10T12:01:00Z").success();
 
-    let after = tracked_status_at(&project, "2030-01-10T12:01:00Z")?;
+    let after = project.status_json_at("2030-01-10T12:01:00Z");
     let (ci_charged_after, ci_uncharged_after) =
-        caller_counts(find_service(&after, "github")?, "runner.ci");
-    let new_requests: Vec<_> = project
+        outside_caller_counts(find_service(&after, "github")?, "runner.ci");
+    let notice_requests: Vec<_> = project
         .github
         .requests()
+        .unwrap()
         .into_iter()
         .skip(requests_before)
-        .filter(|req| req.path.contains("/commits/"))
+        .collect();
+    let commit_requests: Vec<_> = notice_requests
+        .iter()
+        .filter(|req| {
+            matches!(
+                req.path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "repos", _, _, "commits", _, ..]
+            )
+        })
         .collect();
     assert_eq!(
-        new_requests.len(),
+        commit_requests.len(),
         2,
-        "per-change notice must read only the named commit (1 combined status + 1 check-run page): {new_requests:?}"
+        "per-change notice must read only the named commit (1 statuses page + 1 check-run page): {commit_requests:?}"
     );
     assert!(
-        new_requests.iter().all(|req| req.path.contains(&candidate)),
-        "per-change CI requests must target only the noticed candidate commit: {new_requests:?}"
+        ["statuses", "check-runs"]
+            .into_iter()
+            .all(|route| commit_requests.iter().any(|req| req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/commits/{candidate}/{route}"))),
+        "per-change CI commit requests must target only the noticed candidate commit: {commit_requests:?}"
+    );
+    let policy_requests: Vec<_> = notice_requests
+        .iter()
+        .filter(|req| {
+            req.method == "GET"
+                && (req.path == format!("/repos/{REPOSITORY}/branches/main")
+                    || req.path == format!("/repos/{REPOSITORY}/rules/branches/main"))
+        })
+        .collect();
+    assert_eq!(
+        policy_requests.len(),
+        2,
+        "candidate notice must revalidate canonical branch protection and rules once each: {policy_requests:?}"
+    );
+    assert!(
+        policy_requests.iter().all(|req| req.status == 304),
+        "unchanged branch policy must answer 304 on notice round: {policy_requests:?}"
     );
     assert_eq!(
-        (ci_charged_after - ci_charged_before) + ci_uncharged_after,
-        2,
-        "outside_call_counts must attribute exactly 2 runner.ci requests to the notice round: {after}"
+        ci_charged_after - ci_charged_before,
+        1,
+        "notice round must charge only the changed candidate check-runs page: {after}"
+    );
+    assert_eq!(
+        ci_uncharged_after - ci_uncharged_before,
+        3,
+        "notice round must record 3 uncharged 304 responses (statuses, branch, rules): {after}"
     );
     Ok(())
 }
@@ -461,22 +468,22 @@ fn per_change_ci_notice_reads_only_named_commit_status_and_check_runs() -> anyho
 fn unchanged_ci_sweep_304_records_zero_charged_calls() -> anyhow::Result<()> {
     let (mut project, _candidate) = setup_ci_tracked(false, false)?;
 
-    // Start sweep reads canonical main and candidate (200 OK).
+    // Start sweep reads canonical main, candidate, branch protection, and active rules (200 OK).
     project.tick_at("2030-01-10T12:00:00Z").success();
-    let before = tracked_status_at(&project, "2030-01-10T12:00:00Z")?;
+    let before = project.status_json_at("2030-01-10T12:00:00Z");
     let (ci_charged_before, ci_uncharged_before) =
-        caller_counts(find_service(&before, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&before, "github")?, "runner.ci");
     assert_eq!(
-        ci_charged_before, 4,
-        "expected 4 initial CI reads: {before}"
+        ci_charged_before, 6,
+        "expected 6 initial CI reads (2 commits + branch + rules): {before}"
     );
     assert_eq!(ci_uncharged_before, 0);
 
-    // Nothing changes on GitHub; next sweep at +30m receives 304 Not Modified.
+    // Nothing changes on GitHub; next sweep at +30m receives 304 Not Modified on all 6 URLs.
     project.tick_at("2030-01-10T12:30:00Z").success();
-    let after = tracked_status_at(&project, "2030-01-10T12:30:00Z")?;
+    let after = project.status_json_at("2030-01-10T12:30:00Z");
     let (ci_charged_after, ci_uncharged_after) =
-        caller_counts(find_service(&after, "github")?, "runner.ci");
+        outside_caller_counts(find_service(&after, "github")?, "runner.ci");
     assert_eq!(
         ci_charged_after - ci_charged_before,
         0,
@@ -484,8 +491,8 @@ fn unchanged_ci_sweep_304_records_zero_charged_calls() -> anyhow::Result<()> {
     );
     assert_eq!(
         ci_uncharged_after - ci_uncharged_before,
-        4,
-        "unchanged 304 CI sweep must record all 4 conditional 304 responses as uncharged: {after}"
+        6,
+        "unchanged 304 CI sweep must record all 6 conditional 304 responses as uncharged: {after}"
     );
     Ok(())
 }
@@ -662,5 +669,98 @@ fn is_safe_failover_counts_match_loopback_requests_on_repeated_rejection_and_ski
         2,
         "primary (1) + fallback (2): {llm_cool_entries:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn pinned_bot_status_sweep_deduplicates_and_reuses_app_lookup() -> anyhow::Result<()> {
+    let (mut project, candidate) = setup_ci_tracked(false, false)?;
+    project.github.set_check_run(
+        REPOSITORY,
+        &candidate,
+        "ci",
+        CheckRun::Completed(Conclusion::Success),
+    )?;
+    project.github.set_login("instruktai-author[bot]")?;
+    project
+        .github
+        .set_status(REPOSITORY, &candidate, "ci/build", StatusState::Success)?;
+    project
+        .github
+        .set_status(REPOSITORY, &candidate, "ci/lint", StatusState::Success)?;
+    project.github.set_login("instrukt-test")?;
+
+    let pinned_rules = || crate::common::github::CannedResponse {
+        status: 200,
+        body: json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/build", "integration_id": 2},
+                    {"context": "ci/lint", "integration_id": 2},
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    };
+
+    // Cold sweep: 2 commits (4) + branch (1) + rules (1) + 1 deduplicated App lookup = 7 charged.
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", pinned_rules())?;
+    project.tick_at("2030-01-10T12:00:00Z").success();
+    let before = project.status_json_at("2030-01-10T12:00:00Z");
+    let (ci_charged_before, ci_uncharged_before) =
+        outside_caller_counts(find_service(&before, "github")?, "runner.ci");
+    assert_eq!(
+        ci_charged_before, 7,
+        "cold sweep with two pinned contexts from one Bot must charge exactly 7 calls: {before}"
+    );
+    assert_eq!(ci_uncharged_before, 0);
+    let cold_app_reads: Vec<_> = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|req| req.method == "GET" && req.path == "/apps/instruktai-author")
+        .collect();
+    assert_eq!(
+        cold_app_reads.len(),
+        1,
+        "two contexts from one Bot must issue exactly 1 App lookup on cold sweep: {cold_app_reads:?}"
+    );
+    assert_eq!(cold_app_reads[0].status, 200);
+
+    // Unchanged sweep at +30m: all 7 URLs (including the single App lookup) return 304.
+    let requests_before_sweep = project.github.requests()?.len();
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", pinned_rules())?;
+    project.tick_at("2030-01-10T12:30:00Z").success();
+    let after = project.status_json_at("2030-01-10T12:30:00Z");
+    let (ci_charged_after, ci_uncharged_after) =
+        outside_caller_counts(find_service(&after, "github")?, "runner.ci");
+    assert_eq!(
+        ci_charged_after - ci_charged_before,
+        0,
+        "unchanged pinned-Bot sweep must record 0 charged runner.ci calls: {after}"
+    );
+    assert_eq!(
+        ci_uncharged_after - ci_uncharged_before,
+        7,
+        "unchanged pinned-Bot sweep must record 7 uncharged 304 responses: {after}"
+    );
+    let sweep_app_reads: Vec<_> = project
+        .github
+        .requests()?
+        .into_iter()
+        .skip(requests_before_sweep)
+        .filter(|req| req.method == "GET" && req.path == "/apps/instruktai-author")
+        .collect();
+    assert_eq!(
+        sweep_app_reads.len(),
+        1,
+        "unchanged sweep must issue exactly 1 conditional App lookup for both contexts: {sweep_app_reads:?}"
+    );
+    assert_eq!(sweep_app_reads[0].status, 304);
     Ok(())
 }

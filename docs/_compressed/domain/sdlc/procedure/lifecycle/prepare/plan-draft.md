@@ -1,6 +1,6 @@
 ---
-source_sha256: e60692ac5ab7323543025a8dbaa2bd43d84f99b47dcb61b054649fa8090d14c4
-model: gemini-4-neon
+source_sha256: cecec4b8724c39322ed6bf0ba510a3130c9a7221832bfcc8f2680b6ae3280f35
+model: gpt-6.3-astra
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
 
@@ -53,7 +53,7 @@ model: gemini-4-neon
 ### 1d. Make no-PRD intent reviewable
 
 - MUST change/bug Intent & scope state input-authorized outcome horizon (bug sharpened by diagnosis), coherence now, consequential inclusions/exclusions with inspectable premises or named assumptions, future concerns only constraining today's design or meaningful deferral trigger, observable task outcome.
-- MUST apply six open shaping focuses of `sdlc/policy/preparation-artifact-quality`; never acquire product authority from plan; beyond authorized horizon -> feature intent path; bug betterment only coherent durable root-cause removal, not adjacent hardening/capability.
+- MUST apply six open shaping focuses of `sdlc/policy/preparation-artifact-quality`; never acquire product authority from plan; beyond authorized horizon -> feature intent path; requested `change` itself requires unresolved product decision -> MUST identify choice + consequence, release clean attempt via `instrukt todo stamp`, return evidence to `todo-orchestrator` for kind decision per `sdlc/procedure/lifecycle/overview` before drafting plan; technical design stays with planning; bug betterment only coherent durable root-cause removal, not adjacent hardening/capability.
 - MAY enrich technical implementation for safety/correctness, not add product/business limits; if another reasonable implementation meets all human intent while varying/omitting business detail, leave unspecified and outside Intent & scope.
 
 ### 1e. Structural decision absent reviewed architecture
@@ -63,6 +63,7 @@ model: gemini-4-neon
 ### 2. Atomicity
 
 - MUST apply scope/size gate `sdlc/policy/definition-of-ready` to grounded surface, record verdict before drafting; fail -> stop, no plan; pass -> continue.
+- MUST `input` | `log` records origin-settled single-todo decision -> keep one `implementation-plan` with durable task/phase boundaries (`sdlc/policy/definition-of-ready`), unless grounded evidence shows single delivery cannot satisfy gate -> stop/return concrete contradiction through orchestrator.
 - MUST apply split release boundary (`general/policy/human-contract`) before children: `change`/`bug` without approved PRD and no human release in origin conversation -> stop without filing, return proposed slices/dependency order/why not coherent delivery via orchestrator for human release.
 - MUST feature approved `prd` | human-released split -> group parent: read full authorized scope and approved architecture context; each independently deliverable child via `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug>`, partition only parent's scope, no added functional/business scope; each child `input` copies human constraints and origin-conversation pointer verbatim alongside narrow scope (parent reference never substitutes); act only after confirmed local filing; dependencies via `instrukt todo update <child> --after <dep>`; parent now structural stateless holder, frozen input source, no follow-up writes/direct prepare/work; only children prepare/work targets.
 
@@ -73,12 +74,13 @@ model: gemini-4-neon
 
 ### 2d. Reserve scenario test bindings before tasks
 
-- MUST unless project opts out per `sdlc/policy/testing` reserve every feature-spec scenario to bind in `<slug>/work` before drafting; read inventory on main and worktree, live spec and pending claims via `instrukt docs index --target <slug>` and each spec's `--target <slug>` view.
-- MUST `instrukt specs coverage` inventory/bindings, each proposed binding `instrukt specs reserve --slug {slug} --binding <spec_id>:<UC-id>` against on-main claims (reports conflicts); pending carriers establish reservation.
+- MUST unless project opts out under `sdlc/policy/testing` reserve every scenario to bind in `<slug>/work` before drafting tasks; read each touched spec on main and in `<slug>/work`, use `instrukt docs index` and `instrukt docs get` for todo's pending view, inspect inventory and bindings via `instrukt specs coverage`.
+- MUST check each proposed binding against on-main claims via `instrukt specs reserve` (reports conflicts); pending carrier establishes reservation, never nest markers.
 - authored scenario -> own `planned:<slug>` block under `## Use cases`, delivering todo binder.
 - existing live unbound -> wrap scenario UC heading block (three hashes, space, UC- then ellipsis) in `planned-change:<slug>` unchanged; fold clears wrap, test binding permanent record.
-- other in-flight reservation (marker | `binding_reservations`) -> never double claim, reference reuse without second binding | distinct scenario; same region both author -> serialize `instrukt todo update <this-slug> --after <owning-slug>`, draft against owner's approved scenarios.
-- no pending marker and no test binding = free to reserve; plan review checks declared bindings against published claims and `<slug>/work` pending markers, not substitute for early reservation.
+- MUST never claim another todo's scenario; reuse by reference without second binding | author distinct scenario; both author same region -> serialize through prerequisite via `instrukt todo update`, draft against owner's approved scenarios.
+- free to reserve = only unbound unclaimed scenario; MUST check `binding_reservations`, enclosing markers and whole-file ownership; resolve ambiguity before proceeding. Plan review checks declared bindings against published claims and todo's pending markers.
+- delivery = pending markers reach main; fold activates contract and clears owned reservation once candidate has attached binding; integration gate catches cross-worktree duplicates.
 
 ### 2e. Verification substrate readiness
 
@@ -146,7 +148,7 @@ model: gemini-4-neon
 
 ### 5. Write artifacts
 
-- MUST atomic -> `instrukt todo artifacts write {slug} implementation-plan <content>` full tasks/rationale/verification from approved intent + optional reviewed architecture reasoning/pending design in `<slug>/work`; each task references delivered intent criteria and Category A feature-spec scenarios (`sdlc/policy/preparation-artifact-quality`).
+- MUST atomic -> `instrukt todo artifacts write {slug} implementation-plan <content>` full tasks/rationale/build-time verification (unit/integration tests, static checks, Layer 1/2 readiness) from approved intent + optional reviewed architecture reasoning/pending design in `<slug>/work`; NEVER prescribe `verifier` Layer 3 `verification-plan`, oracle, unprovisioned credential demands absent from `project/<project>/spec/verification-substrate`, or `BLOCKED` conditions (`sdlc/policy/live-verification`); each task references delivered intent criteria and Category A feature-spec scenarios (`sdlc/policy/preparation-artifact-quality`).
 - NEVER write grounding fields directly; work record provenance, fact provider grounding/current worktree facts.
 - MUST grouping per step 2 release boundary only: create independent children, parent frozen-input stateless holder, no further writes/prepare/work to parent; child inputs verbatim human constraints/origin pointer and relevant intent slice/approved architecture-snippet context; unreleased change/bug return partition/order/rationale to `todo-orchestrator`, no filing.
 

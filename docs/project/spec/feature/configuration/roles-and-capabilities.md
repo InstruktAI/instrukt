@@ -21,10 +21,10 @@ to the object's claim, phase and writer invariants
 | --- | --- |
 | `roles.<role>.class` | Exactly `focused`, `standing` or `agent`. Class supplies no implicit action grants. |
 | `roles.<role>.can` | List of named bundles and explicit scoped grants `{action: <name>, scope: own|any}`; effective grants are their union. |
-| `roles.<role>.order`, `roles.<role>.tier` | Model preferences owned by `project/instrukt/spec/feature/configuration/agent-selection`. |
+| `roles.<role>.candidates` | Ordered choices owned by `project/instrukt/spec/feature/configuration/agent-selection`. |
 | `roles.<role>.github_app` | Optional configured App reference under `project/instrukt/spec/feature/work/github-apps`; omission uses the project identity. |
 | `bundles.<name>` | Named list of explicit scoped grants. Bundles contain grants, not other bundles; composition has no ordering or deny semantics. |
-| `default` | Fallback class, grants and model selection: shipped class `agent`, `can: [all]`, model order and tier. An unknown named role uses this entry; its unmapped App identity is the project identity. |
+| `default` | Fallback class, grants and model selection: see the shipped role map. An unknown named role uses this entry; its unmapped App identity is the project identity. |
 
 The file contains the existing provider `profiles` beside these fields; there
 is one `roles` map, not a parallel capabilities or GitHub role map. Missing
@@ -41,11 +41,17 @@ may declare a different `role` in its company home's `company.yaml`, which is
 recorded on the session's `connected_conversations` binding and returned by
 caller assignment lookup.
 
-The standing project coordinator's role is `sdlc-coordinator`. The agents
-file overrides everything it names
-(`project/instrukt/spec/feature/configuration/agent-selection`). A file that
-holds both `roles.coordinator` and `roles.sdlc-coordinator` is refused with
-its source intact, naming both, until one is removed.
+Only `sdlc-coordinator` identifies the standing project coordinator.
+In agents schema 5, `coordinator` is an independent custom role. Both keys may occur
+in the same file. Each retains its own role name, class, grants and App
+reference under the ordinary inheritance rules above. Editing one entry
+leaves the other intact.
+
+The schema 4 conflict applies to the source overrides before overlay.
+If the source explicitly names both `roles.coordinator` and
+`roles.sdlc-coordinator`, conversion refuses it, names both keys and
+leaves the source intact until one is removed. A role supplied by the
+shipped defaults does not count as a second source entry.
 
 The standing breaking-release maintenance role is `installation-inspector`
 (`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
@@ -67,6 +73,11 @@ write forms can map to different actions. New command paths declare their
 mapping; a missing mapping is a defect, never an unclassified bypass.
 
 
+In the Events row, the assignment's project and the caller's standing
+procedure session describe the objects covered by focused `own` grants.
+Standing, general and unassigned callers can signal without either binding
+(`project/instrukt/policy/standing-agent-freedom`).
+
 <!-- planned-change:llm-endpoint-failover -->
 | Family | Actions | Objects and current instrukt surface |
 | --- | --- | --- |
@@ -81,8 +92,8 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
 | Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
 | Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
-| Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
-| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Tool servers | `mcp-access` | `mcp list|list-tools|call|clients|discover|check-ingress|sign-out`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company (plus machine-wide open servers that company's sessions see) when bound to a company, or machine-wide servers (without naming any company) when bound to the platform; focused project-only assignments do not own authenticated machine-wide servers. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
+| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, `company members`, and `company channels`: send an explicit reply, set curated working status, send direct outreach, or list full workspace members or reachable joined channels for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, full workspace members of that `(company, connector)` for `company members`, reachable joined channels of that `(company, connector)` for `company channels`, and either for `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 <!-- change:llm-endpoint-failover -->
@@ -99,8 +110,8 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
 | Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
 | Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
-| Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
-| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Tool servers | `mcp-access` | `mcp list|list-tools|call|clients|discover|check-ingress|sign-out`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company (plus machine-wide open servers that company's sessions see) when bound to a company, or machine-wide servers (without naming any company) when bound to the platform; focused project-only assignments do not own authenticated machine-wide servers. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
+| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, `company members`, and `company channels`: send an explicit reply, set curated working status, send direct outreach, or list full workspace members or reachable joined channels for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, full workspace members of that `(company, connector)` for `company members`, reachable joined channels of that `(company, connector)` for `company channels`, and either for `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check using global `llm.screening` (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 <!-- /planned-change:llm-endpoint-failover -->
@@ -248,14 +259,14 @@ owner-only GitHub-mention turn and cited-comment admission invariants
 (`project/instrukt/spec/feature/work/approvals`,
 `project/instrukt/spec/feature/work/github-record`).
 
-`instrukt events alert --episode <key> --summary <text>` belongs to the Events
-family as `operator-alert` (`Action::OperatorAlert`), carried by the shipped
-`alert` bundle (`scope: own`) on standing operator-facing roles
-(`sdlc-coordinator`, `integrator`, `installation-inspector`) and at `scope: any`
-in `all`. Focused workers, todo orchestrators, company conversation sessions,
-and unassigned callers are refused by the command boundary itself before any
-event is recorded or published
-(`project/instrukt/spec/feature/runner/anomaly-notification`).
+Only a `focused` caller needs an effective grant to alert or raise.
+The respective `any` grants remove the object limits of `own`. An absent
+grant or an unmet focused scope stops the command before it records or
+publishes a signal.
+
+The signal and its target follow
+`project/instrukt/spec/feature/runner/anomaly-notification` and
+`project/instrukt/spec/feature/runner/fleet-attention`.
 
 ### Caller and object resolution
 
@@ -316,12 +327,12 @@ refuses with the `instrukt install` door, whatever its grants.
 
 `crates/instrukt-core/src/config/shipped/agents.yaml` is the single source of
 truth for the shipped named bundles, role entries, classes, grant compositions,
-GitHub App references, and model `order`/`tier` defaults (editable in
+GitHub App references, and model candidates (editable in
 `~/.instrukt/agents.yaml` and inspectable via `instrukt agents list`). Its
 entries cover every role declared by instrukt's shipped procedures, the
 `company-agent` role the runner gives a conversation session
 (`project/instrukt/spec/feature/company/conversations`), and the reserved
-`default` and `event-handler` fallbacks. Model `order` and `tier` defaults
+`default` and `event-handler` fallbacks. Model choices
 follow `project/instrukt/spec/feature/configuration/agent-selection`; `github_app`
 names only the GitHub identity reference, never model selection.
 
@@ -353,11 +364,9 @@ answer a condition; and `orchestrate`, reaching that project's sessions.
 `report` files a defect of the system it works through into the project that
 owns the defect, as it does for a company's agent.
 
-A raise is `attention-raise`, carried by `orchestrate`, so every orchestrating
-and standing role that orchestrates holds it. A shipped focused worker or
-reviewer holds no `attention-raise`: its raise is refused, and it returns the
-condition to the orchestrator that dispatched it in its own output, which
-raises it when it cannot resolve it.
+The shipped bundles in the agents file declare which roles receive
+`attention-raise` and `operator-alert`. The usual command surface those
+grants describe for a standing or general agent is guidance.
 
 A subscribed procedure with no explicit `role` receives `event-handler` at
 entry and in its resolved publication metadata. The author can declare a role
@@ -454,6 +463,18 @@ When a focused agent whose role holds installation-write runs instrukt install
 Then it is admitted, as on a current home
 When a focused agent asks for help or runs instrukt config validate
 Then its help lists only what its own role permits, and the validation is admitted by that role's grants, as on a current home
+```
+
+### UC-RCAP6: Admit a focused platform role to machine-wide MCP servers under own scope without exposing company servers
+
+```gherkin
+Given the operator assigns a focused platform-scoped role granted scoped MCP access at own
+When that platform session invokes MCP access for machine-wide servers without naming a company
+Then the invocation is admitted
+But when that platform session attempts to target a company's MCP servers
+Then the invocation is refused before reaching any company declaration
+And when a focused project-scoped role holding only own MCP access invokes MCP access
+Then the invocation is refused with its reporting path
 ```
 
 ## Known caveats

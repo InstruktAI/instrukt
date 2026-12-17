@@ -66,16 +66,15 @@ and compact runtime acts, kept in the activity store on every home whatever
   from the execution claim and reused by the runner.
 
 **Task schedule**
-: A task’s one-off `at` or recurring `cron` schedule and `catch_up` policy.
+: Optional timing constraint on a task, with a missed-run policy.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-**Dispatch hold**
-: An attributed pause on automatic pickup, carrying its cause.
-<!-- change:hold-records-who-it-waits-on -->
+**Task preparer**
+: The session recorded as the writer of the authorized task-plan version.
+  Work keeps this identity across release of preparation and run claims.
+
 **Dispatch hold**
 : An attributed pause on automatic pickup, carrying its cause and whether it waits on a
 person.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 **Reflection**
 : The one-way showing of a todo on GitHub — its issue, labels, board card,
@@ -338,8 +337,7 @@ installation credentials under
   completion evidence, per-role attempt bindings (runtime, native id, semantic key, captured and completed
   heads) and the todo's single `<slug>/work` workspace path retained
   through integration and cleanup, task
-  schedule (`at`/`cron`, `catch_up`), optional agent/model preference consulted
-  before the role mapping in `~/.instrukt/agents.yaml`, and reflected revision.
+  schedule (`at`/`cron`, `catch_up`), and reflected revision.
 - **Invariants:** every change, creation included, commits in one
   transaction of the state database; identity survives rename and
   recovery; workflow facts bind the evidence they concern. The detailed
@@ -596,10 +594,11 @@ owning design snippet or decision record is declared.
   that answer alone, and reads a candidate's result from it together with the
   review status.
 
-- **Runtime → work** — customer-supplier. The runtime bounded context supplies
-  session references through its neutral adapter boundary
-  (`project/instrukt/spec/domain/runtime`); work stores these without
-  translating native runtime mechanics or reading a runtime database.
+- **Runtime → work** — customer-supplier. Work stores session references from
+  `project/instrukt/spec/domain/runtime` without translating native runtime
+  mechanics or reading a runtime database. It asks the neutral adapter for
+  the publishable address of the session it selects for the issue under
+  `project/instrukt/spec/feature/work/github-record`.
 - **GitHub** — anti-corruption-layer. Reflection translates work records one
   way into issues, labels, board items, native artifacts, the published work
   branch, its pull request and reviews; the boundary translates people's

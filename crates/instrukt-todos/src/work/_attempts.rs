@@ -186,20 +186,9 @@ pub(super) fn require_irreversibility_sign_off(
     }
     Ok(())
 }
-/// Invariant 3: enforce human task-plan approval before executing a task firing.
-pub(super) fn require_task_approval(record: &TodoRecord) -> Result<(), WorkError> {
-    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
-    if !crate::workflow::task_approval_satisfied(&evidence) {
-        return Err(WorkError::refused(format!(
-            "task approval is required before starting a task firing; record it with `instrukt todo stamp {} --task-approved --by human`",
-            record.slug
-        )));
-    }
-    Ok(())
-}
 fn native_selection(
     s: &Session<'_>,
-    record: &TodoRecord,
+    role: &RoleName,
     procedure: Option<&str>,
 ) -> Result<Option<instrukt_core::config::AgentSelection>, WorkError> {
     let dispatch = procedure
@@ -210,24 +199,25 @@ fn native_selection(
         .map(|id| instrukt_runner::launch::procedure(s.home(), id))
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
-    let order = instrukt_runner::agents::role_order(
-        &s.config,
-        record.agent.as_ref(),
-        dispatch.as_ref().and_then(|p| p.role.as_deref()),
-        None,
-    )
-    .map_err(|e| WorkError::refused(e.to_string()))?;
-    let selection = instrukt_runner::agents::selections(&s.config, s.home(), &order, s.now)
-        .map_err(|e| WorkError::refused(e.to_string()))?
-        .into_iter()
-        .next();
+    let role = dispatch
+        .as_ref()
+        .and_then(|p| p.role.as_deref())
+        .unwrap_or(role.as_str());
+    let candidates = s.config.agents()?.select(Some(role), None)?;
     let runtime = s.config.runner_runtime()?;
     let adapter = s
         .work
         .runtimes()
         .adapter(runtime.name, s.work.env())
         .map_err(|e| WorkError::refused(e.to_string()))?;
-    Ok(selection.map(|selection| adapter.native_selection(&selection)))
+    let selected = instrukt_runner::agents::select(
+        s.home(),
+        &candidates,
+        adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+        s.now,
+    )
+    .map_err(|e| WorkError::refused(e.to_string()))?;
+    Ok(Some(adapter.native_selection(&selected)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,7 +405,7 @@ impl Work {
             let mut result = assignment.clone();
             result.dispatch_allowed = active.attempt.no_start_reason.is_some();
             if result.dispatch_allowed {
-                result.selection = native_selection(&s, record, procedure)?;
+                result.selection = native_selection(&s, role, procedure)?;
                 let key = result.semantic_key.clone();
                 s.commit("native dispatch retry admitted", |s| {
                     if let Some(b) = s.items[index]
@@ -503,7 +493,7 @@ impl Work {
             number,
         );
         let prior = prior_session(&record.bindings, role, number, &runtime);
-        let selection = native_selection(&s, record, procedure)?;
+        let selection = native_selection(&s, role, procedure)?;
         let assignment = NativeAssignment {
             dispatcher: s.caller_session()?,
             selection,
@@ -1325,7 +1315,7 @@ impl Work {
                         })
                         .map(|entry| entry.id.to_string())
                 });
-            native_selection(&s, &s.items[index].record, procedure.as_deref())?
+            native_selection(&s, role, procedure.as_deref())?
         };
         Ok(Some(WorkspaceEntry {
             title,
@@ -1382,7 +1372,6 @@ mod tests {
             group: None,
             schedule: None,
             catch_up: CatchUp::Once,
-            agent: None,
             branch: None,
             delivery: None,
             removal: None,

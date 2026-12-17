@@ -7,10 +7,13 @@ use crate::common::{TestEnv, t3_readiness};
 use crate::fixtures::documented;
 use crate::fixtures::t3::FakeT3;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use instrukt_todos::activity::{ActivityStore, RuntimeActKind};
 
 const NOW: &str = "2026-12-01T00:00:00Z";
+// 31 days after LONG_AGO: past the configured 30d window and before 90d.
+const AFTER_30D_WINDOW: &str = "2026-06-01T00:00:00Z";
 const LONG_AGO: &str = "2026-05-01T00:00:00Z";
 const LONG_AGO_PLUS_1M: &str = "2026-05-01T00:01:00Z";
 
@@ -19,7 +22,9 @@ fn setup_retaining_env() -> std::io::Result<(TestEnv, std::path::PathBuf, FakeT3
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 6\nproject: demo\nmodules:\n  todos: false\n",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules:\n  todos: false\n"
+        ),
     );
     repo.commit("init demo");
     let root = repo.path().to_path_buf();
@@ -28,7 +33,7 @@ fn setup_retaining_env() -> std::io::Result<(TestEnv, std::path::PathBuf, FakeT3
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: 'off'\n  purge_finished_after: 90d\nmodules:\n  history: true\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: 'off'\n  purge_finished_after: 30d\nmodules:\n  history: true\n"
         ),
     )?;
 
@@ -95,7 +100,7 @@ fn runtime_activity_survives_retention_purge_without_payload_leak() {
         }),
     );
 
-    env.set_env("INSTRUKT_NOW", NOW);
+    env.set_env("INSTRUKT_NOW", AFTER_30D_WINDOW);
     // History capture alone must not allow deletion before behavioral activity capture.
     env.run(&root, ["history", "extract", "--json"]).success();
     env.run(&root, ["tick", "--retention-maintenance"])
@@ -273,8 +278,14 @@ fn stale_revision_defers_purge_and_deleted_fork_ancestor_unblocks_purge() {
         .join("\n");
     insta::assert_snapshot!("stale-revision-deferral-tick-log", redacted_log);
 
-    // Re-capture updates examined_revisions to the new revision; purge now succeeds.
-    env.run(&root, ["tick", "--activity-capture"]).success();
+    // With both switches, capture updates the stale revision and leaves
+    // deletion to the next retention pass.
+    env.run(
+        &root,
+        ["tick", "--retention-maintenance", "--activity-capture"],
+    )
+    .success();
+    assert!(t3.listed(&root).contains(&stale_thread));
     env.run(&root, ["tick", "--retention-maintenance"])
         .success();
     assert!(

@@ -512,7 +512,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     assert!(fresh["self_update"]["held_release"].is_null());
     assert_eq!(fresh["self_update"]["errors"], serde_json::json!([]));
     assert_eq!(before, filesystem(env.home()));
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 
     // Configured edge + healthy local bookkeeping renders verbatim in JSON and text.
     let global_yaml = format!(
@@ -555,7 +555,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     );
     // Human text mode also succeeds and remains strictly offline.
     env.run(env.home(), ["status"]).success();
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 
     // Held breaking release on stable renders held_release details verbatim.
     let stable_yaml = format!(
@@ -586,7 +586,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     );
     assert_eq!(held["self_update"]["held_release"]["version"], "0.2.0");
     assert_eq!(held["self_update"]["held_release"]["tag"], "v0.2.0");
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 
     // Malformed bookkeeping fails status with structured error while sibling sections stay intact.
     std::fs::write(&state_file, "{not-valid-json").unwrap();
@@ -602,7 +602,7 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
     );
     assert!(broken_json["machine"].is_object());
     assert!(broken_json["runtime"].is_object());
-    assert!(fake.requests().is_empty());
+    assert!(fake.requests().unwrap().is_empty());
 }
 
 #[test]
@@ -703,4 +703,54 @@ fn status_reports_local_outside_calls_standing_and_degrades_on_corrupt_state_db(
     );
     assert!(broken_json["machine"].is_object());
     assert!(broken_json["runtime"].is_object());
+}
+
+#[test]
+fn status_reports_a_refused_work_tree_at_the_recorded_checkout() {
+    let env = TestEnv::new();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/ideas/concept/idea.md",
+            documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+        )],
+    );
+    documented::sync(&env, &repo);
+    let subdir = repo.path().join("docs/domain/ideas");
+    // Standing inside a healthy repository's .git directory stays outside a working tree.
+    let in_git_dir = status(&env, &repo.path().join(".git"));
+    assert!(in_git_dir["repository"].is_null());
+
+    repo.git(["config", "core.bare", "true"]);
+
+    for dir in [repo.path(), subdir.as_path()] {
+        let failed = env.run(dir, ["status", "--json"]).failure();
+        let report: serde_json::Value =
+            serde_json::from_slice(&failed.get_output().stdout).unwrap();
+        let errors = report["repository"]["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["path"], repo.path().display().to_string());
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(
+                errors[0]["reason"].as_str().unwrap(),
+                @"git found a repository here but refused working-tree discovery"
+            );
+        }
+        assert!(report["repository"].get("path").is_none());
+        assert!(report["repository"].get("main_ahead").is_none());
+        assert!(report["modules"]["todos"]["enabled"].is_null());
+        assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
+        assert!(report["machine"].is_object());
+        assert!(report["runtime"].is_object());
+        assert_eq!(report["published"][0]["owner"], "demo");
+        env.run(dir, ["status"]).failure();
+    }
+
+    // A stale record for a directory that is no longer a Git repository stays outside Git.
+    std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
+    for dir in [repo.path(), subdir.as_path()] {
+        let outside = status(&env, dir);
+        assert!(outside["repository"].is_null());
+    }
 }

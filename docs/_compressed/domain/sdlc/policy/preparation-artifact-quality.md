@@ -1,6 +1,6 @@
 ---
-source_sha256: 79078c4e7cb6e1420054e441e753500a48f8ac776c12a70d72ed5a451ad5484b
-model: gemini-4-neon
+source_sha256: d90ddf0924e7d5cdc029121ae600375b2d67396a423682b0cb75d4a3a03ff0bf
+model: claude-fable-5-2
 ---
 ## Referencing upstream intent
 
@@ -36,6 +36,7 @@ model: gemini-4-neon
   5. Consequences: use-case failure/recovery/security/performance, guarantees actual owners can support.
   6. Delivery: smallest complete change, existing verification path and outside its evidence.
 - MUST record design-changing conclusions in natural sections at artifact's owned level; scale depth to work; NEVER derive extra feature, research project, report or not-applicable catalog from a focus; author and challenger derive own reading before reconciliation (`general/policy/leadership`).
+- MUST changed exposure -> author and challenger independently trace boundary (`sdlc/policy/security-awareness`); requirements name protected outcome and audience; design covers protection surviving failure; plan maps changed duties to tasks and verification incl. legitimate use; use existing irreversibility classification/recovery where applicable; no design artifact -> decision in deciding artifact.
 - MUST explain each consequential inclusion/exclusion with inspectable premise | named assumption only where current substrate cannot now be inspected (`general/policy/grounding`); verify checkable factual/size/capacity/feasibility claims before criterion.
 - MUST resolve design-introduced failure mode in design | explicit acceptance by trade-off owner with consequence stated; risk listing alone unresolved.
 - MAY infer beyond evidence only with visible extra premise; NEVER collapse evidence, inference and human-ratified intent into one authority claim.

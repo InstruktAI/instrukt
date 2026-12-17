@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_runner::interfaces::{
-    AgentPreference, ProjectRef, SessionBinding, TaskTiming, TodoKind, WorkInterfaceError,
+    ProjectRef, SessionBinding, TaskTiming, TodoKind, WorkInterfaceError,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -101,8 +101,6 @@ pub struct TodoEvidence {
     pub delivery: Option<CommitSha>,
     /// A task's schedule and last firing.
     pub timing: Option<TaskTiming>,
-    /// A task's agent/model preference.
-    pub agent: Option<AgentPreference>,
     /// Raw pull-request owner-gate facts from `state/instrukt.db` and
     /// `review.owner_approval`, when applicable.
     pub owner_gate: Option<PullRequestOwnerGate>,
@@ -126,18 +124,7 @@ pub struct Upstream {
     pub digest: Option<ContentDigest>,
 }
 
-/// Where a todo stands in the record (`work` domain, "Todo" lifecycle).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TodoStatus {
-    Active,
-    Iceboxed,
-    /// A group parent outside the todo lifecycle.
-    StructuralHolder,
-    Delivered,
-    /// Withdrawn, within its recovery window.
-    Removed,
-}
+pub use instrukt_runner::interfaces::TodoStatus;
 
 /// The name an artifact is written under (`instrukt todo artifacts write
 /// <slug> <name> …`). Its identity in the record is its provider address;
@@ -865,19 +852,23 @@ pub enum HoldSource {
     /// An attributable GitHub hold-label action.
     #[serde(rename = "github")]
     GitHub,
-    /// `instrukt todo create <slug> … --hold --reason` or
-    /// `instrukt todo update <slug> --hold --reason`.
+    /// `instrukt todo create <slug> … --hold --reason … --needs-human <true|false>` or
+    /// `instrukt todo update <slug> --hold --reason … --needs-human <true|false>`.
     Manual,
     /// Set by the runner or by a stamp that establishes one.
     Automatic,
 }
 
-/// A dispatch hold with its cause (`dependencies-and-holds`, "Session
-/// bindings, claims and holds").
+/// A dispatch hold with its cause, whether it waits on a person, and the
+/// provenance of both (`dependencies-and-holds`, "Session bindings, claims
+/// and holds").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldRecord {
     pub source: HoldSource,
     pub reason: String,
+    pub needs_human: bool,
+    pub needs_human_by: Actor,
+    pub needs_human_at: Timestamp,
     pub by: Actor,
     pub at: Timestamp,
 }

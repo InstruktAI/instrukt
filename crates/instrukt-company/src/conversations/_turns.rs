@@ -16,6 +16,21 @@ pub const UNOBSERVED_SENT_GRACE: SignedDuration = SignedDuration::from_mins(2);
 pub const STANDARD_ERROR_REPLY: &str =
     "Sorry, I ran into a problem while handling your request. Please try again in a moment.";
 
+/// Fixed reply posted when a non-member addresses a `members`-admitting connector.
+pub const TURN_AWAY: &str = "I only answer members of this workspace.";
+
+/// Fixed reply posted when a non-administrator addresses an `admins_only` connector.
+pub const TURN_AWAY_NOT_ADMIN: &str = "I only answer workspace administrators.";
+
+/// Fixed unavailable notice sentence posted after the waiting person's provider mention.
+pub const NOTICE: &str = "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again.";
+
+/// Fixed calm working status text shown while the agent handles a request.
+pub const WORKING: &str = "is working on your request";
+
+/// Fixed status text shown while the assistant cannot work on a saved message.
+pub const UNAVAILABLE: &str = "is temporarily unavailable — your message is saved";
+
 pub(super) const FAILED_TURN_CAUSE: &str = "the turn ended without a reply";
 pub(super) const IDLE_WITHOUT_REPLY_CAUSE: &str = "the turn finished idle without replying";
 pub(super) const RETRY_EXHAUSTED_CAUSE: &str = "failed-turn retries exhausted without a reply";

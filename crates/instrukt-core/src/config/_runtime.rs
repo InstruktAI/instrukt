@@ -408,6 +408,7 @@ runtimes:
     start_thread: fixture start_thread
     cancel_child: fixture cancel_child
     finish_thread: fixture finish_thread
+    switch_model: fixture switch_model
     discover_environments: fixture discover_environments
     connect_environment: fixture connect_environment
     dispatch_remote: fixture dispatch_remote
@@ -421,7 +422,7 @@ runtimes:
 /// Agent actions as `(name, contract)`: the contract is the one line the
 /// configuration schema prints for the action; its execution wording lives
 /// only in configuration data.
-pub(crate) const ACTIONS: [(&str, &str); 17] = [
+pub(crate) const ACTIONS: [(&str, &str); 18] = [
     (
         "prepare_workspace",
         "Prepare or reuse this conversation's isolated runtime-recognized checkout for the supplied project, branch, base and continuing task; confirm repository, branch and head.",
@@ -479,6 +480,10 @@ pub(crate) const ACTIONS: [(&str, &str); 17] = [
         "Dormantly settle an addressed conversation, or this agent's own, so it stays wakeable in place with full context; external agents and runner automation never settle a standing agent, which may self-settle when parked dormant.",
     ),
     (
+        "switch_model",
+        "Set the model and options this agent's own conversation runs on from its next turn, keeping the conversation and its context; where the runtime has no such operation the conversation keeps its model.",
+    ),
+    (
         "discover_environments",
         "Discover connected computers or environments, their projects and capabilities.",
     ),
@@ -495,8 +500,6 @@ pub(crate) const ACTIONS: [(&str, &str); 17] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentPreference, Tier};
-    use crate::ids::ProfileName;
 
     static ALPHA: RuntimeDeclaration = RuntimeDeclaration {
         name: "alpha",
@@ -569,37 +572,6 @@ mod tests {
                 .unwrap()
                 .name(),
             "beta"
-        );
-    }
-
-    #[test]
-    fn agent_preference_preserves_wire_shape_and_ignores_unknown_legacy_fields() {
-        let with_tier: AgentPreference =
-            serde_json::from_str(r#"{"agent":"codex","tier":"strong","legacy_extra":"ignored"}"#)
-                .unwrap();
-        assert_eq!(
-            with_tier,
-            AgentPreference {
-                agent: ProfileName::parse("codex").unwrap(),
-                tier: Some(Tier::Strong),
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&with_tier).unwrap(),
-            r#"{"agent":"codex","tier":"strong"}"#
-        );
-
-        let without_tier: AgentPreference = serde_json::from_str(r#"{"agent":"claude"}"#).unwrap();
-        assert_eq!(
-            without_tier,
-            AgentPreference {
-                agent: ProfileName::parse("claude").unwrap(),
-                tier: None,
-            }
-        );
-        assert_eq!(
-            serde_json::to_string(&without_tier).unwrap(),
-            r#"{"agent":"claude"}"#
         );
     }
 

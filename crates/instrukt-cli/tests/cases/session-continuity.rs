@@ -9,12 +9,6 @@ use flavor::{Tracked, change};
 use instrukt_core::config::TODO_ORCHESTRATOR_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
-fn shown(project: &Tracked, bytes: &[u8]) -> String {
-    support::redact(&String::from_utf8_lossy(bytes).replace(
-        project.env.path("").to_str().unwrap().trim_end_matches('/'),
-        "[TMP]",
-    ))
-}
 /// The state database of `project`'s instrukt home, opened directly.
 fn state_db(project: &Tracked) -> instrukt_core::state_db::rusqlite::Connection {
     instrukt_core::state_db::rusqlite::Connection::open(
@@ -32,7 +26,7 @@ fn role_help(project: &Tracked, cwd: &std::path::Path, native: &str) -> String {
         .args(["--help"])
         .assert()
         .success();
-    let help = shown(project, &output.get_output().stdout);
+    let help = support::redact(&project.env.normalized_stdout(&output));
     help.split_once("\nRole:")
         .map_or(help.clone(), |(_, role)| format!("Role:{role}"))
 }
@@ -159,6 +153,17 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
         )
         .unwrap();
     assert!(!accepted);
+    // A migrated unresolved launch keeps its original options, identity and
+    // storage-only evidence through same-generation reconciliation.
+    db.execute_batch("ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
+        UPDATE runtime_bindings SET request=json_set(request,'$.preferences',json('[{\"agent\":\"claude\"}]'));
+        ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        PRAGMA user_version=56;").unwrap();
+    drop(db);
+    p.env.upgrade().success();
+    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {todo-orchestrator: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}").unwrap();
+    let db = state_db(&p);
     let call = |cwd: &std::path::Path, args: &[&str]| {
         p.env
             .instrukt(cwd)
@@ -171,6 +176,8 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     call(p.repo.path(), &["docs", "index"]).success();
     p.tick();
     p.tick();
+    let preserved:bool=db.query_row("SELECT json_extract(request,'$.retired_preferences[0].agent')='claude' AND json_type(request,'$.preferences') IS NULL AND json_extract(request,'$.selection.model')=?2 FROM runtime_bindings WHERE semantic_key=?1", instrukt_core::state_db::rusqlite::params![key,fake.model("s1")],|row|row.get(0)).unwrap();
+    assert!(preserved);
     assert_eq!(p.rt.started_count(), 1);
     assert_eq!(fake.threads(), vec![native.clone()]);
     assert_eq!(fake.key("s1"), key);
@@ -243,47 +250,54 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     let refused = call(&worktree, &["todo", "show", "parser"]).failure();
     insta::assert_snapshot!(
         "unrelated-binding-start-refused",
-        shown(&p, &refused.get_output().stderr)
+        support::redact(&p.env.normalized_stderr(&refused))
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS24
 #[test]
-fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
+fn a_deleted_preparer_leaves_its_task_visibly_stalled() {
     let mut p = Tracked::new(true);
-    p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
+    let preparer = p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
     p.tick_at("2030-01-06T09:00:20Z");
+    assert_eq!(p.rt.started_count(), 1);
+    assert_eq!(p.rt.sent_count(&preparer), 1);
+
     let fake = FakeT3::create(&p.env);
-    let old = fake.native_id("s1");
-    let key = fake.key("s1");
-    let predecessor = role_help(&p, p.repo.path(), &old);
-    fake.delete("s1");
-    p.rt.kill_runner_on_next_start();
-    p.env.set_env("INSTRUKT_NOW", "2030-01-06T09:01:20Z");
-    p.env.run(p.env.home(), ["tick"]).failure();
-    p.env.remove_env("INSTRUKT_NOW");
-    // The successor T3 already runs reads the task's assignment before work
-    // moves the attempt and claim from the deleted thread to it.
-    let successor = fake.native_id("s2");
-    let first_turn = role_help(&p, p.repo.path(), &successor);
-    assert_eq!(first_turn, predecessor);
-    insta::assert_snapshot!("successor-task-role", first_turn);
-    p.env
-        .instrukt(p.repo.path())
-        .env("T3CODE_THREAD_ID", &successor)
-        .args(["todo", "show", "weekly-status"])
-        .assert()
+    let native = fake.native_id(&preparer);
+    fake.delete(&preparer);
+
+    p.tick_at("2030-01-06T09:01:20Z");
+    p.tick_at("2030-01-06T09:02:20Z");
+    assert!(
+        fake.threads().is_empty(),
+        "no replacement conversation may receive a deleted preparer's task run: {:?}",
+        fake.threads()
+    );
+    let status_out = p
+        .env
+        .run(p.repo.path(), ["events", "status", "--json"])
         .success();
-    p.tick_at("2030-01-06T09:01:40Z");
+    let status: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    let stopped = status["stopped_executions"].as_array().unwrap();
+    assert_eq!(stopped.len(), 1, "{status}");
+    assert_eq!(stopped[0]["todo"], "weekly-status");
+    assert_eq!(stopped[0]["session"], format!("t3:{native}"));
     let db = state_db(&p);
-    let (binding,claim,runtime,accepted):(String,String,String,bool)=db.query_row(
-        "SELECT b.session,t.claim_session,r.session,r.accepted FROM session_bindings b JOIN todos t ON t.id=b.todo_id JOIN runtime_bindings r ON r.semantic_key=b.semantic_key WHERE b.semantic_key=?1",[&key],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-    assert_ne!(runtime, format!("t3:{old}"));
-    assert_eq!(binding, runtime);
-    assert_eq!(claim, runtime);
-    assert!(accepted);
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count("s2"), 1);
+    let mut stmt = db
+        .prepare("SELECT payload FROM events WHERE name='runner.attention.execution_stalled'")
+        .unwrap();
+    let stalled_events: usize = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap())
+        .filter(|payload| payload["todo"] == "weekly-status" && payload["cause"] == "gone")
+        .count();
+    assert_eq!(
+        stalled_events, 1,
+        "deleted preparer must raise stalled attention once without replacement"
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
@@ -292,7 +306,7 @@ fn an_unset_runtime_is_the_compiled_one() {
     let p = Tracked::new(false);
     std::fs::write(
         p.env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 17\n",
+        "schema_version: 18\n",
     )
     .unwrap();
     p.env
@@ -330,7 +344,7 @@ fn operational_listing_filters_only_known_settled_activity_and_keeps_unknown_tim
     assert_eq!(items.len(), 3);
     insta::assert_snapshot!(
         "recent-active-and-settled-sessions",
-        shown(&p, &list.get_output().stdout)
+        support::redact(&p.env.normalized_stdout(&list))
     );
     let all = p
         .env
@@ -633,10 +647,7 @@ fn unattended_requirements_admit_workspace_capabilities_and_refuse_missing_opera
         )
         .failure();
     let cause = String::from_utf8_lossy(&_refused.get_output().stderr);
-    assert!(
-        cause.contains("requires notify") && cause.contains("runtime `t3` lacks"),
-        "{cause}"
-    );
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&cause)), @"instrukt: refused; nothing was written: [TMP]/demo/instrukt.yaml: modules.todos: [TMP]/home/.instrukt/docs/crew/workflow/workflow.yaml requires notify; runtime `t3` lacks this capability");
     assert_eq!(
         std::fs::read(crew.root().join("instrukt.yaml")).unwrap(),
         before
@@ -941,13 +952,14 @@ fn renamed_target_retrieval_reads_the_retained_preparation_assignment() {
         .success();
     insta::assert_snapshot!(
         "renamed-target-retained-source",
-        shown(
-            &p,
-            &[
-                index.get_output().stdout.clone(),
-                read.get_output().stdout.clone()
-            ]
-            .concat()
+        support::redact(
+            &p.env.normalized_bytes(
+                &[
+                    index.get_output().stdout.clone(),
+                    read.get_output().stdout.clone()
+                ]
+                .concat()
+            )
         )
     );
 }
@@ -987,7 +999,7 @@ fn native_dispatch_facts_carry_the_resolved_family_model_effort_and_options() {
     let slug = "native-selection";
     common::agent_profiles(
         &crew.project.env,
-        "default: {order: [claude], tier: standard}\nprofiles:\n  claude:\n    standard: [{model: claude-opus-5-5, effort: high, fastMode: false}]\n",
+        "default: {candidates: [{profile: claude, model: claude-opus-5-5, effort: high, fastMode: false}]}\n",
     );
     crew.project
         .create(slug, "change", "Carry resolved native inputs.");
@@ -1003,7 +1015,7 @@ fn proven_native_no_start_retries_with_the_next_available_model() {
     let slug = "native-fallback";
     common::agent_profiles(
         &crew.project.env,
-        "default: {order: [codex, claude], tier: strong}\nprofiles:\n  codex:\n    strong: [{model: gpt-6-astra, effort: high}, {model: gpt-6.1-sol, effort: high}]\n",
+        "default: {candidates: [{profile: codex, model: gpt-6-astra, effort: high}, {profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
     );
     crew.project
         .create(slug, "change", "Retry only after proof of no native start.");
@@ -1129,7 +1141,8 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
     );
     let head = p.env.git(&retained, ["rev-parse", "HEAD"]);
     p.github
-        .set_branch(flavor::REPOSITORY, "round-trip/work", &head);
+        .set_branch(flavor::REPOSITORY, "round-trip/work", &head)
+        .unwrap();
     p.env
         .instrukt(&retained)
         .env("T3CODE_THREAD_ID", fake.native_id("s1"))
@@ -1394,9 +1407,8 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     assert_ne!(own, ancestor);
     assert_eq!(c.runtime.project_id(&session), own);
     c.finish_turn(&session, 0, "The report is ready.");
-    wait("the answer", || {
-        c.slack.posts_beginning("The report is ready.") == 1
-    });
+    wait("the answer", || c.answer_bodies().len() == 1);
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The report is ready.");
     // The bound thread belongs to the ancestor project, as bindings recorded
     // under it do, and is idle: new work reaches a successor in the
     // checkout's own project and none of it the old thread.
@@ -1425,9 +1437,9 @@ fn sessions_start_and_receive_input_only_in_their_checkouts_own_runtime_project(
     assert_eq!(c.runtime.message_count(&session), delivered);
     c.finish_turn(&successor, 1, "Ada signs it off.");
     wait("the second answer", || {
-        c.slack.posts_beginning("Ada signs it off.") == 1
-            && c.conversations().conversations.is_empty()
+        c.answer_bodies().len() == 2 && c.conversations().conversations.is_empty()
     });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs it off.");
     // A running bound thread in the ancestor project keeps the work pending
     // and receives none of it; the runner reports the thread and the
     // checkout, and that it rolls over once idle.

@@ -172,8 +172,117 @@ pub(super) const SCHEMA: Schema = Schema {
              ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
         ),
         Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
+        Migration::Step(retire_task_preferences),
+        Migration::Step(migrate_v58_hold_needs_human),
+        Migration::Step(migrate_v59_task_binding_authorization),
+        Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;"),
+        Migration::Step(migrate_v61_release_completed_prior_executor_task_bindings),
     ],
 };
+
+/// Version 59: bring pre-change `assignment = 'task'` `session_bindings`
+/// evidence forward to the current `task_run` authorization shape
+/// (`{"kind":"prior_executor"}`) so domain code knows only the current shape.
+fn migrate_v59_task_binding_authorization(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE session_bindings
+         SET evidence = json_set(evidence, '$.task_run', json('{\"kind\":\"prior_executor\"}'))
+         WHERE json_extract(evidence, '$.assignment') = 'task'
+           AND json_extract(evidence, '$.task_run') IS NULL",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Version 61: release pre-change `prior_executor` task bindings whose
+/// occurrence already carries a matching terminal `task_outcome` stamp.
+/// Pre-v59 executions recorded `task_outcome` without setting `released_at` or
+/// `completion_sequence` on the `session_bindings` row, so hosts upgraded to
+/// v59 retain unreleased `prior_executor` bindings for already-completed
+/// occurrences. Genuinely unresolved `prior_executor` bindings (with no
+/// matching `task_outcome` stamp) stay untouched.
+fn migrate_v61_release_completed_prior_executor_task_bindings(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    let mut select_bindings = tx.prepare(
+        "SELECT rowid, todo_id, json_extract(evidence, '$.occurrence')
+         FROM session_bindings
+         WHERE json_extract(evidence, '$.assignment') = 'task'
+           AND json_extract(evidence, '$.task_run.kind') = 'prior_executor'
+           AND (released_at IS NULL OR json_extract(evidence, '$.released_at') IS NULL)
+           AND json_extract(evidence, '$.occurrence') IS NOT NULL",
+    )?;
+    let candidates: Vec<(i64, String, String)> = select_bindings
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(select_bindings);
+
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    let mut select_outcomes = tx.prepare(
+        "SELECT sequence, at, json_extract(evidence, '$.occurrence')
+         FROM stamps
+         WHERE todo_id = ?1
+           AND fact = 'task_outcome'
+           AND json_extract(evidence, '$.occurrence') IS NOT NULL
+         ORDER BY sequence DESC",
+    )?;
+    let mut update_binding = tx.prepare(
+        "UPDATE session_bindings
+         SET completion_sequence = COALESCE(completion_sequence, ?1),
+             released_at = COALESCE(released_at, ?2),
+             evidence = json_set(
+                 evidence,
+                 '$.completion_sequence', COALESCE(json_extract(evidence, '$.completion_sequence'), ?1),
+                 '$.released_at', COALESCE(json_extract(evidence, '$.released_at'), ?2)
+             )
+         WHERE rowid = ?3",
+    )?;
+
+    for (rowid, todo_id, occ_text) in candidates {
+        let Ok(binding_occ) = occ_text.parse::<jiff::Timestamp>() else {
+            continue;
+        };
+        let outcomes: Vec<(i64, String, String)> = select_outcomes
+            .query_map([&todo_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let matching = outcomes.into_iter().find(|(_, at, stamp_occ)| {
+            stamp_occ
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|ts| ts == binding_occ)
+                && at.parse::<jiff::Timestamp>().is_ok()
+        });
+        if let Some((sequence, at, _)) = matching {
+            update_binding.execute(params![sequence, at, rowid])?;
+        }
+    }
+    Ok(())
+}
+
+/// Keep historical selection inputs beside the exact generation they
+/// described. SQLite edits only the top-level array, preserving other fields.
+fn retire_task_preferences(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE todos RENAME COLUMN agent TO retired_agent;
+                      ALTER TABLE todos RENAME COLUMN tier TO retired_tier;",
+    )?;
+    for table in [
+        "runtime_bindings",
+        "runtime_generations",
+        "procedure_responsibilities",
+        "procedure_generations",
+        "manual_standing_reservations",
+        "connected_conversations",
+    ] {
+        tx.execute(&format!("UPDATE {table} SET request=json_remove(json_set(request,'$.retired_preferences',json_extract(request,'$.preferences')),'$.preferences')
+            WHERE request IS NOT NULL AND json_type(request,'$.preferences')='array'"),[])?;
+    }
+    Ok(())
+}
 
 /// Version 47: the event streams hold delivery bookkeeping, so its six
 /// tables go. Refused, naming each count, while retries or parkings are
@@ -798,7 +907,6 @@ fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
     )?;
     Ok(())
 }
-
 /// Version 56: encrypt stored MCP credentials (`mcp_logins.{access_token,refresh_token}`,
 /// `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`) in place
 /// under machine-local `INSTRUKT_STATE_KEY`. Databases with zero credential rows
@@ -836,4 +944,39 @@ fn migrate_v56_encrypt_stored_credentials(
     };
     super::_crypto::encrypt_stored_credentials_in_tx(tx, path, key).map_err(to_sqlite)?;
     Ok(())
+}
+
+/// Version 58: add `needs_human`, `needs_human_by`, and `needs_human_at` to
+/// `holds` as `NOT NULL` columns with no schema default, carrying over every
+/// existing row (current and released) as waiting on a person stated by
+/// `set_by` at `set_at` while preserving exact `rowid` order.
+fn migrate_v58_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE holds_v58 (
+             todo_id        TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             source         TEXT NOT NULL,
+             reason         TEXT NOT NULL,
+             needs_human    INTEGER NOT NULL CHECK (needs_human IN (0, 1)),
+             needs_human_by TEXT NOT NULL,
+             needs_human_at TEXT NOT NULL,
+             set_by         TEXT NOT NULL,
+             set_at         TEXT NOT NULL,
+             released_at    TEXT,
+             released_by    TEXT
+         );
+         INSERT INTO holds_v58 (
+             rowid, todo_id, source, reason,
+             needs_human, needs_human_by, needs_human_at,
+             set_by, set_at, released_at, released_by
+         )
+         SELECT rowid, todo_id, source, reason,
+                1, set_by, set_at,
+                set_by, set_at, released_at, released_by
+         FROM holds
+         ORDER BY rowid;
+         DROP TABLE holds;
+         ALTER TABLE holds_v58 RENAME TO holds;
+         CREATE UNIQUE INDEX holds_current ON holds (todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);",
+    )
 }

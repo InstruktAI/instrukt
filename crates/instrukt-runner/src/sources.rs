@@ -55,7 +55,7 @@ impl std::fmt::Display for SyncRefusal {
             Self::Diverged => f.write_str(
                 "local main is not an ancestor of remote main; preserve its history and reconcile in a reviewed worktree",
             ),
-            Self::FastForwardFailed(detail) => write!(f, "fast-forward merge failed: {detail}"),
+            Self::FastForwardFailed(detail) => write!(f, "fast-forward failed: {detail}"),
         }
     }
 }
@@ -223,6 +223,9 @@ pub fn upstream_changes(
 /// What local git says about a project's main and its candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainObservation {
+    /// The canonical branch resolved for `CANONICAL_REMOTE` (including names
+    /// with slashes).
+    pub canonical_branch: String,
     pub remote_main: Option<CommitSha>,
     /// The active integrate candidate.
     pub candidate: Option<CommitSha>,
@@ -248,6 +251,7 @@ pub fn observe_main(root: &Path) -> Result<MainObservation, SourceError> {
         (None, _) => None,
     };
     Ok(MainObservation {
+        canonical_branch: branch,
         remote_main,
         candidate,
     })
@@ -481,7 +485,16 @@ pub fn synchronize_main(
             }));
         }
     }
-    if !git::run(root, ["status", "--porcelain=v1", "--untracked-files=all"])?.is_empty() {
+    let status =
+        git::run(root, ["status", "--porcelain=v1", "--untracked-files=all"]).map_err(|error| {
+            match error {
+                GitError::Failed { status, .. } => refused(SyncRefusal::FastForwardFailed(
+                    format!("working-tree status check refused by git ({status})"),
+                )),
+                other => SourceError::Git(other),
+            }
+        })?;
+    if !status.is_empty() {
         return Err(refused(SyncRefusal::LocalChanges));
     }
     git::run(

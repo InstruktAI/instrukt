@@ -11,6 +11,9 @@ role: diagnosis-driver
 
 - general
 - sdlc
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/procedure/blast-radius-discovery](../../blast-radius-discovery.md)
 - [sdlc/procedure/lifecycle/prepare/diagnose-peer](diagnose-peer.md)
 - [sdlc/policy/process-change-authority](../../../policy/process-change-authority.md)
 - [sdlc/policy/todo-creation-discipline](../../../policy/todo-creation-discipline.md)
@@ -172,8 +175,8 @@ discovery effort and leaves unchanged what stands between a cause and a plan.
 Reserve one diagnoser attempt through `instrukt todo attempt`, delegate the
 returned assignment natively under the configured instruction, then record its
 native child id with `todo bind` before the peer records its work.
-Use the procedure's role mapping in `~/.instrukt/agents.yaml`, with per-task
-overrides first, walking each ready profile's tier chain before the next profile. Only a rejection proven to precede creation permits another entry; an ambiguous
+Use the procedure's ordered role candidates in `~/.instrukt/agents.yaml`.
+Only a rejection proven to precede creation permits another entry; an ambiguous
 native start retains its reserved attempt. Exhaustion is an anomaly.
 Record and reuse the peer's session id with the configured runtime status inspection instruction and
 the configured runtime message instruction; read its conversation through

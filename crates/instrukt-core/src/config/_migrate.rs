@@ -27,7 +27,7 @@ const MODULES_CONSOLIDATED_PROJECT: u64 = 8;
 /// The global schema version that switched capability-free `llm.<purpose>`
 /// declarations (starting with `llm.screening`) from a single endpoint mapping
 /// to a non-empty ordered list of endpoint mappings.
-const LLM_ORDERED_LIST_GLOBAL: u64 = 17;
+const LLM_ORDERED_LIST_GLOBAL: u64 = 18;
 
 /// `value`, a document of `kind` at an older schema version, converted to its
 /// kind's current version: the archive preference of an earlier global
@@ -931,16 +931,9 @@ runner:
         assert_eq!(effective.runner_sweep()?, crate::config::DEFAULT_SWEEP);
         Ok(())
     }
-
     #[test]
-    fn golden_v16_global_screening_mapping_migrates_to_v17_ordered_list()
+    fn golden_v16_global_migrates_to_v17_preserving_settings_and_defaulting_disk_headroom()
     -> Result<(), Box<dyn std::error::Error>> {
-        crate::config::_runtime::install_fixture();
-        let dir = crate::fsx::temp_dir(&tempfile::Builder::new())?;
-        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
-            .opened(crate::home::Opening::Diagnostic);
-        crate::config::set_secret(&home, "SCREENING_TOKEN", "sk-golden-secret-synth")?;
-
         let golden_v16 = "\
 schema_version: 16
 channel: edge
@@ -948,6 +941,62 @@ modules:
   history: false
 runner:
   runtime: t3
+  notify: 'echo notify'
+  sweep: 15m
+  autostart:
+    enabled: true
+";
+        let upcycled = upcycle(yaml(golden_v16), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["channel"].as_str(), Some("edge"));
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(false));
+        assert_eq!(upcycled["runner"]["runtime"].as_str(), Some("t3"));
+        assert_eq!(upcycled["runner"]["notify"].as_str(), Some("echo notify"));
+        assert_eq!(upcycled["runner"]["sweep"].as_str(), Some("15m"));
+        assert_eq!(
+            upcycled["runner"]["autostart"]["enabled"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            upcycled["runner"].get("disk_headroom_floor").is_none(),
+            "omitted runner.disk_headroom_floor remains absent in migrated YAML"
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Global);
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        // Idempotent when upcycled again.
+        let second = upcycle(upcycled.clone(), LayerKind::Global, None);
+        assert_eq!(second, upcycled);
+
+        let home = crate::home::Home::at_user_home("/unused".into());
+        let effective = crate::config::Configuration::from_layers(&home, Some(upcycled), None)?;
+        assert_eq!(
+            effective.runner_disk_headroom()?,
+            crate::config::DiskHeadroomThresholds::default()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn golden_v17_global_screening_mapping_migrates_to_v18_ordered_list()
+    -> Result<(), Box<dyn std::error::Error>> {
+        crate::config::_runtime::install_fixture();
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        crate::config::set_secret(&home, "SCREENING_TOKEN", "sk-golden-secret-synth")?;
+
+        let golden_v17 = "\
+schema_version: 17
+channel: edge
+modules:
+  history: false
+runner:
+  runtime: t3
+  disk_headroom_floor: 42
 llm:
   screening:
     url: https://screening.example.test/v1
@@ -959,13 +1008,14 @@ llm:
     model: whisper-local
     timeout: 90
 ";
-        let expected_v17 = "\
-schema_version: 17
+        let expected_v18 = "\
+schema_version: 18
 channel: edge
 modules:
   history: false
 runner:
   runtime: t3
+  disk_headroom_floor: 42
 llm:
   screening:
     - url: https://screening.example.test/v1
@@ -977,25 +1027,25 @@ llm:
     model: whisper-local
     timeout: 90
 ";
-        crate::fsx::atomic_write(&home.global_config(), golden_v16.as_bytes())?;
+        crate::fsx::atomic_write(&home.global_config(), golden_v17.as_bytes())?;
 
         let view = crate::config::inspect_layer(&home, &crate::config::Layer::Global)?;
-        assert_eq!(view.schema_version, Some(16));
+        assert_eq!(view.schema_version, Some(17));
         assert_eq!(
             view.value.as_ref(),
-            Some(&yaml(expected_v17)),
+            Some(&yaml(expected_v18)),
             "in-memory diagnostic conversion must wrap llm.screening into a one-entry list without resolving secrets"
         );
         // Diagnostic read leaves source bytes untouched on disk.
-        assert_eq!(std::fs::read_to_string(home.global_config())?, golden_v16);
+        assert_eq!(std::fs::read_to_string(home.global_config())?, golden_v17);
 
         let pending = crate::config::machine_migration(&home)?;
         assert_eq!(pending.documents().len(), 1);
-        assert_eq!(pending.documents()[0].from, 16);
-        assert_eq!(pending.documents()[0].to, 17);
+        assert_eq!(pending.documents()[0].from, 17);
+        assert_eq!(pending.documents()[0].to, 18);
 
-        let upcycled = upcycle(yaml(golden_v16), LayerKind::Global, None);
-        assert_eq!(upcycled, yaml(expected_v17));
+        let upcycled = upcycle(yaml(golden_v17), LayerKind::Global, None);
+        assert_eq!(upcycled, yaml(expected_v18));
         assert!(crate::config::_schema::check(&upcycled, LayerKind::Global).is_empty());
 
         let admission = crate::config::inspect_global_screening(&home)?;
@@ -1018,15 +1068,15 @@ llm:
         );
 
         // Apply migration through the production MachineMigration boundary, verify
-        // persisted YAML keeps secret reference unexpanded, and a second migration
-        // pass reports nothing pending.
+        // persisted YAML keeps secret reference unexpanded and preserves disk_headroom_floor,
+        // and a second migration pass reports nothing pending.
         let write_home = home.opened(crate::home::Opening::Boundary);
         let mut applied = Vec::new();
         pending.apply(&write_home, |doc| applied.push((doc.from, doc.to)))?;
-        assert_eq!(applied, vec![(16, 17)]);
+        assert_eq!(applied, vec![(17, 18)]);
         let persisted = std::fs::read_to_string(write_home.global_config())?;
         assert!(!persisted.contains("sk-golden-secret-synth"));
-        assert_eq!(yaml(&persisted), yaml(expected_v17));
+        assert_eq!(yaml(&persisted), yaml(expected_v18));
         assert!(
             crate::config::machine_migration(&write_home)?
                 .documents()

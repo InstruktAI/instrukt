@@ -253,7 +253,8 @@ fn setup_candidate_project(with_webhook: bool, global_sweep: Option<&str>) -> (T
     let main_head = project.repo.head();
     project
         .github
-        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success)
+        .unwrap();
     project.repo.git(["checkout", "-q", "-b", "integrate"]);
     project.repo.write("candidate.txt", "candidate\n");
     let candidate = project.repo.commit("feat: candidate change");
@@ -261,7 +262,8 @@ fn setup_candidate_project(with_webhook: bool, global_sweep: Option<&str>) -> (T
     project.repo.git(["checkout", "-q", "main"]);
     project
         .github
-        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress);
+        .set_check_run(REPOSITORY, &candidate, "ci", CheckRun::InProgress)
+        .unwrap();
     (project, candidate)
 }
 
@@ -299,12 +301,15 @@ fn integrator_learns_candidate_ci_completion_when_github_sends_change_event() {
         .to_owned();
     let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
 
-    project.github.set_check_run(
-        REPOSITORY,
-        &candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     send_signed_github_webhook(
         &receiver,
         "demo",
@@ -360,7 +365,7 @@ fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
     // Project with webhook ingress, canonical head, active candidate, opted-in
     // automatic review with an open PR, and enabled todos with a reflected todo.
     let mut project = Reviewed::opted_in();
-    project.github.add_project("acme", 1);
+    project.github.add_project("acme", 1).unwrap();
     let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
     instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET).unwrap();
     let layer = project.repo.read("instrukt.yaml");
@@ -373,14 +378,16 @@ fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
     project.repo.git(["push", "--quiet", "origin", "main"]);
     project
         .github
-        .set_branch(REPOSITORY, "main", &project.repo.head());
+        .set_branch(REPOSITORY, "main", &project.repo.head())
+        .unwrap();
     sync(&project.env, &project.repo);
 
     // Canonical main CI status, a reflected todo, and an open ready PR.
     let main_head = project.repo.head();
     project
         .github
-        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success)
+        .unwrap();
     project
         .env
         .run(
@@ -423,12 +430,15 @@ fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
     let candidate = project.repo.head();
     project.repo.git(["push", "--quiet", "origin", "integrate"]);
     project.repo.git(["checkout", "--quiet", "main"]);
-    project.github.set_check_run(
-        REPOSITORY,
-        &candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
 
     // Settle PR verdict publication, candidate derived approval, candidate CI
     // read_head, and todo reflection.
@@ -438,7 +448,7 @@ fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
     // Preconditions (`Lead 14`): confirm the todo is reflected on GitHub, the
     // PR verdict was published, and the candidate review status landed before
     // asserting the idle wake spends 0 calls.
-    let issues = project.github.issues(REPOSITORY);
+    let issues = project.github.issues(REPOSITORY).unwrap();
     let todo_show = project
         .env
         .run(project.repo.path(), ["todo", "show", "idle-item"])
@@ -451,11 +461,15 @@ fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
         String::from_utf8_lossy(&todo_show.get_output().stdout)
     );
     assert!(
-        !project.github.reviews(REPOSITORY, pull).is_empty(),
+        !project.github.reviews(REPOSITORY, pull).unwrap().is_empty(),
         "setup precondition: PR verdict must be published before idle wake"
     );
     assert!(
-        !project.github.statuses(REPOSITORY, &candidate).is_empty(),
+        !project
+            .github
+            .statuses(REPOSITORY, &candidate)
+            .unwrap()
+            .is_empty(),
         "setup precondition: candidate review status must be published before idle wake"
     );
 
@@ -485,13 +499,13 @@ fn idle_wake_between_two_sweeps_spends_zero_charged_github_calls() {
         charged_before > 0,
         "setup precondition: prior setup ticks must have recorded charged GitHub calls"
     );
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
 
     // When the runner wakes between two sweeps and nothing changed on GitHub:
     project.tick_at(t_idle);
 
     let charged_after = charged_github_calls(&project, t_idle);
-    let idle_reqs = &project.github.requests()[reqs_before..];
+    let idle_reqs = &project.github.requests().unwrap()[reqs_before..];
     assert_eq!(
         charged_after - charged_before,
         0,
@@ -512,12 +526,15 @@ fn missed_github_change_event_is_caught_by_the_next_sweep() {
     assert_eq!(project.rt.started_count(), 0);
 
     // CI completes on GitHub, but no webhook event arrives.
-    project.github.set_check_run(
-        REPOSITORY,
-        &candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
 
     // Between sweeps (5m < 30m default), no unnotified CI read occurs.
     project.tick_at("2030-01-10T12:05:00Z").success();
@@ -568,12 +585,14 @@ fn no_ingress_installation_honors_declared_faster_sweep_while_default_keeps_slow
     fast.tick_at("2030-01-10T12:00:00Z").success();
     assert_eq!(fast.rt.started_count(), 0);
 
-    fast.github.set_check_run(
-        REPOSITORY,
-        &fast_candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    fast.github
+        .set_check_run(
+            REPOSITORY,
+            &fast_candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     fast.tick_at("2030-01-10T12:02:00Z").success();
     assert_eq!(fast.rt.started_count(), 1, "{:?}", fast.rt.calls());
     insta::assert_snapshot!(
@@ -614,12 +633,14 @@ fn no_ingress_installation_honors_declared_faster_sweep_while_default_keeps_slow
     slow.tick_at("2030-01-10T12:00:00Z").success();
     assert_eq!(slow.rt.started_count(), 0);
 
-    slow.github.set_check_run(
-        REPOSITORY,
-        &slow_candidate,
-        "ci",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    slow.github
+        .set_check_run(
+            REPOSITORY,
+            &slow_candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     slow.tick_at("2030-01-10T12:02:00Z").success();
     assert_eq!(
         slow.rt.started_count(),
@@ -668,7 +689,8 @@ fn defect_project_does_not_force_healthy_project_to_sweep_between_cadences() {
     let main_head = project.repo.head();
     project
         .github
-        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success);
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success)
+        .unwrap();
 
     // Register a second project whose `origin` remote is missing (permanent
     // `Tried::Defect` on every `git ls-remote`).
@@ -689,9 +711,9 @@ fn defect_project_does_not_force_healthy_project_to_sweep_between_cadences() {
     // Between sweeps (+5m < 30m default): the broken project's permanent remote
     // defect must not prevent `last_sweep_at` from being recorded or force the
     // healthy project into another sweep.
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(5));
-    let idle_reqs = &project.github.requests()[reqs_before..];
+    let idle_reqs = &project.github.requests().unwrap()[reqs_before..];
     assert!(
         idle_reqs.is_empty(),
         "healthy project must make 0 GitHub requests on idle wake despite a sibling defect project: {idle_reqs:?}"

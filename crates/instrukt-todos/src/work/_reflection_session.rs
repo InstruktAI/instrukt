@@ -12,11 +12,12 @@
 //! further GitHub requests are sent on that tick (`github-apps`,
 //! "Installation credentials").
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use instrukt_core::config::{BoardRef, Configuration, REVIEW_ROLE};
 use instrukt_core::git;
 use instrukt_core::github;
+use instrukt_core::ids::SessionRef;
 use instrukt_runner::interfaces::{
     ConfirmedCoreviewWake, ConfirmedMentionHandover, GitHubReach, InboundPull, MentionStandingMap,
     PendingCoreviewWake, ProjectRef, ReflectionReport,
@@ -638,6 +639,7 @@ impl<'w> ReflectionSession<'w> {
         };
         self.board_setup_failure = board_error.clone();
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
+        let mut link_cache: HashMap<SessionRef, Option<String>> = HashMap::new();
         for loaded in self.session.store.items()? {
             let id = loaded.record.id.clone();
             let mut reflected = loaded.clone();
@@ -670,14 +672,20 @@ impl<'w> ReflectionSession<'w> {
             let issue_sync_owed = reflected.reflection.issue.is_some()
                 && reflected.reflection.sign_off_reflected != waiting_sign_off
                 && !preserve_remote_bidirectional_labels;
-            let owed = reflected.reflection.pending
-                || issue_sync_owed
-                || _reflect::pull_request_owed(&reflected)
-                || card.is_some();
+            let issue_write_owed = reflected.reflection.pending || issue_sync_owed;
+            let owed =
+                issue_write_owed || _reflect::pull_request_owed(&reflected) || card.is_some();
             if owed {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
                 } else {
+                    let orchestrator_link = if issue_write_owed
+                        && let Some(session) = reflected.record.orchestrator_session()
+                    {
+                        self.orchestrator_link_for(&mut link_cache, session)
+                    } else {
+                        None
+                    };
                     let flush_opts = _reflect::FlushOptions {
                         board: card.map(|(board, _)| board),
                         needs_you: card.is_some_and(|(_, needs_you)| needs_you),
@@ -685,6 +693,7 @@ impl<'w> ReflectionSession<'w> {
                         waiting_sign_off,
                         preserve_remote_bidirectional_labels,
                         issue_sync_owed,
+                        orchestrator_link,
                     };
                     let result = match self.remote.as_ref() {
                         Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
@@ -732,8 +741,25 @@ impl<'w> ReflectionSession<'w> {
         Ok(())
     }
 
-    /// Whether a todo's card shows `Needs you`. A todo shown as held already
-    /// needs you: its record is not projected for approval.
+    fn orchestrator_link_for<'a>(
+        &self,
+        cache: &'a mut HashMap<SessionRef, Option<String>>,
+        session: &SessionRef,
+    ) -> Option<&'a str> {
+        cache
+            .entry(session.clone())
+            .or_insert_with(|| {
+                let work = self.session.work;
+                work.runtimes()
+                    .adapter_if_registered(session.runtime.as_str(), work.env())
+                    .and_then(|adapter| adapter.publishable_thread_link(session))
+            })
+            .as_deref()
+    }
+
+    /// Whether a todo's card shows `Needs you`: true when an active hold waits
+    /// on a person (without projecting approval history), or when a current
+    /// human approval gate waits.
     fn needs_you(&self, item: &super::_store::LocalItem, irreversible_sign_off: bool) -> bool {
         let owner_gate = super::_ports::owner_gate_for_todo(
             self.session.home(),
@@ -742,8 +768,11 @@ impl<'w> ReflectionSession<'w> {
         )
         .ok()
         .flatten();
-        let Ok(needs) =
-            super::_ports::waits_on_person(super::_envelope::record_status(&item.record), || {
+        let hold_needs_human = item.record.hold.as_ref().is_some_and(|h| h.needs_human);
+        let Ok(needs) = super::_ports::waits_on_person(
+            super::_envelope::record_status(&item.record),
+            hold_needs_human,
+            || {
                 Ok::<_, std::convert::Infallible>(crate::workflow::waiting_for_human_approval(
                     &super::_ports::to_evidence_with_gate(
                         item.record.clone(),
@@ -752,7 +781,8 @@ impl<'w> ReflectionSession<'w> {
                     ),
                     irreversible_sign_off,
                 ))
-            });
+            },
+        );
         needs
     }
 

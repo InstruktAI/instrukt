@@ -1,6 +1,6 @@
 ---
-source_sha256: 5d44717e49d31b1f62cc000b389d871c7a5f61550a05b68b72dcf50b237a1e42
-model: gemini-4-neon
+source_sha256: 55588c83096702f7e123a6ea98c21093c718c84a719b7b751f00ede95f4e3c78
+model: gemini-4-hydrogen
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and situation-specific shaping, preparation quality not DoD lane.
@@ -68,7 +68,7 @@ model: gemini-4-neon
 ### 6. Review lane anticipation
 - MUST write `Lane anticipation` in `plan-review-findings.md`, every catalog lane (`sdlc/policy/definition-of-done-lanes`) one line satisfied (how), triggered-but-unmet (finding), or `N/A` (reason); deliverable lanes name artifact and producing phase, task only when work produces it.
 - MUST assess planned test evidence under project ruling and `sdlc/policy/testing`: scenario bindings, internal test eligibility and owner, reason for any task adding no test.
-- security = validation point, auth check and adding task.
+- MUST apply shared security lane (`sdlc/policy/definition-of-done-lanes`); locate applicable validation and authorization, tasks delivering changed protections and planned evidence for affected path.
 - documentation hard gate = prepare-authored pending snippet/section or `doc_impact_none` | `doc_deferred` (`sdlc/procedure/lifecycle/prepare/plan-draft`); no work-phase doc task required; change has no PRD, behavioral delta without update or explicit `doc_impact_none: <reason>` -> blocking Requirement-Violation until reflected/justified.
 - MUST owner-local check each pending feature-spec region per `sdlc/policy/preparation-artifact-quality`; other context decides predicate -> Important, remove or one-sentence owner pointer.
 - MUST accept `doc_deferred: <holding-slug> -- <inline-snippet-reference>#<section>` only if region in target `<slug>/work` enclosed by holder's pending marker, holder already in todo `after`, inline reference per `general/policy/referencing-doc-snippets` points to held snippet and populates referenced-snippet provenance (holder fold -> upstream drift -> redraft), replacement text directly beneath; any failed condition Requirement-Violation; never undeclared collision/nested marker/untracked wait.
@@ -77,6 +77,7 @@ model: gemini-4-neon
 - process-change hard gate = per `sdlc/policy/process-change-authority`, process-layer behavior delta (lifecycle state machines/gate composition/review lanes/procedures/todo/state semantics) requires current/pending contract binding every implemented behavior, material reason and before/after guarantee; excess Requirement-Violation -> prepare-time authoring; relaxation of validation/delivery control -> verify todo allowed and independent approval on commit carrying relaxation into contract, merits belong to commit reviewer; classify human consequences per `general/policy/human-contract`, never human approval of mechanics; descriptive/restoration edits exempt.
 - config surface = key, wizard entry, sample line, spec section each with delivering task.
 - browser frontend/web UI = changed flow task; live browser verification downstream `verifier` (`sdlc/policy/live-verification`).
+- layer 3 verification boundary = Critical if `implementation-plan` prescribes `verifier` Layer 3 `verification-plan` or oracle, invents external credentials absent from Layer 1 (`project/<project>/spec/verification-substrate`), or dictates `BLOCKED` (`sdlc/policy/live-verification`).
 - reuse/duplication (`code` Duplication item 4, `paradigm` Component reuse item 2, `simplify`) = no deliverable, verdict against `referenced-paths`; task re-derives/mirrors/reimplements cited existing symbol instead of extract once/reuse -> Important.
 - MUST for `simplify` independently construct smallest alternative via existing paths before reading plan's; extra task/file/mechanism without grounded reason or missing size budget or budget exceeding alternative without per-part reason -> Important (`sdlc/procedure/lifecycle/prepare/plan-draft`).
 - domain ownership (`ownership`) = map every changed rule to domain spec/layer, name cross-context contracts, reject local implementation of other context's rule; adjacent pattern not sufficient.

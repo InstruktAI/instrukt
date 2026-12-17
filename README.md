@@ -80,9 +80,9 @@ Each line links to the section that explains it.
 | People in the loop | A person approves what gets built, can step into any session, and can co-review on GitHub. |
 | **[Events and standing agents](#events-and-standing-agents)** | |
 | Reactions to outside systems | A signed webhook or an observed change wakes a continuing agent that follows a procedure you wrote. |
-| Scheduled work | Prepared work runs at a set time or on a schedule, with a rule for missed runs. |
+| Prepared tasks | Prepared work runs once when eligible, at a set time, or on a recurring schedule, waking the conversation that prepared it. |
 | **[A company on its own computer](#a-company-on-its-own-computer)** | |
-| Agents in the team chat | Team members write or speak to the company's agents in Slack. |
+| Agents in the team chat | Team members write or speak to the company's agents in Slack or Microsoft Teams. |
 | Each person's own login | The agent calls the company's software as the person who asked, with that person's permissions. |
 | Separation between companies | Each company has its own repository, settings, secrets, sessions and, on a shared host, its own Linux guest. |
 | **[It keeps itself running](#it-keeps-itself-running)** | |
@@ -253,7 +253,7 @@ flowchart LR
 
 | Station | Roles | Feature | Larger change | Small fix |
 |---|---|---|---|---|
-| PRD, approved by a person | intaker, prd-reviewer | yes | | |
+| PRD, approved by a person | todo-orchestrator, prd-reviewer | yes | | |
 | Architecture | architect, architecture-reviewer | when needed | | |
 | Plan | planner, plan-reviewer | yes | yes | |
 | Build | builder | yes | yes | yes |
@@ -261,7 +261,7 @@ flowchart LR
 | Verification | verifier | yes | yes | yes |
 | Integrate | integrator | yes | yes | yes |
 
-A `task` changes no code. It performs a prepared action, once or on a schedule: an agent writes the plan, a person approves it, and then it runs.
+A `task` changes no code. It performs a prepared action, once or on a schedule: an agent writes the plan, a person approves it, and the runner wakes that preparing conversation in place when the task is due.
 
 ### From request to main
 
@@ -358,9 +358,9 @@ A new reaction takes one `webhooks:` entry, one secret and one committed procedu
 
 instrukt uses the same mechanism for its own upkeep. [`upstream-watch`](docs/domain/sdlc/procedure/upstream-watch.md) wakes when a watched upstream git ref moves, and [`lifecycle/integrate`](docs/domain/sdlc/procedure/lifecycle/integrate.md) wakes when `main` goes red.
 
-### Scheduled work
+### Prepared and scheduled tasks
 
-A `task` todo can carry a due time or a recurring schedule. instrukt decides what is due and what to do about a missed run; the operating system only wakes it once a minute. [Task timing →](docs/project/spec/feature/runner/task-timing.md)
+A `task` todo can run once as soon as it is approved and eligible, at a set time, or on a recurring schedule. instrukt wakes the conversation that prepared its plan and decides what is due and what to do about a missed run; the operating system only wakes it once a minute. [Task timing →](docs/project/spec/feature/runner/task-timing.md)
 
 [Event activation →](docs/project/spec/feature/runner/event-activation.md) · [Inbound webhooks →](docs/project/spec/feature/runner/inbound-webhook-endpoint-framework.md) · [Standing agents →](docs/project/spec/feature/runner/procedure-standing-agent.md)
 
@@ -428,7 +428,7 @@ sequenceDiagram
 1. **The message arrives over a connection instrukt opened.** The Slack connector connects outward, so the computer needs no public address for chat.
 2. **It is marked as Sarah's.** instrukt records who spoke and passes the message to the session bound to that conversation, which runs in Acme's folder with Acme's knowledge.
 3. **The right procedure loads.** The agent's instruction file names the `erpnext` domain, and the domain's index has a line that says when to record work hours. The agent fetches that procedure and learns Acme's rules: log once, on Sarah's own employee record, against the named job.
-4. **It calls ERPNext as Sarah.** The agent runs `instrukt mcp call erpnext …`, and instrukt attaches the login of the person being answered. The agent cannot choose whose login a call carries. The one exception is a workspace administrator, who can have the agent act for another member with that member's own login. The first time, Sarah gets a private sign-in link, signs in with her own ERPNext account, and the waiting call finishes. After that instrukt renews her login itself.
+4. **It calls ERPNext as Sarah.** When the agent lists tools or runs `instrukt mcp call erpnext …`, instrukt uses the login of the person being answered. Workspace administrators also use their own login. The first time, Sarah gets a private sign-in link, signs in with her own ERPNext account, and the waiting call finishes. After that instrukt renews her login itself.
 5. **ERPNext applies her permissions.** There is no second permission system to keep in step.
 6. **The agent checks before it answers.** The procedure has it look for a duplicate, submit the timesheet, read the record back and reply in one sentence.
 
@@ -481,7 +481,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 | What | Available today | Where it is chosen |
 |---|---|---|
 | Agent runtime | [T3 Code](https://github.com/pingdotgg/t3code), the application that hosts the agent sessions | `runner.runtime` |
-| Team chat | Slack, over a connection instrukt opens outward | `connectors` in `company.yaml` |
+| Team chat | Slack (over a connection instrukt opens outward) and Microsoft Teams (over a public HTTPS endpoint routed to instrukt) | `connectors` in `company.yaml` |
 | Webhook verification | instrukt's own scheme, GitHub's, and generic HMAC-SHA256 | `webhooks` in `company.yaml` or `instrukt.yaml` |
 | Models | Any provider the runtime offers, including inexpensive and open models | `~/.instrukt/agents.yaml` |
 | Code-graph engine | One shipped adapter, or a command of your own | `blueprint.engine` |
@@ -489,7 +489,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 | Backup storage | Any S3-compatible object storage | `backup` |
 | Doctrine | The domains you adopt, fork or write | git |
 
-**Models.** Each role maps to a tier (`light`, `standard`, `strong` or `premium`) and to an ordered list of provider profiles. instrukt uses the first profile that is ready. When an account reaches its usage limit, the next selection moves on to the next profile. Changing which model a role uses changes no procedure. [Agent selection →](docs/project/spec/feature/configuration/agent-selection.md)
+**Models.** A role's `candidates` list pairs each account profile with a model, reasoning effort and native settings. The runner tries eligible choices in order, even when a profile appears again later. An exhausted model stays unavailable at every effort on that account. Inspect inherited choices with `instrukt config show agents`, read the literal settings and revision with `instrukt config get --agents` and `instrukt config get --agents --revision`, then replace the role's list with `instrukt config patch --agents --revision <rev> --from-file <patch>`. Existing sessions — including a task's preparing conversation across runs — keep their selection. [Agent selection →](docs/project/spec/feature/configuration/agent-selection.md)
 
 **Runtime.** Everything in instrukt talks to the runtime through one neutral interface, and only the command-line program knows the concrete adapter. [Runtime adapter →](docs/project/spec/feature/runtime/adapter.md)
 
@@ -497,7 +497,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 
 ## Install
 
-No stable release has been published yet. Until one is, install from the `edge` channel, which is refreshed from the newest commit on `main` that passes its checks:
+No stable release has been published yet. Until one is, install from the `edge` channel, which is refreshed when verified changes on `main` affect the shipped binary:
 
 ```sh
 curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge
@@ -558,7 +558,7 @@ make ratchet        # lower the suppression baseline after removing a suppressio
 make check          # lint, the whole test suite, coverage and the audit by hand
 ```
 
-- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks its changed files reach, while a push to `main` runs all of them.
+- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks and Rust packages its changed files reach, while a push to `main` reuses matching pull-request verification or runs the full checks without it.
 - `make hooks` installs the pinned `ruff` and `mypy` hooks into `~/.cache/pre-commit` and needs network access. A commit made before that, or after a pinned tool changes, installs what it needs itself.
 - Command-line integration tests run the compiled binary against temporary application roots and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). A write fence over your live home fails any test in which instrukt would write there.
 

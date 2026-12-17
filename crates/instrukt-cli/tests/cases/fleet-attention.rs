@@ -8,8 +8,10 @@
 use crate::fixtures::documented;
 use crate::fixtures::flavor::Tracked;
 use crate::fixtures::runtime::{self, FakeT3};
+use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef, TodoSlug};
 use instrukt_runner::events::{Event, EventEnvelope, EventRef, ReferenceKind};
+use instrukt_todos::activity::{ActionOutcome, ActivityStore, EntryScope, GovernedAction};
 
 const PROCEDURE: &str = "docs/domain/acme/procedure/attend.md";
 
@@ -312,6 +314,8 @@ fn canonical_main_advance_wakes_fleet_attention_only_with_active_manual_hold() {
         "--hold",
         "--reason",
         "Waits for branch merge on origin/main.",
+        "--needs-human",
+        "false",
     ]);
     // Drain the hold_placed event so we isolate the main_advanced delivery cleanly.
     project.tick();
@@ -368,4 +372,74 @@ fn canonical_main_advance_wakes_fleet_attention_only_with_active_manual_hold() {
         head_after_release.as_str()
     );
     assert_eq!(main_advanced_events(&project).len(), 1);
+}
+
+#[test]
+fn a_raise_uses_the_checkout_and_requires_all_its_todos_to_be_active() {
+    let project = Tracked::new(false);
+    change(&project, "first");
+    change(&project, "second");
+    db(&project).execute(
+        "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+         VALUES ('attend','acme/procedure/attend','project:other',1,'attend',?1,?2,'{}','t3:raiser')",
+        instrukt_core::state_db::rusqlite::params![project.env.path("other").to_string_lossy(),r#"{"role":"sdlc-coordinator"}"#],
+    ).unwrap();
+    let raise = |other: &str| {
+        project
+            .env
+            .instrukt(project.repo.path())
+            .env("T3CODE_THREAD_ID", "raiser")
+            .args([
+                "events",
+                "raise",
+                "second",
+                other,
+                "--obligation",
+                "Resolve overlap",
+            ])
+            .assert()
+    };
+    let before = attention(&project);
+    raise("foreign").failure();
+    assert_eq!(attention(&project), before);
+    raise("first").success();
+    let after = attention(&project);
+    assert_eq!(after.len(), before.len() + 1);
+    let event = &after[before.len()];
+    let selected = ProjectSlug::parse("demo").unwrap();
+    assert_eq!(
+        event.home,
+        instrukt_runner::events::EventHome::Project(selected.clone())
+    );
+    assert_eq!(
+        event.subject,
+        EventRef::new(ReferenceKind::Todo, "second").unwrap()
+    );
+    assert!(
+        event
+            .related
+            .contains(&EventRef::new(ReferenceKind::Session, "t3:raiser").unwrap())
+    );
+    assert!(
+        event
+            .related
+            .contains(&EventRef::new(ReferenceKind::Todo, "first").unwrap())
+    );
+
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let raises: Vec<_> = ActivityStore::read_all(&home)
+        .unwrap()
+        .governed_actions
+        .into_iter()
+        .filter(|row| row.action == GovernedAction::EventsRaise)
+        .map(|row| (row.scope, row.outcome))
+        .collect();
+    let scope = EntryScope::Project(selected);
+    assert_eq!(
+        raises,
+        [
+            (scope.clone(), ActionOutcome::Failed),
+            (scope, ActionOutcome::Completed)
+        ]
+    );
 }

@@ -53,7 +53,10 @@ fn a_ready_pull_request_head_is_reviewed_once_and_each_new_head_in_its_own_right
         "the new head is asked for in its own right"
     );
 
-    project.github.set_pull_draft(REPOSITORY, sketch, false);
+    project
+        .github
+        .set_pull_draft(REPOSITORY, sketch, false)
+        .unwrap();
     let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(sweep_2);
     assert_eq!(
@@ -124,18 +127,21 @@ fn outside_contributions_and_dependency_updates_start_no_review() {
     let project = Reviewed::opted_in();
     let pull = |head: &str, login: &str, association: &str, fork: Option<&str>| {
         project.push(head, &format!("{head}.txt"));
-        project.github.seed_pull(
-            REPOSITORY,
-            crate::common::github::PullSeed {
-                title: format!("Change {head}"),
-                head: head.to_owned(),
-                base: "main".into(),
-                draft: false,
-                login: Some(login.to_owned()),
-                association: Some(association.to_owned()),
-                fork: fork.map(str::to_owned),
-            },
-        );
+        project
+            .github
+            .seed_pull(
+                REPOSITORY,
+                crate::common::github::PullSeed {
+                    title: format!("Change {head}"),
+                    head: head.to_owned(),
+                    base: "main".into(),
+                    draft: false,
+                    login: Some(login.to_owned()),
+                    association: Some(association.to_owned()),
+                    fork: fork.map(str::to_owned),
+                },
+            )
+            .unwrap();
     };
     pull("from-fork", "dev", "MEMBER", Some("stranger/demo"));
     pull("outside", "passer-by", "CONTRIBUTOR", None);
@@ -152,22 +158,24 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     const COMPANY_REPO: &str = "acme/company";
 
     let mut env = TestEnv::new();
-    let github = FakeGitHub::start();
-    github.add_repo(COMPANY_REPO);
+    let github = crate::common::github::start();
+    github.add_repo(COMPANY_REPO).unwrap();
     let rt = FakeRuntime::new(&env, "rt", false);
     global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
-    github.configure(&env);
+    env.configure_github(&github);
     env.set_env("GITHUB_TOKEN", "test-token");
-    github.set_installation_permissions(
-        REVIEWER_APP,
-        serde_json::json!({
-            "contents": "read",
-            "pull_requests": "write",
-            "statuses": "write",
-            "issues": "write",
-            "checks": "read"
-        }),
-    );
+    github
+        .set_installation_permissions(
+            REVIEWER_APP,
+            serde_json::json!({
+                "contents": "read",
+                "pull_requests": "write",
+                "statuses": "write",
+                "issues": "write",
+                "checks": "read"
+            }),
+        )
+        .unwrap();
 
     // Publish review-commits and integrate procedures from a separate docs repo.
     let docs = docs_project(
@@ -233,7 +241,9 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
     company.git(["push", "--quiet", "-u", "origin", "main"]);
     let initial_main = company.head();
-    github.set_branch(COMPANY_REPO, "main", &initial_main);
+    github
+        .set_branch(COMPANY_REPO, "main", &initial_main)
+        .unwrap();
     assert!(
         !env.instrukt_home()
             .join("companies/acme/.instrukt/proposals")
@@ -249,7 +259,7 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
         let sha = company.commit(&format!("docs: {branch}"));
         company.git(["push", "--quiet", "origin", branch]);
         company.git(["checkout", "--quiet", "main"]);
-        github.set_branch(COMPANY_REPO, branch, &sha);
+        github.set_branch(COMPANY_REPO, branch, &sha).unwrap();
         sha
     };
 
@@ -265,18 +275,20 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
             ("AGENTS.md", "# Company instructions\n"),
         ],
     );
-    github.seed_pull(
-        COMPANY_REPO,
-        PullSeed {
-            title: "Update company pricing".into(),
-            head: "founder-knowledge".into(),
-            base: "main".into(),
-            draft: false,
-            login: Some("founder".into()),
-            association: Some("OWNER".into()),
-            fork: None,
-        },
-    );
+    github
+        .seed_pull(
+            COMPANY_REPO,
+            PullSeed {
+                title: "Update company pricing".into(),
+                head: "founder-knowledge".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("founder".into()),
+                association: Some("OWNER".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
 
     // PR 2: Trusted human (MEMBER) ready PR touching a file outside company knowledge.
     let human_outside_head = push_branch(
@@ -286,54 +298,60 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
             (".github/workflows/ci.yml", "name: CI\n"),
         ],
     );
-    github.seed_pull(
-        COMPANY_REPO,
-        PullSeed {
-            title: "Update pricing and CI".into(),
-            head: "member-workflow".into(),
-            base: "main".into(),
-            draft: false,
-            login: Some("member".into()),
-            association: Some("MEMBER".into()),
-            fork: None,
-        },
-    );
+    github
+        .seed_pull(
+            COMPANY_REPO,
+            PullSeed {
+                title: "Update pricing and CI".into(),
+                head: "member-workflow".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("member".into()),
+                association: Some("MEMBER".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
 
     // PR 3: Configured App bot ready PR changing only company knowledge, without local proposal record.
     let bot_unrecorded_head = push_branch(
         "bot-knowledge",
         &[("docs/project/concept/pricing.md", knowledge_doc)],
     );
-    github.seed_pull(
-        COMPANY_REPO,
-        PullSeed {
-            title: "Bot knowledge PR without local proposal".into(),
-            head: "bot-knowledge".into(),
-            base: "main".into(),
-            draft: false,
-            login: Some("instruktai-author[bot]".into()),
-            association: Some("NONE".into()),
-            fork: None,
-        },
-    );
+    github
+        .seed_pull(
+            COMPANY_REPO,
+            PullSeed {
+                title: "Bot knowledge PR without local proposal".into(),
+                head: "bot-knowledge".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("instruktai-author[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
 
     // PR 4: Trusted human (COLLABORATOR) draft PR changing only company knowledge.
     let human_draft_head = push_branch(
         "collab-draft",
         &[("docs/project/concept/pricing.md", knowledge_doc)],
     );
-    github.seed_pull(
-        COMPANY_REPO,
-        PullSeed {
-            title: "Draft pricing note".into(),
-            head: "collab-draft".into(),
-            base: "main".into(),
-            draft: true,
-            login: Some("collaborator".into()),
-            association: Some("COLLABORATOR".into()),
-            fork: None,
-        },
-    );
+    github
+        .seed_pull(
+            COMPANY_REPO,
+            PullSeed {
+                title: "Draft pricing note".into(),
+                head: "collab-draft".into(),
+                base: "main".into(),
+                draft: true,
+                login: Some("collaborator".into()),
+                association: Some("COLLABORATOR".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
 
     let delivered_heads = |log: &str, event: &str| -> Vec<String> {
         log.lines()
@@ -346,11 +364,11 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
         rt.fake()
             .threads()
             .into_iter()
-            .filter(|thread| rt.fake().key(thread).contains(procedure))
+            .filter(|thread| crate::common::standing_procedure(&rt.fake().key(thread), procedure))
             .collect()
     };
     let handed_over = || -> Vec<String> {
-        threads_of("integrate")
+        threads_of("sdlc/procedure/lifecycle/integrate")
             .iter()
             .flat_map(|thread| delivered_heads(&rt.input_log(thread), "runner.proposal_approved"))
             .collect()
@@ -368,7 +386,7 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
 
     // Tick 1: commit-reviewer wakes for PRs 1, 2, and 3 (not draft PR 4); integrator is idle.
     tick_at(&mut env, 1);
-    let reviewers = threads_of("review-commits");
+    let reviewers = threads_of("sdlc/procedure/lifecycle/work/review-commits");
     assert_eq!(
         reviewers.len(),
         3,
@@ -452,6 +470,7 @@ fn github_publications_snapshot(
     };
     let statuses: Vec<serde_json::Value> = github
         .statuses(repo, head)
+        .unwrap()
         .into_iter()
         .map(|s| {
             serde_json::json!({
@@ -462,6 +481,7 @@ fn github_publications_snapshot(
         .collect();
     let reviews: Vec<serde_json::Value> = github
         .reviews(repo, pr)
+        .unwrap()
         .into_iter()
         .map(|r| {
             serde_json::json!({
@@ -538,22 +558,24 @@ impl CompanyConfigPrFixture {
 
     fn new() -> Self {
         let mut env = TestEnv::new();
-        let github = FakeGitHub::start();
-        github.add_repo(Self::REPO);
+        let github = crate::common::github::start();
+        github.add_repo(Self::REPO).unwrap();
         let rt = FakeRuntime::new(&env, "rt", false);
         global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
-        github.configure(&env);
+        env.configure_github(&github);
         env.set_env("GITHUB_TOKEN", "test-token");
-        github.set_installation_permissions(
-            REVIEWER_APP,
-            serde_json::json!({
-                "contents": "read",
-                "pull_requests": "write",
-                "statuses": "write",
-                "issues": "write",
-                "checks": "read"
-            }),
-        );
+        github
+            .set_installation_permissions(
+                REVIEWER_APP,
+                serde_json::json!({
+                    "contents": "read",
+                    "pull_requests": "write",
+                    "statuses": "write",
+                    "issues": "write",
+                    "checks": "read"
+                }),
+            )
+            .unwrap();
 
         let docs = docs_project(
             &env,
@@ -620,7 +642,9 @@ impl CompanyConfigPrFixture {
         let origin = env.bare_remote("company-acme-origin");
         company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
         company.git(["push", "--quiet", "-u", "origin", "main"]);
-        github.set_branch(Self::REPO, "main", &company.head());
+        github
+            .set_branch(Self::REPO, "main", &company.head())
+            .unwrap();
 
         Self {
             env,
@@ -641,7 +665,7 @@ impl CompanyConfigPrFixture {
         let sha = self.company.commit(&format!("config: {branch}"));
         self.company.git(["push", "--quiet", "origin", branch]);
         self.company.git(["checkout", "--quiet", "main"]);
-        self.github.set_branch(Self::REPO, branch, &sha);
+        self.github.set_branch(Self::REPO, branch, &sha).unwrap();
         self.env
             .instrukt(self.company.path())
             .args([
@@ -712,18 +736,21 @@ fn trusted_human_exempted_company_config_pr_emits_proposal_approved_without_revi
             ),
         ],
     );
-    let pr = fx.github.seed_pull(
-        CompanyConfigPrFixture::REPO,
-        PullSeed {
-            title: "Update company config".into(),
-            head: "human-config".into(),
-            base: "main".into(),
-            draft: false,
-            login: Some("founder".into()),
-            association: Some("OWNER".into()),
-            fork: None,
-        },
-    );
+    let pr = fx
+        .github
+        .seed_pull(
+            CompanyConfigPrFixture::REPO,
+            PullSeed {
+                title: "Update company config".into(),
+                head: "human-config".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("founder".into()),
+                association: Some("OWNER".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
 
     fx.tick();
 
@@ -777,18 +804,21 @@ fn bot_exempted_company_config_pr_does_not_emit_proposal_approved() {
         "bot-config",
         &[("company.yaml", &format!("{}members: []\n", fx.company_yaml))],
     );
-    let pr = fx.github.seed_pull(
-        CompanyConfigPrFixture::REPO,
-        PullSeed {
-            title: "Bot config update".into(),
-            head: "bot-config".into(),
-            base: "main".into(),
-            draft: false,
-            login: Some("instruktai-author[bot]".into()),
-            association: Some("NONE".into()),
-            fork: None,
-        },
-    );
+    let pr = fx
+        .github
+        .seed_pull(
+            CompanyConfigPrFixture::REPO,
+            PullSeed {
+                title: "Bot config update".into(),
+                head: "bot-config".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("instruktai-author[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
 
     fx.tick();
 
@@ -875,7 +905,8 @@ fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
     project.repo.git(["push", "--quiet", "origin", "main"]);
     project
         .github
-        .set_branch(REPOSITORY, "main", &project.repo.head());
+        .set_branch(REPOSITORY, "main", &project.repo.head())
+        .unwrap();
     sync(&project.env, &project.repo);
 
     project.push("feature-a", "a.txt");
@@ -917,7 +948,7 @@ fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
 
     let t_notice = t0 + jiff::SignedDuration::from_mins(2);
     let (charged_before, _) = outside_calls_for_caller(&project, t_notice, "runner.review.observe");
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
 
     // Between sweeps (+2m): the pull_request notice must trigger the open-PR
     // listing read and start reviewing PR 2 without waiting for the 30m sweep.
@@ -927,7 +958,7 @@ fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
         2,
         "PR 2 must start review immediately on pull_request notice"
     );
-    let list_reads = project.github.requests()[reqs_before..]
+    let list_reads = project.github.requests().unwrap()[reqs_before..]
         .iter()
         .filter(|req| req.method == "GET" && req.path == format!("/repos/{REPOSITORY}/pulls"))
         .count();
@@ -953,7 +984,7 @@ fn sweep_reads_open_listing_and_eligible_coreview_conditionally_with_zero_charge
     let t1 = t0 + jiff::SignedDuration::from_mins(31);
     let (obs_charged_before, obs_uncharged_before) =
         outside_calls_for_caller(&project, t1, "runner.review.observe");
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
 
     // Advance past the 30m sweep interval with nothing changed on GitHub:
     // conditional ETag reads for both open-PR listing and eligible co-review
@@ -962,13 +993,13 @@ fn sweep_reads_open_listing_and_eligible_coreview_conditionally_with_zero_charge
 
     let (obs_charged_after, obs_uncharged_after) =
         outside_calls_for_caller(&project, t1, "runner.review.observe");
-    let new_reqs = &project.github.requests()[reqs_before..];
+    let new_reqs = &project.github.requests().unwrap()[reqs_before..];
     let listing_hit = new_reqs
         .iter()
         .any(|r| r.method == "GET" && r.path == format!("/repos/{REPOSITORY}/pulls"));
     let coreview_hit = new_reqs
         .iter()
-        .any(|r| r.method == "GET" && r.path.contains("/pulls/1/reviews"));
+        .any(|r| r.method == "GET" && r.path == format!("/repos/{REPOSITORY}/pulls/1/reviews"));
 
     assert!(
         listing_hit,
@@ -1003,10 +1034,10 @@ fn local_verdict_acts_between_sweeps_from_cached_pages_without_relisting_pulls()
     let reviewer = project.rt.native_id("s1");
     project.record(&reviewer, &head, "approve").success();
 
-    let reqs_before = project.github.requests().len();
+    let reqs_before = project.github.requests().unwrap().len();
     project.tick_at(t0 + jiff::SignedDuration::from_mins(2));
 
-    let list_reads = project.github.requests()[reqs_before..]
+    let list_reads = project.github.requests().unwrap()[reqs_before..]
         .iter()
         .filter(|req| req.method == "GET" && req.path == format!("/repos/{REPOSITORY}/pulls"))
         .count();
@@ -1015,11 +1046,11 @@ fn local_verdict_acts_between_sweeps_from_cached_pages_without_relisting_pulls()
         "local verdict publication must use cached open-PR pages without re-listing pulls"
     );
     assert_eq!(
-        project.github.reviews(REPOSITORY, pr).len(),
+        project.github.reviews(REPOSITORY, pr).unwrap().len(),
         1,
         "PR review must be published on the very next tick from cached pull pages"
     );
-    let statuses = project.github.statuses(REPOSITORY, &head);
+    let statuses = project.github.statuses(REPOSITORY, &head).unwrap();
     assert!(
         statuses
             .iter()
@@ -1033,33 +1064,38 @@ const PROJECT_APP: u64 = 1;
 
 fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, String) {
     let mut env = TestEnv::new();
-    let github = FakeGitHub::start();
-    github.add_repo(COMPANY_REPO);
+    let github = crate::common::github::start();
+    github.add_repo(COMPANY_REPO).unwrap();
     let rt = FakeRuntime::new(&env, "rt", false);
     global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
-    github.configure(&env);
+    env.configure_github(&github);
     env.set_env("GITHUB_TOKEN", "test-token");
-    github.set_installation_permissions(
-        REVIEWER_APP,
-        serde_json::json!({
-            "contents": "read",
-            "pull_requests": "write",
-            "statuses": "write",
-            "issues": "write",
-            "checks": "read"
-        }),
-    );
-    if !allow_proposal_open {
-        github.set_installation_permissions(
-            PROJECT_APP,
+    github
+        .set_installation_permissions(
+            REVIEWER_APP,
             serde_json::json!({
                 "contents": "read",
-                "pull_requests": "read",
+                "pull_requests": "write",
+                "statuses": "write",
                 "issues": "write",
-                "checks": "read",
-                "statuses": "read"
+                "checks": "read"
             }),
-        );
+        )
+        .unwrap();
+    if !allow_proposal_open {
+        github
+            .set_installation_permissions(
+                PROJECT_APP,
+                serde_json::json!({
+                    "contents": "read",
+                    "pull_requests": "read",
+                    "issues": "write",
+                    "checks": "read",
+                    "statuses": "read",
+                    "metadata": "read"
+                }),
+            )
+            .unwrap();
     }
 
     let docs = docs_project(
@@ -1123,7 +1159,9 @@ fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, St
     let origin = env.bare_remote("company-acme-origin");
     company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
     company.git(["push", "--quiet", "-u", "origin", "main"]);
-    github.set_branch(COMPANY_REPO, "main", &company.head());
+    github
+        .set_branch(COMPANY_REPO, "main", &company.head())
+        .unwrap();
 
     // Push a proposal branch and record its atomic local proposal entry.
     let knowledge_doc = "---\ndescription: Pricing rules.\n---\n\n# Pricing — Concept\n\n## What\n\nFrames cost 450.\n\n## Why\n\nShared pricing.\n";
@@ -1134,7 +1172,9 @@ fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, St
     let proposal_sha = company.commit("docs: add pricing");
     company.git(["push", "--quiet", "origin", "knowledge/pricing"]);
     company.git(["checkout", "--quiet", "main"]);
-    github.set_branch(COMPANY_REPO, "knowledge/pricing", &proposal_sha);
+    github
+        .set_branch(COMPANY_REPO, "knowledge/pricing", &proposal_sha)
+        .unwrap();
 
     let proposals_dir = env
         .instrukt_home()
@@ -1172,7 +1212,7 @@ fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
     env.run(env.home(), ["tick"]).success();
     env.remove_env("INSTRUKT_NOW");
     assert_eq!(
-        github.pulls(COMPANY_REPO).len(),
+        github.pulls(COMPANY_REPO).unwrap().len(),
         1,
         "tick 1 must open the admitted proposal PR"
     );
@@ -1196,7 +1236,7 @@ fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
 
     // Tick 2 (between sweeps, +2m): proposal head is already in read_heads, so
     // neither heads_pull nor open_proposal nor proposal_readiness runs again.
-    let reqs_before = github.requests().len();
+    let reqs_before = github.requests().unwrap().len();
     env.set_env(
         "INSTRUKT_NOW",
         &(t0 + jiff::SignedDuration::from_mins(2)).to_string(),
@@ -1204,7 +1244,7 @@ fn admitted_company_proposal_opened_once_and_recorded_in_read_heads() {
     env.run(env.home(), ["tick"]).success();
     env.remove_env("INSTRUKT_NOW");
 
-    let new_reqs = &github.requests()[reqs_before..];
+    let new_reqs = &github.requests().unwrap()[reqs_before..];
     assert!(
         new_reqs.is_empty(),
         "recorded proposal head must make 0 GitHub calls on idle tick (no heads_pull, open_proposal, or proposal_readiness): {new_reqs:?}"
@@ -1221,20 +1261,20 @@ fn unmet_proposal_readiness_records_head_and_stays_quiet_on_idle_rounds() {
     env.run(env.home(), ["tick"]).success();
     env.remove_env("INSTRUKT_NOW");
     assert!(
-        github.pulls(COMPANY_REPO).is_empty(),
+        github.pulls(COMPANY_REPO).unwrap().is_empty(),
         "unmet proposal readiness must not open a PR"
     );
 
     // Tick 2 (between sweeps, +2m): idle round must spend 0 GitHub calls instead
     // of re-asking proposal_readiness on every wake (`RV-3`).
-    let reqs_before = github.requests().len();
+    let reqs_before = github.requests().unwrap().len();
     env.set_env(
         "INSTRUKT_NOW",
         &(t0 + jiff::SignedDuration::from_mins(2)).to_string(),
     );
     env.run(env.home(), ["tick"]).success();
     env.remove_env("INSTRUKT_NOW");
-    let idle_reqs = &github.requests()[reqs_before..];
+    let idle_reqs = &github.requests().unwrap()[reqs_before..];
     assert!(
         idle_reqs.is_empty(),
         "unmet proposal readiness must stay quiet on idle rounds between sweeps: {idle_reqs:?}"

@@ -9,3 +9,5 @@ expanded:
 listed:
   - project/instrukt/spec/verification-substrate
   - project/instrukt/policy/reliability-checklist
+  - project/instrukt/spec/codebase-sweep-focus
+  - project/instrukt/spec/security-assurance

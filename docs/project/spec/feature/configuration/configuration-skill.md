@@ -111,9 +111,11 @@ their named repair doors.
 
 Read the effective selection with `instrukt config get --agents [--json]` and
 its revision with `instrukt config get --agents --revision`, and show the
-current role/profile order before changing model selection. Detect ACP
+effective role candidates with `instrukt config show agents` before changing
+model selection. Detect ACP
 instances already configured in T3, ask where the developer wants them in that
-order, and record their profiles and order changes with
+order, and record their profiles and the affected roles’ complete candidate
+lists, preserving account routing and unrelated settings, with
 `instrukt config patch --agents --revision <rev>`. A stale revision requires a
 fresh read and recomputed difference. For a supported harness not ready, guide
 login or key setup and wait for readiness. Keep agent runtimes' model-provider

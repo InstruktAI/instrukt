@@ -14,6 +14,7 @@ use crate::{
     },
     fixtures::t3::FakeT3,
 };
+use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use instrukt_runtime::RuntimeAdapter as _;
 use serde_json::{Value, json};
@@ -115,12 +116,15 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         env.set_env("T3CODE_NO_BROWSER", "true");
         env.set_env("T3CODE_TELEMETRY_ENABLED", "false");
         let project = env.git_repo("project");
-        project.write("instrukt.yaml", "schema_version: 6\nproject: contract\n");
+        project.write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: contract\n"),
+        );
         project.commit("feat: disposable contract project");
         fs::create_dir_all(env.instrukt_home()).unwrap();
         fs::write(
             env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 17\nrunner: {runtime: t3}\nmodules: {history: true}\n",
+            "schema_version: 18\nrunner: {runtime: t3}\nmodules: {history: true}\n",
         )
         .unwrap();
         let mut overlay_env = TestEnv::new();
@@ -130,7 +134,10 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         overlay_env.set_env("T3CODE_NO_BROWSER", "true");
         overlay_env.set_env("T3CODE_TELEMETRY_ENABLED", "false");
         let overlay_project = overlay_env.git_repo("project");
-        overlay_project.write("instrukt.yaml", "schema_version: 6\nproject: contract\n");
+        overlay_project.write(
+            "instrukt.yaml",
+            &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: contract\n"),
+        );
         overlay_project.commit("feat: disposable overlay contract project");
         // The owner of `docs/system/` the overlay-link check publishes.
         crate::fixtures::documented::project(
@@ -157,7 +164,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         fs::create_dir_all(overlay_env.instrukt_home()).unwrap();
         fs::write(
             overlay_env.instrukt_home().join("instrukt.yaml"),
-            "schema_version: 17\nrunner: {runtime: t3}\n",
+            "schema_version: 18\nrunner: {runtime: t3}\n",
         )
         .unwrap();
         manifest["operation"] =

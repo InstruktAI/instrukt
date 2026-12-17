@@ -10,12 +10,16 @@
 name: ci
 
 on:
+  # A push to main reuses equivalent pull-request verification of the same
+  # commit, repository, base, and canonical check scope (scripts/ci-evidence.sh);
+  # without matching proof it runs the full Linux checks.
   push:
     branches: [main]
-  # A pull request runs the checks its changed files reach
-  # (scripts/ci-changes.sh); every required check still reports.
+  # A pull request (opened, synchronized or reopened) runs the checks and Rust
+  # packages its changed files reach (scripts/ci-changes.sh); every required
+  # check still reports.
   pull_request:
-  # A release runs these checks on the tagged revision before it builds.
+  # A release runs all Linux checks on the tagged revision before it builds.
   workflow_call:
 
 permissions:
@@ -57,8 +61,11 @@ env:
 #   start then, as the rows above say.
 jobs:
   changes:
-    name: changed inputs
+    name: ${{ github.event_name == 'pull_request' && format('changed inputs ({0}..{1})', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || 'changed inputs' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       shell: ${{ steps.changes.outputs.shell }}
       rust: ${{ steps.changes.outputs.rust }}
@@ -67,17 +74,40 @@ jobs:
       graphify: ${{ steps.changes.outputs.graphify }}
       t3: ${{ steps.changes.outputs.t3 }}
       validate: ${{ steps.changes.outputs.validate }}
+      rust_mode: ${{ steps.changes.outputs.rust_mode }}
+      rust_lib_mode: ${{ steps.changes.outputs.rust_lib_mode }}
+      rust_packages: ${{ steps.changes.outputs.rust_packages }}
+      rust_lib_packages: ${{ steps.changes.outputs.rust_lib_packages }}
       precommit_skip: ${{ steps.changes.outputs.precommit_skip }}
+      reused: ${{ steps.changes.outputs.reused }}
+      reason: ${{ steps.changes.outputs.reason }}
+      status_note: ${{ steps.changes.outputs.status_note }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      - name: Check pull-request verification proof
+        id: push-proof
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: scripts/ci-evidence.sh --push-proof >> "$GITHUB_OUTPUT"
       - name: Classify the changed files
         id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_REUSED: ${{ steps.push-proof.outputs.reused }}
+          PUSH_PROOF_REASON: ${{ steps.push-proof.outputs.reason }}
         run: scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
+      - name: Record push-reuse proof
+        if: ${{ github.event_name == 'pull_request' && steps.changes.outputs.pr_proof_eligible == 'true' }}
+        run: echo "verified pull-request merge checkout matches head tree in canonical scope"
 
   shell:
     name: shellcheck
@@ -85,6 +115,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Report deselected check status
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.shell == 'false' }}
+        env:
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: 'printf "%s: %s\n" "shellcheck" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
       - name: Read pinned test tools
@@ -150,6 +185,11 @@ jobs:
         run: scripts/commit-checks.sh --all-files
       - name: clippy and doctests
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust != 'false' }}
+        env:
+          CI_RUST_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_mode || '' }}
+          CI_RUST_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_packages || '' }}
+          CI_RUST_LIB_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_mode || '' }}
+          CI_RUST_LIB_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_packages || '' }}
         run: scripts/ci-ubuntu-build.sh
       - name: use-case coverage
         run: scripts/check-coverage.sh
@@ -192,7 +232,12 @@ jobs:
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
       - name: test archive
-        run: cargo nextest archive --workspace --locked --archive-file nextest-archive.tar.zst
+        env:
+          CI_RUST_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_mode || '' }}
+          CI_RUST_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_packages || '' }}
+          CI_RUST_LIB_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_mode || '' }}
+          CI_RUST_LIB_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_packages || '' }}
+        run: scripts/ci-packages.sh nextest-archive nextest-archive.tar.zst
       - name: Upload the test archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -285,6 +330,14 @@ jobs:
       # The upstream results and outputs reach the script through the
       # environment, as data: an expression inside `run:` would be substituted
       # into the command before the shell parses it.
+      - name: report Linux check mode
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CHANGES_VALIDATE: ${{ needs.changes.outputs.validate }}
+          CHANGES_RUST: ${{ needs.changes.outputs.rust }}
+          CHANGES_REUSED: ${{ needs.changes.outputs.reused }}
+          CHANGES_REASON: ${{ needs.changes.outputs.reason }}
+        run: scripts/ci-changes.sh --report-ubuntu-mode
       - name: require each selected job's record and success
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
@@ -309,6 +362,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Report deselected check status
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.deps == 'false' }}
+        env:
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: 'printf "%s: %s\n" "dependency audit" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -338,6 +396,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Report deselected check status
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.graphify == 'false' }}
+        env:
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: 'printf "%s: %s\n" "pinned Graphify contract" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -378,6 +441,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Report deselected check status
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.t3 == 'false' }}
+        env:
+          STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
+        run: 'printf "%s: %s\n" "pinned T3 contract" "$STATUS_NOTE"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable

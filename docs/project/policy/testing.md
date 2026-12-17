@@ -58,13 +58,14 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   everything a crate is built from and everything its unit tests read: its
   sources and manifests, the files compiled into the program, the unit tests'
   snapshots, and the inputs that live outside the crates' folders: the
-  shared test support under `tests/support/`, which is compiled into unit
-  tests, and the workflow flavor under `docs/domain/sdlc/workflow/`, which the
+  workflow flavor under `docs/domain/sdlc/workflow/`, which the
   `instrukt-todos` unit tests run against, and the release-authored source
   assets consumed by `instrukt-core` under
   `project/instrukt/spec/domain/publication` and
-  `project/instrukt/spec/domain/configuration`. The Rust check patterns and
-  `scripts/rust-crates.py` reader map include those source assets; the CI
+  `project/instrukt/spec/domain/configuration`. Shared cross-crate test
+  support lives as a workspace-internal dev-only crate under `crates/`, so
+  Cargo metadata discovers its dependents directly. The Rust check patterns and
+  `scripts/rust-crates.py` reader map include the outside source assets; the CI
   classification includes them as Rust inputs too. No commit runs the functional
   tests. These are project tooling, not quality hooks installed by instrukt in
   adopting repositories.
@@ -80,64 +81,45 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   pins when it enables the hook, or by the first commit or every-file run
   that needs it. That installation and the tool's first run after it are not
   counted in the ten seconds. No commit is refused because a tool is missing.
-- GitHub CI runs every check in `.pre-commit-config.yaml` over every file
-  without running colocated unit tests more than once per selected platform
-  or repeating OS-independent checks across platforms:
-  - On every pull request, Linux runs the OS-independent checks once,
-    doctests and the full workspace test suite (built once and sharded across
-    parallel runners). `main` requires these pull-request checks: a failing
-    Linux test blocks a pull request, not a commit. No macOS job runs on a
-    pull request or on a `main` push.
-  - After a `main` commit's Linux checks pass, and on every tagged release,
-    macOS runs workspace clippy across all targets, the full workspace test
-    suite and doctests. For `main` the `edge` refresh starts it
-    (`project/instrukt/spec/domain/distribution`), on that commit, only while
-    the commit is still the head of `main`: a commit that a newer push has
-    superseded runs no macOS job, and its newer successor carries the
-    suite; a commit superseded while its suite runs still refreshes `edge`
-    when it passes. No schedule runs it. A failure that shows only on macOS is
-    detected by that job: a red run on a `main` commit ends that commit's
-    `edge` refresh before any build and is a failed `edge-release` run, and
-    a red run on a tagged revision blocks that release's publication.
-    Neither blocks a pull request. A run that was cancelled before its job
-    ran, for want of a hosted runner, says nothing about the commit: the
-    failed `edge-release` run is run again.
-  - A pull request runs, of the Linux checks above, only those its changed
-    files reach, as `scripts/ci-changes.sh` classifies them; a `main` push or
-    tagged release runs all of them. A shipped document or configuration file a
-    workspace test reads is a Rust input, and a change to it runs the Rust
-    checks alongside the document checks. A change confined to documents and
-    configuration that no Rust check or test reads, root `instrukt.yaml`
-    among them, reaches no Rust input:
-    Linux builds the CLI binary and runs the document, configuration,
-    use-case coverage, instruction-file, compressed-unit (`instrukt docs units`),
-    and runtime entrypoint budget (`instrukt docs budget`) checks with it,
-    without the workspace test suite, doctests, the dependency audit,
-    the pinned contracts, or the commit checks whose inputs did not change.
-    On a `pull_request` run whose head branch is a pre-fold todo work branch
-    (`<slug>/work`, where `<slug>` matches the todo-slug grammar), CI passes
-    `--target <slug>` to both `instrukt docs units` and `instrukt docs budget`
-    so pending documentation owned by that todo is evaluated as delivered;
-    `main` pushes, tagged releases, `integrate` candidates, and non-todo
-    branches always run both checks against the current contract.
-    Among the commit checks, fmt, clippy and the unit tests run when a Rust
-    input changes, shellcheck when a script or a hook file changes, the
-    size and suppression ratchet when a Rust, Python or shell file, a hook
-    file or the ratchet baseline changes, and the Python lint and type check
-    when a Python file or their configuration changes. A change the ratchet
-    reads starts the Linux build job, which runs it. A contract check runs when a crate on its path, the workspace
-    manifest or lock, or a pinned tool changes. A moved file counts as both
-    the path it left and the path it reached. A path no rule names, a change
-    whose files cannot be read, a classification that does not succeed, and
-    a change to the pipeline, `scripts/ci-changes.sh`, or `scripts/test-tools.env`
-    run every check. Every check `main` requires reports on every pull request,
-    skipping its steps rather than itself. CI runs for a branch only through
-    its pull request.
-- A version tag produces `stable` release binaries for macOS arm64 and Linux
-  x86_64/arm64, and a green `main` commit, one whose Linux checks have passed
-  and on which the macOS suite then passed, refreshes the `edge` release
-  binaries for the same targets (`project/instrukt/spec/domain/distribution`).
-  No release binary is built from a revision that did not pass those checks.
+- Linux checks the inputs a pull request changes. Each required check
+  reports on every pull request, including when its steps have no work.
+  The result distinguishes a deliberate skip, reused verification and a
+  check that ran. A selected check needs successful completion evidence.
+  Linux runs platform-independent checks once and builds the selected
+  test binaries once for parallel shards. Every selected partition must pass.
+- A push to `main` still produces a `ci` result for that commit. It reuses
+  successful pull-request verification only for the same commit, repository,
+  integration base and check scope. Without that evidence it runs the checks
+  itself. A tagged release runs all Linux and macOS checks on the tag.
+- `scripts/ci-changes.sh` selects checks from the union of changed inputs,
+  counting both paths of a move and the old path of a deletion. A change to
+  the pipeline, its selector or its tool pins runs everything. Unreadable
+  changes, unknown paths, unresolved ownership and failed classification
+  also run everything. CI discards partial output from a failed classifier.
+- Linux and macOS select the same Rust packages for the same change.
+  Each changed crate and each crate that reads a changed input brings its
+  transitive dependents, including test dependents. The checks cover clippy
+  across targets, the package tests and applicable doctests. Scripts, fixtures,
+  shipped configuration and documents read by tests count even when the binary
+  omits them. Workspace-wide build inputs reach the whole workspace.
+- On Linux, commit checks run over all files for the checks reached, with
+  shell, Python, formatting and the size and suppression ratchet selected
+  by their inputs. Dependency and pinned contract checks follow their own
+  inputs. A change confined to documents or configuration that Rust does
+  not read, including root `instrukt.yaml`, runs validation with the built
+  CLI, including document, configuration, coverage, entrypoint, compressed
+  unit and budget checks, without a test archive or shards.
+  For a pull request from a pre-fold todo branch `<slug>/work` with a valid
+  todo slug, units and budget evaluate that todo as delivered. All other
+  runs evaluate the current contract.
+- On `main`, only the edge refresh calls macOS, and only for changes reaching
+  its checks since the last verified revision. A failed or cancelled check
+  supplies no verification. If a selected macOS job is cancelled before
+  it starts because no hosted runner is available, rerun `edge-release`
+  when capacity returns if the same head is still eligible. A newer head
+  inherits all unverified changes from the head it supersedes.
+  Pull requests stay independent of hosted macOS capacity. Release eligibility
+  and ordering belong to `project/instrukt/spec/domain/distribution`.
 - Code is synchronous by default; a crate that needs concurrent network I/O
   keeps it behind its own interface. Clippy runs with `-D warnings`, denying
   `dbg_macro` and `print_stdout` outside the command output writer.
@@ -203,26 +185,15 @@ A missing tool is installed, not asked for: installing it is idempotent, and
 a refusal would only make a developer run the command the check could have
 run itself.
 
-Running OS-independent checks once on Linux and compiling the Linux test
-archive once for parallel shards keeps pull-request feedback fast. Linux is
-the platform no author runs locally, so pull requests are gated there. The
-commit checks run the colocated unit tests on the author's own computer,
-which is macOS, so a macOS job on every pull request mostly repeats them and
-makes landing depend on a hosted macOS runner being available. Running the
-full macOS suite once for each head of `main` that passed the Linux checks,
-inside its `edge` refresh, and on every tagged release keeps cross-platform
-verification: a failure that shows only on macOS is found at the commit that
-carries it, before that commit becomes the `edge` build, and never reaches a
-release. Starting it only while the commit is the head of `main` spends hosted
-macOS time once for a burst of merges rather than once for each, and building
-a commit that passed it even after newer pushes keeps `edge` moving through a
-sustained burst and from stalling until a nightly run.
-Running, of those checks, only the ones a pull request's files reach spares a
-change to documents no test reads the workspace test suite and every
-check its files do not reach. A document a test reads is that test's input:
-sparing its change the suite would let a pull request pass that then turns
-`main` red. An unnamed, unreadable or unclassified change runs everything, so a
-gap in the classification costs time, never a missed check.
+The integration candidate can reach main unchanged. Running Linux checks
+again would answer the same question twice. Reusing verification and selecting packages
+by their readers keeps unrelated edits off the test runners. A document
+compiled into a test matters as much as the test source.
+
+Hosted macOS capacity limits how quickly edge can advance. Comparing with
+verified work keeps a burst of pushes from losing coverage when a newer head
+overtakes an earlier one. Uncertain selection costs extra work because a
+missed input could otherwise reach a release unchecked.
 
 ## Scope
 

@@ -23,8 +23,14 @@ changes this map in the same delivery.
 |---|---|
 | Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
 | A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to, delivered by the runner (always active whenever `runner.runtime` is configured). |
-| A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to on a runner-enabled host, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention or the runner's one recovery input). |
+| A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to on a runner-enabled host, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention, an authorized task occurrence wake, or the runner's one recovery input). |
 | An addressed company member message for a company conversation session | Published by the thin protocol connector to the isolated local NATS JetStream conversation stream (`INSTRUKT_CONVERSATIONS`) and delivered by the runner's shared keyed-concurrency consumer (`company-conversations`), structurally separate from domain event streams so `procedure-activation` never receives conversation traffic. |
+
+The single ingress receiver also serves providers that push conversation
+messages. Runner carries a verified submission to the declaring computer
+for local acceptance (`project/instrukt/spec/domain/runner`). Retention starts
+at the local conversation stream. The connector supplies the translation at
+both ends (`project/instrukt/spec/domain/company`).
 
 ### Homes
 
@@ -50,6 +56,15 @@ changes this map in the same delivery.
 | Counting what instrukt spends on an outside service, and telling the operator before an allowance runs out | The outside gate's call count, fed by every caller where its call leaves, long-lived loops and one-shot commands alike. The runner keeps the count in `state/instrukt.db`, shows it in `instrukt status`, and notifies an allowance the service says is nearly spent as an anomaly. | `project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/anomaly-notification`, `sdlc/policy/outside-call-cost` |
 | Remembering which material was already taken in, extracted or read, and what it produced | One content-identity source record per host: in a company's knowledge repository, one file per source under `sources/`, named by the 64 hexadecimal digits of the source's content identity and committed beside the knowledge it produced; in a living workspace, the source record in its envelope, written by `instrukt workspace`. Raw material is never stored by instrukt. | `general/spec/source-records`, `project/instrukt/spec/domain/company`, `project/instrukt/spec/domain/workspace` |
 
+**Host resources at pickup.** The runner's host-resource admission is the
+single home for local resource ceilings on unattended work. It joins
+configuration's admitted settings and publication's checkout locations to
+the runner's pickup decision. It uses worktree reclamation for relief,
+maintenance attention for episode history and the retained operator alert
+consumer for delivery
+(`project/instrukt/spec/feature/runner/host-resource-admission`,
+`project/instrukt/spec/domain/runner`).
+
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.
@@ -66,11 +81,12 @@ A change that needs one of these returns it to its dispatcher as an architecture
   concern in the map is a defect, also when a spec prescribes it.
 - A fact reaches a standing agent from outside its own thread as an event
   (always active whenever `runner.runtime` is configured). A fact for a todo's
-  orchestrator reaches it as an event on a runner-enabled host, or through the
-  runner's pickup and input log for `modules.todos`-local inputs (an admitted
-  GitHub mention or the runner's one recovery input), posting GitHub replies
-  directly through the GitHub SDK without a local outbox, pre-effect intent
-  table, feature-owned queue, or retry schedule.
+  orchestrator or task preparer reaches it as an event on a runner-enabled host,
+  or through the runner's pickup and input log for `modules.todos`-local inputs
+  (an admitted GitHub mention, an authorized task occurrence wake, or the
+  runner's one recovery input), posting GitHub replies directly through the
+  GitHub SDK without a local outbox, pre-effect intent table, feature-owned
+  queue, or retry schedule.
 - The orchestrator and its workers use the runtime. Events do not carry what
   the runtime already carries inside a todo.
 - A home is used through its published contract. A feature does not write
@@ -133,6 +149,12 @@ A change that needs one of these returns it to its dispatcher as an architecture
 - **A concern has no home.** Features each build their own. The gap is
   returned and the home designed once.
 
+- **Task handover loses its target.** Task timing selects an occurrence.
+  Pickup uses work's retained plan writer and the runner's shared input log
+  for the wake. A missing preparer requires recovery in place under
+  `project/instrukt/spec/feature/runner/session-continuity`. Ordinary keyed
+  rollover would give approved work to a different conversation.
+
 ### Known divergences
 
 These deliver to a session, keep a schedule, or read an outside system for
@@ -143,7 +165,7 @@ listed here is reported to the dispatcher.
 | Divergence | Where it is specified |
 |---|---|
 | Approvals and gate decisions reach the orchestrator through approval attention, with a table of its own. | `project/instrukt/spec/feature/runner/session-continuity` (Approval attention and execution observation), `project/instrukt/spec/feature/work/state-database` (`approval_attention`) |
-| The input log accepts approval attention as a direct writer (`modules.todos`-local admitted GitHub mentions and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
+| The input log accepts approval attention as a direct writer (`modules.todos`-local admitted GitHub mentions, authorized task occurrence wakes, and the runner's one recovery input are declared home entries in `Lanes` and `Homes`, not divergences). | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | Board setup checks and repairs the owned fields, options and views at the start of every reflection pass that writes a card. | `project/instrukt/spec/feature/work/github-record` |
 | Live runner diagnostics (`state/computer-fleet.json`, `state/runner-workers/*.json`, `state/runner-skipped-wake.json`, `state/runner-admission.json`) are written to disk files for status commands to read instead of live runner queries. | `project/instrukt/spec/domain/runner`, `project/instrukt/design/architecture/overview` |
 | Active-turn working status (`state/company-turn-status/*.json`) is written to disk files by `instrukt company status` for the connector host's status loop to read instead of a live command handoff. | `project/instrukt/spec/domain/company`, `project/instrukt/design/architecture/overview` |

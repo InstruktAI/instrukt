@@ -1,6 +1,6 @@
 ---
-source_sha256: 953e4163b15dc9dab63933342551da23022e872da5e33eff13f9f1b3655cf67a
-model: gemini-4-neon
+source_sha256: 2b65a603fd642bc9820eeee49527ce4fb497e840dbc57bf63b9a4b1fea53bea2
+model: claude-fable-5-2
 ---
 - Required reads = [general/policy/onboarding](../../general/policy/onboarding.md).
 - goal = move one hosted company cleanly between host boxes across one single quiesced cutover boundary preserving acknowledged `instrukt` state, conversations, runtime threads, provider logins, and git work with zero dual-active connector overlap.
@@ -22,8 +22,9 @@ model: gemini-4-neon
 - Route B -> place copied `~/.instrukt/` preserving `0700`/`0600` perms; run `PRAGMA integrity_check` on every restored `*.db` and `*.sqlite` before continuing; NEVER invoke `instrukt backup restore` on Route B.
 - runtime + logins -> place transferred dirs preserving owner-only perms.
 - git checkouts -> reconstruct company (carrying committed `company.yaml`) and project repos to recorded HEADs without overwriting restored gitignored local files (`secrets.env`, `.instrukt/`); confirm clean tracked trees matching recorded HEADs.
-5. MUST converge destination and cut over: re-verify on source host box that both source `instrukt` runner (incl. OS boot/wake-up registrations) and agent runtime service remain stopped and disabled; inside destination enable and start agent runtime service first and confirm local reachability (while `instrukt` runner and connectors remain stopped); adopt/publish doctrine (`instrukt sync`), validate config (`instrukt config validate`), run `instrukt install` (converges runtime project against running runtime and starts/restarts managed runner and connectors) + install check with zero findings; confirm `instrukt events status` shows all connectors healthy; re-link operator remote runtime UI (and verify owner direct link if used).
+5. MUST converge destination and cut over: re-verify on source host box that both source `instrukt` runner (incl. OS boot/wake-up registrations) and agent runtime service remain stopped and disabled; inside destination enable and start agent runtime service first and confirm local reachability (while `instrukt` runner and connectors remain stopped); adopt/publish doctrine (`instrukt sync`), validate config (`instrukt config validate`), run `instrukt install` (converges runtime project against running runtime and starts/restarts managed runner and connectors) + install check with zero findings; confirm `instrukt events status` shows all connectors healthy; confirm operator runtime environment reaches destination guest, linking again with pairing code destination guest issues where it does not, and confirm company's own account still reaches guest where company holds one (`company/procedure/hosting`, Step 5).
 6. MUST verify transferred state and live operation before retiring source: inspect prior runtime threads/projects visible, `instrukt status` clean, repo HEADs match Step 3; prove >=1 live interaction (connector answer + member-login tool call); confirm offsite `instrukt backup run` succeeds when configured; ONLY THEN remove stopped source guest and prune stale remote link (`general/policy/shared-machine-resources`).
+- who administers after move = move changes host box, not who administers company; operator's link continues on destination guest, incl. on company owner's own machine, until company appoints another administrator; ending it then = revoke in destination guest operator's link and everything paired through it (`company/procedure/hosting`, Step 5).
 ## Outputs
 - company guest running live on destination host box with verified single-cut-point `instrukt` state, runtime threads, provider logins, and git checkouts; zero dual-active connector overlap; live proof confirmed; source guest retired.
 ## Recovery

@@ -19,7 +19,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug}
 use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{self, StateDb, StateDbError, StateRead};
-use instrukt_runner::interfaces::{AgentPreference, CatchUp, TaskSchedule, Tier, TodoKind};
+use instrukt_runner::interfaces::{CatchUp, TaskSchedule, TodoKind};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -503,6 +503,7 @@ impl Store {
             (std::collections::BTreeMap::new(), Vec::new()),
             |conn, path, project| {
                 let sql = StateDbError::sqlite(path);
+                let task_kind = text_of(&TodoKind::Task);
                 let mut statement = conn
                     .prepare_cached(
                         "SELECT b.session,0 FROM todos AS t
@@ -516,13 +517,30 @@ impl Store {
                          UNION
                          SELECT t.created_by,1 FROM todos AS t
                          WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                         UNION
+                         SELECT av.writer,1 FROM todos AS t
+                         JOIN artifact_versions AS av ON av.todo_id = t.id
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND t.kind = ?4
+                           AND av.name = ?5
+                           AND av.sequence = (
+                               SELECT MAX(v2.sequence) FROM artifact_versions AS v2
+                               WHERE v2.todo_id = t.id AND v2.name = ?5
+                           )
                          ORDER BY 1,2",
                     )
                     .map_err(&sql)?;
                 let sessions = statement
-                    .query_map(params![project.as_str(), delivered, removed], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-                    })
+                    .query_map(
+                        params![
+                            project.as_str(),
+                            delivered,
+                            removed,
+                            task_kind,
+                            crate::evidence::artifact_names::TASK_PLAN,
+                        ],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+                    )
                     .map_err(&sql)?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(&sql)?;
@@ -603,6 +621,17 @@ impl Store {
     /// Every local item of the project, in identity order.
     pub fn items(&self) -> Result<Vec<LocalItem>, WorkError> {
         self.read(Vec::new(), load_items)
+    }
+
+    /// Every local item of the project and whether this computer records a
+    /// GitHub project board for it, read together in one lock-free snapshot.
+    pub fn list_snapshot(&self) -> Result<(Vec<LocalItem>, bool), WorkError> {
+        self.read((Vec::new(), false), |conn, path, project| {
+            Ok((
+                load_items(conn, path, project)?,
+                load_recorded_board(conn, path, project)?.is_some(),
+            ))
+        })
     }
 
     /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
@@ -716,16 +745,7 @@ impl Store {
     /// The board reflection last set up or found for the project, recorded
     /// on this computer; `None` before the first.
     pub fn recorded_board(&self) -> Result<Option<String>, WorkError> {
-        self.read(None, |conn, path, project| {
-            conn.query_row(
-                "SELECT board FROM project_boards WHERE project=?1",
-                params![project.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(path))
-            .map_err(Into::into)
-        })
+        self.read(None, load_recorded_board)
     }
 
     /// Records `board` (`<owner>/<number>`) as the project's board.
@@ -1297,26 +1317,28 @@ pub(crate) fn admission(live: &LocalItem, base: &LocalItem) -> Admission {
 }
 
 /// The carrying step: `mine`'s record with the `live` row's reflection
-/// state, and the live artifact address, remote version and content
-/// wherever `mine` holds none.
+/// state, the live row's authoritative artifact addresses and matching
+/// remote version numbers, and `content` filled wherever `mine` holds none.
 pub(crate) fn carry(live: &LocalItem, mine: &LocalItem) -> LocalItem {
     let mut record = mine.record.clone();
-    learn(&mut record, &live.record);
+    learn(&mut record, None, &live.record);
     LocalItem {
         record,
         reflection: live.reflection.clone(),
     }
 }
 
-/// Fills in `record` what `from` learned of the same artifact versions,
-/// matched by artifact name and version sequence and digest, wherever
-/// `record` holds none.
-fn learn(record: &mut TodoRecord, from: &TodoRecord) {
+/// Applies artifact addresses and remote version numbers learned from `from`
+/// onto `record` (and fills missing `content`). When `loaded` is `Some`,
+/// updates only fields that changed relative to `loaded` or are `None`; when
+/// `loaded` is `None`, `from` is authoritative for `address` and `remote`.
+fn learn(record: &mut TodoRecord, loaded: Option<&TodoRecord>, from: &TodoRecord) {
     for artifact in &mut record.artifacts {
         let Some(source) = from.artifacts.iter().find(|a| a.name == artifact.name) else {
             continue;
         };
-        if artifact.address.is_none() {
+        let was = loaded.and_then(|l| l.artifacts.iter().find(|a| a.name == artifact.name));
+        if was.is_none_or(|w| source.address != w.address) || artifact.address.is_none() {
             artifact.address = source.address;
         }
         for version in &mut artifact.versions {
@@ -1327,7 +1349,12 @@ fn learn(record: &mut TodoRecord, from: &TodoRecord) {
             else {
                 continue;
             };
-            if version.remote.is_none() {
+            let prev = was.and_then(|w| {
+                w.versions
+                    .iter()
+                    .find(|v| v.sequence == version.sequence && v.digest == version.digest)
+            });
+            if prev.is_none_or(|p| known.remote != p.remote) || version.remote.is_none() {
                 version.remote = known.remote;
             }
             if version.content.is_none() {
@@ -1347,16 +1374,17 @@ pub(crate) fn rebase_local(live: &LocalItem, mine: &LocalItem) -> LocalItem {
 
 /// What a flush of `loaded` that produced `reflected` leaves on the `live`
 /// row: every reflection field the flush changed takes its value, every
-/// other keeps the live one, and the artifact values it learned attach to
-/// the matching versions. Pending clears only while the live record is the
-/// one reflected; a newer local record stays pending and loses its `ETag`.
+/// other keeps the live one, and the artifact values it learned or reconciled
+/// attach to the matching versions. Pending clears only while the live record
+/// is the one reflected; a newer local record stays pending and loses its
+/// `ETag`.
 pub(crate) fn merge_reflection(
     live: &LocalItem,
     loaded: &LocalItem,
     reflected: &LocalItem,
 ) -> LocalItem {
     let mut next = live.clone();
-    learn(&mut next.record, &reflected.record);
+    learn(&mut next.record, Some(&loaded.record), &reflected.record);
     let (to, from, was) = (
         &mut next.reflection,
         &reflected.reflection,
@@ -1549,10 +1577,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
     let r = &item.record;
     let id = r.id.as_str();
     let sql = StateDbError::sqlite(path);
-    let (agent, tier) = match &r.agent {
-        Some(pref) => (Some(pref.agent.as_str()), pref.tier.as_ref().map(text_of)),
-        None => (None, None),
-    };
     let removal = r
         .removal
         .as_ref()
@@ -1565,17 +1589,17 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .transpose()?;
     tx.execute(
         "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by,
-            human_involved, revision, group_id, group_slug, schedule, catch_up, agent, tier,
+            human_involved, revision, group_id, group_slug, schedule, catch_up,
             claim_machine, claim_session, claim_at, branch, delivered_commit, delivered_at,
             delivered_by, removed_at, removed_from, removal, sequence)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT (id) DO UPDATE SET project = excluded.project, slug = excluded.slug,
             kind = excluded.kind, status = excluded.status, created_at = excluded.created_at,
             created_by = excluded.created_by, human_involved = excluded.human_involved,
             revision = excluded.revision, group_id = excluded.group_id,
             group_slug = excluded.group_slug, schedule = excluded.schedule,
-            catch_up = excluded.catch_up, agent = excluded.agent, tier = excluded.tier,
+            catch_up = excluded.catch_up,
             claim_machine = excluded.claim_machine, claim_session = excluded.claim_session,
             claim_at = excluded.claim_at, branch = excluded.branch,
             delivered_commit = excluded.delivered_commit, delivered_at = excluded.delivered_at,
@@ -1596,8 +1620,6 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             r.group.as_ref().map(|g| g.slug.as_str()),
             r.schedule.as_ref().map(schedule_text),
             text_of(&r.catch_up),
-            agent,
-            tier,
             r.claim.as_ref().map(|c| c.machine.to_string()),
             r.claim
                 .as_ref()
@@ -1696,12 +1718,15 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .map(|h| (&h.hold, Some((h.released, &h.by))));
     for (hold, release) in released.chain(r.hold.iter().map(|h| (h, None))) {
         tx.execute(
-            "INSERT INTO holds (todo_id, source, reason, set_by, set_at, released_at, released_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO holds (todo_id, source, reason, needs_human, needs_human_by, needs_human_at, set_by, set_at, released_at, released_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 text_of(&hold.source),
                 hold.reason,
+                i64::from(hold.needs_human),
+                actor_text(&hold.needs_human_by),
+                hold.needs_human_at.to_string(),
                 actor_text(&hold.by),
                 hold.at.to_string(),
                 release.map(|(at, _)| at.to_string()),
@@ -1824,6 +1849,21 @@ fn save_artifacts(tx: &Connection, path: &Path, r: &TodoRecord) -> Result<(), Wo
     Ok(())
 }
 
+fn load_recorded_board(
+    conn: &Connection,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<Option<String>, WorkError> {
+    conn.query_row(
+        "SELECT board FROM project_boards WHERE project=?1",
+        params![project.as_str()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(StateDbError::sqlite(path))
+    .map_err(Into::into)
+}
+
 fn load_items(
     conn: &Connection,
     path: &Path,
@@ -1860,7 +1900,7 @@ fn load_rows(
     let mut statement = conn
         .prepare_cached(&format!(
             "SELECT id, project, slug, kind, status, created_at, created_by, human_involved,
-                revision, group_id, group_slug, schedule, catch_up, agent, tier,
+                revision, group_id, group_slug, schedule, catch_up,
                 claim_machine, claim_session, claim_at, branch, delivered_commit, delivered_at,
                 delivered_by, removed_at, removed_from, removal, sequence
              FROM todos WHERE {filter} ORDER BY id"
@@ -1882,19 +1922,17 @@ fn load_rows(
                 group_slug: row.get(10)?,
                 schedule: row.get(11)?,
                 catch_up: row.get(12)?,
-                agent: row.get(13)?,
-                tier: row.get(14)?,
-                claim_machine: row.get(15)?,
-                claim_session: row.get(16)?,
-                claim_at: row.get(17)?,
-                branch: row.get(18)?,
-                delivered_commit: row.get(19)?,
-                delivered_at: row.get(20)?,
-                delivered_by: row.get(21)?,
-                removed_at: row.get(22)?,
-                removed_from: row.get(23)?,
-                removal: row.get(24)?,
-                sequence: row.get(25)?,
+                claim_machine: row.get(13)?,
+                claim_session: row.get(14)?,
+                claim_at: row.get(15)?,
+                branch: row.get(16)?,
+                delivered_commit: row.get(17)?,
+                delivered_at: row.get(18)?,
+                delivered_by: row.get(19)?,
+                removed_at: row.get(20)?,
+                removed_from: row.get(21)?,
+                removal: row.get(22)?,
+                sequence: row.get(23)?,
             })
         })
         .map_err(&sql)?
@@ -1919,8 +1957,6 @@ struct TodoRow {
     group_slug: Option<String>,
     schedule: Option<String>,
     catch_up: String,
-    agent: Option<String>,
-    tier: Option<String>,
     claim_machine: Option<String>,
     claim_session: Option<String>,
     claim_at: Option<String>,
@@ -1985,16 +2021,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
         }
         _ => None,
     };
-    let agent = row
-        .agent
-        .map(|agent| {
-            Ok::<_, WorkError>(AgentPreference {
-                agent: instrukt_core::ids::ProfileName::parse(&agent)
-                    .map_err(|e| WorkError::refused(e.to_string()))?,
-                tier: row.tier.map(|t| value_of::<Tier>(path, &t)).transpose()?,
-            })
-        })
-        .transpose()?;
     let after = query(
         conn,
         path,
@@ -2056,7 +2082,6 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
             .map(|s| TaskSchedule::parse(&s).map_err(|e| invalid(path, e.to_string())))
             .transpose()?,
         catch_up: value_of::<CatchUp>(path, &row.catch_up)?,
-        agent,
         branch: row.branch,
         delivery,
         removal,
@@ -2064,24 +2089,51 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
     let holds = query(
         conn,
         path,
-        "SELECT source, reason, set_by, set_at, released_at, released_by
+        "SELECT source, reason, needs_human, needs_human_by, needs_human_at, set_by, set_at, released_at, released_by
          FROM holds WHERE todo_id = ?1 ORDER BY rowid",
         &id,
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         },
     )?;
-    for (source, reason, by, at, released_at, released_by) in holds {
+    for (
+        source,
+        reason,
+        needs_human,
+        needs_human_by,
+        needs_human_at,
+        by,
+        at,
+        released_at,
+        released_by,
+    ) in holds
+    {
+        let needs_human = match needs_human {
+            0 => false,
+            1 => true,
+            other => {
+                return Err(invalid(
+                    path,
+                    format!("holds.needs_human must be 0 or 1, found {other}"),
+                ));
+            }
+        };
         let hold = HoldRecord {
             source: value_of::<HoldSource>(path, &source)?,
             reason,
+            needs_human,
+            needs_human_by: actor(path, &needs_human_by)?,
+            needs_human_at: time(path, &needs_human_at)?,
             by: actor(path, &by)?,
             at: time(path, &at)?,
         };
@@ -2485,7 +2537,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: CatchUp::Once,
-                agent: None,
                 branch: None,
                 delivery: None,
                 removal: None,
@@ -2594,6 +2645,57 @@ mod tests {
             .map(|v| v.remote)
             .collect();
         assert_eq!(remotes, vec![Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn merge_reflection_and_carry_update_reconciled_artifact_address_and_remote_versions() {
+        let mut loaded = learned(item(2, &["started", "joined"]));
+        loaded.reflection.pending = true;
+        let live = loaded.clone();
+
+        let mut reconciled = loaded.clone();
+        reconciled.record.artifacts[0].address = Some(12);
+        reconciled.record.artifacts[0].versions[0].remote = Some(2);
+        reconciled.record.artifacts[0].versions[1].remote = Some(3);
+        reconciled.reflection.pending = false;
+
+        let merged = merge_reflection(&live, &loaded, &reconciled);
+        assert_eq!(merged.record.artifacts[0].address, Some(12));
+        assert_eq!(
+            merged.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+
+        let carried = carry(&merged, &loaded);
+        assert_eq!(carried.record.artifacts[0].address, Some(12));
+        assert_eq!(
+            carried.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+
+        let mut cleared = loaded.clone();
+        cleared.record.artifacts[0].address = None;
+        for v in &mut cleared.record.artifacts[0].versions {
+            v.remote = None;
+        }
+        let merged_cleared = merge_reflection(&live, &loaded, &cleared);
+        assert_eq!(merged_cleared.record.artifacts[0].address, None);
+        assert_eq!(
+            merged_cleared.record.artifacts[0]
+                .versions
+                .iter()
+                .map(|v| v.remote)
+                .collect::<Vec<_>>(),
+            vec![None, None]
+        );
     }
 
     #[test]
@@ -2858,7 +2960,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: CatchUp::Skip,
-                agent: None,
                 branch: None,
                 delivery: None,
                 removal: None,
@@ -2869,5 +2970,274 @@ mod tests {
         reflected.reflection.sign_off_reflected = true;
         let merged = merge_reflection(&base, &base, &reflected);
         assert!(merged.reflection.sign_off_reflected);
+    }
+
+    #[test]
+    fn v58_pre_change_task_binding_migrates_forward_to_prior_executor() {
+        use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+        // Open a migrated DB, then rewind it to the v58 shape (dropping what
+        // later versions add) and insert a golden pre-change v58 `task-runner`
+        // session_bindings row lacking `task_run`.
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        let old_evidence = r#"{"role":"task-runner","session":"t3:legacy-task-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('44444444444444444444444444444444', 'demo', 'legacy-task', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 1);
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('44444444444444444444444444444444', 'task-runner', 1,
+                     'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
+                     't3', 't3:legacy-task-1', '{old_evidence}');
+             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+             PRAGMA user_version = 58;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        let record = &items[0].record;
+        assert_eq!(record.bindings.len(), 1);
+        assert_eq!(record.bindings[0].attempt.assignment, AssignmentKind::Task);
+        assert_eq!(
+            record.bindings[0].attempt.task_run,
+            Some(TaskRunAuthorization::PriorExecutor)
+        );
+        let outstanding = super::super::_tasks::outstanding_task_run(record)
+            .expect("migrated prior-executor binding must surface as outstanding");
+        assert_eq!(
+            outstanding.authorization,
+            TaskRunAuthorization::PriorExecutor
+        );
+    }
+
+    #[test]
+    fn v58_completed_pre_change_task_binding_releases_on_migration_while_unresolved_stays_open() {
+        use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        let completed_evidence = r#"{"role":"task-runner","session":"t3:legacy-done-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        let open_evidence = r#"{"role":"task-runner","session":"t3:legacy-open-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('55555555555555555555555555555555', 'demo', 'legacy-done', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('55555555555555555555555555555555', 2, 'task_firing_started',
+                     '2030-01-06T09:00:10Z', '{{\"session\":\"t3:legacy-done-1\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00Z\"}}');
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('55555555555555555555555555555555', 3, 'task_outcome',
+                     '2030-01-06T09:02:30Z', '{{\"session\":\"t3:legacy-done-1\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00Z\",\"result\":\"success\",\"reason\":null}}');
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('55555555555555555555555555555555', 'task-runner', 1,
+                     'instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z',
+                     't3', 't3:legacy-done-1', '{completed_evidence}');
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('66666666666666666666666666666666', 'demo', 'legacy-open', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 2);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('66666666666666666666666666666666', 2, 'task_firing_started',
+                     '2030-01-06T10:00:10Z', '{{\"session\":\"t3:legacy-open-1\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T10:00:00Z\"}}');
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('66666666666666666666666666666666', 'task-runner', 1,
+                     'instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z',
+                     't3', 't3:legacy-open-1', '{open_evidence}');
+             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+             PRAGMA user_version = 58;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        let done = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "legacy-done")
+            .unwrap()
+            .record;
+        assert_eq!(done.bindings[0].attempt.assignment, AssignmentKind::Task);
+        assert_eq!(
+            done.bindings[0].attempt.task_run,
+            Some(TaskRunAuthorization::PriorExecutor)
+        );
+        assert_eq!(done.bindings[0].attempt.completion_sequence, Some(3));
+        assert_eq!(
+            done.bindings[0].attempt.released_at,
+            Some("2030-01-06T09:02:30Z".parse().unwrap())
+        );
+        assert!(super::super::_tasks::outstanding_task_run(done).is_none());
+
+        let open = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "legacy-open")
+            .unwrap()
+            .record;
+        assert_eq!(
+            open.bindings[0].attempt.task_run,
+            Some(TaskRunAuthorization::PriorExecutor)
+        );
+        assert!(open.bindings[0].attempt.released_at.is_none());
+        assert_eq!(
+            super::super::_tasks::outstanding_task_run(open)
+                .expect("unresolved prior-executor binding must stay outstanding")
+                .authorization,
+            TaskRunAuthorization::PriorExecutor
+        );
+    }
+
+    #[test]
+    fn v59_already_migrated_completed_prior_executor_binding_releases_on_v61_migration() {
+        use instrukt_runner::interfaces::TaskRunAuthorization;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        // Already at v59: task_run is {"kind":"prior_executor"} while released_at is NULL.
+        let v59_done = r#"{"role":"task-runner","session":"t3:legacy-v59-done","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
+        let v59_open = r#"{"role":"task-runner","session":"t3:legacy-v59-open","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('77777777777777777777777777777777', 'demo', 'v59-done', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('77777777777777777777777777777777', 3, 'task_outcome',
+                     '2030-01-06T09:04:00Z', '{{\"session\":\"t3:legacy-v59-done\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00+00:00\",\"result\":\"success\",\"reason\":null}}');
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('77777777777777777777777777777777', 'task-runner', 1,
+                     'instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z',
+                     't3', 't3:legacy-v59-done', '{v59_done}');
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('88888888888888888888888888888888', 'demo', 'v59-open', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 2);
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('88888888888888888888888888888888', 'task-runner', 1,
+                     'instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z',
+                     't3', 't3:legacy-v59-open', '{v59_open}');
+             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+             PRAGMA user_version = 59;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        let (done_col_released, done_col_seq): (Option<String>, Option<u64>) = conn
+            .query_row(
+                "SELECT released_at, completion_sequence FROM session_bindings WHERE todo_id = '77777777777777777777777777777777'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(done_col_released.as_deref(), Some("2030-01-06T09:04:00Z"));
+        assert_eq!(done_col_seq, Some(3));
+        let open_col_released: Option<String> = conn
+            .query_row(
+                "SELECT released_at FROM session_bindings WHERE todo_id = '88888888888888888888888888888888'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(open_col_released.is_none());
+        drop(conn);
+
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        let done = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "v59-done")
+            .unwrap()
+            .record;
+        assert_eq!(
+            done.bindings[0].attempt.released_at,
+            Some("2030-01-06T09:04:00Z".parse().unwrap())
+        );
+        assert_eq!(done.bindings[0].attempt.completion_sequence, Some(3));
+        assert!(super::super::_tasks::outstanding_task_run(done).is_none());
+
+        let open = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "v59-open")
+            .unwrap()
+            .record;
+        assert!(open.bindings[0].attempt.released_at.is_none());
+        assert_eq!(
+            super::super::_tasks::outstanding_task_run(open)
+                .expect("unresolved v59 prior-executor binding must stay outstanding")
+                .authorization,
+            TaskRunAuthorization::PriorExecutor
+        );
+    }
+
+    #[test]
+    fn store_round_trips_hold_needs_human_and_provenance_for_current_and_released_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let mut item = item(1, &["intent"]);
+        let placer = Actor::Person {
+            name: "alice".into(),
+        };
+        let coordinator = Actor::Session(SessionRef::parse("t3:coord-1").unwrap());
+        let placed_at = Timestamp::from_second(100).unwrap();
+        let updated_at = Timestamp::from_second(200).unwrap();
+        let released_at = Timestamp::from_second(300).unwrap();
+        let second_at = Timestamp::from_second(400).unwrap();
+        item.record.hold_history.push(ReleasedHold {
+            hold: HoldRecord {
+                source: HoldSource::Manual,
+                reason: "first wait".into(),
+                needs_human: true,
+                needs_human_by: placer.clone(),
+                needs_human_at: placed_at,
+                by: placer.clone(),
+                at: placed_at,
+            },
+            released: released_at,
+            by: placer.clone(),
+        });
+        item.record.hold = Some(HoldRecord {
+            source: HoldSource::Manual,
+            reason: "waiting on crate release".into(),
+            needs_human: false,
+            needs_human_by: coordinator,
+            needs_human_at: updated_at,
+            by: placer,
+            at: second_at,
+        });
+        store
+            .write(|tx, path, _| {
+                save_in(tx, path, &item)?;
+                Ok(())
+            })
+            .unwrap();
+        let loaded = store.items().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].record.hold, item.record.hold);
+        assert_eq!(loaded[0].record.hold_history, item.record.hold_history);
     }
 }

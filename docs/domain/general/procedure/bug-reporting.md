@@ -28,6 +28,12 @@ not this system: its errors are relayed to the person it belongs to.
 
 ## Steps
 
+For credible exposure or a report that could materially enable abuse, follow
+`general/procedure/exposure-response` first. Continue here only with a
+publishable account and safe evidence reference. Otherwise return the
+observation privately to the governing session and stop before filing
+(`system/policy/public-surface-privacy`).
+
 1. **Bug or wish.** Name the current contract the behaviour breaks: a
    snippet, or the declared outcome of the surface that misbehaved. A failure
    shows that something happened, not that it is wrong. Where no current
@@ -35,13 +41,12 @@ not this system: its errors are relayed to the person it belongs to.
    behaviour is wanted, and otherwise nothing.
 2. **Report or fix in context.** When your procedure routes what you notice
    outside your job to a governing session, report the observation there and
-   stop: that session decides it and files. Otherwise, when the repair is
-   documentation-only or a bounded code change of about five minutes, make it
-   yourself at once in a short-lived one-off worktree and file nothing
-   (`general/policy/commits`).
-   A company's agent never holds repair authority: for it the answer is always
-   to report.
-3. **Open the front door.** Run `instrukt bugs report '<description>'`. It
+   stop: that session decides it and files. Otherwise, when the repair is a
+   bounded finding (`general/policy/commits`), make it yourself and file
+   nothing; a company's agent reports instead.
+3. **Open the front door.** Start with a publishable `<description>` that
+   satisfies `system/policy/public-surface-privacy` (the command derives the
+   default slug from it), and run `instrukt bugs report '<description>'`. It
    files nothing and prints the questions to face: fix in context or file, bug or change,
    validity, evidence, duplication, ordering, owning project.
    Answer each against the sources it names:
@@ -57,10 +62,14 @@ not this system: its errors are relayed to the person it belongs to.
      project's own configuration matches an instrukt default is that project's
      to fix, there.
 4. **File.** Only once every question is faced, run the approved form the
-   command printed, with `--approved` and the owning project. Put the
-   observations and their addresses first; keep any causal account apart
-   from them, with what remains unknown, or the statement that the cause is
-   not established.
+   command printed, with `--approved` and the owning project. Keep the
+   description, any explicit slug or body, and any amendment to existing work
+   within `system/policy/public-surface-privacy`: put the publishable
+   observations and their non-disclosing resolvable addresses first (retaining
+   raw private evidence in its authorized private source, or routing to the
+   governing session instead of filing when no safe resolvable address exists);
+   keep any causal account apart from them, with what remains unknown, or the
+   statement that the cause is not established.
 5. **Carry on.** Return to your own work. The report authorizes neither a
    repair outside your assignment nor a workaround that changes the system.
 6. **Keep the report out of the conversation you serve.** A person you serve
@@ -81,3 +90,7 @@ not this system: its errors are relayed to the person it belongs to.
 - **The front door itself fails.** Keep the occurrence and the refusal in your
   session, and carry on with your work; the failure is itself an occurrence
   for the operator.
+
+## See Also
+
+- [general/procedure/exposure-response](exposure-response.md)

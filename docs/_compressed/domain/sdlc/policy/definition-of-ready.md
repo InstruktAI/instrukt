@@ -1,6 +1,6 @@
 ---
-source_sha256: 00498d72eefa76160aa881a6b6f570ee44313459d8d5d81574f655f0ecbeb79b
-model: gpt-6.2-astra
+source_sha256: da91e1dc78103a401d3c912c27a370a4086d5c7e1d4d2fd80bdf1c270991f5b3
+model: gpt-6.3-astra
 ---
 - Ready = all gates satisfied for any todo before build; prepare and independent review produce evidence. Ready -> build; any failed gate -> block until clarified, split, deferred or otherwise remediated. Orchestrator NEVER dispatches build before prepare complete. Emergency hotfix MAY bypass with explicit risk acceptance and follow-up.
 ### 1. Intent & success
@@ -21,7 +21,7 @@ model: gpt-6.2-astra
 ### 5. Research complete
 - MUST on introduced/modified third-party tools, libraries or integrations research and document authoritative sources in findings; no third-party dependencies -> satisfied.
 ### 6. Security awareness
-- MUST on trust boundary/data flow changes (API endpoints, authn/authz, data handling, user input paths, credentials) identify security implications in requirements and specific mitigation tasks in plan; no security surface -> satisfied.
+- MUST on trust boundary/data flow/security control changes (API endpoints, authn/authz, data handling, user input paths, credentials) identify security implications in requirements and specific mitigation tasks in plan; no security surface -> satisfied.
 ### 7. Performance sensitivity
 - MUST for throughput/latency/resource impacts (hot paths, large datasets, latency-critical or resource-intensive operations) record constraints in requirements and address in plan; insensitive -> satisfied.
 ### 8. Dependencies & preconditions

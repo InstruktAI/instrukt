@@ -236,7 +236,11 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         "excluded supporting file\n",
     )
     .unwrap();
-    std::fs::write(home.join("agents.yaml"), "profiles: {}\n").unwrap();
+    std::fs::write(
+        home.join("agents.yaml"),
+        "schema_version: 5\nprofiles: {}\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(home.join("state/eval-fingerprint")).unwrap();
     std::fs::write(home.join("state/eval-fingerprint/p.json"), "{}\n").unwrap();
     std::fs::write(home.join("state/agents-deployment.json"), "{}\n").unwrap();
@@ -596,6 +600,11 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     fx.env.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
     let home = fx.env.instrukt_home();
 
+    // Restoring an old database must protect even unchanged machine documents.
+    let agents = "schema_version: 5\nroles: {reader: {class: agent}}\n";
+    let deployment = r#"{"schema_version":1,"digest":"earlier"}"#;
+    std::fs::write(home.join("agents.yaml"), agents).unwrap();
+    std::fs::write(home.join("state/agents-deployment.json"), deployment).unwrap();
     // The backed-up home is one an earlier release left behind: its state
     // database is at the baseline.
     let db = home.join("state/instrukt.db");
@@ -897,6 +906,14 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
         .collect::<Vec<_>>();
     assert_eq!(taken.len(), 1);
     assert_eq!(user_version(&taken[0].join("state/instrukt.db")), 45);
+    assert_eq!(
+        std::fs::read_to_string(taken[0].join("agents.yaml")).unwrap(),
+        agents
+    );
+    assert_eq!(
+        std::fs::read_to_string(taken[0].join("state/agents-deployment.json")).unwrap(),
+        deployment
+    );
     // The restore tells its caller where that backup is and what migrated.
     let notices = String::from_utf8_lossy(&restored.get_output().stdout)
         .lines()
@@ -914,6 +931,7 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
     insta::assert_snapshot!(notices, @"
     notice: pre-migration backup written to [BACKUP]
     notice: migrated the state database ([HOME]/state/instrukt.db) from schema version 45 to [CURRENT]
+    notice: Task model preferences retired. New starts and later firings use the role even when task text names a provider. Existing sessions keep their selection.
     ");
     let conn = Connection::open(&db).unwrap();
     let row: String = conn
@@ -1107,7 +1125,7 @@ llm:
     insta::assert_snapshot!(normalized_stdout, @"
     restored [KEY] into [HOME] (2 files, 0 SQLite databases verified)
     notice: pre-migration backup written to [BACKUP]
-    notice: migrated [HOME]/instrukt.yaml from schema_version 16 to 17
+    notice: migrated [HOME]/instrukt.yaml from schema_version 16 to 18
     ");
     assert_eq!(
         std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
@@ -1116,7 +1134,7 @@ llm:
 
     let migrated_text = std::fs::read_to_string(home.join("instrukt.yaml")).unwrap();
     let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
-    assert_eq!(migrated["schema_version"].as_u64(), Some(17));
+    assert_eq!(migrated["schema_version"].as_u64(), Some(18));
     let entries = migrated["llm"]["screening"].as_sequence().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["model"].as_str(), Some("legacy-restored"));

@@ -30,7 +30,8 @@ fn finalized(ci: bool) -> Tracked {
     if ci {
         project
             .github
-            .set_status(REPOSITORY, &project.repo.head(), "ci", StatusState::Success);
+            .set_status(REPOSITORY, &project.repo.head(), "ci", StatusState::Success)
+            .unwrap();
     }
     project.todo([
         "create",
@@ -192,12 +193,15 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     );
     let failed = work_head(&project);
     push_candidate(&project, &failed);
-    project.github.set_check_run(
-        REPOSITORY,
-        &failed,
-        "test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &failed,
+            "test",
+            CheckRun::Completed(Conclusion::Failure),
+        )
+        .unwrap();
     project.tick();
     assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
     project.rt.set_status(INTEGRATOR, "ended ok");
@@ -222,7 +226,8 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     assert_eq!(project.rt.started_count(), 3);
     project
         .github
-        .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress);
+        .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress)
+        .unwrap();
     let sweep_1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep_1.to_string()).success();
     assert_eq!(
@@ -232,12 +237,15 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
     );
     assert_eq!(project.rt.started_count(), 3);
 
-    project.github.set_check_run(
-        REPOSITORY,
-        &repaired,
-        "test",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &repaired,
+            "test",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep_2.to_string()).success();
 
@@ -286,7 +294,8 @@ fn failing_main() -> (Tracked, String) {
     promote(&project, &delivered);
     project
         .github
-        .set_status(REPOSITORY, &delivered, "ci", StatusState::Failure);
+        .set_status(REPOSITORY, &delivered, "ci", StatusState::Failure)
+        .unwrap();
     project.tick();
     (project, delivered)
 }
@@ -320,12 +329,15 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
         "the revert's CI is still running"
     );
 
-    project.github.set_check_run(
-        REPOSITORY,
-        &revert,
-        "test",
-        CheckRun::Completed(Conclusion::Success),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &revert,
+            "test",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
     let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep.to_string()).success();
 
@@ -379,7 +391,10 @@ fn sync_refusals(env: &common::TestEnv, repo: &common::Repo) -> String {
     std::fs::read_to_string(env.log_dir().join("tick.log"))
         .unwrap()
         .lines()
-        .filter(|l| l.contains("event=canonical_checkout_sync_failed"))
+        .filter(|line| {
+            line.split_whitespace()
+                .any(|field| field == "event=canonical_checkout_sync_failed")
+        })
         .map(|l| {
             l.split_once(' ')
                 .unwrap()
@@ -482,11 +497,15 @@ fn observation_only() -> Tracked {
     project.repo.git(["push", "--quiet", "origin", "main"]);
     documented::sync(&project.env, &project.repo);
     let head = project.repo.git(["rev-parse", "HEAD"]);
-    project.github.set_branch(REPOSITORY, "main", &head);
     project
         .github
-        .set_status(REPOSITORY, &head, "ci", StatusState::Success);
-    project.github.clear_requests();
+        .set_branch(REPOSITORY, "main", &head)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &head, "ci", StatusState::Success)
+        .unwrap();
+    project.github.clear_requests().unwrap();
     project
 }
 
@@ -503,7 +522,7 @@ fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
         .collect();
     std::fs::write(&secrets, kept).unwrap();
     project.tick().success();
-    assert!(project.github.requests().is_empty());
+    assert!(project.github.requests().unwrap().is_empty());
 }
 
 #[test]
@@ -512,16 +531,38 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
     let until: jiff::Timestamp = "2030-01-01T00:05:00Z".parse().unwrap();
     project
         .github
-        .rate_limit_next(1, until.as_second().try_into().unwrap());
+        .rate_limit_next(1, until.as_second().try_into().unwrap())
+        .unwrap();
     project.tick_at("2030-01-01T00:00:00Z").success();
-    assert_eq!(project.github.requests_to("GET", "/status").len(), 0);
-    assert_eq!(project.github.requests_to("GET", "/check-runs").len(), 0);
-    project.github.clear_requests();
+    let observations = |project: &Tracked| {
+        project
+            .github
+            .requests()
+            .unwrap()
+            .into_iter()
+            .filter(|req| {
+                req.method == "GET"
+                    && matches!(
+                        req.path.split('/').collect::<Vec<_>>().as_slice(),
+                        ["", "repos", _, _, "commits", _, "status" | "check-runs"]
+                    )
+            })
+            .map(|req| req.path)
+            .collect::<Vec<_>>()
+    };
+    assert!(observations(&project).is_empty());
+    project.github.clear_requests().unwrap();
     project.tick_at("2030-01-01T00:01:00Z").success();
-    assert!(project.github.requests().is_empty());
+    assert!(project.github.requests().unwrap().is_empty());
     project.tick_at("2030-01-01T00:05:01Z").success();
-    assert_eq!(project.github.requests_to("GET", "/status").len(), 1);
-    assert_eq!(project.github.requests_to("GET", "/check-runs").len(), 1);
+    let head = project.repo.head();
+    let mut reads = observations(&project);
+    reads.sort();
+    assert_eq!(
+        reads,
+        ["check-runs", "status"]
+            .map(|endpoint| format!("/repos/{REPOSITORY}/commits/{head}/{endpoint}"))
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
@@ -547,12 +588,15 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         "origin",
         "HEAD:refs/heads/feature/unrelated",
     ]);
-    project.github.set_check_run(
-        REPOSITORY,
-        &unrelated,
-        "unrelated required test",
-        CheckRun::Completed(Conclusion::Failure),
-    );
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &unrelated,
+            "unrelated required test",
+            CheckRun::Completed(Conclusion::Failure),
+        )
+        .unwrap();
     let branch = "deps/libraries";
     updater.write("dependency.txt", "selected dependency update\n");
     let head = updater.commit("build: update a pinned dependency");
@@ -569,7 +613,8 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     ] {
         project
             .github
-            .set_check_run(REPOSITORY, &head, "required test", run);
+            .set_check_run(REPOSITORY, &head, "required test", run)
+            .unwrap();
         sweep_clock += jiff::SignedDuration::from_mins(31);
         project.tick_at(&sweep_clock.to_string()).success();
         assert_eq!(project.rt.started_count(), 0);
@@ -587,15 +632,18 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
                 ],
             ),
         ] {
-            project.github.respond_once(
-                "GET",
-                &suffix,
-                common::github::CannedResponse {
-                    status: 200,
-                    body: serde_json::json!({"total_count": 31, "check_runs": checks}),
-                    headers: Vec::new(),
-                },
-            );
+            project
+                .github
+                .respond_once(
+                    "GET",
+                    &suffix,
+                    common::github::CannedResponse {
+                        status: 200,
+                        body: serde_json::json!({"total_count": 31, "check_runs": checks}),
+                        headers: Vec::new(),
+                    },
+                )
+                .unwrap();
         }
         sweep_clock += jiff::SignedDuration::from_mins(31);
         project.tick_at(&sweep_clock.to_string()).success();
@@ -748,7 +796,8 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
     project.repo.git(["checkout", "--quiet", "main"]);
     project
         .github
-        .set_branch(REPOSITORY, "integrate", &candidate);
+        .set_branch(REPOSITORY, "integrate", &candidate)
+        .unwrap();
     project.tick();
     assert_eq!(
         logged(&project, "runner.review_needed", &candidate),
@@ -797,7 +846,8 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
     );
     project
         .github
-        .set_branch(REPOSITORY, "integrate", &undecided);
+        .set_branch(REPOSITORY, "integrate", &undecided)
+        .unwrap();
     let started = project.rt.started_count();
     project.tick();
     project.tick();
@@ -867,10 +917,14 @@ fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_
         "origin",
         &format!("{c1}:refs/heads/integrate"),
     ]);
-    project.github.set_branch(REPOSITORY, "integrate", &c1);
     project
         .github
-        .set_status(REPOSITORY, &c1, "ci", StatusState::Success);
+        .set_branch(REPOSITORY, "integrate", &c1)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &c1, "ci", StatusState::Success)
+        .unwrap();
     project.tick();
 
     let events_of = |name: &str| -> Vec<serde_json::Value> {
@@ -975,10 +1029,14 @@ fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_
         .env
         .git(&fix_wt, ["push", "--quiet", "origin", "HEAD:integrate"]);
     project.repo.git(["fetch", "--quiet", "origin"]);
-    project.github.set_branch(REPOSITORY, "integrate", &c2);
     project
         .github
-        .set_status(REPOSITORY, &c2, "ci", StatusState::Success);
+        .set_branch(REPOSITORY, "integrate", &c2)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &c2, "ci", StatusState::Success)
+        .unwrap();
 
     // Record independent approval on c2 strictly after the revision.
     let later = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5);
@@ -1035,13 +1093,18 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     let mut project = finalized(true);
     project
         .github
-        .set_collaborator_permission(REPOSITORY, "owner1", "admin");
+        .set_collaborator_permission(REPOSITORY, "owner1", "admin")
+        .unwrap();
     let main_head = project.repo.git(["rev-parse", "main"]);
     let c1 = project.repo.git(["rev-parse", "origin/tidy-imports/work"]);
-    project.github.set_branch(REPOSITORY, "main", &main_head);
     project
         .github
-        .set_branch(REPOSITORY, "tidy-imports/work", &c1);
+        .set_branch(REPOSITORY, "main", &main_head)
+        .unwrap();
+    project
+        .github
+        .set_branch(REPOSITORY, "tidy-imports/work", &c1)
+        .unwrap();
 
     let db_path = project
         .env
@@ -1066,10 +1129,14 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
 
     // 1. Integrator pushes c1 to `integrate`, CI reports green, tick reflects PR and emits first `ci_completed`.
     push_candidate(&project, &c1);
-    project.github.set_branch(REPOSITORY, "integrate", &c1);
     project
         .github
-        .set_status(REPOSITORY, &c1, "ci", StatusState::Success);
+        .set_branch(REPOSITORY, "integrate", &c1)
+        .unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, &c1, "ci", StatusState::Success)
+        .unwrap();
     let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
     project.tick_at(&t1.to_string()).success();
     let pull_number: u64 = {
@@ -1089,13 +1156,16 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     project.rt.set_status(INTEGRATOR, "ended ok");
 
     // 2. Owner1 posts a COMMENTED review on the todo PR -> `candidate_held {owner_gate}`.
-    project.github.seed_review(
-        REPOSITORY,
-        pull_number,
-        "owner1",
-        "COMMENTED",
-        "Hold on, checking one import-order detail.",
-    );
+    project
+        .github
+        .seed_review(
+            REPOSITORY,
+            pull_number,
+            "owner1",
+            "COMMENTED",
+            "Hold on, checking one import-order detail.",
+        )
+        .unwrap();
     let t2 = t1 + jiff::SignedDuration::from_mins(31);
     project.tick_at(&t2.to_string()).success();
     // Reflection inbound (`dispatch_project`) and `EventWake` run concurrently in
@@ -1119,13 +1189,16 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     let sends_before_release = project.rt.sent_count(INTEGRATOR);
 
     // 3. Owner1 posts an APPROVED review -> releases owner gate and re-wakes integrator with c1 success.
-    project.github.seed_review(
-        REPOSITORY,
-        pull_number,
-        "owner1",
-        "APPROVED",
-        "Looks good to ship.",
-    );
+    project
+        .github
+        .seed_review(
+            REPOSITORY,
+            pull_number,
+            "owner1",
+            "APPROVED",
+            "Looks good to ship.",
+        )
+        .unwrap();
     let t3 = t2b + jiff::SignedDuration::from_mins(31);
     project.tick_at(&t3.to_string()).success();
     let t3b = t3 + jiff::SignedDuration::from_mins(1);
@@ -1163,4 +1236,444 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     assert_eq!(events_of(Event::CI_COMPLETED).len(), 2);
     assert_eq!(events_of(Event::CANDIDATE_HELD).len(), 1);
     assert_eq!(project.rt.sent_count(INTEGRATOR), sends_after_release);
+}
+
+fn delivered_events(message: &str) -> Vec<serde_json::Value> {
+    message
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+// spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG9
+#[test]
+fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
+    use instrukt_runner::events::{CiResult, Event};
+
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    let main_head = project.repo.head();
+    push_candidate(&project, &candidate);
+
+    for unrelated in ["CodeQL", "Analyze (rust)"] {
+        project
+            .github
+            .set_check_run(
+                REPOSITORY,
+                &candidate,
+                unrelated,
+                CheckRun::Completed(Conclusion::Success),
+            )
+            .unwrap();
+    }
+    let branch_policy = || common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!({
+            "name": "main",
+            "commit": {"sha": main_head},
+            "protected": true,
+            "protection": {
+                "enabled": true,
+                "required_status_checks": {
+                    "enforcement_level": "everyone",
+                    "contexts": ["ci/required-test", "ci/required-lint"],
+                    "checks": [
+                        {"context": "ci/required-test", "app_id": null},
+                        {"context": "ci/required-lint", "app_id": null},
+                    ],
+                }
+            }
+        }),
+        headers: Vec::new(),
+    };
+
+    project
+        .github
+        .respond_once("GET", "/branches/main", branch_policy())
+        .unwrap();
+    project.github.clear_requests().unwrap();
+
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "unrelated passing checks must not wake the integrator while required checks are missing"
+    );
+    let initial_requests = project.github.requests().unwrap();
+    assert!(
+        initial_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/branches/main")
+                && req.status == 200
+        }),
+        "candidate observation must read canonical branch protection: {initial_requests:?}"
+    );
+    assert!(
+        initial_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/rules/branches/main")
+                && req.status == 200
+        }),
+        "candidate observation must read canonical branch rules: {initial_requests:?}"
+    );
+
+    // Idle cached reevaluation makes no `runner.ci` GitHub calls and still withholds completion.
+    let t2 = (t1 + jiff::SignedDuration::from_mins(1)).to_string();
+    let ci_before_idle = project.outside_call_counts_at(&t2, "github", "runner.ci");
+    assert!(
+        ci_before_idle.0 > 0,
+        "setup precondition: prior sweep must have recorded runner.ci calls"
+    );
+    project.tick_at(&t2).success();
+    assert_eq!(
+        project.outside_call_counts_at(&t2, "github", "runner.ci"),
+        ci_before_idle,
+        "idle cached reevaluation must issue zero runner.ci GitHub calls"
+    );
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "idle cached reevaluation must not complete a candidate missing required checks"
+    );
+
+    // Positive liveness control: once the missing required checks pass under the
+    // same repeated policy, conditional reuse succeeds and wakes the integrator once.
+    for required in ["ci/required-test", "ci/required-lint"] {
+        project
+            .github
+            .set_check_run(
+                REPOSITORY,
+                &candidate,
+                required,
+                CheckRun::Completed(Conclusion::Success),
+            )
+            .unwrap();
+    }
+    project
+        .github
+        .respond_once("GET", "/branches/main", branch_policy())
+        .unwrap();
+    project.github.clear_requests().unwrap();
+
+    let t3 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t3.to_string()).success();
+    let sweep_requests = project.github.requests().unwrap();
+    assert!(
+        sweep_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/branches/main")
+                && req.status == 304
+        }),
+        "repeated identical branch policy must revalidate conditionally with 304: {sweep_requests:?}"
+    );
+    assert!(
+        sweep_requests.iter().any(|req| {
+            req.method == "GET"
+                && req.path == format!("/repos/{REPOSITORY}/rules/branches/main")
+                && req.status == 304
+        }),
+        "unchanged branch rules must revalidate conditionally with 304: {sweep_requests:?}"
+    );
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "integrator must wake once all required checks pass on the same candidate"
+    );
+    let events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], Event::CI_COMPLETED);
+    assert_eq!(
+        events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "candidate": candidate,
+            "result": CiResult::Success.as_str(),
+        })
+    );
+}
+
+fn seed_pinned_bot_status(project: &Tracked, candidate: &str, state: StatusState) {
+    // Seed a commit status from a non-review Bot App (App ID 2) with no check runs.
+    project.github.set_login("instruktai-author[bot]").unwrap();
+    project
+        .github
+        .set_status(REPOSITORY, candidate, "ci/bot-gate", state)
+        .unwrap();
+    project.github.set_login("instrukt-test").unwrap();
+}
+
+fn rules_for_bot_gate(app_id: u64) -> common::github::CannedResponse {
+    common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/bot-gate", "integration_id": app_id}
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    }
+}
+
+#[test]
+fn pinned_bot_status_remains_pending_for_mismatched_app() {
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(99))
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "mismatched Bot App ID must keep candidate pending"
+    );
+}
+
+#[test]
+fn pinned_bot_status_completes_for_matching_app_without_check_run() {
+    use instrukt_runner::events::{CiResult, Event};
+
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(2))
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "matching pinned Bot status must complete the candidate without a check run"
+    );
+    let ok_events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
+    assert_eq!(ok_events.len(), 1);
+    assert_eq!(ok_events[0]["type"], Event::CI_COMPLETED);
+    assert_eq!(
+        ok_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "candidate": candidate,
+            "result": CiResult::Success.as_str(),
+        })
+    );
+}
+
+#[test]
+fn red_canonical_head_still_reaches_integrator_when_candidate_policy_fails() {
+    use instrukt_runner::events::Event;
+
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    let main_head = project.repo.head();
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+
+    project
+        .github
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Failure)
+        .unwrap();
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/rules/branches/main",
+            common::github::CannedResponse {
+                status: 500,
+                body: serde_json::json!({"message": "Internal Server Error"}),
+                headers: Vec::new(),
+            },
+        )
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        1,
+        "red canonical head must still wake the integrator when candidate policy fails"
+    );
+    let red_events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
+    assert_eq!(red_events.len(), 1);
+    assert_eq!(red_events[0]["type"], Event::MAIN_FAILING);
+    assert_eq!(
+        red_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "head": main_head,
+        })
+    );
+}
+
+#[test]
+fn idle_tick_after_failed_policy_refresh_does_not_resurrect_earlier_policy() {
+    let mut project = finalized(true);
+    let candidate = work_head(&project);
+    push_candidate(&project, &candidate);
+    seed_pinned_bot_status(&project, &candidate, StatusState::Pending);
+
+    // 1. Cache an unpinned policy that permits completion once `ci/bot-gate`
+    //    succeeds, while `ci/bot-gate` is still pending.
+    let unpinned_rules = common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/bot-gate", "integration_id": null}
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    };
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", unpinned_rules)
+        .unwrap();
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&t1.to_string()).success();
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
+
+    // 2. `ci/bot-gate` turns green, so the sweep caches green commit evidence,
+    //    while `/rules/branches/main` fails with 500 and must invalidate the
+    //    earlier cached policy.
+    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/rules/branches/main",
+            common::github::CannedResponse {
+                status: 500,
+                body: serde_json::json!({"message": "Internal Server Error"}),
+                headers: Vec::new(),
+            },
+        )
+        .unwrap();
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&t2.to_string()).success();
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
+
+    // 3. On the idle tick after the 500 policy failure, cached reevaluation
+    //    issues no `runner.ci` GitHub requests and must not resurrect step 1's
+    //    cached permissive policy against step 2's cached green status.
+    let t3 = (t2 + jiff::SignedDuration::from_mins(1)).to_string();
+    let ci_before_idle = project.outside_call_counts_at(&t3, "github", "runner.ci");
+    assert!(
+        ci_before_idle.0 > 0,
+        "setup precondition: prior sweeps must have recorded runner.ci calls"
+    );
+    project.tick_at(&t3).success();
+    assert_eq!(
+        project.outside_call_counts_at(&t3, "github", "runner.ci"),
+        ci_before_idle,
+        "idle tick must reevaluate from cache without runner.ci GitHub calls"
+    );
+    assert_eq!(
+        project.rt.sent_count(INTEGRATOR),
+        0,
+        "idle reevaluation after failed policy refresh must not resurrect earlier permissive policy"
+    );
+}
+
+#[test]
+fn admitted_reviewer_delegates_review_requirement_while_preserving_review_gate() {
+    use crate::fixtures::reviewed::{REPOSITORY as REVIEW_REPO, REVIEWER_APP, Reviewed};
+    use instrukt_runner::events::Event;
+
+    let project = Reviewed::opted_in();
+    let candidate = project.push("integrate", "reviewed.txt");
+    project
+        .github
+        .set_check_run(
+            REVIEW_REPO,
+            &candidate,
+            "ci/unit",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+
+    let rules = || common::github::CannedResponse {
+        status: 200,
+        body: serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [
+                    {"context": "ci/unit", "integration_id": null},
+                    {"context": "instrukt/review", "integration_id": REVIEWER_APP},
+                ]
+            }
+        }]),
+        headers: Vec::new(),
+    };
+
+    // Before review approval, the independent review gate holds the candidate
+    // even though `ci/unit` passed and `instrukt/review` is delegated.
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules())
+        .unwrap();
+    project.tick();
+    assert_eq!(
+        logged(&project, Event::CI_COMPLETED, &candidate),
+        0,
+        "admitted reviewer path must keep candidate pending until review approves"
+    );
+
+    // Once an independent reviewer approves, the next tick publishes the
+    // `instrukt/review = success` status, and the following sweep observes it
+    // so the delegated requirement + green CI completes the candidate.
+    project
+        .record("independent-reviewer", &candidate, "approve")
+        .success();
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules())
+        .unwrap();
+    let publish_tick = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
+    project
+        .env
+        .instrukt(project.env.home())
+        .env("INSTRUKT_NOW", publish_tick.to_string())
+        .arg("tick")
+        .assert()
+        .success();
+    assert!(
+        project
+            .github
+            .statuses(REVIEW_REPO, &candidate)
+            .unwrap()
+            .iter()
+            .any(|s| s["context"] == "instrukt/review" && s["state"] == "success"),
+        "reviewer bot must publish approving instrukt/review status"
+    );
+    project
+        .github
+        .respond_once("GET", "/rules/branches/main", rules())
+        .unwrap();
+    let observe_tick = publish_tick + jiff::SignedDuration::from_mins(31);
+    project
+        .env
+        .instrukt(project.env.home())
+        .env("INSTRUKT_NOW", observe_tick.to_string())
+        .arg("tick")
+        .assert()
+        .success();
+    assert_eq!(
+        logged(&project, Event::CI_COMPLETED, &candidate),
+        1,
+        "approved candidate with delegated review requirement and green CI must complete"
+    );
 }

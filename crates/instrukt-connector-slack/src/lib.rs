@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use instrukt_connector::{
-    Accompanying, Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError,
-    Declaration, Declared, DirectMessageError, DirectMessageReceipt, Earlier, Field, Inbox,
-    Incoming, Kind, Place, ReachableTargets, RefusalReason, ResolvedTarget, Rule, SecretResolver,
-    Sender, Status, TargetError, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
+    DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
+    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
+    ResolvedTarget, Rule, SecretResolver, Sender, TargetError, TargetSpec, Transport,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -32,25 +33,9 @@ const LOG_TARGET: &str = "instrukt_runner::connectors";
 /// The connector's key under `connectors`.
 pub const SLACK: &str = "slack";
 
-/// The one fixed reply a sender who is not one of the company's own
-/// receives, in a channel and in a direct message alike.
-pub const TURN_AWAY: &str = "I only answer members of this workspace.";
-
-/// The one fixed reply a sender who is not a workspace administrator
-/// receives on an `admins_only` connector, in a channel and in a direct
-/// message alike.
-pub const TURN_AWAY_NOT_ADMIN: &str = "I only answer workspace administrators.";
-
-/// The one notice's sentence, after the waiting person's mention.
-pub const NOTICE: &str = "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again.";
-
-/// The text of Slack's status line from a message's admission until the
-/// agent has written in its running turn; Slack puts the app's name in front
-/// of it.
-pub const WORKING: &str = "is working on your request";
-
-/// The status text while the assistant cannot work on a message.
-pub const UNAVAILABLE: &str = "is temporarily unavailable — your message is saved";
+/// Fallback label supplied to the conversation core when optional Slack
+/// display enrichment is absent.
+const FALLBACK_CONVERSATION_LABEL: &str = "Slack thread";
 
 /// Slack's own user that posts its notices; never one of the company's own.
 const SLACKBOT: &str = "USLACKBOT";
@@ -95,12 +80,15 @@ const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that acco
 /// The fields a `connectors.slack` entry takes.
 pub static SLACK_DECLARATION: Declaration = Declaration {
     key: SLACK,
+    transport: Transport::Connection,
     message_chars: SLACK_MESSAGE_LIMIT,
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
     setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
 A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
+The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
+After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, or `files:read`), reinstall the app to the workspace and enter the newly issued bot token through private entry (`instrukt secrets set <NAME> --company <name>`).
 The agent hears a channel only once it has been invited to it.",
     manifest: Some(MANIFEST),
     fields: &[
@@ -292,6 +280,13 @@ fn message_ts(m: &Value) -> Option<i64> {
     m.get("ts").and_then(Value::as_str).and_then(ts_micros)
 }
 
+/// Slack metadata event type and payload keys carried on ordinary session posts
+/// (explicit replies and direct outreach), distinct from `instrukt_private`.
+pub(crate) const SESSION_POST_METADATA_EVENT: &str = "instrukt_session_post";
+pub(crate) const SESSION_POST_VERSION_KEY: &str = "v";
+pub(crate) const SESSION_POST_NONCE_KEY: &str = "n";
+pub(crate) const SESSION_POST_DIGEST_KEY: &str = "d";
+
 /// Whether `message` carries Slack metadata `event_type: "instrukt_private"`,
 /// marking a private platform DM that must never accompany any turn to the agent.
 fn is_instrukt_private(message: &Value) -> bool {
@@ -299,6 +294,55 @@ fn is_instrukt_private(message: &Value) -> bool {
         .pointer("/metadata/event_type")
         .and_then(Value::as_str)
         == Some("instrukt_private")
+}
+
+fn is_bounded_lower_hex(text: &str, max_len: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max_len
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Decode a recognized session-post authorship marker from Slack message
+/// metadata. Ordinary unmarked posts and unrelated metadata types return
+/// [`OriginEvidence::Absent`].
+fn decode_post_origin(message: &Value) -> OriginEvidence {
+    let Some(metadata) = message.get("metadata") else {
+        return OriginEvidence::Absent;
+    };
+    if metadata.get("event_type").and_then(Value::as_str) != Some(SESSION_POST_METADATA_EVENT) {
+        return OriginEvidence::Absent;
+    }
+    let Some(payload) = metadata.get("event_payload").and_then(Value::as_object) else {
+        return OriginEvidence::Malformed(OriginMalformed::MissingPayload);
+    };
+    let Some(version) = payload
+        .get(SESSION_POST_VERSION_KEY)
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<u8>().ok())
+    else {
+        return OriginEvidence::Malformed(OriginMalformed::InvalidVersion);
+    };
+    let Some(nonce) = payload
+        .get(SESSION_POST_NONCE_KEY)
+        .and_then(Value::as_str)
+        .filter(|n| is_bounded_lower_hex(n, 64))
+    else {
+        return OriginEvidence::Malformed(OriginMalformed::InvalidNonce);
+    };
+    let Some(digest) = payload
+        .get(SESSION_POST_DIGEST_KEY)
+        .and_then(Value::as_str)
+        .filter(|d| is_bounded_lower_hex(d, 128))
+    else {
+        return OriginEvidence::Malformed(OriginMalformed::InvalidDigest);
+    };
+    OriginEvidence::Present(PostOrigin {
+        version,
+        nonce: nonce.to_owned(),
+        digest: digest.to_owned(),
+    })
 }
 
 /// The connector's own identity in its workspace.
@@ -322,6 +366,55 @@ const NEWLY_WRITTEN: [&str; 3] = ["file_share", "me_message", "thread_broadcast"
 fn newly_written(event: &Value) -> bool {
     let subtype = event.get("subtype").and_then(Value::as_str);
     subtype.is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype)) && event.get("edited").is_none()
+}
+
+/// Nonempty human sender of `message`, excluding self and bot posts.
+fn human_sender<'a>(message: &'a Value, me: &Me) -> Option<&'a str> {
+    if own_message(message, me) || message.get("bot_id").is_some() {
+        return None;
+    }
+    message["user"].as_str().filter(|user| !user.is_empty())
+}
+
+/// Whether `message`'s text mentions this app's user identity (`<@U...>`).
+fn mentions_agent(message: &Value, me: &Me) -> bool {
+    message["text"]
+        .as_str()
+        .is_some_and(|text| text.contains(&format!("<@{}>", me.user)))
+}
+
+/// How a Slack record was observed, determining how it addresses this app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressEvidence {
+    /// Live Events API `app_mention` event.
+    LiveAppMention,
+    /// Live Events API `message` event in a direct-message (`channel_type == "im"`) channel.
+    LiveDirectMessage,
+    /// History record in a direct-message conversation.
+    HistoryDirectMessage,
+    /// History record in a channel or thread where an explicit `<@user>` tag addresses the app.
+    HistoryChannelOrThread,
+}
+
+/// The nonempty human sender of `record` when it newly addresses `me` under
+/// `evidence`; `None` for self, bots, edits, non-newly-written subtypes, or
+/// unaddressed channel history records.
+pub(crate) fn addressed_sender<'a>(
+    record: &'a Value,
+    me: &Me,
+    evidence: AddressEvidence,
+) -> Option<&'a str> {
+    if !newly_written(record) {
+        return None;
+    }
+    let sender = human_sender(record, me)?;
+    let addressed = match evidence {
+        AddressEvidence::LiveAppMention
+        | AddressEvidence::LiveDirectMessage
+        | AddressEvidence::HistoryDirectMessage => true,
+        AddressEvidence::HistoryChannelOrThread => mentions_agent(record, me),
+    };
+    addressed.then_some(sender)
 }
 
 /// Whether `message` is one of Slack's own notices about a conversation.
@@ -544,6 +637,7 @@ impl SlackKind {
         gate: Gate,
         meter: CallMeter,
         caller: &str,
+        _mode: instrukt_connector::CallMode,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
         SlackEndpoint::from_lookup_metered(lookup, gate, meter, caller)
             .map(|endpoint| Box::new(Self::new(endpoint)) as Box<dyn Kind>)
@@ -551,6 +645,7 @@ impl SlackKind {
     }
 }
 
+#[async_trait::async_trait]
 impl Kind for SlackKind {
     fn declaration(&self) -> &'static Declaration {
         &SLACK_DECLARATION
@@ -719,6 +814,7 @@ impl Connector for Slack {
         _message: &str,
         attachment: &instrukt_connector::Attachment,
         max_bytes: usize,
+        _context: RequestContext<'_>,
     ) -> Result<instrukt_connector::FetchedAttachment, instrukt_connector::AttachmentFetchError>
     {
         _files::fetch_attachment(&self.api, attachment, max_bytes).await
@@ -778,21 +874,20 @@ impl Connector for Slack {
         conversation: &str,
         message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError> {
+        _context: RequestContext<'_>,
+        selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
         let limit = usize::try_from(self.context_messages).unwrap_or(usize::MAX);
-        let me = match self.cached_identity() {
-            Some(me) => Some(me),
-            None => self.me().await.ok(),
-        };
-        let (messages, left_out) = read_context(self, conversation, message, me.as_ref(), limit)
+        let me = self.me().await.map_err(slack_failed)?;
+        let selected_raw = read_context(self, conversation, message, &me, limit, selector)
             .await
             .map_err(slack_failed)?;
         let mut names = self.names();
-        for user in referenced_users(text, &messages) {
+        for user in referenced_users(text, &selected_raw) {
             let _ = names.of(user).await;
         }
         let mut captured = cached_names(&self.names, |lookup| {
-            render_context(text, &messages, limit, left_out, me.as_ref(), lookup)
+            render_context(text, &selected_raw, &me, lookup)
         });
         let (channel, thread) = split_conversation(conversation);
         let info = self
@@ -827,9 +922,15 @@ impl Connector for Slack {
         Ok(captured)
     }
 
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        origin: Option<&PostOrigin>,
+        _context: RequestContext<'_>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         self.api
-            .answer(conversation, part)
+            .answer(conversation, part, origin)
             .await
             .map_err(|error| AnswerError {
                 cause: error.to_string(),
@@ -839,12 +940,9 @@ impl Connector for Slack {
     async fn turn_away(
         &self,
         conversation: &str,
-        reason: RefusalReason,
+        text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
-        let text = match reason {
-            RefusalReason::NotOwn => TURN_AWAY,
-            RefusalReason::NotAdmin => TURN_AWAY_NOT_ADMIN,
-        };
         self.api
             .post(conversation, text)
             .await
@@ -855,9 +953,11 @@ impl Connector for Slack {
         &self,
         conversation: &str,
         member: &str,
+        text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         self.api
-            .post(conversation, &format!("<@{member}> {NOTICE}"))
+            .post(conversation, &format!("<@{member}> {text}"))
             .await
             .map_err(slack_failed)
     }
@@ -866,6 +966,7 @@ impl Connector for Slack {
         &self,
         recipient: &str,
         text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         self.api
             .post_private_dm(recipient, text)
@@ -882,23 +983,26 @@ impl Connector for Slack {
         Place(channel.to_owned(), thread.unwrap_or(message).to_owned())
     }
 
-    /// The two fixed texts, the agent's own message as it wrote it, or an
-    /// empty status, which clears it.
-    async fn status(&self, place: &Place, state: Option<&Status>) -> Result<(), ConnectorError> {
-        let text = match state {
-            Some(Status::Working) => WORKING,
-            Some(Status::Unavailable) => UNAVAILABLE,
-            Some(Status::Update(text)) => text.as_str(),
-            None => "",
-        };
+    /// Show `text` on Slack's thread status line, or clear it with an empty
+    /// status when `None`.
+    async fn status(
+        &self,
+        place: &Place,
+        text: Option<&str>,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         self.api
-            .status(&place.0, &place.1, text)
+            .status(&place.0, &place.1, text.unwrap_or(""))
             .await
             .map_err(slack_failed)
     }
 
-    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
-        _targets::list_targets(self).await
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
+        _targets::list_members(self).await
+    }
+
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        _targets::list_channels(self).await
     }
 
     async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
@@ -906,84 +1010,40 @@ impl Connector for Slack {
     }
 }
 
-/// History is newest first. Replies are oldest first within a time range,
-/// so visit recent ranges first and split a full range before trusting its
-/// first page to contain the most recent replies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ContextCut {
-    /// First tag in a channel starting a thread: no prior-addressed cutoff.
-    ChannelHistory,
-    /// Follow-up tag inside a channel thread: stop after the prior newly-written tag.
-    ThreadReply,
-    /// Direct message conversation: stop after the prior newly-written member DM.
-    DirectMessage,
-}
-
-fn is_prior_addressed(message: &Value, cut: ContextCut, me: Option<&Me>) -> bool {
-    let Some(me) = me else {
-        return false;
-    };
-    if own_message(message, me)
-        || message.get("bot_id").is_some()
-        || !message["user"].as_str().is_some_and(|u| !u.is_empty())
-    {
-        return false;
-    }
-    let subtype_ok = message
-        .get("subtype")
-        .and_then(Value::as_str)
-        .is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype));
-    match cut {
-        ContextCut::ChannelHistory => false,
-        ContextCut::DirectMessage => subtype_ok,
-        ContextCut::ThreadReply => {
-            newly_written(message)
-                && message["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains(&format!("<@{}>", me.user)))
-        }
-    }
-}
-
-/// Selects up to `limit` most recent eligible messages (oldest first) from
-/// `earlier` (also oldest first), excluding notices, `instrukt_private` DMs,
-/// and anything at or before the prior addressed message when `cut` applies.
-fn select_context(
-    earlier: Vec<Value>,
-    cut: ContextCut,
-    me: Option<&Me>,
-    limit: usize,
-) -> (Vec<Value>, bool) {
-    let eligible: Vec<Value> = earlier
-        .into_iter()
-        .filter(|m| !notice(m) && !is_instrukt_private(m))
-        .collect();
-    let start_idx = eligible
-        .iter()
-        .rposition(|m| is_prior_addressed(m, cut, me))
-        .map_or(0, |idx| idx + 1);
-    let slice = &eligible[start_idx..];
-    if slice.len() > limit {
-        (slice[slice.len() - limit..].to_vec(), true)
-    } else {
-        (slice.to_vec(), false)
-    }
-}
-
+/// Read earlier messages strictly before `message`, driving `selector`
+/// newest-first over proven contiguous ranges and returning only the raw Slack
+/// records accepted with [`ContextDecision::Take`] (still newest first).
+///
+/// History is newest first. Replies are oldest first within a time range, so
+/// visit recent ranges first and split a full range before trusting its first
+/// page to contain the most recent replies; never offer an incomplete
+/// oldest-first reply page until that range is exhausted (`!more`).
 async fn read_context(
     slack: &Slack,
     conversation: &str,
     message: &str,
-    me: Option<&Me>,
+    me: &Me,
     limit: usize,
-) -> Result<(Vec<Value>, bool), SlackError> {
+    selector: &mut dyn ContextSelector,
+) -> Result<Vec<Value>, SlackError> {
     use std::collections::BTreeMap;
+    use std::ops::Bound;
 
+    selector.set_limit(limit);
     let (channel, raw_thread) = split_conversation(conversation);
-    let cut = match raw_thread {
-        None => ContextCut::DirectMessage,
-        Some(thread) if thread == message => ContextCut::ChannelHistory,
-        Some(_) => ContextCut::ThreadReply,
+    let (scope, address_evidence) = match raw_thread {
+        None => (
+            ContextScope::Conversation,
+            AddressEvidence::HistoryDirectMessage,
+        ),
+        Some(thread) if thread == message => (
+            ContextScope::Surrounding,
+            AddressEvidence::HistoryChannelOrThread,
+        ),
+        Some(_) => (
+            ContextScope::Conversation,
+            AddressEvidence::HistoryChannelOrThread,
+        ),
     };
     let thread = raw_thread.filter(|thread| *thread != message);
     let method = if thread.is_some() {
@@ -1007,7 +1067,8 @@ async fn read_context(
     let mut range = (recent, latest);
     let mut cursor = None::<String>;
     let mut messages = BTreeMap::new();
-    let current_upper = latest;
+    let mut selected = Vec::new();
+    let mut offered_until = latest;
     loop {
         let (lower, upper) = range;
         let latest = slack_timestamp(upper);
@@ -1042,59 +1103,54 @@ async fn read_context(
             .filter(|cursor| !cursor.is_empty());
         let more =
             next_cursor.is_some() || body.get("has_more").and_then(Value::as_bool) == Some(true);
-        for message in page {
+        for item in page {
             let Some(at) =
-                message_ts(message).filter(|at| *at < upper && lower.is_none_or(|low| *at > low))
+                message_ts(item).filter(|at| *at < upper && lower.is_none_or(|low| *at > low))
             else {
                 continue;
             };
-            if notice(message) || is_instrukt_private(message) || messages.contains_key(&at) {
+            if notice(item) || is_instrukt_private(item) || messages.contains_key(&at) {
                 continue;
             }
-            messages.insert(at, message.clone());
+            messages.insert(at, item.clone());
         }
 
         if thread.is_none() || !more {
-            let mut eligible_after_cut = 0usize;
-            let mut hit_cut = false;
-            for (_, m) in messages
-                .range((
-                    std::ops::Bound::Excluded(lower.unwrap_or(i64::MIN)),
-                    std::ops::Bound::Excluded(current_upper),
-                ))
+            let lower_bound = lower.unwrap_or(i64::MIN);
+            let mut lowest_offered = None;
+            for (&at, m) in messages
+                .range((Bound::Excluded(lower_bound), Bound::Excluded(offered_until)))
                 .rev()
             {
-                if is_prior_addressed(m, cut, me) {
-                    hit_cut = true;
-                    break;
-                }
-                eligible_after_cut += 1;
-                if eligible_after_cut > limit {
-                    return Ok(select_context(
-                        messages.into_values().collect(),
-                        cut,
-                        me,
-                        limit,
-                    ));
+                lowest_offered = Some(at);
+                let own = own_message(m, me);
+                let origin = if own {
+                    decode_post_origin(m)
+                } else {
+                    OriginEvidence::Absent
+                };
+                let fact = EarlierFact {
+                    id: m.get("ts").and_then(Value::as_str),
+                    own,
+                    origin: &origin,
+                    addressed: addressed_sender(m, me, address_evidence).is_some(),
+                    scope,
+                };
+                match selector.consider(&fact) {
+                    ContextDecision::Take => selected.push(m.clone()),
+                    ContextDecision::Skip => {}
+                    ContextDecision::Stop => return Ok(selected),
                 }
             }
-            if hit_cut {
-                return Ok(select_context(
-                    messages.into_values().collect(),
-                    cut,
-                    me,
-                    limit,
-                ));
+            if thread.is_some() {
+                offered_until = lower.map_or(i64::MIN, |low| low.saturating_add(1));
+            } else if let Some(lowest) = lowest_offered {
+                offered_until = lowest;
             }
         }
         if !more {
             let Some(next) = earlier.pop() else {
-                return Ok(select_context(
-                    messages.into_values().collect(),
-                    cut,
-                    me,
-                    limit,
-                ));
+                return Ok(selected);
             };
             range = next;
             cursor = None;
@@ -1132,17 +1188,15 @@ fn slack_timestamp(micros: i64) -> String {
 
 fn render_context(
     text: &str,
-    earlier: &[Value],
-    limit: usize,
-    left_out: bool,
-    me: Option<&Me>,
+    selected_newest_first: &[Value],
+    me: &Me,
     lookup: &mut dyn FnMut(&str) -> UserProfile,
-) -> Captured {
+) -> CapturedSource {
     let text = written_mentions(text, |user| lookup(user).name);
-    let messages = earlier
+    let selected_newest_first = selected_newest_first
         .iter()
         .map(|m| {
-            let own = me.is_some_and(|me| own_message(m, me));
+            let own = own_message(m, me);
             let user = m.get("user").and_then(Value::as_str).unwrap_or_default();
             let (speaker, email) = if user.is_empty() {
                 (
@@ -1170,14 +1224,12 @@ fn render_context(
             }
         })
         .collect();
-    Captured {
+    CapturedSource {
         display: None,
+        fallback_label: Some(FALLBACK_CONVERSATION_LABEL.to_owned()),
         text,
-        accompanying: Accompanying {
-            messages,
-            limit: Some(limit),
-            left_out,
-        },
+        selected_newest_first,
+        attachments: None,
     }
 }
 
@@ -1345,31 +1397,217 @@ mod tests {
     }
 
     #[test]
-    fn select_context_trims_excludes_private_and_stops_at_prior_addressed_message() {
-        use super::{ContextCut, select_context};
-        let me = me();
-        let messages = vec![
-            json!({"ts": "1.1", "user": "U1", "text": "before tag"}),
-            json!({"ts": "1.2", "user": "U1", "text": "<@UAGENT> first tag"}),
-            json!({"ts": "1.3", "user": "UAGENT", "bot_id": "BAGENT", "text": "agent reply"}),
-            json!({"ts": "1.4", "user": "U1", "text": "edited <@UAGENT>", "edited": {"ts": "1.41"}}),
-            json!({"ts": "1.5", "user": "UAGENT", "metadata": {"event_type": "instrukt_private"}, "text": "sign in link"}),
-            json!({"ts": "1.6", "user": "U2", "text": "follow up"}),
-            json!({"ts": "1.7", "subtype": "channel_join", "user": "U3", "text": "joined"}),
-        ];
-        // Thread reply with limit=2 drops `before tag`, `first tag`, `instrukt_private`,
-        // `channel_join`, trims `agent reply` (setting left_out=true), and keeps `edited` + `follow up`.
-        let (selected, left_out) =
-            select_context(messages.clone(), ContextCut::ThreadReply, Some(&me), 2);
-        assert!(left_out);
-        let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
-        assert_eq!(ts, vec!["1.4", "1.6"]);
+    fn is_instrukt_private_matches_private_metadata_event() {
+        let private_dm = json!({
+            "ts": "1.1",
+            "user": "UAGENT",
+            "metadata": {"event_type": "instrukt_private"},
+            "text": "sign in link"
+        });
+        assert!(super::is_instrukt_private(&private_dm));
+    }
 
-        // Channel history has no prior-tag cutoff and still excludes instrukt_private + notices.
-        let (selected, left_out) =
-            select_context(messages, ContextCut::ChannelHistory, Some(&me), 10);
-        assert!(!left_out);
-        let ts: Vec<&str> = selected.iter().filter_map(|m| m["ts"].as_str()).collect();
-        assert_eq!(ts, vec!["1.1", "1.2", "1.3", "1.4", "1.6"]);
+    #[test]
+    fn is_instrukt_private_ignores_session_post_metadata_event() {
+        let reply = json!({
+            "ts": "1.1",
+            "user": "UAGENT",
+            "metadata": {"event_type": super::SESSION_POST_METADATA_EVENT},
+            "text": "reply"
+        });
+        assert!(!super::is_instrukt_private(&reply));
+    }
+
+    #[test]
+    fn addressed_sender_ignores_edited_direct_message_in_history() {
+        let edited_dm = json!({
+            "ts": "1.2",
+            "user": "U1",
+            "text": "updated question",
+            "edited": {"user": "U1", "ts": "1.25"}
+        });
+        assert_eq!(
+            super::addressed_sender(
+                &edited_dm,
+                &me(),
+                super::AddressEvidence::HistoryDirectMessage
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn addressed_sender_ignores_edited_channel_mention_in_history() {
+        let edited_tag = json!({
+            "ts": "1.3",
+            "user": "U1",
+            "text": "edited <@UAGENT>",
+            "edited": {"user": "U1", "ts": "1.35"}
+        });
+        assert_eq!(
+            super::addressed_sender(
+                &edited_tag,
+                &me(),
+                super::AddressEvidence::HistoryChannelOrThread
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn addressed_sender_accepts_file_share_direct_message_in_history() {
+        let fresh_dm = json!({
+            "ts": "1.4",
+            "user": "U1",
+            "subtype": "file_share",
+            "text": ""
+        });
+        assert_eq!(
+            super::addressed_sender(
+                &fresh_dm,
+                &me(),
+                super::AddressEvidence::HistoryDirectMessage
+            ),
+            Some("U1")
+        );
+    }
+
+    #[test]
+    fn unknown_subtype_is_neither_notice_nor_addressed_in_channel_history() {
+        let unknown_subtype = json!({
+            "ts": "1.5",
+            "user": "U2",
+            "subtype": "huddle_thread",
+            "text": "<@UAGENT> huddle"
+        });
+        assert!(!notice(&unknown_subtype));
+        assert_eq!(
+            super::addressed_sender(
+                &unknown_subtype,
+                &me(),
+                super::AddressEvidence::HistoryChannelOrThread
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_is_absent_without_metadata() {
+        assert_eq!(
+            super::decode_post_origin(&json!({"ts": "1.1", "text": "ordinary"})),
+            instrukt_connector::OriginEvidence::Absent
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_is_absent_for_unrelated_metadata_event() {
+        let record = json!({
+            "ts": "1.2",
+            "metadata": {"event_type": "other_app_event", "event_payload": {}}
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Absent
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_reports_missing_payload() {
+        let record = json!({
+            "ts": "1.3",
+            "metadata": {"event_type": super::SESSION_POST_METADATA_EVENT}
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::MissingPayload
+            )
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_reports_invalid_version() {
+        let record = json!({
+            "ts": "1.4",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "abc",
+                    super::SESSION_POST_NONCE_KEY: "abcd",
+                    super::SESSION_POST_DIGEST_KEY: "abcd"
+                }
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::InvalidVersion
+            )
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_reports_invalid_nonce() {
+        let record = json!({
+            "ts": "1.5",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "1",
+                    super::SESSION_POST_NONCE_KEY: "NOT_HEX",
+                    super::SESSION_POST_DIGEST_KEY: "abcd"
+                }
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::InvalidNonce
+            )
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_reports_invalid_digest() {
+        let record = json!({
+            "ts": "1.6",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "1",
+                    super::SESSION_POST_NONCE_KEY: "0123456789abcdef0123456789abcdef",
+                    super::SESSION_POST_DIGEST_KEY: ""
+                }
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Malformed(
+                instrukt_connector::OriginMalformed::InvalidDigest
+            )
+        );
+    }
+
+    #[test]
+    fn decode_post_origin_decodes_valid_marker() {
+        let record = json!({
+            "ts": "1.7",
+            "metadata": {
+                "event_type": super::SESSION_POST_METADATA_EVENT,
+                "event_payload": {
+                    super::SESSION_POST_VERSION_KEY: "1",
+                    super::SESSION_POST_NONCE_KEY: "0123456789abcdef0123456789abcdef",
+                    super::SESSION_POST_DIGEST_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+            }
+        });
+        assert_eq!(
+            super::decode_post_origin(&record),
+            instrukt_connector::OriginEvidence::Present(instrukt_connector::PostOrigin {
+                version: 1,
+                nonce: "0123456789abcdef0123456789abcdef".into(),
+                digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            })
+        );
     }
 }

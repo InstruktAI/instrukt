@@ -24,9 +24,7 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
   (`general/policy/documentation-discipline`). The classification chooses who
   reviews; the reviewer sizes its own review from the diff
   (`sdlc/procedure/lifecycle/review`). Select through the reviewer's role
-  mapping in `~/.instrukt/agents.yaml` (with any per-task agent/tier override
-  taking precedence first); shipped `strong` and `standard` choices are
-  configurable heuristics, not procedure-level model or tier defaults. Pass
+  mapping in `~/.instrukt/agents.yaml`. Pass
   coordinates and optional widening source pointers only in every delegated
   review assignment (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`,
   `build-reviewer`, and `commit-reviewer`) — never carry classifications,
@@ -40,11 +38,10 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
   briefs (such as `builder` or `planner`) remain free to carry orchestration
   direction.
 
-Intelligence maintains the preference order for performance and then cost;
-availability is the first selection condition. The parent or orchestrator uses
-the strongest available entry, with the next as fallback. Valid agent profile
-names come from `~/.instrukt/agents.yaml`, whose role mappings and typed chains
-own model choice independently of procedure content. A proven rejection before
+The person configuring a role weighs performance and cost. The parent or
+orchestrator takes the first available candidate in the role's configured
+order in `~/.instrukt/agents.yaml`. The assignment carries the selected
+profile, model, effort and native options. Procedures supply the role. A proven rejection before
 native session creation (`instrukt todo attempt --not-started`) permits fallback
 to the next available entry in the configured order; an ambiguous native start
 retains its attempt identity for reconciliation rather than starting a
@@ -115,7 +112,7 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   orchestrator with native result delivery back to this orchestrator (not bound
   to a former claim holder), and the round is one of
   (`general/principle/session-lifecycle`):
-  - A follow-up round of a producer (`intaker`, `architect`, `planner`,
+  - A follow-up round of a producer (`architect`, `planner`,
     `builder`, `deferrer`, `finalizer`).
   - A finding-closure re-check of a reviewer (`prd-reviewer`,
     `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) where **all**

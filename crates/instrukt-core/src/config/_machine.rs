@@ -1,6 +1,6 @@
 //! The machine-configuration migration the upgrade boundary invokes
 //! (`project/instrukt/spec/feature/runner/module-installation`): whether the
-//! machine-owned global layer is older than this build, and its conversion.
+//! machine-owned documents are older than this build, and their conversion.
 //! Only the upgrade boundary converts a machine-owned document
 //! (`project/instrukt/spec/feature/configuration/owned-files`); committed
 //! repository documents (`instrukt.yaml` and `company.yaml`) never mutate at
@@ -13,10 +13,16 @@ use super::_error::ConfigError;
 use super::_layer::{Converter, Layer, convert, inspect_layer};
 use crate::home::{Home, Opening};
 
+#[derive(Debug, Clone)]
+enum Source {
+    Layer(Layer),
+    Agents(super::Revision),
+}
+
 /// One machine-owned document older than this build.
 #[derive(Debug, Clone)]
 pub struct PendingDocument {
-    pub layer: Layer,
+    source: Source,
     pub path: PathBuf,
     /// The schema version it holds.
     pub from: u64,
@@ -33,13 +39,22 @@ pub struct MachineMigration {
     documents: Vec<PendingDocument>,
 }
 
-/// Inspects `home`'s machine-owned global layer without a lock or a write. A
+/// Inspects `home`'s machine-owned configuration without a lock or a write. A
 /// global layer that cannot be read is refused; committed company documents
 /// are never inspected or rewritten at the upgrade boundary.
 pub fn machine_migration(home: &Home) -> Result<MachineMigration, ConfigError> {
     let reading = home.opened(Opening::Diagnostic);
     let mut documents = Vec::new();
     documents.extend(pending(&reading, Layer::Global)?);
+    if let Some(revision) = super::_agents_file::pending(&reading)? {
+        documents.push(PendingDocument {
+            source: Source::Agents(revision),
+            path: home.agents_file(),
+            from: super::_agents_v4::VERSION,
+            to: super::_agents::VERSION,
+            notice: Some("model choices now live on roles and the default".into()),
+        });
+    }
     Ok(MachineMigration { documents })
 }
 
@@ -49,7 +64,7 @@ fn pending(home: &Home, layer: Layer) -> Result<Option<PendingDocument>, ConfigE
     Ok(match (view.migration, view.schema_version) {
         (Some(_), Some(from)) => Some(PendingDocument {
             to: layer.kind().current_schema_version(),
-            layer,
+            source: Source::Layer(layer),
             path: view.path,
             from,
             notice: view.retention_notice,
@@ -76,7 +91,12 @@ impl MachineMigration {
         mut converted: impl FnMut(&PendingDocument),
     ) -> Result<(), ConfigError> {
         for document in &self.documents {
-            convert(home, &document.layer, Converter::UpgradeBoundary)?;
+            match &document.source {
+                Source::Layer(layer) => {
+                    convert(home, layer, Converter::UpgradeBoundary)?;
+                }
+                Source::Agents(revision) => super::_agents_file::upgrade(home, revision)?,
+            }
             converted(document);
         }
         Ok(())

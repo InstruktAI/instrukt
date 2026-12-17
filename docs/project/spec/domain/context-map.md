@@ -105,6 +105,13 @@ is on there; it adds no module, switch or connection.
 
 ### Context relationships
 
+For incoming conversation requests, runner supplies the receiver, transport
+to the declaring computer and local acceptance result. Company supplies
+provider verification, translation and the receiving connector lookup through
+runner's interface. Configuration supplies the route and the separate home
+declaration. These extend the existing customer / supplier relationships
+(`project/instrukt/design/architecture/homes`).
+
 Cold dialogue and retention extend the existing relationships. Runtime supplies
 neutral cold-source evidence and guarded purge/reconciliation to runner;
 company supplies dialogue membership and a hosted-home catalog through
@@ -209,19 +216,11 @@ project opted in to automatic review
 Fleet attention adds these crossings
 (`project/instrukt/spec/feature/runner/fleet-attention`):
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-| Supplier → customer | Relationship | Contract crossing the boundary |
-| --- | --- | --- |
-| runner → work | Customer / Supplier | The fleet-attention contract, called inside work's transaction for each change it makes on this computer to a todo's status, hold or attempts, with that change's facts; the runner decides the conditions and appends their events |
-| work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an attention episode |
-| workflow → runner | Customer / Supplier | Whether a claimed todo waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
-<!-- change:hold-records-who-it-waits-on -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | runner → work | Customer / Supplier | The fleet-attention contract, called inside work's transaction for each change it makes on this computer to a todo's status, hold or attempts, with that change's facts; the runner decides the conditions and appends their events |
 | work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an attention episode |
 | workflow → runner | Customer / Supplier | Whether a claimed todo is held and whether it waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 Maintenance attention adds these crossings
 (`project/instrukt/spec/feature/runner/maintenance-attention`):
@@ -232,6 +231,10 @@ Maintenance attention adds these crossings
 | repository → runner | Customer / Supplier | Each hook's last run in a repository — the outcome of the sync it started and of its graph handoff — through the hook-status query behind `instrukt hooks status` |
 | work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request lookup and opening answer that GitHub cannot be asked apart from a refusal, as the proposal credential's readiness does |
 | runner → workflow | Published language | The project `instrukt.upkeep.*` families wake the project's integrator, a company home's included; they authorize nothing by themselves |
+
+Runtime also supplies work with the publishable conversation address for a
+session reference through `project/instrukt/spec/feature/runtime/adapter`.
+Work selects the session for `project/instrukt/spec/feature/work/github-record`.
 
 The evaluation report across computers adds these crossings
 (`project/instrukt/spec/feature/work/eval-report`). The runner owns the fleet
@@ -412,7 +415,7 @@ their contracts are `project/instrukt/spec/feature/work/github-record`,
 | --- | --- | --- |
 | configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` (including resolved optional `api_key` secret) whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
 | screening → work | Customer / Supplier | Internal stateless per-comment safety screening (`instrukt-screening::is_safe` with `CallerWait::Within(Duration::ZERO)` via the host-supplied outside gate, invoked outside every lock) for outside GitHub thread context comments |
-| workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
+| workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
 | runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
 | work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
 <!-- change:llm-endpoint-failover -->

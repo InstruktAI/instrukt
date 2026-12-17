@@ -2,7 +2,7 @@
 //! succession helpers for keyed company conversation delivery.
 use std::path::PathBuf;
 
-use instrukt_connector::{Captured, ConversationDisplay, Incoming, Sender};
+use instrukt_connector::{ConversationDisplay, Incoming, Sender};
 use instrukt_core::config::{Admitted, Agents, COMPANY_AGENT_ROLE, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{RoleName, SessionRef, SnippetId};
@@ -18,7 +18,9 @@ use instrukt_runner::state::{self, RunnerState};
 use jiff::{SignedDuration, Timestamp};
 
 use super::_attachments::PreparedAttachment;
+use super::_binding::provider_conversation;
 use super::_cold_history::packet_for;
+use super::_context::{Captured, effective_attachments};
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
 use super::_intake::conversation_title;
@@ -99,7 +101,9 @@ pub(super) fn assignment(
     let role = c.role.as_str();
     let capabilities = admitted.agents().capabilities(role)?.describe();
     let scope_line = match c.session_scope {
-        SessionScope::Conversation => format!("Conversation: {}", c.conversation),
+        SessionScope::Conversation => {
+            format!("Conversation: {}", provider_conversation(&c.conversation))
+        }
         SessionScope::Company => {
             "Session scope: company (shared across admitted conversations on this connector)"
                 .to_owned()
@@ -152,9 +156,10 @@ pub(super) fn frame_delivery(
     captured: &Captured,
     attachments: &[PreparedAttachment],
 ) -> Result<FramedDelivery, ConversationError> {
+    let display_conversation = provider_conversation(&incoming.conversation);
     let (boundary, base_content) = framed(&FramedInput {
         connector: &c.connector,
-        conversation: &incoming.conversation,
+        conversation: display_conversation,
         sender: &sender.name,
         sender_email: sender.email.as_deref(),
         is_admin: sender.is_admin,
@@ -168,13 +173,16 @@ pub(super) fn frame_delivery(
         ConversationDisplay::Channel(channel) => format!("#{channel}"),
         ConversationDisplay::Direct(name) => format!("DM with {name}"),
     });
+    let fallback = captured.fallback_label.as_deref();
+    let effective = effective_attachments(captured, incoming);
     let title = conversation_title(
         c.company.as_str(),
         captured.display.as_ref(),
+        fallback,
         &captured.text,
-        &incoming.attachments,
+        effective,
     );
-    let default_title = conversation_title(c.company.as_str(), None, "", &[]);
+    let default_title = conversation_title(c.company.as_str(), None, fallback, "", &[]);
     let company_title = format!("{} · {}", c.company, c.connector);
     set_binding_display_title(
         state,
@@ -188,7 +196,7 @@ pub(super) fn frame_delivery(
     let content = match c.session_scope {
         SessionScope::Conversation => base_content,
         SessionScope::Company => {
-            let safe_conversation = envelopes::control_field(&incoming.conversation);
+            let safe_conversation = envelopes::control_field(display_conversation);
             let mut body = format!(
                 "Company conversation turn\nConnector: {}\nConversation: {safe_conversation}\nDirect: {}\n",
                 envelopes::control_field(&c.connector),
@@ -308,7 +316,7 @@ pub(super) fn is_misplaced_idle(error: &ConversationError) -> bool {
 fn display_title_for(state: &RunnerState, c: &Conversation) -> Result<String, ConversationError> {
     let default_title = match c.session_scope {
         SessionScope::Company => format!("{} · {}", c.company, c.connector),
-        SessionScope::Conversation => conversation_title(c.company.as_str(), None, "", &[]),
+        SessionScope::Conversation => conversation_title(c.company.as_str(), None, None, "", &[]),
     };
     Ok(state
         .read(|conn, path| {
@@ -338,6 +346,21 @@ pub(super) struct DeliveryContext<'a> {
     pub session_attribution: Option<&'a dyn instrukt_runner::interfaces::SessionAttribution>,
 }
 
+fn role_choices(
+    admitted: &Admitted,
+    c: &Conversation,
+) -> Result<Vec<instrukt_core::config::AgentSelection>, ConversationError> {
+    let company = &admitted
+        .company(&c.company)
+        .ok_or_else(|| {
+            ConversationError::Refused(format!("company {} is not admitted", c.company))
+        })?
+        .config;
+    Ok(admitted
+        .agents()
+        .select(Some(c.role.as_str()), company.profiles()?.as_deref())?)
+}
+
 /// Start a brand-new keyed conversation session for `incoming` (the opening
 /// turn of binding `c`). Persists `conversation_turns` with `attempt_status =
 /// 'dispatched'` before runtime I/O and backfills `dispatch_command_id` and
@@ -359,7 +382,8 @@ pub(super) fn start_conversation_session(
     } = *ctx;
     let state = RunnerState::new(home);
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
-    let request = match &c.request {
+    let choices = role_choices(admitted, c)?;
+    let mut request = match &c.request {
         Some(raw) => serde_json::from_str::<RuntimeStart>(raw)?,
         None => {
             let index = GlobalIndex::load_readable(home)?.unwrap_or_default();
@@ -367,32 +391,18 @@ pub(super) fn start_conversation_session(
                 .id
                 .clone();
             let checkout: PathBuf = home.company_dir(&c.company);
-            let company = &admitted
-                .company(&c.company)
-                .ok_or_else(|| {
-                    ConversationError::Refused(format!(
-                        "company `{}` is not admitted; `instrukt config validate --company {}` names why",
-                        c.company, c.company
-                    ))
-                })?
-                .config;
-            let config = admitted.global();
-            let preferences = instrukt_runner::agents::role_order(
-                config,
-                None,
-                Some(c.role.as_str()),
-                company.profiles()?.as_deref(),
-            )?;
-            let selection = instrukt_runner::agents::selections(config, home, &preferences, now)?
-                .into_iter()
-                .next();
+            let selection = Some(instrukt_runner::agents::select(
+                home,
+                &choices,
+                adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+                now,
+            )?);
             let brief = format!(
                 "{}\n{}",
                 assignment(admitted, c, &procedure)?,
                 framed.content
             );
             let request = RuntimeStart {
-                preferences,
                 selection,
                 selection_evidence: Some(
                     adapter.selection_realization(SelectionOperation::ThreadStart),
@@ -404,7 +414,7 @@ pub(super) fn start_conversation_session(
                 worktree: None,
                 launch_modes: None,
                 native_launch: None,
-                profiles: instrukt_runner::runtime::Profiles(Some(admitted.shared_agents())),
+                candidates: None,
             };
             let request_json = serde_json::to_string(&request)?;
             set_binding_request(
@@ -418,6 +428,7 @@ pub(super) fn start_conversation_session(
         }
     };
 
+    request.candidates = Some(choices);
     let packet_ref =
         packet_for(&request.brief, &framed.boundary).or_else(|| framed.packet_ref.clone());
     let turn_key = TurnKey {
@@ -438,11 +449,12 @@ pub(super) fn start_conversation_session(
             dispatch_command_id: None,
             boundary: &framed.boundary,
             packet_ref: packet_ref.as_deref(),
+            reply_reference: incoming.reply_reference.as_deref(),
             now,
         },
     )?;
 
-    let thread = keyed::start(
+    let keyed::Launch { thread, selection } = keyed::start(
         adapter,
         &RuntimeAssignment {
             bindings: None,
@@ -464,7 +476,7 @@ pub(super) fn start_conversation_session(
         home,
         thread.session.clone(),
         c.role.clone(),
-        request.selection.as_ref(),
+        selection.as_ref(),
         instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
         now,
     );
@@ -536,6 +548,7 @@ pub(super) fn send_to_bound_session(
                     dispatch_command_id: Some(&framed.command_id),
                     boundary: &framed.boundary,
                     packet_ref: framed.packet_ref.as_deref(),
+                    reply_reference: incoming.reply_reference.as_deref(),
                     now,
                 },
             )
@@ -653,6 +666,7 @@ pub(super) fn execute_succeed(
         None => keyed::request(home, adapter, &c.semantic_key)?,
     };
     let original = request.clone();
+    request.candidates = Some(role_choices(admitted, c)?);
     request.title = display_title_for(state, c)?;
     let replace_brief = if c.needs_explicit_rollover {
         request.brief = fresh_rollover_brief(home, admitted, c)?;
@@ -663,7 +677,7 @@ pub(super) fn execute_succeed(
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("successor has no owner-retained native ID".into())
     })?;
-    let thread = keyed::succeed(
+    let keyed::Launch { thread, selection } = keyed::succeed(
         adapter,
         &FollowupAssignment {
             bindings: None,
@@ -682,7 +696,7 @@ pub(super) fn execute_succeed(
         home,
         thread.session,
         c.role.clone(),
-        request.selection.as_ref(),
+        selection.as_ref(),
         instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
         now,
     );
@@ -705,12 +719,13 @@ pub(super) fn execute_rollover(
         None => keyed::request(home, adapter, &c.semantic_key)?,
     };
     let original = request.clone();
+    request.candidates = Some(role_choices(admitted, c)?);
     request.title = display_title_for(state, c)?;
     request.brief = fresh_rollover_brief(home, admitted, c)?;
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("rollover has no owner-retained native ID".into())
     })?;
-    let thread = keyed::rollover_present_idle(
+    let keyed::Launch { thread, selection } = keyed::rollover_present_idle(
         adapter,
         &FollowupAssignment {
             bindings: None,
@@ -729,7 +744,7 @@ pub(super) fn execute_rollover(
         home,
         thread.session,
         c.role.clone(),
-        request.selection.as_ref(),
+        selection.as_ref(),
         instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
         now,
     );
@@ -743,6 +758,9 @@ pub(super) enum DispatchStep {
         session: SessionRef,
         command_id: Option<String>,
     },
+    /// The effective receiving session changed under the binding lock after
+    /// framing; return to the outer loop to recapture and reframe before sending.
+    ReceiverChanged,
     WaitHealthy,
     Failed(String),
 }
@@ -791,6 +809,9 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
         }
         Ok(None) => {}
         Err(error) => return DispatchStep::Failed(diagnostic_for(adapter, &error)),
+    }
+    if current.session != binding.session {
+        return DispatchStep::ReceiverChanged;
     }
 
     let current_ctx = DeliveryContext {

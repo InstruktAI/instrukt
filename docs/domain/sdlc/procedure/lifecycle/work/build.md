@@ -13,6 +13,9 @@ parameters:
 ## Required reads
 
 - sdlc
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/procedure/blast-radius-discovery](../../blast-radius-discovery.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/principle/module-depth](../../../principle/module-depth.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)
@@ -54,6 +57,10 @@ Apply the testing contract (`sdlc/policy/testing`) and the project's testing
 ruling to every testing instruction below. Author or change tests only where permitted. Suite execution belongs to
 the integration gate; project-owned hooks and CI retain their own checks. When no tests apply, report `N/A`
 with the governing contract.
+
+Before building binaries or containers, confirm at least 20 GiB of free
+disk space. If space falls below that floor before or during a build, follow
+the reclamation and stop conditions in `general/policy/shared-machine-resources`.
 
 **Remediation round.** When your brief names a findings artifact
 (`review-findings`, `verification-findings`, or the failure an integrate

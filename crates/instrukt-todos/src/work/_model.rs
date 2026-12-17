@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub use instrukt_core::ids::TodoId;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_runner::interfaces::{AgentPreference, CatchUp, TaskSchedule, TodoKind};
+use instrukt_runner::interfaces::{CatchUp, TaskSchedule, TodoKind};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -146,8 +146,6 @@ pub struct TodoRecord {
     pub schedule: Option<TaskSchedule>,
     #[serde(default)]
     pub catch_up: CatchUp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<AgentPreference>,
     /// The work branch recorded at build start, for the linked pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -234,6 +232,35 @@ impl TodoRecord {
                     | StampFact::FinalizeReady { .. }
             )
         })
+    }
+
+    /// The conversation of the orchestrator that currently holds, or last held,
+    /// this todo's claim (`github-record`, UC-GR19).
+    ///
+    /// Prefers a named claimant backed by an orchestrator driver binding; when
+    /// the claim is cleared or unassigned, selects the latest successfully
+    /// bound orchestrator driver in record order even after release. A
+    /// non-driver claim never identifies an orchestrator on its own.
+    pub fn orchestrator_session(&self) -> Option<&SessionRef> {
+        let orchestrator_role =
+            RoleName::parse(instrukt_core::config::TODO_ORCHESTRATOR_ROLE).ok()?;
+        let is_driver = |binding: &&Binding| {
+            super::_ports::matches_driver_role(&binding.role, &orchestrator_role)
+                && binding.attempt.assignment == instrukt_runner::interfaces::AssignmentKind::Driver
+                && binding.attempt.failed_at.is_none()
+        };
+        if let Some(claimed) = self.claim.as_ref().and_then(|claim| claim.session.as_ref()) {
+            return self
+                .bindings
+                .iter()
+                .any(|binding| is_driver(&binding) && binding.session.as_ref() == Some(claimed))
+                .then_some(claimed);
+        }
+        self.bindings
+            .iter()
+            .rev()
+            .filter(is_driver)
+            .find_map(|binding| binding.session.as_ref())
     }
 
     /// The next record-order number, for an artifact version or stamp
@@ -418,6 +445,8 @@ pub struct Attempt {
     pub failure_workspace: Option<String>,
     pub failed_at: Option<Timestamp>,
     pub released_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_run: Option<instrukt_runner::interfaces::TaskRunAuthorization>,
 }
 
 /// A released dispatch hold.
@@ -595,5 +624,101 @@ mod tests {
         assert!(TodoId::parse(&"a".repeat(32)).is_some());
         assert!(TodoId::parse(&"a".repeat(31)).is_none());
         assert!(TodoId::parse(&"A".repeat(32)).is_none());
+    }
+
+    fn session(id: &str) -> SessionRef {
+        SessionRef::parse(&format!("t3:{id}")).unwrap()
+    }
+
+    fn binding(
+        role: &str,
+        assignment: instrukt_runner::interfaces::AssignmentKind,
+        sess: Option<&str>,
+        released: bool,
+        failed: bool,
+    ) -> Binding {
+        let ts = Some(Timestamp::from_second(10).unwrap());
+        Binding {
+            role: RoleName::parse(role).unwrap(),
+            session: sess.map(session),
+            worktree: None,
+            attempt: Attempt {
+                assignment,
+                released_at: released.then_some(ts).flatten(),
+                failed_at: failed.then_some(ts).flatten(),
+                ..Attempt::default()
+            },
+        }
+    }
+
+    #[test]
+    fn orchestrator_session_prefers_named_driver_claimant_over_later_binding() {
+        use instrukt_runner::interfaces::AssignmentKind::Driver;
+        let mut record = reflected(2, None, None);
+        record.bindings = vec![
+            binding("todo-orchestrator", Driver, Some("s1"), false, false),
+            binding("todo-orchestrator", Driver, Some("s2"), true, false),
+        ];
+        record.claim.as_mut().unwrap().session = Some(session("s1"));
+        assert_eq!(record.orchestrator_session(), Some(&session("s1")));
+    }
+
+    #[test]
+    fn orchestrator_session_follows_replacement_after_release() {
+        use instrukt_runner::interfaces::AssignmentKind::Driver;
+        let mut record = reflected(2, None, None);
+        record.claim = None;
+        record.bindings = vec![
+            binding("work-orchestrator", Driver, Some("s1"), true, false),
+            binding("todo-orchestrator", Driver, Some("s2"), true, false),
+        ];
+        assert_eq!(record.orchestrator_session(), Some(&session("s2")));
+    }
+
+    #[test]
+    fn orchestrator_session_skips_later_workers_unbound_reservations_and_failed_starts() {
+        use instrukt_runner::interfaces::AssignmentKind::{Child, Driver, Workspace};
+        let mut record = reflected(2, None, None);
+        // Unassigned runner claim stays on record; latest bound driver (including legacy work-orchestrator) wins.
+        record.bindings = vec![
+            binding("work-orchestrator", Driver, Some("s1"), true, false),
+            binding("builder", Workspace, Some("w1"), false, false),
+            binding("build-reviewer", Child, Some("r1"), false, false),
+            binding("todo-orchestrator", Driver, None, false, false),
+            binding("todo-orchestrator", Driver, Some("s2"), false, true),
+        ];
+        assert_eq!(record.orchestrator_session(), Some(&session("s1")));
+    }
+
+    #[test]
+    fn orchestrator_session_returns_none_without_qualifying_driver() {
+        use instrukt_runner::interfaces::AssignmentKind::{Driver, Task, Workspace};
+        let mut record = reflected(2, None, None);
+        record.claim = None;
+        record.bindings = vec![
+            binding("prepare-orchestrator", Driver, Some("prep"), true, false),
+            binding("task-runner", Task, Some("task"), true, false),
+            binding("builder", Workspace, Some("w1"), true, false),
+        ];
+        assert_eq!(record.orchestrator_session(), None);
+    }
+
+    #[test]
+    fn orchestrator_session_returns_none_for_non_driver_claimant() {
+        use instrukt_runner::interfaces::AssignmentKind::Driver;
+        let mut record = reflected(2, None, None);
+        record.bindings = vec![binding(
+            "todo-orchestrator",
+            Driver,
+            Some("s1"),
+            true,
+            false,
+        )];
+        record.claim = Some(Claim {
+            machine: MachineId::parse(&"cd".repeat(16)).unwrap(),
+            session: Some(session("bare")),
+            at: Timestamp::from_second(20).unwrap(),
+        });
+        assert_eq!(record.orchestrator_session(), None);
     }
 }

@@ -2,7 +2,7 @@
 //! a caller sees, whose login a call carries, and the call itself over the
 //! network.
 //!
-//! The rules choose whose login a call needs; one [`LoginSource`] obtains it.
+//! The rules choose whose login a call needs; one `LoginSource` obtains it.
 //! The call path, the visibility rules and the removal of resolved values
 //! from output never depend on where a login comes from.
 
@@ -13,13 +13,15 @@ mod _id_token;
 mod _issuer_proof;
 mod _logins;
 mod _oauth;
-mod _obo;
+mod _operation;
+pub use _operation::{Access, Operation};
 mod _registrations;
 mod _sign_in_store;
 mod _tokens;
 
 use std::collections::BTreeMap;
 
+use _logins::StoredLogins;
 use instrukt_core::config::{ConfigError, Configuration, LayerKind, McpServer, SpeakerLogin};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
@@ -29,9 +31,8 @@ use serde_json::Value;
 
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
-pub use _logins::StoredLogins;
-pub use _oauth::{IngressCheckReport, check_ingress, sign_out};
-pub use _obo::{OboContext, SignInMode, authorize_obo};
+pub use _issuer_proof::sanitize_oauth_error_code;
+pub use _oauth::{IngressCheckReport, SignOut, check_ingress, sign_out};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
@@ -42,6 +43,8 @@ pub use _sign_in_store::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
+    #[error("{0}")]
+    Operation(String),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -86,18 +89,6 @@ pub enum McpError {
     Server { server: String, cause: String },
     #[error("MCP server `{server}` rejected the login (HTTP 401): {cause}")]
     Unauthorized { server: String, cause: String },
-    #[error("the on-behalf-of call is refused: {cause}")]
-    OboUnauthorized { cause: String },
-    #[error("the on-behalf-of call is refused: `{raw}` is not a valid canonical email address")]
-    OboInvalidEmail { raw: String },
-    #[error(
-        "the on-behalf-of call is refused: target member {target} has no usable login for MCP server `{server}` in company {company}; they must sign in or have a login configured first"
-    )]
-    OboMissingLogin {
-        target: String,
-        server: String,
-        company: String,
-    },
 }
 
 /// Where a server a caller sees is declared.
@@ -162,7 +153,7 @@ impl std::fmt::Display for Speaker {
 
 /// Whose login a call needs, as the rules decide it.
 #[derive(Debug, Clone, Copy)]
-pub enum Need<'a> {
+enum Need<'a> {
     /// The speaker's own login: the value of `credential` in their member
     /// entry of `company`.
     Speaker {
@@ -182,9 +173,9 @@ pub enum Need<'a> {
 /// A login a call carries: its value, and how output names it in place of
 /// that value.
 #[derive(Clone)]
-pub struct Login {
-    pub value: String,
-    pub label: String,
+struct Login {
+    value: String,
+    label: String,
 }
 
 impl std::fmt::Debug for Login {
@@ -196,7 +187,7 @@ impl std::fmt::Debug for Login {
 }
 
 /// Where a call obtains the login the rules ask for.
-pub trait LoginSource {
+trait LoginSource {
     /// The login `need` asks for, or the refusal naming what is missing.
     fn login(&self, need: Need<'_>) -> Result<Login, McpError>;
 }
@@ -204,20 +195,20 @@ pub trait LoginSource {
 /// What a caller sees: the scope, its servers by name and, for a session
 /// answering a person, that person.
 #[derive(Debug, Clone)]
-pub struct View {
+struct View {
     /// The company whose servers the caller sees; `None` for the machine.
-    pub company: Option<ProjectSlug>,
-    pub servers: BTreeMap<ProjectSlug, Visible>,
+    company: Option<ProjectSlug>,
+    servers: BTreeMap<ProjectSlug, Visible>,
     /// The speaker of the calling session's current turn, once established.
-    pub speaker: Option<Speaker>,
+    speaker: Option<Speaker>,
     /// Host-made outside-call meter for OAuth / DCR / identity probes.
-    pub meter: Option<instrukt_outside::CallMeter>,
+    meter: Option<instrukt_outside::CallMeter>,
     /// Caller label attributed to OAuth / DCR / identity probes made from this view.
-    pub caller: String,
+    caller: String,
 }
 
 /// What `caller`, with `--company` given as `asked`, sees.
-pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result<View, McpError> {
+fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result<View, McpError> {
     let company = match (&caller.session, &caller.company, asked) {
         (Some(_), Some(own), Some(asked)) if asked != own => {
             return Err(McpError::OtherCompany {
@@ -286,19 +277,55 @@ pub fn view(home: &Home, caller: &Caller, asked: Option<&ProjectSlug>) -> Result
     })
 }
 
+/// Only a ready login permits a request. Authorization links belong solely on the caller's output.
+enum CallLogin {
+    Ready(ReadyLogin),
+    Consent(Consent),
+}
+
+pub enum Consent {
+    Authorize(String),
+    Pending,
+    Exchanging,
+}
+
+struct ReadyLogin {
+    scrub: Scrub,
+    authorization: Option<String>,
+    grant: Option<_oauth::Grant>,
+}
+
+impl ReadyLogin {
+    fn stored(login: Option<Login>) -> CallLogin {
+        CallLogin::Ready(Self {
+            authorization: login.as_ref().map(|l| l.value.clone()),
+            scrub: Scrub::new(login),
+            grant: None,
+        })
+    }
+
+    /// Check the removal fence immediately before sending, outside the transport.
+    fn authorization(&self, home: &Home) -> Result<Option<&str>, McpError> {
+        if let Some(grant) = &self.grant {
+            grant.check(home)?;
+        }
+        Ok(self.authorization.as_deref())
+    }
+
+    fn signed_in(&self) -> bool {
+        self.grant.is_some()
+    }
+}
+
 impl View {
-    pub fn with_meter(
-        mut self,
-        meter: instrukt_outside::CallMeter,
-        caller: impl Into<String>,
-    ) -> Self {
+    fn with_meter(mut self, meter: instrukt_outside::CallMeter, caller: impl Into<String>) -> Self {
         self.meter = Some(meter);
         self.caller = caller.into();
         self
     }
     /// The server named `name`, or the refusal naming those this caller
     /// sees.
-    pub fn server(&self, name: &str) -> Result<&Visible, McpError> {
+    fn server(&self, name: &str) -> Result<&Visible, McpError> {
         ProjectSlug::parse(name)
             .ok()
             .and_then(|slug| self.servers.get(&slug))
@@ -318,7 +345,7 @@ impl View {
 
     /// The login a call to `visible` carries, obtained from `source`;
     /// `None` for an open server.
-    pub fn login(
+    fn login(
         &self,
         visible: &Visible,
         source: &dyn LoginSource,
@@ -350,6 +377,12 @@ impl View {
             // A call that has a speaker never carries the machine's login;
             // a speaker is only ever seen in a company's view, which offers
             // no machine-wide server that carries one.
+            (Origin::Machine, ..) if server.sign_in.is_some() => {
+                return Err(McpError::Server {
+                    server: server.name.to_string(),
+                    cause: "machine sign-in requires OAuth login resolution".into(),
+                });
+            }
             (Origin::Machine, _, None, None) => match &server.login {
                 Some(reference) => Need::Machine { reference },
                 None => return Ok(None),
@@ -362,96 +395,45 @@ impl View {
     /// Resolve a call's login and scrub list, supporting both stored credentials
     /// and `speaker_login: sign-in`.
     ///
-    /// `rejected_authorization` is the `Authorization` value the server just
+    /// `rejected_authorization` identifies the login the server just
     /// refused with HTTP 401, on a retry; a cached sign-in login other than
     /// that one is used as it is, since another call may already have renewed it.
-    pub fn resolve_call_login(
+    fn resolve_call_login(
         &self,
         home: &Home,
         visible: &Visible,
-        rejected_authorization: Option<&str>,
+        rejected_authorization: Option<&ReadyLogin>,
         now: Timestamp,
-    ) -> Result<(Scrub, Option<String>), McpError> {
-        self.resolve_call_login_for(
-            home,
-            visible,
-            self.speaker.as_ref(),
-            SignInMode::Interactive,
-            rejected_authorization,
-            now,
-        )
-    }
-
-    /// Resolve a call's login and scrub list for an explicit `target_speaker`
-    /// and [`SignInMode`]. Under [`SignInMode::ExistingOnly`] (admin `--obo`),
-    /// never falls back to administrator or company credentials and never
-    /// starts interactive sign-in.
-    pub fn resolve_call_login_for(
-        &self,
-        home: &Home,
-        visible: &Visible,
-        target_speaker: Option<&Speaker>,
-        mode: SignInMode,
-        rejected_authorization: Option<&str>,
-        now: Timestamp,
-    ) -> Result<(Scrub, Option<String>), McpError> {
+    ) -> Result<CallLogin, McpError> {
         if visible.server.is_open() {
-            return Ok((Scrub::default(), None));
+            return Ok(ReadyLogin::stored(None));
         }
-        if let (Origin::Company(company), SpeakerLogin::SignIn, Some(speaker)) = (
-            &visible.origin,
-            visible.server.speaker_login,
-            target_speaker,
-        ) {
-            let (header, scrub_items) =
-                _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
-                    home,
-                    company,
-                    server: &visible.server,
-                    speaker,
-                    mode,
-                    rejected_access_token: rejected_authorization
-                        .map(|value| value.strip_prefix("Bearer ").unwrap_or(value)),
-                    now,
-                    meter: self.meter.as_ref(),
-                    caller: self.caller.as_str(),
-                })?;
-            return Ok((Scrub::new(scrub_items), Some(header.value)));
-        }
-        if let (Origin::Company(company), SpeakerLogin::Stored, Some(credential), Some(speaker)) = (
-            &visible.origin,
-            visible.server.speaker_login,
-            &visible.server.credential,
-            target_speaker,
-        ) {
-            let login = StoredLogins::new(home)
-                .login(Need::Speaker {
-                    company,
-                    speaker,
-                    credential,
-                })
-                .map_err(|err| match err {
-                    McpError::MissingSpeakerLogin { .. } if mode == SignInMode::ExistingOnly => {
-                        McpError::OboMissingLogin {
-                            target: speaker
-                                .email
-                                .clone()
-                                .unwrap_or_else(|| speaker.name.clone()),
-                            server: visible.server.name.to_string(),
-                            company: company.to_string(),
-                        }
-                    }
-                    other => other,
-                })?;
-            let value = login.value.clone();
-            return Ok((Scrub::new([login]), Some(value)));
-        }
-        if mode == SignInMode::ExistingOnly {
-            return Ok((Scrub::default(), None));
+        let owner = match (&visible.origin, self.speaker.as_ref()) {
+            (Origin::Company(company), Some(speaker))
+                if visible.server.speaker_login == SpeakerLogin::SignIn =>
+            {
+                Some(_oauth::Owner::Company(company, speaker))
+            }
+            (Origin::Machine, None)
+                if visible.server.sign_in.is_some() && self.company.is_none() =>
+            {
+                Some(_oauth::Owner::Operator)
+            }
+            _ => None,
+        };
+        if let Some(owner) = owner {
+            return _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
+                home,
+                owner,
+                server: &visible.server,
+                rejected: rejected_authorization,
+                now,
+                meter: self.meter.as_ref(),
+                caller: self.caller.as_str(),
+            });
         }
         let login = self.login(visible, &StoredLogins::new(home))?;
-        let value = login.as_ref().map(|login| login.value.clone());
-        Ok((Scrub::new(login), value))
+        Ok(ReadyLogin::stored(login))
     }
 }
 
@@ -486,7 +468,12 @@ pub struct Scrub {
 }
 
 impl Scrub {
-    pub fn new(logins: impl IntoIterator<Item = Login>) -> Self {
+    fn merge(mut self, other: Self) -> Self {
+        self.logins.extend(other.logins);
+        self
+    }
+
+    fn new(logins: impl IntoIterator<Item = Login>) -> Self {
         Self {
             logins: logins
                 .into_iter()

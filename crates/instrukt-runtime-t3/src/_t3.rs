@@ -87,11 +87,20 @@ impl T3 {
     }
 
     fn call(&self, args: &[&str], input: Option<&str>) -> Result<String, RuntimeError> {
+        self.call_within(args, input, self.timeout)
+    }
+
+    fn call_within(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, RuntimeError> {
         let mut invocation = Invocation::program("t3", args);
         if let Some(input) = input {
             invocation = invocation.input(input.as_bytes());
         }
-        let result = invocation.run(self.timeout)?;
+        let result = invocation.run(timeout)?;
         if !result.success {
             return Err(failure(
                 args.get(1).copied().unwrap_or("thread"),
@@ -119,10 +128,22 @@ impl T3 {
     }
 
     fn show(&self, session: &SessionRef, limit: usize) -> Result<Shown, RuntimeError> {
+        self.show_within(session, limit, self.timeout)
+            .map_err(ShowError::into_runtime)
+    }
+
+    fn show_within(
+        &self,
+        session: &SessionRef,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Shown, ShowError> {
         if session.runtime.as_str() != "t3" {
-            return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
+            return Err(ShowError::Unavailable(RuntimeError::UnknownRuntime(
+                session.runtime.to_string(),
+            )));
         }
-        let result = self.call(
+        let result = self.call_within(
             &[
                 "thread",
                 "show",
@@ -133,37 +154,9 @@ impl T3 {
                 session.id.as_str(),
             ],
             None,
+            timeout,
         );
-        let out = match result {
-            Err(RuntimeError::Failed { detail, .. })
-                if detail.trim() == format!("Thread {} is no longer available.", session.id) =>
-            {
-                return Err(RuntimeError::ThreadNotFound {
-                    thread_id: session.id.to_string(),
-                });
-            }
-            result => result?,
-        };
-        let shown: Shown =
-            serde_json::from_str(&out).map_err(|e| RuntimeError::InvalidResponse {
-                runtime: "t3".into(),
-                operation: "show".into(),
-                category: match e.classify() {
-                    serde_json::error::Category::Io => "io",
-                    serde_json::error::Category::Syntax => "syntax",
-                    serde_json::error::Category::Data => "data",
-                    serde_json::error::Category::Eof => "eof",
-                },
-                line: e.line(),
-                column: e.column(),
-            })?;
-        if shown.thread.thread_id != session.id.as_str() {
-            return Err(failure("show", "response identifies a different thread"));
-        }
-        if shown.thread.pending_request_count.is_none() || shown.thread.archived.is_none() {
-            return Err(failure("show", "missing observation metadata"));
-        }
-        Ok(shown)
+        parse_show_outcome(result, session.id.as_str())
     }
 
     fn create_thread_inner(
@@ -682,6 +675,24 @@ impl RuntimeAdapter for T3 {
         Ok(extract_http_link(&shown.thread.details))
     }
 
+    fn publishable_thread_link(&self, session: &SessionRef) -> Option<String> {
+        match decide_publishable_link(
+            self.show_within(session, 0, self.default_read_timeout()),
+            session.id.as_str(),
+        ) {
+            PublishableLinkDecision::Resolved(link) => link,
+            PublishableLinkDecision::ContractViolation(err) => {
+                let diagnostic = self.diagnostic("publishable_thread_link", &err);
+                tracing::error!(
+                    event = "t3_publishable_thread_link_contract_violation",
+                    %diagnostic,
+                    "t3 thread show violated the observation contract during publishable link lookup"
+                );
+                None
+            }
+        }
+    }
+
     fn purge_capability(&self) -> Result<&dyn instrukt_runtime::purge::Purge, RuntimeError> {
         Ok(self)
     }
@@ -903,6 +914,118 @@ fn project_title(root: &Path, home: &Home) -> Option<String> {
         .map(|repository| repository.to_string())
 }
 
+#[derive(Debug)]
+enum ShowError {
+    Unavailable(RuntimeError),
+    ContractViolation(RuntimeError),
+}
+
+impl ShowError {
+    fn into_runtime(self) -> RuntimeError {
+        match self {
+            Self::Unavailable(err) | Self::ContractViolation(err) => err,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum PublishableLinkDecision {
+    Resolved(Option<String>),
+    ContractViolation(RuntimeError),
+}
+
+fn parse_show_outcome(
+    command: Result<String, RuntimeError>,
+    expected_thread_id: &str,
+) -> Result<Shown, ShowError> {
+    let out = command.map_err(|err| match err {
+        RuntimeError::Failed { detail, .. }
+            if detail.trim() == format!("Thread {expected_thread_id} is no longer available.") =>
+        {
+            ShowError::Unavailable(RuntimeError::ThreadNotFound {
+                thread_id: expected_thread_id.to_owned(),
+            })
+        }
+        err => ShowError::Unavailable(err),
+    })?;
+    let shown: Shown = serde_json::from_str(&out).map_err(|e| {
+        ShowError::ContractViolation(RuntimeError::InvalidResponse {
+            runtime: "t3".into(),
+            operation: "show".into(),
+            category: match e.classify() {
+                serde_json::error::Category::Io => "io",
+                serde_json::error::Category::Syntax => "syntax",
+                serde_json::error::Category::Data => "data",
+                serde_json::error::Category::Eof => "eof",
+            },
+            line: e.line(),
+            column: e.column(),
+        })
+    })?;
+    if shown.thread.thread_id != expected_thread_id {
+        return Err(ShowError::ContractViolation(RuntimeError::Observation(
+            "t3 show response identifies a different thread".into(),
+        )));
+    }
+    if shown.thread.pending_request_count.is_none() || shown.thread.archived.is_none() {
+        return Err(ShowError::ContractViolation(RuntimeError::Observation(
+            "t3 show response is missing observation metadata".into(),
+        )));
+    }
+    Ok(shown)
+}
+
+fn decide_publishable_link(
+    show: Result<Shown, ShowError>,
+    expected_thread_id: &str,
+) -> PublishableLinkDecision {
+    match show {
+        Ok(shown) => PublishableLinkDecision::Resolved(extract_publishable_hosted_link(
+            &shown.thread.details,
+            expected_thread_id,
+        )),
+        Err(ShowError::Unavailable(_)) => PublishableLinkDecision::Resolved(None),
+        Err(ShowError::ContractViolation(err)) => PublishableLinkDecision::ContractViolation(err),
+    }
+}
+
+// Matches T3's `hostedSegment`: only ASCII alphanumerics, `-`, and `_` stay unescaped.
+const HOSTED_SEGMENT: &percent_encoding::AsciiSet =
+    &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_');
+
+fn extract_publishable_hosted_link(
+    details: &serde_json::Map<String, serde_json::Value>,
+    expected_thread_id: &str,
+) -> Option<String> {
+    let raw = details
+        .get("link")?
+        .as_str()
+        .filter(|_| !expected_thread_id.is_empty())?;
+    let parsed = url::Url::parse(raw).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host_str() != Some("app.t3.codes")
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let mut segments = parsed.path_segments()?;
+    let (route, env_segment, _) = (segments.next()?, segments.next()?, segments.next()?);
+    if route != "threads" || segments.next().is_some() {
+        return None;
+    }
+    let env_id = uuid::Uuid::parse_str(env_segment).ok()?;
+    let encoded_thread = percent_encoding::utf8_percent_encode(expected_thread_id, HOSTED_SEGMENT);
+    let canonical = format!(
+        "https://app.t3.codes/threads/{}/{encoded_thread}",
+        env_id.hyphenated()
+    );
+    (raw == canonical && parsed.as_str() == canonical).then_some(canonical)
+}
+
 fn extract_http_link(details: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     let raw = details.get("link")?.as_str()?.trim();
     let parsed = url::Url::parse(raw).ok()?;
@@ -924,7 +1047,7 @@ fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_runtime::{NativeLaunch, Profiles, WorktreeRequest};
+    use instrukt_runtime::{NativeLaunch, WorktreeRequest};
 
     fn new_worktree_request() -> RuntimeStart {
         RuntimeStart {
@@ -935,7 +1058,6 @@ mod tests {
                 project_id: "project".into(),
                 existing_worktree: None,
             }),
-            preferences: Vec::new(),
             selection: None,
             selection_evidence: None,
             checkout: std::path::PathBuf::from("/checkout"),
@@ -947,7 +1069,7 @@ mod tests {
                 base: "base".into(),
                 branch: "parser/work".into(),
             }),
-            profiles: Profiles::default(),
+            candidates: None,
         }
     }
 
@@ -1044,6 +1166,129 @@ mod tests {
             extract_http_link(&link_details(serde_json::json!("javascript:alert(1)"))),
             None
         );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_preserves_delegated_percent_encoding() {
+        let id = "thread:delegated-task:command%3Amcp%3A00000000-0000-4000-8000-000000000001%3Adelegate-task%3A00000000-0000-4000-8000-000000000002";
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/thread%3Adelegated-task%3Acommand%253Amcp%253A00000000-0000-4000-8000-000000000001%253Adelegate-task%253A00000000-0000-4000-8000-000000000002";
+        let link = extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), id)
+            .expect("canonical delegated link must be admitted");
+        insta::assert_snapshot!(
+            link,
+            @"https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/thread%3Adelegated-task%3Acommand%253Amcp%253A00000000-0000-4000-8000-000000000001%253Adelegate-task%253A00000000-0000-4000-8000-000000000002"
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_link_to_different_thread() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/other-thread";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "expected-id"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_non_https_scheme() {
+        let raw = "http://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_private_authority() {
+        let raw = "https://my-host.local/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_credentials() {
+        let raw = "https://user:pass@app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_query() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1?x=1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_fragment() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1#frag";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_extra_path_segment() {
+        let raw = "https://app.t3.codes/threads/11111111-2222-4333-8444-555555555555/s1/extra";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_publishable_hosted_link_rejects_non_canonical_environment_uuid() {
+        let raw = "https://app.t3.codes/threads/11111111222243338444555555555555/s1";
+        assert_eq!(
+            extract_publishable_hosted_link(&link_details(serde_json::json!(raw)), "s1"),
+            None
+        );
+    }
+
+    #[test]
+    fn publishable_link_decision_returns_none_on_nonzero_show_exit() {
+        let decision = decide_publishable_link(
+            parse_show_outcome(Err(failure("show", "native command exited nonzero")), "s1"),
+            "s1",
+        );
+        assert!(matches!(decision, PublishableLinkDecision::Resolved(None)));
+    }
+
+    #[test]
+    fn publishable_link_decision_flags_malformed_show_json_as_contract_violation() {
+        let decision =
+            decide_publishable_link(parse_show_outcome(Ok("{not json".into()), "s1"), "s1");
+        assert!(matches!(
+            decision,
+            PublishableLinkDecision::ContractViolation(RuntimeError::InvalidResponse { .. })
+        ));
+    }
+
+    #[test]
+    fn publishable_link_decision_flags_wrong_thread_show_response_as_contract_violation() {
+        let raw = r#"{"thread":{"threadId":"other","title":"t","status":"idle","pendingRequestCount":0,"archived":false},"messages":[]}"#;
+        let decision = decide_publishable_link(parse_show_outcome(Ok(raw.into()), "s1"), "s1");
+        assert!(matches!(
+            decision,
+            PublishableLinkDecision::ContractViolation(RuntimeError::Observation(_))
+        ));
+    }
+
+    #[test]
+    fn publishable_link_decision_flags_missing_show_metadata_as_contract_violation() {
+        let raw = r#"{"thread":{"threadId":"s1","title":"t","status":"idle"},"messages":[]}"#;
+        let decision = decide_publishable_link(parse_show_outcome(Ok(raw.into()), "s1"), "s1");
+        assert!(matches!(
+            decision,
+            PublishableLinkDecision::ContractViolation(RuntimeError::Observation(_))
+        ));
     }
 
     #[test]

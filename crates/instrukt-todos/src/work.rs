@@ -47,6 +47,7 @@ mod _reflection_session;
 mod _session;
 mod _stamps;
 mod _store;
+mod _tasks;
 mod _withdrawal;
 mod _worktrees;
 
@@ -78,8 +79,8 @@ pub use _model::{
     TodoId, TodoRecord, TodoRef, Version,
 };
 pub use _ops::{
-    CreateRequest, ListEntry, Listing, Outcome, PrerequisiteView, RecordedWork, Selection,
-    StampOptions, TodoView, UpdateReport, UpdateRequest,
+    CreateRequest, ListEntry, Listing, ManualHold, Outcome, PrerequisiteView, RecordedWork,
+    Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;

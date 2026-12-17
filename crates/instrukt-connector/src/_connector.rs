@@ -8,11 +8,43 @@ use tokio::sync::watch;
 
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
-    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, Captured,
-    ConnectorError, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Incoming, Limits,
-    PermissionCheck, Place, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason,
-    ResolvedTarget, Status, TargetError, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
+    ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
+    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressOutcome, IngressRoute,
+    IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin, ReachableChannel,
+    ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, TargetError,
+    TargetSpec,
 };
+
+/// Core-owned context selection sink driven newest-first by
+/// [`Connector::capture`]. Keeps pagination and lazy enrichment inside the
+/// connector while keeping window boundaries, count, ordering, and omission
+/// exclusively in the conversation core.
+pub trait ContextSelector: Send {
+    /// Declare the connector's maximum number of earlier messages for this capture.
+    fn set_limit(&mut self, limit: usize);
+    /// Offer one earlier message strictly before the addressed trigger, newest first.
+    fn consider(&mut self, fact: &EarlierFact<'_>) -> ContextDecision;
+}
+
+/// Drive `selector` newest-first over a finite sequence of candidates, returning
+/// the accepted [`Earlier`] messages still in newest-first order.
+pub fn select_from_candidates(
+    selector: &mut dyn ContextSelector,
+    limit: usize,
+    candidates_newest_first: impl IntoIterator<Item = EarlierCandidate>,
+) -> Vec<Earlier> {
+    selector.set_limit(limit);
+    let mut selected = Vec::new();
+    for candidate in candidates_newest_first {
+        match selector.consider(&candidate.fact()) {
+            ContextDecision::Take => selected.push(candidate.message),
+            ContextDecision::Skip => {}
+            ContextDecision::Stop => break,
+        }
+    }
+    selected
+}
 
 /// The host's side of [`Connector::listen`].
 pub trait Inbox: Send + Sync {
@@ -40,6 +72,7 @@ pub trait Connector: Send + Sync {
         _message: &str,
         _attachment: &Attachment,
         _max_bytes: usize,
+        _context: RequestContext<'_>,
     ) -> Result<FetchedAttachment, AttachmentFetchError> {
         Err(AttachmentFetchError::NotPermitted)
     }
@@ -64,28 +97,41 @@ pub trait Connector: Send + Sync {
     }
     /// Whether `sender`, a provider identity, is one of the company's own.
     async fn admit(&self, sender: &str) -> Admission;
-    /// The addressed message `message` of `conversation` as the agent reads
-    /// it and the eligible earlier messages in its provider's context range.
+    /// Read `message` of `conversation` as the agent reads it and feed earlier
+    /// non-notice, non-private messages strictly before `message` newest-first
+    /// into `selector`, enriching and returning only the accepted records.
     async fn capture(
         &self,
         conversation: &str,
         message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError>;
-    /// Post one answer piece, returning the provider's optional id and posting time.
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError>;
-    /// Post the connector's fixed reply to someone who is not answered.
+        context: RequestContext<'_>,
+        selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError>;
+    /// Post one answer piece, optionally attaching opaque per-piece session
+    /// authorship evidence, returning the provider's optional id and posting time.
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        origin: Option<&PostOrigin>,
+        context: RequestContext<'_>,
+    ) -> Result<AnswerReceipt, AnswerError>;
+    /// Post the core-supplied fixed refusal `text` to someone who is not answered.
     async fn turn_away(
         &self,
         conversation: &str,
-        reason: RefusalReason,
+        text: &str,
+        context: RequestContext<'_>,
     ) -> Result<(), ConnectorError>;
-    /// Make one bounded post of the connector's fixed unavailable notice,
-    /// beginning with `member`'s mention. The caller records the attempt first.
+    /// Make one bounded post of the core-supplied unavailable notice `text`,
+    /// beginning with `member`'s provider mention. The caller records the attempt first.
     async fn unavailable_notice(
         &self,
         conversation: &str,
         member: &str,
+        text: &str,
+        context: RequestContext<'_>,
     ) -> Result<(), ConnectorError>;
     /// Send a private direct message to `recipient` (a provider user identity) with `text`,
     /// such as an MCP sign-in link or outcome notice. The connector tags it private so it
@@ -94,6 +140,7 @@ pub trait Connector: Send + Sync {
         &self,
         _recipient: &str,
         _text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         Err(DirectMessageError::Final(
             "this connector does not support direct messages".into(),
@@ -101,13 +148,24 @@ pub trait Connector: Send + Sync {
     }
     /// Where the status for `message` of `conversation` sits.
     fn place(&self, conversation: &str, message: &str) -> Place;
-    /// Show `state` at `place`, or clear what is shown there with `None`;
+    /// Show `text` at `place`, or clear what is shown there with `None`;
     /// best effort.
-    async fn status(&self, place: &Place, state: Option<&Status>) -> Result<(), ConnectorError>;
-    /// List reachable channels and full workspace members for this connector.
-    async fn list_targets(&self) -> Result<ReachableTargets, ConnectorError> {
+    async fn status(
+        &self,
+        place: &Place,
+        text: Option<&str>,
+        context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError>;
+    /// List full workspace members for this connector.
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
         Err(ConnectorError::new(
-            "this connector does not support listing targets",
+            "this connector does not support listing members",
+        ))
+    }
+    /// List reachable joined channels for this connector.
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support listing channels",
         ))
     }
     /// Resolve a target address (`email`, `#channel`, or raw conversation id)
@@ -125,6 +183,7 @@ pub trait SecretResolver: Send + Sync {
 }
 
 /// One channel provider.
+#[async_trait]
 pub trait Kind: Send + Sync {
     /// The fields its `connectors.<kind>` entry takes.
     fn declaration(&self) -> &'static Declaration;
@@ -136,4 +195,16 @@ pub trait Kind: Send + Sync {
         declared: &Declared,
         secrets: &dyn SecretResolver,
     ) -> Result<Box<dyn Connector>, ConnectorError>;
+    /// Verify and translate one inbound push HTTP delivery using ONLY the
+    /// public [`IngressRoute`] identity (no company secrets).
+    async fn verify_ingress(
+        &self,
+        _route: IngressRoute<'_>,
+        _authorization: Option<&str>,
+        _body: &[u8],
+    ) -> Result<IngressOutcome, IngressVerifyError> {
+        Err(IngressVerifyError::Malformed(
+            "this connector kind does not accept HTTP ingress".into(),
+        ))
+    }
 }

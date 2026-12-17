@@ -15,12 +15,21 @@ mod _connector;
 mod _declaration;
 mod _values;
 
-pub use _connector::{Connector, Inbox, Kind, SecretResolver};
-pub use _declaration::{Declaration, Declared, Field, Rule};
+pub use _connector::{
+    Connector, ContextSelector, Inbox, Kind, SecretResolver, select_from_candidates,
+};
+pub use _declaration::{
+    Declaration, Declared, Field, IdentifierFormat, Rule, Transport, canonical_registration,
+};
 pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
-    Captured, Clock, ConnectorError, ConversationDisplay, DirectMessageError, DirectMessageReceipt,
-    Earlier, FetchedAttachment, Incoming, Limits, PermissionCheck, Place, ReachableChannel,
-    ReachableMember, ReachableTargets, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget,
-    Sender, Status, TargetError, TargetKind, TargetSpec,
+    CONVERSATION_INGRESS_DEADLINE, CONVERSATION_INGRESS_MAX_BODY_BYTES,
+    CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES, CONVERSATION_INGRESS_MAX_HEADERS, CallMode,
+    CapturedSource, Clock, ConnectorError, ContextDecision, ContextScope, ConversationDisplay,
+    DirectMessageError, DirectMessageReceipt, Earlier, EarlierCandidate, EarlierFact,
+    FetchedAttachment, Incoming, IngressOutcome, IngressRoute, IngressVerifyError, Limits,
+    MAX_REPLY_REFERENCE_BYTES, OriginEvidence, OriginMalformed, PermissionCheck, Place, PostOrigin,
+    REPLY_REFERENCE_VERSION, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
+    RefusalReason, ReplyReferenceEnvelope, RequestContext, ResolvedTarget, Sender, Status,
+    TargetError, TargetKind, TargetSpec,
 };

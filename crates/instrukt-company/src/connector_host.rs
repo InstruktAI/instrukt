@@ -1,12 +1,13 @@
-//! The connector host of `instrukt run` (`slack-connector` and
-//! `conversations` specs): hosts and admits declared company connectors,
-//! manages their tasks and connection state, runs each connector's
-//! listen/reconnect loop publishing inbound messages directly to
-//! `INSTRUKT_CONVERSATIONS`, and delegates per-connection supervision workers
-//! (status, unavailable notices, private MCP sign-in DMs, and watermark
-//! reconnect read-back) to `_workers`. Each connector is opened from the
-//! admitted generation current at each pass, its secrets resolved from that
-//! generation: no connector reads a company's files.
+//! The connector host of `instrukt run` (`slack-connector`,
+//! `teams-conversations`, and `conversations` specs): hosts and admits
+//! declared company connectors (both outward-connection and push-route kinds),
+//! manages their tasks and connection state, runs each outward-connection
+//! connector's listen/reconnect loop publishing inbound messages directly to
+//! `INSTRUKT_CONVERSATIONS`, and delegates per-connector supervision workers
+//! (status, unavailable notices, private MCP sign-in DMs, permission rechecks,
+//! and watermark reconnect read-back for connection kinds) to `_workers`. Each
+//! connector is opened from the admitted generation current at each pass, its
+//! secrets resolved from that generation: no connector reads a company's files.
 mod _workers;
 
 use std::sync::Arc;
@@ -21,7 +22,9 @@ use instrukt_connector::{
     Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, PermissionCheck,
     SecretResolver,
 };
-use instrukt_core::config::{Admitted, AdmittedSecrets, Current, Env};
+use instrukt_core::config::{
+    Admitted, AdmittedConversationRoute, AdmittedSecrets, Current, Env, connector_declaration,
+};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
@@ -29,9 +32,7 @@ use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
-use crate::conversations::{
-    self, ConnectionState, EphemeralTracker, InboundConversationMessage, message_id,
-};
+use crate::conversations::{self, ConnectionState, EphemeralTracker, retain_incoming};
 
 /// The target every log statement of the host carries: the module the host
 /// and Slack shared before the cut, so the same settings select it.
@@ -86,17 +87,31 @@ pub trait Connectors: Send + Sync {
 pub struct ConnectorIdentity {
     entry: Value,
     secrets: AdmittedSecrets,
+    route: Option<AdmittedConversationRoute>,
+    is_push: bool,
 }
 
 fn identity(admitted: &Admitted, company: &ProjectSlug, key: &str) -> Option<ConnectorIdentity> {
-    let company = admitted.company(company)?;
-    let declared = company
+    let admitted_company = admitted.company(company)?;
+    let declared = admitted_company
         .connectors
         .iter()
         .find(|connector| connector.key == key)?;
+    let is_push =
+        connector_declaration(&declared.kind).is_some_and(|decl| decl.transport.is_push());
+    let route = if is_push {
+        // Push connectors require a matching admitted conversation route to
+        // become ready; a missing, removed, or withheld route withholds
+        // readiness and stops stale supervision immediately.
+        Some(admitted.conversation_route_for(company, key)?.clone())
+    } else {
+        None
+    };
     Some(ConnectorIdentity {
         entry: declared.entry.clone(),
-        secrets: company.secrets.clone(),
+        secrets: admitted_company.secrets.clone(),
+        route,
+        is_push,
     })
 }
 
@@ -183,7 +198,8 @@ impl Connectors for Directory {
 }
 
 /// A declared entry's fields as values: text as text, whole numbers as
-/// counts; what a field means is its kind's declaration.
+/// counts, and sequences of strings as identifier sets without flattening;
+/// what a field means is its kind's declaration.
 pub(crate) fn declared_values(entry: &Value) -> Declared {
     let mut declared = Declared::default();
     for (name, value) in entry.as_mapping().into_iter().flatten() {
@@ -194,6 +210,14 @@ pub(crate) fn declared_values(entry: &Value) -> Declared {
             declared.insert_text(name, text);
         } else if let Some(count) = value.as_u64() {
             declared.insert_count(name, count);
+        } else if let Some(seq) = value.as_sequence() {
+            let items: Option<Vec<String>> = seq
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect();
+            if let Some(items) = items {
+                declared.insert_set(name, items);
+            }
         }
     }
     declared
@@ -423,6 +447,7 @@ impl Connections {
             exited: Some(exit),
             wake: self.supervise.clone(),
         };
+        let is_push = identity.is_push;
         let admitted_identity = identity.clone();
         let task = self.runtime.spawn(async move {
             let _notice = notice;
@@ -441,7 +466,8 @@ impl Connections {
                     );
                 }
                 let result =
-                    _workers::supervise(Arc::clone(&connection), permission, shutdown).await;
+                    _workers::supervise(Arc::clone(&connection), permission, is_push, shutdown)
+                        .await;
                 connection
                     .connectors
                     .set_ready(&connection.company, &connection.key, None);
@@ -611,15 +637,7 @@ impl Inbox for HostInbox {
         let Connection {
             company, publisher, ..
         } = self.connection.as_ref();
-        let msg_id = message_id(company.as_str(), &incoming);
-        let payload = serde_json::to_vec(&InboundConversationMessage {
-            company: company.to_string(),
-            incoming,
-        })
-        .map_err(|error| ConnectorError::new(error.to_string()))?;
-        block_in_place(|| publisher.publish(&msg_id, payload))
-            .map_err(|error| ConnectorError::new(error.to_string()))?;
-        Ok(())
+        retain_incoming(publisher.as_ref(), company, incoming)
     }
 
     fn connected(&self) {
@@ -709,12 +727,20 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_entry_reaches_its_kind_as_text_and_counts() {
-        let entry: Value =
-            serde_yaml_ng::from_str("{app_token: '${A}', context_messages: 5}").unwrap();
+    fn a_declared_entry_reaches_its_kind_as_text_counts_and_sets() {
+        let entry: Value = serde_yaml_ng::from_str(
+            "{app_token: '${A}', context_messages: 5, admin_group_ids: ['grp-1', 'grp-2']}",
+        )
+        .unwrap();
         let declared = declared_values(&entry);
         assert_eq!(declared.text("app_token"), Some("${A}"));
         assert_eq!(declared.count("context_messages"), Some(5));
+        assert_eq!(
+            declared.set("admin_group_ids"),
+            Some(&["grp-1".to_owned(), "grp-2".to_owned()][..])
+        );
+        // Sets are never flattened into text.
+        assert_eq!(declared.text("admin_group_ids"), None);
     }
 
     #[test]
@@ -752,10 +778,9 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Condvar, Mutex};
 
-        use instrukt_connector::Declaration;
         use instrukt_core::config::{
             COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, NativeCapabilities,
-            RuntimeDeclaration, install_connector_declarations, install_runtime_declarations,
+            RuntimeDeclaration, install_runtime_declarations,
         };
 
         static RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
@@ -777,14 +802,6 @@ mod tests {
             legacy_history_normalizer: None,
         };
         static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
-        static SLACK_DECLARATION: Declaration = Declaration {
-            key: "slack",
-            message_chars: 12_000,
-            fields: &[],
-            setup: "",
-            manifest: None,
-        };
-        static CONNECTORS: [&Declaration; 1] = [&SLACK_DECLARATION];
 
         struct RecordingConnectors {
             opened: Arc<AtomicUsize>,
@@ -819,7 +836,7 @@ mod tests {
         }
 
         install_runtime_declarations(&RUNTIMES);
-        install_connector_declarations(&CONNECTORS);
+        crate::install_test_connectors();
 
         let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(root.path().to_path_buf());

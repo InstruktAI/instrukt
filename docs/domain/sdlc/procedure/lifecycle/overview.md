@@ -20,6 +20,7 @@ parameters:
 - [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
 - [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
+- [sdlc/policy/process-change-authority](../../policy/process-change-authority.md)
 
 ## Goal
 
@@ -47,7 +48,7 @@ table.
    handed-off SHA once its CI is green.
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
-   finalization), the task plan (required before `task-runner` executes a
+   finalization), the task plan (required before its preparer executes a
    `task` todo), and — when `workflow.irreversible_sign_off` is enabled for the
    project and a repository todo is classified irreversible — the todo's current
    preparation before build start and finalize hand-off (never carried). Each
@@ -59,7 +60,7 @@ table.
 Choose only the primitives that earn their keep for this todo's actual scope
 and blast radius. Every route is reversible: if a fast-tracked build discovers
 unexpected blast radius or needs a contract/spec rewrite, pause implementation
-and route to `planner`, `intaker`, or doc updates cleanly in the same
+and route to `planner`, your own intake, or doc updates cleanly in the same
 `<slug>/work` worktree.
 
 - **Bounded 5-minute bug or small localized change:**
@@ -114,8 +115,15 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `planner` records its proposal, releases the attempt with
      `instrukt todo stamp {slug} --role-complete`, and returns without drafting
      `implementation-plan` or filing children
-     (`sdlc/procedure/lifecycle/prepare/plan-draft`). Then
-     present the proposed partition to the human without dispatching
+     (`sdlc/procedure/lifecycle/prepare/plan-draft`). If `input` or `log` already
+     records a settled decision to keep the work as one todo — and a single
+     coherent plan with durable task boundaries satisfies
+     `sdlc/policy/definition-of-ready` — do not re-ask the human; send
+     `planner` back to draft that single plan against that recorded constraint
+     (if the decision was settled in the originating conversation but omitted
+     from `input`, record it in `input` or `log` under
+     `sdlc/policy/todo-creation-discipline` without re-asking the human).
+     Otherwise, present the proposed partition to the human without dispatching
      `plan-reviewer`, and keep your claim or place `--hold` until human
      release.
   3. Proceed to `builder` → independent `build-reviewer` and live verification
@@ -126,10 +134,13 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      `--finalize-ready` + `--unclaim` → `integrate`.
 
 - **Feature (`kind: feature`):**
-  1. Dispatch `intaker` (`sdlc/procedure/lifecycle/prepare/intake`) to author
-     `prd` (and pending feature-spec scenarios when applicable), then
+  1. Perform intake yourself, in this conversation with the human: read
+     `sdlc/procedure/lifecycle/prepare/intake` when you take this route and
+     author `prd` (and pending feature-spec material when applicable) in
+     `<slug>/work` while no workspace attempt is open. Then dispatch an
      independent `prd-reviewer`
-     (`sdlc/procedure/lifecycle/prepare/review-prd`).
+     (`sdlc/procedure/lifecycle/prepare/review-prd`) and handle its findings
+     as the PRD's author.
   2. Obtain the human's PRD approval. Present the reviewed PRD clearly, unclaim
      (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
      automatically when the approval arrives.
@@ -141,14 +152,31 @@ and route to `planner`, `intaker`, or doc updates cleanly in the same
      Step 4b substrate/prerequisite resolution on `BLOCKED` → `deferrer` →
      exact-SHA push + `--finalize-ready` + `--unclaim` → `integrate`.
 
-- **Task (`kind: task`):**
-  Tasks never create a git worktree. Draft `task-plan` directly, or delegate to
-  `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) as a
-  worktree-less child attempt (`instrukt todo attempt` / `bind` without
-  `--worktree`, `--branch`, or `--base`, completed via `--role-complete`), then
-  unclaim and wait for the human's approval. Once approved, the
-  runner dispatches `task-runner` (`sdlc/procedure/lifecycle/task/run-task`) on
-  schedule.
+- **Task (`kind: task`):** Use
+  `sdlc/procedure/lifecycle/task/prepare-task` directly or delegate to
+  `task-preparer` as a worktree-less child (`instrukt todo attempt` and
+  `bind` without `--worktree`, `--branch` or `--base`). Have the child
+  finish preparation with `--role-complete`. Keep its plan as written.
+  Present the plan and unclaim while awaiting human approval. The writer
+  can settle and remains responsible for execution. Never start an executor.
+  On a runner occurrence addressed to you as writer, read
+  `sdlc/procedure/lifecycle/task/run-task`
+  and follow it in this conversation. Do not start preparation again.
+
+### Starting model and step-down
+
+You start on the model intake needs, because a feature's intake is yours and
+comes first. Orchestrating the rest needs less. Keep the starting model while
+a feature's PRD approval is still open: you author and revise the PRD then,
+and a change request leaves the model as it is. In every other state step
+down under `general/procedure/switching-own-model`, to the `default` entry's
+candidate, as the last act of the turn you are in: for a feature the turn
+that records the human's PRD approval, for the other kinds your first turn.
+
+When you must author or revise a PRD after stepping down, for instance after
+a kind correction to `feature`, return to your own role's candidate the same
+way and author from your next turn when the human is in the conversation to
+start it. With no one to start that turn, author on the model you have.
 
 ### Waiting & Re-Dispatch Discipline
 
@@ -189,8 +217,9 @@ for exact flags; `general/policy/command-contract-read`):
   automatic build-entry hold after sign-off, stop cleanly — otherwise reclaim
   your claim with `instrukt todo work` from `<slug>/work` (or keep it if still
   held) and continue immediately — do not wait for the runner.
-- **Task (task-plan approval):** `kind: task` has no `<slug>/work`; leave the
-  claim released for scheduled `task-runner` dispatch.
+- **Task (task-plan approval):** Leave the task unclaimed for the runner
+  to wake its preparer when eligible. Approval requires no manual start,
+  schedule or renewed decision on the unchanged plan.
 
 ### Handling GitHub mentions
 
@@ -223,7 +252,7 @@ When a `[GitHub Mention]` turn arrives (optionally preceded by an
 - After answering a mention while a human approval gate remains open (or after
   recording task-plan approval on a `kind: task` todo), release the claim
   through `instrukt todo update` so the todo rests cleanly for the human or
-  scheduled `task-runner` dispatch; after recording PRD approval or
+  pickup by the runner; after recording PRD approval or
   irreversibility sign-off on repository work, inspect `instrukt todo show` —
   stop cleanly if `runner.autostart.work` placed an automatic build-entry hold,
   otherwise continue immediately.
@@ -281,8 +310,35 @@ When invoking a peer role or exchanging messages across sessions (for example
    `sdlc/policy/todo-creation-discipline` — including, for human-lineage work
    across every kind (`feature`, `change`, `bug`, `task`), the one read-only
    comparison against the authorizing human conversation via
-   `runtime.read_thread` and origin return via `runtime.message_peer`. For
-   repository work, then resolve the repository's canonical
+   `runtime.read_thread` and origin return via `runtime.message_peer`.
+
+   **Correct a feature/change mismatch.** You own the kind decision at that
+   audit, during your own intake and when the planner returns new evidence. Apply
+   `sdlc/policy/todo-creation-discipline` in either direction. For a settled
+   change, choose planning or the bounded fast track. A capability
+   needing product decisions goes to feature intake.
+   Once intake develops that intent, finish the feature route through PRD
+   approval. Keep adjacent suggestions outside the requested outcome.
+   On disagreement, resolve the specific premise before dispatch.
+
+   Before implementation, with no worker attempt outstanding, correct
+   a mismatch on the same todo with `instrukt todo update`.
+   Confirm the resulting kind and evidence in the ledger. Preserve existing
+   approvals only where current, including the human gate on any PRD still
+   present. On refusal or incompatible evidence, stop the affected work and
+   resolve the blocker without forcing the update or discarding evidence.
+   Once implementation starts the kind is fixed. Route any newly discovered
+   intent gap to its origin before acting on it.
+
+   A correction grants no permission to proceed. Recheck holds, dependencies,
+   approvals and effective `runner.autostart` for the resulting kind and
+   phase before continuing. For automatic dispatch, if the corrected route
+   cannot start preparation automatically, unclaim and stop for deliberate
+   pickup. At build entry honour the work gate. Neither the old dispatch
+   nor the kind change releases a hold. Resume from the ledger on the
+   corrected route.
+
+   For repository work, then resolve the repository's canonical
    default branch `<default-branch>` and `<canonical-ref>`, and handle all Git
    lookups and ancestry exit codes (`0` = ancestor, `1` = confirmed
    non-ancestor, other non-zero = fatal lookup error), using the exact rules in
@@ -354,7 +410,7 @@ When invoking a peer role or exchanging messages across sessions (for example
        reads from published canonical docs for untouched
        fills) without ad hoc merges during preparation.
 3. **Select and route the next primitive.** Every admitted role that shares
-   `<slug>/work` (`intaker`, `architect`, `planner`, `diagnoser`,
+   `<slug>/work` (`architect`, `planner`, `diagnoser`,
    `drift-analyzer`, `builder`, `build-reviewer`, `verifier`,
    `prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `deferrer`,
    `finalizer`) reserves each round with
@@ -516,20 +572,12 @@ When invoking a peer role or exchanging messages across sessions (for example
            - Exceeding this todo's frozen scope, file a tracked prerequisite
              substrate todo, preserve existing prerequisites with `--after`,
              and unclaim (`--unclaim`, without `--hold`) as above.
-         <!-- planned-change:hold-records-who-it-waits-on -->
-         - If blocked by external host tooling, missing private raw-evidence
-           storage for a public-repo workflow edit/bootstrap, or a brand-new
-           external paid/legal third-party credential, place an explicit hold
-           (`instrukt todo update {slug} --hold --reason "..."`) naming the
-           prerequisite or credential-pool request.
-         <!-- change:hold-records-who-it-waits-on -->
          - If blocked by external host tooling, missing private raw-evidence
            storage for a public-repo workflow edit/bootstrap, or a brand-new
            external paid/legal third-party credential, place an explicit hold
            with `instrukt todo update`, naming the prerequisite or
            credential-pool request and stating whether the hold waits on a
            person (`sdlc/policy/todo-creation-discipline`).
-         <!-- /planned-change:hold-records-who-it-waits-on -->
 5. **Finalize and hand off to `integrate`.** Confirm the worktree is clean,
    no workspace attempt is active, `origin/<slug>/work` matches the exact
    independently approved HEAD commit SHA, the ledger's handoff gate admits
@@ -567,8 +615,7 @@ When invoking a peer role or exchanging messages across sessions (for example
   disposition (`pass`, `tier_0_skip` or `hotfix_deferred`) bound to its
   `verification-findings`,
   `escape-assessment` for real-occurrence bugs, `--finalize-ready` handoff to
-  `integrate`, and released claim — or an approved `task-plan` ready for
-  `task-runner`.
+  `integrate`, and released claim — or an approved `task-plan` awaiting its preparer’s next eligible run.
 
 ## Recovery
 
@@ -585,7 +632,7 @@ When invoking a peer role or exchanging messages across sessions (for example
   disposition (Step 4b), push, and re-stamp `--finalize-ready`.
 
 - If pull-request co-review revises the build-review verdict to `changes_requested` after `--finalize-ready`, finalize readiness clears automatically (preserving `plan_review`) and the runner resumes this orchestrator with the converged `review-findings`. Route remediation through a `builder` round (`sdlc/procedure/lifecycle/fix-review-findings`), obtain fresh independent exact-SHA `build-reviewer` approval and live verification disposition (Step 4b), push, and re-stamp `--finalize-ready`.
-- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this orchestrator (updating preparation artifacts or routing to `intaker` / `planner` / `builder` as the scope change requires) — the reviewer never modifies todo intent directly.
+- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this orchestrator (revising the PRD yourself under `sdlc/procedure/lifecycle/prepare/intake`, updating other preparation artifacts, or routing to `planner` / `builder` as the scope change requires) — the reviewer never modifies todo intent directly.
 
 ## See also
 

@@ -28,6 +28,43 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 | Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
 | CI macOS-runner-only behavior (defects or checks that reproduce only on the GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) | GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at the pushed candidate commit | Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep) — trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs |
 
+### Conversation links in GitHub reflection
+
+In an isolated local slot, run the candidate tick with a disposable runtime
+and a loopback GitHub API. Observe the issue description and comments at
+that API across claim changes. Use synthetic identities. The loopback
+surface proves what leaves instrukt. It cannot establish how GitHub renders
+the link or what a connected or unconnected reader sees in a hosted client.
+Those checks need a disposable conversation and separate access contexts.
+
+### Machine MCP sign-in
+
+The local CLI and loopback ingress surfaces meet across separate command
+processes. In an isolated slot, use a synthetic host client and a loopback
+OAuth and MCP service with the candidate receiver and ephemeral NATS.
+Follow the command’s link through the receiver and check the identity
+observed by the service on a subsequent invocation. Keep the same isolated
+home across invocations so that only persisted credentials can bridge them.
+This covers the local boundary in `project/instrukt/spec/feature/runner/mcp-access`.
+It cannot establish vendor registration, real browser consent or the reach
+of revocation at a remote provider.
+
+### Teams conversation intake
+
+Use the local webhook and daemon slots with synthetic company declarations,
+temporary credentials and isolated NATS. Exercise the receiver on loopback.
+For split placement use separate roots, a TLS-first cluster endpoint and
+distinct local stores. Observe acceptance at the destination stream and
+delivery at the runtime boundary. A separate reply process uses that same
+destination home. Keep private keys and message bodies inside the slot
+(`sdlc/policy/security-awareness`).
+
+Signed exchanges with a controlled Microsoft service double exercise the
+client boundary. Keep production trust and endpoint checks intact. Record
+where the candidate binary cannot reach the double. There is no declared
+Teams sandbox. Local evidence cannot establish public routing, real consent,
+file sharing or preservation of bot identity and card content in history.
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,

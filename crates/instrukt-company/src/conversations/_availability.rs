@@ -1,9 +1,11 @@
 //! Unfinished work, working status, and in-memory unavailable notice intervals.
+use instrukt_connector::Status;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use jiff::Timestamp;
 
 use super::_ephemeral::EphemeralTracker;
+use super::_store::{AttemptStatus, TurnRecord};
 
 /// When a message's no-work interval opened, clamped at the message's admission.
 /// `None` while no confirmed failure keeps the agent from working on it.
@@ -26,9 +28,21 @@ pub struct Unfinished {
     pub message: String,
     /// Its sender, the provider identity.
     pub sender: String,
+    /// Verified registration identity for push connectors (`None` for connection kinds).
+    pub registration: Option<String>,
+    /// Verified credential-free reply destination for push connectors (`None` for connection kinds).
+    pub reply_reference: Option<String>,
     /// When its outage interval opened, while it is open.
     pub since: Option<Timestamp>,
-    pub status: instrukt_connector::Status,
+    pub status: Status,
+}
+
+/// A turn can still publish progress after its message has been answered.
+/// Only an unfinished message contributes to the connector's status.
+pub(super) fn curated_status(text: String, turn: Option<&TurnRecord>) -> Option<Status> {
+    let turn = turn?;
+    (turn.replied_at.is_none() && turn.attempt_status != AttemptStatus::Settled)
+        .then_some(Status::Update(text))
 }
 
 /// How long a person's outage interval lasts before they are owed the one
@@ -44,6 +58,8 @@ pub const INTAKE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 pub struct Notice {
     pub conversation: String,
     pub sender: String,
+    pub registration: Option<String>,
+    pub reply_reference: Option<String>,
 }
 
 /// The in-memory one-attempt decision for an unavailable notice.
@@ -53,8 +69,8 @@ pub enum NoticeStep {
     Post,
 }
 
-/// Snapshot unfinished admitted messages for `(company, connector)` from
-/// `tracker` and lock-free `state/company-turn-status/` files.
+/// Snapshot tracked messages for `(company, connector)`, checking matching
+/// progress files against the addressed turns in the state database.
 pub fn unfinished(
     tracker: &EphemeralTracker,
     home: &Home,

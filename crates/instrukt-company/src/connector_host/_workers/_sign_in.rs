@@ -5,16 +5,44 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::DirectMessageError;
+use instrukt_connector::{DirectMessageError, RequestContext};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_runner::mcp::sanitize_oauth_error_code;
 use jiff::Timestamp;
 use tokio::sync::watch;
 use tokio::task::block_in_place;
 
 use super::super::{Connection, LOG_TARGET, sleep_until, stopped};
+use crate::conversations;
+
+fn resolve_sign_in_context(
+    connection: &Connection,
+    recipient: &str,
+) -> Result<(Option<String>, Option<String>), DirectMessageError> {
+    let Connection {
+        home, company, key, ..
+    } = connection;
+    let current_reg =
+        conversations::current_push_registration(&connection.current.get(), company, key)
+            .map_err(|err| DirectMessageError::Final(err.to_string()))?;
+    let Some(reg) = current_reg else {
+        return Ok((None, None));
+    };
+    let reply_ref = block_in_place(|| {
+        conversations::resolve_personal_reply_reference(home, company, key, recipient, &reg)
+    })
+    .map_err(|err| DirectMessageError::Final(err.to_string()))?
+    .ok_or_else(|| {
+        DirectMessageError::Final(
+            "no verified personal conversation exists for this recipient under the current registration"
+                .into(),
+        )
+    })?;
+    Ok((Some(reg), Some(reply_ref)))
+}
 
 /// Dedicated worker delivering private MCP sign-in links and outcome notices
 /// by direct message through the conversation's connector. Polls read-only via
@@ -29,24 +57,6 @@ pub(super) async fn worker(connection: &Connection, mut stop: watch::Receiver<bo
             () = stopped(&mut stop) => break,
             () = sleep_until(Instant::now() + Duration::from_millis(250)) => {}
         }
-    }
-}
-
-/// Sanitize an OAuth error code for plain-text direct messages per `mcp-access`:
-/// up to 64 printable RFC 6749 NQCHAR bytes (`0x21..=0x7E`, excluding `"` and `\`),
-/// or `"unknown"` otherwise.
-fn sanitize_oauth_error_code(raw: Option<&str>) -> &str {
-    match raw.map(str::trim) {
-        Some(code)
-            if !code.is_empty()
-                && code.len() <= 64
-                && code
-                    .bytes()
-                    .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\') =>
-        {
-            code
-        }
-        _ => "unknown",
     }
 }
 
@@ -276,10 +286,17 @@ async fn deliver_pending_sign_in_dms(
                 "To let the agent use {} as you, sign in here. The link works once, for ten minutes: {}",
                 item.server, item.link
             );
-            connector
-                .direct_message(&item.recipient, &message)
-                .await
-                .map(|_| ())
+            match resolve_sign_in_context(connection, &item.recipient) {
+                Ok((reg, reply_ref)) => connector
+                    .direct_message(
+                        &item.recipient,
+                        &message,
+                        RequestContext::new(reg.as_deref(), reply_ref.as_deref()),
+                    )
+                    .await
+                    .map(|_| ()),
+                Err(err) => Err(err),
+            }
         };
         block_in_place(|| {
             match send_outcome {
@@ -365,10 +382,17 @@ async fn deliver_pending_sign_in_dms(
                 }
                 _ => continue,
             };
-            connector
-                .direct_message(&item.recipient, &text)
-                .await
-                .map(|_| ())
+            match resolve_sign_in_context(connection, &item.recipient) {
+                Ok((reg, reply_ref)) => connector
+                    .direct_message(
+                        &item.recipient,
+                        &text,
+                        RequestContext::new(reg.as_deref(), reply_ref.as_deref()),
+                    )
+                    .await
+                    .map(|_| ()),
+                Err(err) => Err(err),
+            }
         };
         block_in_place(|| {
             match send_outcome {

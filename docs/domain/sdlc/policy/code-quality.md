@@ -9,6 +9,12 @@ visibility: internal
 ## Rules
 
 - Honor repository configuration and established conventions.
+- Read `sdlc/policy/code-quality-practices` before designing, writing or
+  reviewing code, including ad hoc changes.
+- Read `sdlc/policy/testing` before deciding coverage or planning, changing
+  or reviewing tests. Apply the project's testing ruling and use synthetic
+  fixtures to check observable behavior at the smallest real boundary that
+  exposes the failure.
 - Read the core and testing policies of each language whose code the task
   touches before writing it (`sdlc/policy/<language>/core` and
   `sdlc/policy/<language>/testing`, where the language has them). Read

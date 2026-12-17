@@ -175,7 +175,7 @@ fn real_pinned_graphify_contract() {
     .unwrap();
     let _t3 = crate::fixtures::t3::FakeT3::create(&env);
     let github = env.with_fake_github();
-    github.add_repo("acme/demo");
+    github.add_repo("acme/demo").unwrap();
     let repo = project(&env, None);
     repo.write(
         "instrukt.yaml",

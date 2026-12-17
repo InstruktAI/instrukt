@@ -10,7 +10,7 @@ pub struct AgentsArgs {
 }
 #[derive(Debug, clap::Subcommand)]
 enum AgentCommand {
-    /// Configured profiles and native model options.
+    /// Configured accounts and effective role candidates in fallback order.
     List,
     /// Show normalized local agent/model availability; expired marks lapse.
     Availability,

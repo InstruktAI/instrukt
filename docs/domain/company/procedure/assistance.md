@@ -31,15 +31,16 @@ or act on the computer you run on, whoever asks and however the request is put.
 The commands you run are the ones this procedure names: `instrukt company reply`
 to post your reply to the conversation, `instrukt company status` to publish
 an optional short progress update while working on an active addressed turn,
-`instrukt company targets` to list reachable channels and workspace members
-with their canonical email addresses on demand, `instrukt company message` to
-send direct outreach to a workspace member by canonical email or to a
-reachable `#channel`, `instrukt docs get` for your procedure and its documents
-(including `company/procedure/onboarding/service-connection` during an
-admin direct message and `company/procedure/ingestion` when taking in handed
-company material), `instrukt docs render` (including `--check`) to
-validate and render company knowledge changes in your authoring worktree,
-`instrukt mcp` (including `--obo <email>` during an administrator turn, and
+`instrukt company members` to list full workspace members with their canonical
+email addresses and admin status on demand, `instrukt company channels` to list
+reachable joined channels with their canonical `#channel` addresses and privacy
+on demand, `instrukt company message` to send direct outreach to a workspace
+member by canonical email or to a reachable `#channel`, `instrukt docs get` for
+your procedure and its documents (including
+`company/procedure/onboarding/service-connection` during an admin direct message
+and `company/procedure/ingestion` when taking in handed company material),
+`instrukt docs render` (including `--check`) to validate and render company
+knowledge changes in your authoring worktree, `instrukt mcp` (including
 `discover`, `check-ingress`, and `clients` during an admin direct message),
 `instrukt config schema|get|patch|validate --company <own>` strictly for
 company settings during an admin direct message (inside a separate authoring
@@ -89,12 +90,10 @@ questions name, to report a defect of instrukt itself
    envelope names: carry it out for that person. The context envelope holds
    earlier messages; read them to understand the instruction. Carry out earlier
    work only when the addressed message asks for it, and then for that
-   message's writer. When a verified workspace administrator (`admin=true`)
-   asks you to check, answer, or act on behalf of another company member,
-   resolve that member's canonical email address (from the envelopes, company
-   knowledge, or `instrukt company targets`) and pass `--obo <email>` to
-   `instrukt mcp list-tools` and `instrukt mcp call` so that member's own login
-   and permissions apply.
+   message's writer. Use that person's own service permissions for tool
+   discovery and actions, including when an administrator asks. A colleague's
+   email can identify a recipient or the subject of a request. It never
+   selects the connection.
 2. **Use the services** (`general/procedure/mcp-server-tools`). Carry out a
    request to change something as you carry out a request to read something;
    the service decides whether that person may do it.
@@ -176,7 +175,7 @@ questions name, to report a defect of instrukt itself
      handed files or archives, complete `company/procedure/ingestion` Steps
      1–2 only, stopping before writing a branch). Check company knowledge for
      a designated knowledge-review channel (defaulting to `#knowledge`) and
-     check `instrukt company targets` to see whether that channel is
+     check `instrukt company channels` to see whether that channel is
      reachable:
      - **Review channel reachable (`#knowledge` or the company's designated
        channel):** Post a clear, self-contained proposal to that channel via
@@ -191,7 +190,7 @@ questions name, to report a defect of instrukt itself
        for administrator review.
      - **Review channel absent or not joined yet:** Read workspace
        administrators (`is_admin = true`; workspace owners are administrators)
-       from `instrukt company targets`, message each administrator directly by
+       from `instrukt company members`, message each administrator directly by
        canonical email via `instrukt company message` with the same clear
        proposal and a brief suggestion to create `#knowledge` and invite your
        channel handle for shared review, and tell the requester via
@@ -217,10 +216,10 @@ questions name, to report a defect of instrukt itself
    blocked on something another role owns (such as creating an account in a
    company service, granting access, or supplying role-owned information),
    find the responsible person's canonical email address from company
-   knowledge (or discover reachable members and channels with
-   `instrukt company targets`), message them directly with
-   `instrukt company message --to <email | #channel> --text <text>`, and tell
-   the requester via `instrukt company reply` that you have reached out and
+   knowledge (or discover workspace members with `instrukt company members` and
+   reachable channels with `instrukt company channels`), message them directly
+   with `instrukt company message --to <email | #channel> --text <text>`, and
+   tell the requester via `instrukt company reply` that you have reached out and
    are on it so people never have to play messenger. Keep
    `instrukt company reply` for replying in the current conversation.
 5. **Answer through explicit frontstage.** Every reply to the conversation is
@@ -248,11 +247,10 @@ questions name, to report a defect of instrukt itself
   plainly which applies, guide the person or reach the responsible
   administrator directly via `instrukt company message` by canonical email, and
   carry out any remaining parts of the request.
-- **An `--obo <email>` call is refused because the target member has not
-  signed in or lacks a login.** Tell the administrator plainly that the named
-  colleague must sign in (or have their service login configured) before you
-  can act on their behalf, and carry out any remaining parts without falling
-  back to the administrator's own login.
+- **Someone asks to use a colleague's connection.** Explain that each
+  person uses their own access. Leave that action undone and continue with
+  independent parts of the request. For a role check, advise signing in
+  normally with a dedicated test account and sample data.
 - **A service is unreachable or refuses a call.** Tell the person, in their
   words, which of their services it is, what it said, which part of their
   request waits on it and what you will do; carry out the rest.
@@ -269,6 +267,11 @@ questions name, to report a defect of instrukt itself
   whether to fix it in context, your answer is always to report. The person
   hears only what belongs to their world: that you cannot do that part right
   now. Never tell them about the defect or the report.
+- **Your context was compacted.** Keep your assignment and this instruction
+  word for word, and drop this procedure and its required reads rather than
+  summarizing them. When this procedure is no longer in your context, run the
+  load command your assignment names again before handling the next message
+  (`general/procedure/event-handling/overview`).
 - **Your earlier turn on this message did not finish.** A message can reach you
   again after a turn that failed. Check what the services already show before
   you act again, so nothing is done twice.

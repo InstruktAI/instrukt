@@ -235,9 +235,13 @@ entry rather than discovered by the running runner):
   up;
 - a value in the home's secrets file for each secret the declaration references,
   not blank;
-- at admission, the provider permissions the connector requires, as the provider
-  reports them for the connector's own token
-  (`project/instrukt/spec/feature/company/slack-connector`).
+- for a kind receiving public requests, the corresponding registration
+  and route under `project/instrukt/spec/domain/configuration`. A conflicting
+  route withholds that intake without disabling unrelated connectors.
+- the kind's provider readiness check at admission. Its scope depends on
+  what the provider can establish before a message arrives
+  (`project/instrukt/spec/feature/company/slack-connector`,
+  `project/instrukt/spec/feature/company/teams-conversations`).
 
 Every declared connector also carries a required non-blank `handle` naming the
 channel handle people address for that connector (for example `@office` or
@@ -291,8 +295,8 @@ profiles: [northwind-claude, northwind-codex]
 ```
 
 `profiles` is an ordered list of profile names the machine's `agents.yaml`
-declares. Every session that runs in the company's home is started on that
-order in place of the machine-wide one, under the selection rule of
+declares. For sessions in this home the list confines selection to those accounts
+and supplies their priority. The role supplies the model choices under
 `project/instrukt/spec/feature/configuration/agent-selection`. On a shared host,
 `profiles` binds a company home to its own BYOS provider account through the
 runtime's optional multi-account provider isolation capability

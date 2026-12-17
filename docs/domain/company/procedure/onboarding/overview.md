@@ -139,13 +139,15 @@ onboarded company runs step 11, then step 7, then step 10.
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
    Record the company's purpose, work, each person's business function and area
-   ownership, documented service routes and access rules there. People's names
-   and canonical email addresses come automatically from the computed Company
-   Capabilities directory in committed `company.yaml`; identify every area
-   owner in company knowledge by canonical email address — recording who owns
-   business operations, HR, accounts, and platform administration — so the
+   ownership, documented service routes and access rules there. Identify every
+   area owner in company knowledge by canonical email address — recording who
+   owns business operations, HR, accounts, and platform administration — so the
    company's agent routes requests and escalations directly to the right person
-   without duplicating the directory or relying on first names.
+   without relying on first names; full workspace members and reachable channels
+   are discovered dynamically from the connected messaging workspace via
+   `instrukt company members` and `instrukt company channels`, while
+   `members.<member>` in `company.yaml` exists strictly for
+   `speaker_login: stored` MCP credential bindings.
    Record the company's public line from step 1 in its knowledge, and classify
    each authored snippet's `visibility` under `general/policy/artifact-scope`
    (`internal` default; `local` for computer-only operational notes; `public`
@@ -173,24 +175,24 @@ onboarded company runs step 11, then step 7, then step 10.
    declaration takes; `instrukt config schema --company <key>
    connectors.<kind>` shows that kind's setup at the provider and the app it
    installs. When the company's messaging app has a kind there:
-   - Prepare the app from that setup. Lead the workspace's administrator
-     through creating and installing it, one action at a time, each with what
-     you prepared and what they see when it is done.
-   - For each token the provider issues, the administrator enters it in the
-     private secret entry and you store it under the name the setup gives.
-     Their part is done when the provider shows the app installed to the
-     workspace and every token is stored.
-   - Declare the connector with `instrukt config patch --company <key>
-     --revision <rev>` from the revision `instrukt config get --company <key>
-     --revision` gives, supplying its required channel `handle` (such as
-     `@office`) and optional plain-language `purpose`. For a Slack connector,
-     the app's bot scopes include `channels:read`, `groups:read` and
-     `im:read`; when you add a scope to an app already installed, the
-     administrator reinstalls it to the workspace and enters the bot token it
-     then issues.
-   - Run `instrukt config validate --company <key>`; it names each token that
-     is missing or blank, which you have entered and stored, and validate
-     again. Once valid, commit the change in the onboarding worktree (allowing
+   - Prepare the app from the kind's setup. If it calls a public endpoint,
+     prepare the exact HTTPS address and have the platform operator route it
+     through the existing ingress. Resume when the operator confirms the
+     route is ready for controlled checks. Keep machine credentials with
+     the platform operator. Leave ingress unchanged for a kind that connects out.
+   - Show each approver what the app can read and do. Guide the administrator
+     through registration and the company's authority choices, then each
+     required owner through installation and consent. Resume when they see
+     the expected grants in the provider's controls. Follow the kind's setup
+     when permissions change.
+   - Have the credential holder enter each secret through private entry into
+     the store named by setup. Confirm the references resolve without showing
+     values. Declare the connector with `instrukt config patch` against the
+     company worktree's current revision, including its channel `handle`,
+     optional `purpose` and the fields the kind requires.
+   - Validate the company with `instrukt config validate`. Resolve missing
+     prerequisites with their owners and validate again. Once valid,
+     commit the change in the onboarding worktree (allowing
      `pre-commit` to render and stage `AGENTS.md`, using `--exempt` for
      validated configuration-only commits per `general/policy/commits`); step 8
      pushes and integrates the worktree onto `main` so the runner admits it
@@ -255,8 +257,14 @@ onboarded company runs step 11, then step 7, then step 10.
    A missing identity or source finding stays open in step 10 with the prior
    outputs preserved. This procedure grants no writes to another company's
    repository and imposes no all-company release gate.
-9. **Prove that a person is answered.** With a person of the company present,
-   have them address the agent where they talk, and read:
+9. **Prove that a person is answered.** For a public endpoint, verify that
+   only the intended home accepts a request. On separate computers, prove
+   the protected route in both directions. Run each kind's setup checks in
+   every installed scope with the company and its approvers. A valid
+   declaration alone cannot establish provider access. Report a missing
+   grant or failed check in step 10 and keep that route out of service
+   until the check passes. With a person of the company present, have
+   them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;
    - asked what it can do, the agent names the company's connected services
      and explains in plain business language that it keeps and updates the

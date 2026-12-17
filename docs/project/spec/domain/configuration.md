@@ -180,9 +180,9 @@ be absent outside that runtime and does not change runtime selection.
   `agents.yaml`, `secrets.env`, or home handle; refusing absent, unreadable,
   non-mapping, unknown/unsupported/newer `schema_version`, company-schema
   findings, missing or mismatched `company`, or invalid `profiles` syntax and
-  returning only the strictly whitelisted non-secret projected connectors,
-  services, and people in deterministic key order), consumed by publication
-  for company root entrypoint and CI company-skill rendering;
+  returning only the strictly whitelisted non-secret projected connectors and
+  services in deterministic key order, excluding `members`), consumed by
+  publication for company root entrypoint and CI company-skill rendering;
   the runtime selection and adapter caller-identity lookup used by commit
   composition.
 - **Allowed dependencies** — the company context's connector declarations and
@@ -193,6 +193,23 @@ be absent outside that runtime and does not change runtime selection.
   recognition without importing `runner` or any concrete runtime adapter crate.
 - **Implementation roots** — the configuration module of the `instrukt-core`
   crate; its module layout is set by the architecture design.
+
+**Conversation routes.** For a kind receiving public requests, the global
+ingress settings bind one opaque route to one provider registration, target
+computer, company and named connector. A registration identifies a single
+route. The receiving computer checks the same binding against its local
+declaration. Duplicate, incomplete or conflicting bindings withhold the
+affected routes. An inbound route requires the public ingress URL. A remote
+pair requires the TLS-first cluster endpoint with per-computer authentication.
+Each route also pins the two peers' public encryption keys independently
+of broker login. Each side resolves only its own private key, from the machine
+secrets at ingress and the company secrets at the destination. A route grants
+no access to the bot credential (`sdlc/policy/security-awareness`).
+
+Connector declarations express typed identifiers and sets of identifiers
+alongside secret references and counts. Schema, editing, validation and
+admission consume the same field rules. The provider defines the meaning of
+these settings (`project/instrukt/spec/domain/company`).
 
 Global messaging endpoint configuration extends this boundary
 (`project/instrukt/spec/feature/configuration/layered-configuration`):
@@ -289,14 +306,13 @@ before exposing any part of the document
 ### Destructive-retention configuration
 
 Configuration owns the global-only `runner.purge_finished_after` setting,
-the deliberate retention policy, its off state, admission and one-way
-conversion. Its typed policy declaration owns the settled T3 duration and
-permitted-window validation, supplying one shared admitted window for all
-dialogue categories. Runtime declarations supply native purge-capability facts,
-not retention-duration policy. Category-specific settings are not part of the
-shape. Configuration validates compiled purge support; runtime independently
-checks the installed realization under
-`project/instrukt/spec/domain/runtime` before mutation.
+its off state, duration validation and one-way conversion. It supplies the
+runner with one operator-selected window for all dialogue categories.
+The admitted values are defined in
+`project/instrukt/spec/feature/configuration/layered-configuration`.
+Configuration checks the selected runtime's compiled purge capability.
+The runtime checks the installed realization before mutation under
+`project/instrukt/spec/domain/runtime`.
 
 The global schema's forward conversion consumes
 `runner.archive_finished_after` and removes it from the owned current shape.
@@ -383,6 +399,38 @@ third `nightly` channel) in `~/.instrukt/instrukt.yaml`
   restating the default (`sdlc/policy/domain-ownership`).
 - **Does not own** — when a sweep runs, what it reads, and the last-sweep
   moment (`project/instrukt/spec/domain/runner`).
+
+### Disk headroom floor
+
+Configuration admits `runner.disk_headroom_floor` only in the global layer.
+The value is a positive integer in GiB. Both the floor and the recovery
+mark must fit in unsigned 64-bit bytes. Invalid values and misplaced keys
+are findings at the key. The global and editor schemas, editing, validation
+and effective reads share this rule and the schema's default
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+
+Only the global document version advances. Forward conversion preserves
+existing settings and leaves an omitted key absent
+(`project/instrukt/spec/feature/configuration/owned-files`). The admitted
+generation supplies typed thresholds to the runner, which owns their use
+in admission (`project/instrukt/spec/feature/runner/host-resource-admission`).
+
+### MCP declarations and admission
+
+Configuration resolves a reusable client reference against the host
+declarations, independently of the layer declaring the server
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+The typed declaration distinguishes an open server from one that requires
+authentication even before any login or registration exists. A machine
+sign-in carries a host reference and has no speaker policy.
+
+For focused MCP access, configuration compares the target with the
+recorded assignment home under
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+Platform ownership requires a positive platform binding. A project
+assignment also lacks a company, so absence of a company cannot establish
+that ownership. The runner selects the visible declaration and login
+under `project/instrukt/spec/feature/runner/mcp-access`.
 
 ### Workspace admission and entry
 
@@ -571,7 +619,7 @@ This context emits no events.
 - **company-homes** — [project/instrukt/spec/feature/configuration/company-homes](../feature/configuration/company-homes.md) — a company is added to a computer as its own home, each company's secrets stay in its own home, and its people's own tool logins are kept with their email addresses.
 - **configuration-editing** — `project/instrukt/spec/feature/configuration/configuration-editing` — settings are created, read and changed without losing a concurrent change or writing an invalid document.
 - **roles-and-capabilities** — [project/instrukt/spec/feature/configuration/roles-and-capabilities](../feature/configuration/roles-and-capabilities.md) — class, scoped action grants, bundles, assignment-based object resolution, focused enforcement and awareness help.
-- **agent-selection** — [project/instrukt/spec/feature/configuration/agent-selection](../feature/configuration/agent-selection.md) — role mappings, provider-instance profiles, tier chains, readiness and selection diagnostics.
+- **agent-selection** — [project/instrukt/spec/feature/configuration/agent-selection](../feature/configuration/agent-selection.md) — role mappings, provider-instance profiles, ordered candidates, readiness and selection diagnostics.
 - **configuration-skill** — [project/instrukt/spec/feature/configuration/configuration-skill](../feature/configuration/configuration-skill.md) — one skill coordinates local configuration and infrastructure verification across participating computers through the selected runtime, or locally without a route.
 - **owned-files** — [project/instrukt/spec/feature/configuration/owned-files](../feature/configuration/owned-files.md) — one protected machine-local secret source, owned-shape migration and isolated homes for developing instrukt itself.
 - **interpolation** — `project/instrukt/spec/feature/configuration/interpolation` — values resolve across keys, the environment and the caller's own runtime session when read.
@@ -592,13 +640,13 @@ This context emits no events.
   read from a repository's project layer, and the read-only offline committed
   `company.yaml` capability-projection read (in-memory forward schema
   conversion, company-document schema validation, deterministic non-secret
-  projected connectors, services, and people, with zero machine-local,
-  `agents.yaml`, or `secrets.env` reads) consumed by company root entrypoint
-  and CI company-skill rendering. Publication is refused by configuration, with
-  the `instrukt install` door, while the machine-owned global document is older;
-  that check is a callable contract, not a configuration key. What a project
-  publishes follows from its `docs/system/` and `docs/domain/<x>/` positions,
-  never from a configuration key.
+  projected connectors and services — excluding `members` — with zero
+  machine-local, `agents.yaml`, or `secrets.env` reads) consumed by company root
+  entrypoint and CI company-skill rendering. Publication is refused by
+  configuration, with the `instrukt install` door, while the machine-owned
+  global document is older; that check is a callable contract, not a
+  configuration key. What a project publishes follows from its `docs/system/`
+  and `docs/domain/<x>/` positions, never from a configuration key.
 - **Repository** — customer / supplier: configuration supplies the project
   slug, runtime choice and agent author settings.
 - **Specs** — customer / supplier: configuration supplies the project slug

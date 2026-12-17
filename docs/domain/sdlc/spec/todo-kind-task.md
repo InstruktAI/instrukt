@@ -14,7 +14,11 @@ architecture, implementation-plan, or reviewer verdict — and is drafted by
 
 Every task carries an `input` artifact recording the requested outcome. The
 task plan derives from that input; authorization binds the plan and retains
-who approved.
+who approved. The conversation that wrote the approved plan keeps the
+task through execution, including delegated preparation, waits for input
+and recurring runs. A schedule is optional. Without one, the task runs
+once at the first eligible pickup after approval and delivery of all
+dependencies.
 
 ## Canonical fields
 

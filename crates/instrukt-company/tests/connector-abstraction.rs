@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use instrukt_company::RegisteredKind;
 use instrukt_company::conversations::Ports;
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError, Declaration,
-    Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind, Limits, Place, ResolvedTarget,
-    SecretResolver, Status, TargetError, TargetKind, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind,
+    Limits, Place, ResolvedTarget, SecretResolver, TargetError, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConnectorNotify, Current, Env,
@@ -49,6 +49,7 @@ static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
 
 static UNUSED_DECLARATION: Declaration = Declaration {
     key: "unused",
+    transport: instrukt_connector::Transport::Connection,
     message_chars: 1_000,
     fields: &[],
     setup: "",
@@ -56,6 +57,7 @@ static UNUSED_DECLARATION: Declaration = Declaration {
 };
 static TEAMS_DECLARATION: Declaration = Declaration {
     key: "teams",
+    transport: instrukt_connector::Transport::Connection,
     message_chars: 10,
     fields: &[],
     setup: "",
@@ -110,15 +112,25 @@ impl Connector for RecordingTeamsConnector {
         _conversation: &str,
         _message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError> {
-        Ok(Captured {
+        _context: instrukt_connector::RequestContext<'_>,
+        _selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
+        Ok(CapturedSource {
             display: None,
+            fallback_label: None,
             text: text.to_owned(),
-            accompanying: Default::default(),
+            selected_newest_first: Vec::new(),
+            attachments: None,
         })
     }
 
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        _origin: Option<&instrukt_connector::PostOrigin>,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         lock(&RECORDED_ANSWERS).push((conversation.to_owned(), part.to_owned()));
         Ok(AnswerReceipt::default())
     }
@@ -126,7 +138,8 @@ impl Connector for RecordingTeamsConnector {
     async fn turn_away(
         &self,
         _conversation: &str,
-        _reason: instrukt_connector::RefusalReason,
+        _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -135,6 +148,8 @@ impl Connector for RecordingTeamsConnector {
         &self,
         _conversation: &str,
         _member: &str,
+        _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -143,6 +158,7 @@ impl Connector for RecordingTeamsConnector {
         &self,
         recipient: &str,
         text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         lock(&RECORDED_DMS).push((recipient.to_owned(), text.to_owned()));
         Ok(DirectMessageReceipt::default())
@@ -152,7 +168,12 @@ impl Connector for RecordingTeamsConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _state: Option<&Status>) -> Result<(), ConnectorError> {
+    async fn status(
+        &self,
+        _place: &Place,
+        _text: Option<&str>,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -177,6 +198,7 @@ impl Connector for RecordingTeamsConnector {
 
 struct TeamsKind;
 
+#[async_trait::async_trait]
 impl Kind for TeamsKind {
     fn declaration(&self) -> &'static Declaration {
         &TEAMS_DECLARATION
@@ -198,6 +220,7 @@ fn build_unused_kind(
     _gate: instrukt_outside::Gate,
     _meter: instrukt_outside::CallMeter,
     _caller: &str,
+    _mode: instrukt_connector::CallMode,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     UNUSED_BUILDS.fetch_add(1, Ordering::SeqCst);
     Err(ConnectorError::new("unused kind should not be built"))
@@ -208,6 +231,7 @@ fn build_teams_kind(
     _gate: instrukt_outside::Gate,
     _meter: instrukt_outside::CallMeter,
     caller: &str,
+    _mode: instrukt_connector::CallMode,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     lock(&LAST_CALLERS).push(caller.to_owned());
     Ok(Box::new(TeamsKind))

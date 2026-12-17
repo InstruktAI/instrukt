@@ -4,17 +4,20 @@
 //!
 //! All state here is intentionally ephemeral (`sdlc/policy/state-storage`) and
 //! resets on runner restart.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use instrukt_connector::{RefusalReason, Status};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
+use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 use tokio::sync::Notify;
 
-use super::_availability::{NOTICE_AFTER, Notice, NoticeStep, Unfinished};
+use super::_availability::{NOTICE_AFTER, Notice, NoticeStep, Unfinished, curated_status};
+use super::_store::{TurnKey, load_turn};
 use super::_turn_status::{TurnStatusIdentity, read_turn_status};
+use super::{ConversationError, LOG_TARGET};
 
 type MessageKey = (ProjectSlug, String, String, String);
 type SenderKey = (ProjectSlug, String, String, String);
@@ -23,6 +26,8 @@ type RefusalKey = (ProjectSlug, String, String, String, &'static str);
 #[derive(Debug, Clone)]
 struct ActiveMessage {
     sender: String,
+    registration: Option<String>,
+    reply_reference: Option<String>,
     admitted_at: Timestamp,
     unavailable_since: Option<Timestamp>,
     binding_conversation: Option<String>,
@@ -129,21 +134,52 @@ impl EphemeralTracker {
         sender: &str,
         admitted_at: Timestamp,
     ) {
+        self.register_admitted_with_context(
+            &super::_store::TurnKey {
+                company,
+                connector,
+                conversation,
+                message,
+            },
+            sender,
+            instrukt_connector::RequestContext::default(),
+            admitted_at,
+        );
+    }
+
+    /// Register an admitted message with optional verified push registration
+    /// and reply reference so status and notice workers preserve the verified
+    /// audience before dispatch.
+    pub(super) fn register_admitted_with_context(
+        &self,
+        key: &super::_store::TurnKey<'_>,
+        sender: &str,
+        context: instrukt_connector::RequestContext<'_>,
+        admitted_at: Timestamp,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (
-            company.clone(),
-            connector.to_owned(),
-            conversation.to_owned(),
-            message.to_owned(),
+            key.company.clone(),
+            key.connector.to_owned(),
+            key.conversation.to_owned(),
+            key.message.to_owned(),
         );
-        state.unfinished.entry(key).or_insert(ActiveMessage {
+        let entry = state.unfinished.entry(key).or_insert(ActiveMessage {
             sender: sender.to_owned(),
+            registration: context.registration.map(str::to_owned),
+            reply_reference: context.reply_reference.map(str::to_owned),
             admitted_at,
             unavailable_since: None,
             binding_conversation: None,
             session: None,
             input_id: None,
         });
+        if entry.registration.is_none() && context.registration.is_some() {
+            entry.registration = context.registration.map(str::to_owned);
+        }
+        if entry.reply_reference.is_none() && context.reply_reference.is_some() {
+            entry.reply_reference = context.reply_reference.map(str::to_owned);
+        }
         drop(state);
         self.status_notify.notify_waiters();
     }
@@ -268,9 +304,31 @@ impl EphemeralTracker {
                 .map(|((_, _, conv, msg), entry)| (conv.clone(), msg.clone(), entry.clone()))
                 .collect()
         };
-        snapshot
+        let mut invalid_records = 0;
+        let mut read_failures = 0;
+        // Check completion after sampling the text. An earlier read can miss
+        // a reply posted before the update but still unseen by the tracker.
+        let mut checked_progress = |conversation: &str, message: &str, text| {
+            let key = TurnKey {
+                company,
+                connector,
+                conversation,
+                message,
+            };
+            match load_turn(&RunnerState::new(home), &key) {
+                Ok(turn) => curated_status(text, turn.as_ref()),
+                Err(error) => {
+                    match error {
+                        ConversationError::Refused(_) => invalid_records += 1,
+                        _ => read_failures += 1,
+                    }
+                    None
+                }
+            }
+        };
+        let unfinished = snapshot
             .into_iter()
-            .map(|(conversation, message, entry)| {
+            .filter_map(|(conversation, message, entry)| {
                 let status = if entry.unavailable_since.is_some() {
                     Status::Unavailable
                 } else if let (Some(binding_conv), Some(session), Some(input_id)) = (
@@ -287,21 +345,34 @@ impl EphemeralTracker {
                         &message,
                         TurnStatusIdentity { session, input_id },
                     ) {
-                        Some(curated) => Status::Update(curated),
+                        Some(curated) => checked_progress(&conversation, &message, curated)?,
                         None => Status::Working,
                     }
                 } else {
                     Status::Working
                 };
-                Unfinished {
+                Some(Unfinished {
                     conversation,
                     message,
                     sender: entry.sender,
+                    registration: entry.registration,
+                    reply_reference: entry.reply_reference,
                     since: entry.unavailable_since,
                     status,
-                }
+                })
             })
-            .collect()
+            .collect();
+        if invalid_records > 0 || read_failures > 0 {
+            tracing::warn!(
+                target: LOG_TARGET,
+                event = "company_turn_status_skipped",
+                company = %company,
+                connector,
+                invalid_records,
+                read_failures,
+            );
+        }
+        unfinished
     }
 
     /// Return overdue unavailable notices for `(company, connector)` after
@@ -314,7 +385,7 @@ impl EphemeralTracker {
     ) -> Vec<Notice> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.retire_recovered_notices(company, connector);
-        let mut due = BTreeSet::new();
+        let mut due: BTreeMap<(String, String), (Option<String>, Option<String>)> = BTreeMap::new();
         for ((c, k, conv, _), entry) in &state.unfinished {
             if c == company
                 && k == connector
@@ -322,11 +393,12 @@ impl EphemeralTracker {
                     .unavailable_since
                     .is_some_and(|since| since + NOTICE_AFTER <= now)
             {
-                due.insert((conv.clone(), entry.sender.clone()));
+                due.entry((conv.clone(), entry.sender.clone()))
+                    .or_insert_with(|| (entry.registration.clone(), entry.reply_reference.clone()));
             }
         }
         due.into_iter()
-            .filter(|(conv, sender)| {
+            .filter(|((conv, sender), _)| {
                 !state.outage_notices.contains(&(
                     company.clone(),
                     connector.to_owned(),
@@ -334,10 +406,14 @@ impl EphemeralTracker {
                     sender.clone(),
                 ))
             })
-            .map(|(conversation, sender)| Notice {
-                conversation,
-                sender,
-            })
+            .map(
+                |((conversation, sender), (registration, reply_reference))| Notice {
+                    conversation,
+                    sender,
+                    registration,
+                    reply_reference,
+                },
+            )
             .collect()
     }
 

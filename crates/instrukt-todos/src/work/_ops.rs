@@ -12,9 +12,7 @@ use instrukt_core::machine;
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_core::{git, github};
 use instrukt_runner::events::{Event, EventLog};
-use instrukt_runner::interfaces::{
-    AgentPreference, AssignmentKind, CatchUp, ProjectRef, TaskSchedule, TodoKind,
-};
+use instrukt_runner::interfaces::{AssignmentKind, CatchUp, ProjectRef, TaskSchedule, TodoKind};
 
 use super::_attempts;
 use super::_diff::{DiffLine, diff_lines};
@@ -35,6 +33,14 @@ use crate::evidence::{
     upstream_of,
 };
 
+/// A manual dispatch hold with its required causal reason and person-wait
+/// statement (`dependencies-and-holds`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualHold {
+    pub reason: String,
+    pub needs_human: bool,
+}
+
 /// `instrukt todo create`.
 #[derive(Debug, Clone)]
 pub struct CreateRequest {
@@ -46,10 +52,9 @@ pub struct CreateRequest {
     pub group: Option<TodoSlug>,
     pub schedule: Option<TaskSchedule>,
     pub catch_up: Option<CatchUp>,
-    pub agent: Option<AgentPreference>,
     pub human_involved: Option<bool>,
-    /// A manual dispatch hold committed with the todo, for this reason.
-    pub hold: Option<String>,
+    /// A manual dispatch hold committed with the todo.
+    pub hold: Option<ManualHold>,
 }
 
 /// `instrukt todo update`: every given change, applied together.
@@ -63,10 +68,12 @@ pub struct UpdateRequest {
     pub group: Option<Option<TodoSlug>>,
     /// Replaces the whole prerequisite set; empty clears it.
     pub after: Option<Vec<TodoSlug>>,
-    pub hold: Option<String>,
+    pub hold: Option<ManualHold>,
+    /// Updates `needs_human` on an existing hold in place without releasing or
+    /// re-placing the hold.
+    pub hold_needs_human: Option<bool>,
     pub release: bool,
     pub unclaim: bool,
-    pub agent: Option<AgentPreference>,
     /// Permits permanent orphan-artifact handling during a kind migration.
     pub force: bool,
 }
@@ -144,6 +151,10 @@ pub struct RecordedWork {
 #[derive(Debug, Clone)]
 pub struct Listing {
     pub entries: Vec<ListEntry>,
+    /// Whether this computer records a GitHub project board for the listed
+    /// project (presence only, never the board address). Populated for active
+    /// listings so CLI rendering can include the conditional sorting reference.
+    pub has_board: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -169,10 +180,10 @@ impl Work {
             ));
         }
         if request.kind != TodoKind::Task
-            && (request.schedule.is_some() || request.agent.is_some() || request.catch_up.is_some())
+            && (request.schedule.is_some() || request.catch_up.is_some())
         {
             return Err(WorkError::refused(
-                "a schedule, catch-up policy and agent preference belong to a task; this todo is not one",
+                "a schedule and catch-up policy belong to a task; this todo is not one",
             ));
         }
         if request.icebox && request.hold.is_some() {
@@ -184,8 +195,8 @@ impl Work {
         let actor = s.actor()?;
         let hold = request
             .hold
-            .as_deref()
-            .map(|reason| manual_hold(reason, &actor, s.now))
+            .as_ref()
+            .map(|hold| manual_hold(hold, &actor, s.now))
             .transpose()?;
         let after = resolve_refs(&mut s, &request.after)?;
         if request.after.contains(&request.slug) {
@@ -248,7 +259,6 @@ impl Work {
             group: None,
             schedule: request.schedule.clone(),
             catch_up: request.catch_up.unwrap_or_default(),
-            agent: request.agent.clone(),
             branch: None,
             delivery: None,
             removal: None,
@@ -317,7 +327,12 @@ impl Work {
         // writer lock (`state-database`, "Writing"). Withdrawn work past its
         // recovery window is left out; a writing command purges it.
         let store = self.local_store_checked(project)?;
-        let items = store.items()?;
+        let (items, has_board) = match selection {
+            Selection::Active => store.list_snapshot()?,
+            Selection::Iceboxed | Selection::Removed | Selection::Delivered => {
+                (store.items()?, false)
+            }
+        };
         let now = self.now();
         let items: Vec<LocalItem> = items
             .into_iter()
@@ -356,6 +371,7 @@ impl Work {
         }
         Ok(Listing {
             entries: order(entries),
+            has_board,
         })
     }
 
@@ -828,9 +844,21 @@ impl Work {
                 }
             }
         }
-        if matches!(request, StampRequest::TaskFiringStarted { .. }) {
-            super::_attempts::require_task_approval(&record)?;
-        }
+        let task_start = if let StampRequest::TaskFiringStarted { occurrence } = request {
+            let caller = session.as_ref().ok_or_else(|| {
+                WorkError::refused(
+                    "recording a task firing start requires the preparing agent session",
+                )
+            })?;
+            Some(super::_tasks::validate_task_run_start(
+                &s,
+                index,
+                caller,
+                *occurrence,
+            )?)
+        } else {
+            None
+        };
         let base = s.base.clone();
         // A hotfix deferral's follow-up resolves among the project's open
         // todos, which only the work session sees; resolution judges it.
@@ -849,10 +877,10 @@ impl Work {
                 project_root: &project.root,
                 base_branch: &base,
                 session: session.as_ref(),
-                now: s.now,
                 follow_up: follow_up.as_ref(),
                 completion: completion.map(|index| &record.bindings[index]),
                 workspace_head,
+                task_start: task_start.as_ref(),
             },
         )?;
         let actor = match resolved.actor {
@@ -1005,8 +1033,10 @@ impl Work {
             source_comment_key: None,
             fact,
             at: s.now,
-            role: completion
-                .map(|index| record.bindings[index].role.clone())
+            role: task_start
+                .as_ref()
+                .and_then(|v| v.role.clone())
+                .or_else(|| completion.map(|index| record.bindings[index].role.clone()))
                 .or_else(|| role_of(&record, &actor))
                 .or_else(|| options.caller_role.cloned()),
             actor: actor.clone(),
@@ -1106,6 +1136,9 @@ impl Work {
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
         let todo_id = record.id.to_string();
+        let db_path = self.home.state_db_file();
+        let machine = s.machine()?;
+        let delivers_task = resolved.delivers_task;
         let decision_sequence = record.sequence + 1;
         let mut recorded_stamp = None;
         s.commit_with("stamped", |s| {
@@ -1123,12 +1156,20 @@ impl Work {
                 record.hold = Some(HoldRecord {
                     source: HoldSource::Automatic,
                     reason: format!("diagnosis unresolved: {reason}"),
+                    needs_human: false,
+                    needs_human_by: actor.clone(),
+                    needs_human_at: now,
                     by: actor.clone(),
                     at: now,
                 });
             }
             if resolved.branch.is_some() {
                 record.branch = resolved.branch;
+            }
+            if matches!(stamp.fact, StampFact::TaskFiringStarted { .. })
+                && let Some(caller) = session.as_ref()
+            {
+                super::_tasks::assign_task_start_claim(record, &machine, caller, now);
             }
             // Ruling H: a claim covers one occurrence's run; that run's
             // outcome (success or error) releases it, so the task returns
@@ -1138,6 +1179,20 @@ impl Work {
             }
             let mut stamp = stamp;
             stamp.sequence = record.next_sequence();
+            if let StampFact::TaskOutcome { occurrence, .. } = &stamp.fact {
+                for binding in &mut record.bindings {
+                    if binding.attempt.assignment == AssignmentKind::Task
+                        && binding.attempt.occurrence == Some(*occurrence)
+                        && binding.attempt.released_at.is_none()
+                    {
+                        binding.attempt.completion_sequence = Some(stamp.sequence);
+                        binding.attempt.released_at = Some(now);
+                    }
+                }
+                if delivers_task {
+                    record.status = TodoStatus::Delivered;
+                }
+            }
             if let Some(binding) = completion {
                 let attempt = &mut record.bindings[binding].attempt;
                 attempt.completion_sequence = Some(stamp.sequence);
@@ -1182,6 +1237,14 @@ impl Work {
             if let Some((log,events))=events {for event in events {log.append(tx,event)?;}}
             if let Some(content)=decision {
                 tx.execute("INSERT INTO approval_attention(todo_id,decision_sequence,content,state) VALUES (?1,?2,?3,'pending') ON CONFLICT DO NOTHING",instrukt_core::state_db::rusqlite::params![todo_id,decision_sequence,content]).map_err(instrukt_core::state_db::StateDbError::sqlite(std::path::Path::new(tx.path().unwrap_or(""))))?;
+            }
+            if delivers_task {
+                super::_mentions_db::prune_todo_mentions_in_tx(
+                    tx,
+                    &db_path,
+                    &project.slug,
+                    todo_id.as_str(),
+                )?;
             }
             Ok(())
         })?;
@@ -1402,11 +1465,15 @@ impl Work {
     }
 }
 
-/// The manual dispatch hold `actor` places at `at` for `reason`, as both
+/// The manual dispatch hold `actor` places at `at`, as both
 /// `instrukt todo create --hold` and `instrukt todo update --hold` record it;
 /// a reason that is blank once trimmed is refused.
-fn manual_hold(reason: &str, actor: &Actor, at: jiff::Timestamp) -> Result<HoldRecord, WorkError> {
-    let reason = reason.trim();
+fn manual_hold(
+    hold: &ManualHold,
+    actor: &Actor,
+    at: jiff::Timestamp,
+) -> Result<HoldRecord, WorkError> {
+    let reason = hold.reason.trim();
     if reason.is_empty() {
         return Err(WorkError::refused(
             "a hold records why the work must wait; the reason is blank",
@@ -1415,6 +1482,9 @@ fn manual_hold(reason: &str, actor: &Actor, at: jiff::Timestamp) -> Result<HoldR
     Ok(HoldRecord {
         source: HoldSource::Manual,
         reason: reason.to_owned(),
+        needs_human: hold.needs_human,
+        needs_human_by: actor.clone(),
+        needs_human_at: at,
         by: actor.clone(),
         at,
     })
@@ -1465,10 +1535,6 @@ fn apply_update(
         task_field(record, "a schedule")?;
         record.schedule = schedule.clone();
     }
-    if let Some(agent) = &request.agent {
-        task_field(record, "an agent preference")?;
-        record.agent = Some(agent.clone());
-    }
     if let Some(group) = &request.group {
         match group {
             Some(parent) => {
@@ -1498,6 +1564,16 @@ fn apply_update(
         None
     };
     let record = &mut s.items[index].record;
+    if request.hold.is_some() && request.hold_needs_human.is_some() {
+        return Err(WorkError::refused(
+            "pass `--needs-human` either with `--hold` to place a hold or by itself to update an existing hold",
+        ));
+    }
+    if request.release && request.hold_needs_human.is_some() {
+        return Err(WorkError::refused(
+            "`--needs-human` cannot be combined with `--release`",
+        ));
+    }
     if request.release {
         let hold = record
             .hold
@@ -1518,8 +1594,8 @@ fn apply_update(
         };
         record_work_gate_release_if_held(record, &meta);
     }
-    if let Some(reason) = &request.hold {
-        let hold = manual_hold(reason, actor, now)?;
+    if let Some(manual) = &request.hold {
+        let hold = manual_hold(manual, actor, now)?;
         if record.status == TodoStatus::StructuralHolder {
             return Err(WorkError::refused(format!(
                 "`{}` is a structural holder; each child carries its own hold",
@@ -1533,6 +1609,17 @@ fn apply_update(
             )));
         }
         record.hold = Some(hold);
+    }
+    if let Some(needs_human) = request.hold_needs_human {
+        let hold = record
+            .hold
+            .as_mut()
+            .ok_or_else(|| WorkError::refused(format!("`{}` is not on hold", record.slug)))?;
+        if hold.needs_human != needs_human {
+            hold.needs_human = needs_human;
+            hold.needs_human_by = actor.clone();
+            hold.needs_human_at = now;
+        }
     }
     if request.unclaim {
         let caller = s.caller_session()?;
@@ -1593,10 +1680,7 @@ fn change_kind(record: &mut TodoRecord, kind: TodoKind, force: bool) -> Result<(
                 || (entering_task && REPOSITORY_ARTIFACTS.contains(name))
         })
         .map(str::to_owned)
-        .chain(
-            (leaving_task && (record.schedule.is_some() || record.agent.is_some()))
-                .then(|| "the task schedule and agent preference".to_owned()),
-        )
+        .chain((leaving_task && record.schedule.is_some()).then(|| "the task schedule".to_owned()))
         .collect();
     if !orphans.is_empty() && !force {
         return Err(WorkError::refused(format!(
@@ -1607,7 +1691,6 @@ fn change_kind(record: &mut TodoRecord, kind: TodoKind, force: bool) -> Result<(
     }
     if leaving_task {
         record.schedule = None;
-        record.agent = None;
     }
     record.kind = kind;
     Ok(())
@@ -2254,6 +2337,9 @@ pub(super) fn place_work_gate_hold(
             "prepared; work autostart disabled for {} — release hold to start build",
             record.kind
         ),
+        needs_human: true,
+        needs_human_by: meta.actor.clone(),
+        needs_human_at: meta.now,
         by: meta.actor.clone(),
         at: meta.now,
     });
@@ -2357,7 +2443,6 @@ mod tests {
             group: None,
             schedule: None,
             catch_up: CatchUp::Once,
-            agent: None,
             branch: None,
             delivery: None,
             removal: None,
@@ -2954,7 +3039,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },
@@ -3106,9 +3190,11 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
-                hold: Some("waiting on vendor reply".into()),
+                hold: Some(ManualHold {
+                    reason: "waiting on vendor reply".into(),
+                    needs_human: true,
+                }),
             },
         )
         .unwrap();
@@ -3176,7 +3262,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },
@@ -3240,7 +3325,6 @@ mod tests {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },
@@ -3405,9 +3489,905 @@ mod tests {
             rec.hold.as_ref().map(|h| &h.source),
             Some(&HoldSource::Automatic)
         );
+        assert_eq!(rec.hold.as_ref().map(|h| h.needs_human), Some(true));
         assert!(matches!(
             rec.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateHeld { plan: Some(_) })
         ));
+    }
+
+    fn approved_task_fixture(
+        slug_str: &str,
+        schedule: Option<TaskSchedule>,
+    ) -> (
+        tempfile::TempDir,
+        Work,
+        ProjectRef,
+        std::path::PathBuf,
+        TodoSlug,
+        instrukt_runner::interfaces::AuthorizedTaskPlan,
+    ) {
+        let (dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
+        let slug = TodoSlug::parse(slug_str).unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Task intent\n".into(),
+                kind: TodoKind::Task,
+                icebox: false,
+                after: vec![],
+                group: None,
+                schedule,
+                catch_up: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Plan v1\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        let plan = crate::workflow::authorized_task_plan(&crate::work::_ports::to_evidence(
+            work.show(&project, &addr).unwrap().record,
+            vec![],
+        ))
+        .expect("authorized plan");
+        (dir, work, project, repo_dir, slug, plan)
+    }
+
+    #[test]
+    fn reserve_task_run_is_idempotent_for_matching_occurrence_and_plan() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, _repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let req = TaskRunReservationRequest {
+            occurrence: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+            writer: SessionRef::parse("t3:orch-1").unwrap(),
+            role: RoleName::parse("task-preparer").unwrap(),
+            plan,
+            timing_basis: TaskTimingBasis::Unscheduled,
+        };
+        let first = work.reserve_task_run(&project, &slug, &req).unwrap();
+        let second = work.reserve_task_run(&project, &slug, &req).unwrap();
+        assert_eq!(first.key, second.key);
+    }
+
+    fn complete_task_occurrence(
+        work: &Work,
+        project: &ProjectRef,
+        repo_dir: &std::path::Path,
+        slug: &TodoSlug,
+        plan: instrukt_runner::interfaces::AuthorizedTaskPlan,
+        timing_basis: instrukt_runner::interfaces::TaskTimingBasis,
+        occ: jiff::Timestamp,
+    ) -> (
+        instrukt_core::ids::SessionRef,
+        instrukt_runner::interfaces::ReservedTaskRun,
+    ) {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskFirings, TaskRunReservationRequest,
+        };
+
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let res = work
+            .reserve_task_run(
+                project,
+                slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis,
+                },
+            )
+            .unwrap();
+        work.record_firing_started(project, slug, occ, &writer)
+            .unwrap();
+        work.stamp(
+            project,
+            slug,
+            &StampRequest::TaskOutcome {
+                result: crate::evidence::TaskResult::Success,
+                reason: None,
+                occurrence: Some(occ),
+            },
+            repo_dir,
+            None,
+        )
+        .unwrap();
+        (writer, res)
+    }
+
+    #[test]
+    fn approved_task_refuses_foreign_session_claim() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            Claimant, Claims, SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, _repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let foreign = SessionRef::parse("t3:other-session").unwrap();
+        work.reserve_task_run(
+            &project,
+            &slug,
+            &TaskRunReservationRequest {
+                occurrence: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+                writer,
+                role: RoleName::parse("task-preparer").unwrap(),
+                plan,
+                timing_basis: TaskTimingBasis::Unscheduled,
+            },
+        )
+        .unwrap();
+        assert!(
+            work.record_claim(&project, &slug, &Claimant::Session(foreign))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn approved_task_refuses_dispatch_replacement() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, _repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let res = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
+            )
+            .unwrap();
+        assert!(
+            work.check_dispatch_replacement(&project, &res.key, &writer)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn cancel_unsent_task_run_allows_re_reserving_same_occurrence_after_reapproval() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir, slug, plan1) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let role = RoleName::parse("task-preparer").unwrap();
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let res1 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer: writer.clone(),
+                    role: role.clone(),
+                    plan: plan1,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
+            )
+            .unwrap();
+        assert!(
+            work.cancel_unsent_task_run(&project, &slug, &res1.key, "superseded plan")
+                .unwrap()
+        );
+        work.write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Plan v2\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let addr = TodoAddress {
+            slug: slug.clone(),
+            identity: None,
+        };
+        let plan2 = crate::workflow::authorized_task_plan(&crate::work::_ports::to_evidence(
+            work.show(&project, &addr).unwrap().record,
+            vec![],
+        ))
+        .expect("authorized plan v2");
+        let res2 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer,
+                    role,
+                    plan: plan2,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
+            )
+            .unwrap();
+        assert_eq!(res2.key, res1.key);
+    }
+
+    #[test]
+    fn early_preparer_start_converges_idempotently_with_record_firing_started() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        work.reserve_task_run(
+            &project,
+            &slug,
+            &TaskRunReservationRequest {
+                occurrence: occ,
+                writer: writer.clone(),
+                role: RoleName::parse("task-preparer").unwrap(),
+                plan,
+                timing_basis: TaskTimingBasis::Unscheduled,
+            },
+        )
+        .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::TaskFiringStarted {
+                occurrence: Some(occ),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        work.record_firing_started(&project, &slug, occ, &writer)
+            .unwrap();
+        let addr = TodoAddress {
+            slug,
+            identity: None,
+        };
+        let started_count = work
+            .show(&project, &addr)
+            .unwrap()
+            .record
+            .stamps
+            .iter()
+            .filter(|s| matches!(s.fact, StampFact::TaskFiringStarted { .. }))
+            .count();
+        assert_eq!(started_count, 1, "converged start must not duplicate stamp");
+    }
+
+    #[test]
+    fn one_off_task_outcome_delivers_without_commit_and_releases_claim() {
+        use instrukt_runner::interfaces::TaskTimingBasis;
+
+        let (_dir, work, project, repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let (_writer, res) = complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan,
+            TaskTimingBasis::Unscheduled,
+            occ,
+        );
+        let delivered_addr = TodoAddress {
+            slug,
+            identity: Some(res.todo_id.as_str().to_owned()),
+        };
+        let done = work.show(&project, &delivered_addr).unwrap().record;
+        assert_eq!(done.status, TodoStatus::Delivered);
+        assert!(done.delivery.is_none(), "no invented git delivery commit");
+        assert!(done.claim.is_none());
+        assert!(
+            done.bindings
+                .iter()
+                .all(|b| b.attempt.released_at.is_some())
+        );
+    }
+
+    #[test]
+    fn late_firing_start_after_one_off_task_outcome_is_refused() {
+        use instrukt_runner::interfaces::{TaskFirings, TaskTimingBasis};
+
+        let (_dir, work, project, repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let (writer, _res) = complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan,
+            TaskTimingBasis::Unscheduled,
+            occ,
+        );
+        assert!(
+            work.record_firing_started(&project, &slug, occ, &writer)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn started_task_occurrence_cannot_be_cancelled_as_unsent() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, _repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let res1 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ1,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .unwrap();
+        work.record_firing_started(&project, &slug, occ1, &writer)
+            .unwrap();
+        assert!(
+            !work
+                .cancel_unsent_task_run(&project, &slug, &res1.key, "too late")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn recurring_task_outcome_keeps_active_and_releases_claim_and_binding() {
+        use instrukt_runner::interfaces::{CronExpr, TaskTimingBasis};
+
+        let (_dir, work, project, repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan,
+            TaskTimingBasis::Cron,
+            occ1,
+        );
+        let addr = TodoAddress {
+            slug,
+            identity: None,
+        };
+        let after1 = work.show(&project, &addr).unwrap().record;
+        assert_eq!(after1.status, TodoStatus::Active);
+        assert!(after1.claim.is_none());
+        assert!(
+            after1
+                .bindings
+                .iter()
+                .all(|b| b.attempt.released_at.is_some())
+        );
+    }
+
+    #[test]
+    fn recurring_task_refuses_stale_firing_start_for_completed_occurrence() {
+        use instrukt_runner::interfaces::{CronExpr, TaskTimingBasis};
+
+        let (_dir, work, project, repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan,
+            TaskTimingBasis::Cron,
+            occ1,
+        );
+        assert!(
+            work.stamp(
+                &project,
+                &slug,
+                &StampRequest::TaskFiringStarted {
+                    occurrence: Some(occ1),
+                },
+                &repo_dir,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recurring_task_admits_next_occurrence_after_prior_outcome() {
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let occ1 = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let occ2 = jiff::Timestamp::from_second(1_800_003_600).unwrap();
+        let (writer, res1) = complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan.clone(),
+            TaskTimingBasis::Cron,
+            occ1,
+        );
+        let res2 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ2,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .unwrap();
+        assert_ne!(res1.key, res2.key);
+        work.record_firing_started(&project, &slug, occ2, &writer)
+            .unwrap();
+    }
+
+    #[test]
+    fn open_work_sessions_protects_direct_task_plan_writer_without_binding() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::OpenWorkSessions;
+
+        struct DirectWriterCaller;
+        impl instrukt_core::interfaces::CallerIdentityLookup for DirectWriterCaller {
+            fn lookup_caller(
+                &self,
+                _env: &instrukt_core::config::Env,
+            ) -> Option<instrukt_core::interfaces::CallerIdentity> {
+                Some(instrukt_core::interfaces::CallerIdentity {
+                    session: SessionRef::parse("t3:direct-writer-1").unwrap(),
+                    agent: None,
+                })
+            }
+            fn caller_variables(&self) -> &'static [&'static str] {
+                &["T3CODE_THREAD_ID"]
+            }
+        }
+
+        let (dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
+        let slug = TodoSlug::parse("direct-plan").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: slug.clone(),
+                content: "Task intent\n".into(),
+                kind: TodoKind::Task,
+                icebox: false,
+                after: vec![],
+                group: None,
+                schedule: None,
+                catch_up: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        let writer = SessionRef::parse("t3:direct-writer-1").unwrap();
+        let writer_work = Work::new(
+            instrukt_core::home::Home::at_user_home(dir.path().join("home")),
+            instrukt_core::config::Env::from_pairs([
+                ("T3CODE_THREAD_ID", "direct-writer-1"),
+                ("GIT_AUTHOR_NAME", "Dev"),
+            ])
+            .with_caller(&DirectWriterCaller),
+            std::sync::Arc::new(|| jiff::Timestamp::from_second(1_800_000_000).unwrap()),
+            instrukt_runtime::RuntimeRegistry::default(),
+        );
+        writer_work
+            .write_artifact(&project, &slug, artifact_names::TASK_PLAN, "Plan v1\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+
+        let rec = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug,
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        assert_ne!(
+            rec.created_by,
+            crate::evidence::Actor::Session(writer.clone()),
+            "test must distinguish task-plan writer from todo creator"
+        );
+        assert!(rec.bindings.is_empty(), "test must have no session binding");
+        assert!(rec.claim.is_none(), "test must have no active claim");
+
+        let protected = work.open_work_sessions(&project).unwrap();
+        assert!(
+            protected.contains(&writer),
+            "direct task-plan writer without a session_bindings row must be protected: {protected:?}"
+        );
+    }
+
+    #[test]
+    fn diagnosis_unresolved_sets_automatic_condition_hold() {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
+        );
+        let slug = TodoSlug::parse("bug-unresolved").unwrap();
+        let created = work
+            .create(
+                &project,
+                CreateRequest {
+                    slug: slug.clone(),
+                    content: "Bug intent.".into(),
+                    kind: TodoKind::Bug,
+                    icebox: false,
+                    after: Vec::new(),
+                    group: None,
+                    schedule: None,
+                    catch_up: None,
+                    human_involved: None,
+                    hold: None,
+                },
+            )
+            .unwrap()
+            .value;
+        work.write_artifact(&project, &slug, artifact_names::DIAGNOSIS, "Still open.")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::DiagnosisUnresolved {
+                reason: "waiting on external repro".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let shown = work.show(&project, &TodoAddress::exact(&created)).unwrap();
+        let hold = shown
+            .record
+            .hold
+            .expect("unresolved diagnosis places a hold");
+        assert_eq!(hold.source, HoldSource::Automatic);
+        assert!(!hold.needs_human);
+        assert_eq!(hold.needs_human_by, hold.by);
+        assert_eq!(hold.needs_human_at, hold.at);
+    }
+
+    fn held_todo_with_coordinator(
+        hold: Option<ManualHold>,
+    ) -> (
+        tempfile::TempDir,
+        Work,
+        ProjectRef,
+        TodoSlug,
+        TodoRecord,
+        jiff::Timestamp,
+    ) {
+        struct CoordCaller;
+        impl instrukt_core::interfaces::CallerIdentityLookup for CoordCaller {
+            fn lookup_caller(
+                &self,
+                _env: &instrukt_core::config::Env,
+            ) -> Option<instrukt_core::interfaces::CallerIdentity> {
+                Some(instrukt_core::interfaces::CallerIdentity {
+                    session: instrukt_core::ids::SessionRef::parse("t3:coord-2").unwrap(),
+                    agent: None,
+                })
+            }
+            fn caller_variables(&self) -> &'static [&'static str] {
+                &["T3CODE_THREAD_ID"]
+            }
+        }
+        let (dir, work_a, project, _repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
+        );
+        let slug = TodoSlug::parse("hold-flip").unwrap();
+        let created = work_a
+            .create(
+                &project,
+                CreateRequest {
+                    slug: slug.clone(),
+                    content: "Wait on upstream release.".into(),
+                    kind: TodoKind::Change,
+                    icebox: false,
+                    after: Vec::new(),
+                    group: None,
+                    schedule: None,
+                    catch_up: None,
+                    human_involved: None,
+                    hold,
+                },
+            )
+            .unwrap()
+            .value;
+        let env_coord = instrukt_core::config::Env::from_pairs([
+            ("T3CODE_THREAD_ID", "coord-2"),
+            ("GIT_AUTHOR_NAME", "Coordinator"),
+        ])
+        .with_caller(&CoordCaller);
+        let later = jiff::Timestamp::from_second(1_800_000_500).unwrap();
+        let work_coord = Work::new(
+            work_a.home().clone(),
+            env_coord,
+            std::sync::Arc::new(move || later),
+            instrukt_runtime::RuntimeRegistry::default(),
+        );
+        (dir, work_coord, project, slug, created, later)
+    }
+
+    #[test]
+    fn updating_hold_needs_human_to_its_current_value_is_a_no_op() {
+        let (_dir, work_coord, project, slug, created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        let original_hold = created.hold.expect("created on hold");
+        let noop = work_coord
+            .update(
+                &project,
+                &slug,
+                UpdateRequest {
+                    hold_needs_human: Some(true),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .value
+            .record;
+        assert_eq!(noop.revision, created.revision);
+        assert_eq!(noop.hold.as_ref(), Some(&original_hold));
+    }
+
+    #[test]
+    fn updating_hold_needs_human_in_place_updates_provenance_without_re_placing_the_hold() {
+        let (_dir, work_coord, project, slug, created, later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        let original_hold = created.hold.expect("created on hold");
+        let flipped = work_coord
+            .update(
+                &project,
+                &slug,
+                UpdateRequest {
+                    hold_needs_human: Some(false),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .value
+            .record;
+        assert_eq!(flipped.revision, created.revision + 1);
+        assert!(flipped.hold_history.is_empty());
+        let hold = flipped.hold.expect("still held");
+        assert_eq!(hold.source, original_hold.source);
+        assert_eq!(hold.reason, original_hold.reason);
+        assert_eq!(hold.by, original_hold.by);
+        assert_eq!(hold.at, original_hold.at);
+        assert!(!hold.needs_human);
+        assert_ne!(hold.needs_human_by, original_hold.by);
+        assert_eq!(hold.needs_human_at, later);
+    }
+
+    #[test]
+    fn updating_hold_needs_human_alongside_release_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        assert!(
+            work_coord
+                .update(
+                    &project,
+                    &slug,
+                    UpdateRequest {
+                        release: true,
+                        hold_needs_human: Some(true),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn updating_hold_needs_human_alongside_hold_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        assert!(
+            work_coord
+                .update(
+                    &project,
+                    &slug,
+                    UpdateRequest {
+                        hold: Some(ManualHold {
+                            reason: "another".into(),
+                            needs_human: true,
+                        }),
+                        hold_needs_human: Some(false),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn updating_hold_needs_human_on_an_unheld_todo_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) = held_todo_with_coordinator(None);
+        assert!(
+            work_coord
+                .update(
+                    &project,
+                    &slug,
+                    UpdateRequest {
+                        hold_needs_human: Some(false),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unresolved_prior_executor_binding_blocks_task_reservation_and_start() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (dir, work, project, _repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-prior-open",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T10:00:00Z".parse().unwrap();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            dir.path().join("home/.instrukt/state/instrukt.db"),
+        )
+        .unwrap();
+        let todo_id: String = db
+            .query_row("SELECT id FROM todos WHERE slug=?1", [slug.as_str()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let key1 = instrukt_runner::keyed::task_key(project.slug.as_str(), &todo_id, occ1);
+        let legacy_evidence = serde_json::json!({
+            "role": "task-runner",
+            "session": "t3:legacy-exec-1",
+            "worktree": null,
+            "runtime": "t3",
+            "native_placement": null,
+            "assignment": "task",
+            "occurrence": occ1.to_string(),
+            "attempt": 1,
+            "semantic_key": key1,
+            "native_assignment": null,
+            "lane": "task_run",
+            "start_from": null,
+            "no_start_reason": null,
+            "branch": null,
+            "base_head": null,
+            "completion_sequence": null,
+            "completed_head": null,
+            "failure_reason": null,
+            "failure_head": null,
+            "failure_workspace": null,
+            "failed_at": null,
+            "released_at": null,
+            "task_run": {"kind": "prior_executor"}
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
+            [&todo_id, &key1, &legacy_evidence],
+        )
+        .unwrap();
+        drop(db);
+
+        assert!(
+            work.reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ2,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            work.record_firing_started(&project, &slug, occ2, &writer)
+                .is_err()
+        );
     }
 }

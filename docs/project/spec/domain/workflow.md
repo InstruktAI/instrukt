@@ -68,21 +68,6 @@ is stated by the integration gate's rule
 (`project/instrukt/spec/feature/workflow/integration-gate`, Review coverage of
 a candidate).
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-The current assignment workflow derives for a todo also names the session holding
-its execution claim, states whether the todo waits on a person, and reports the
-todo's current autostart phase (`prep` or `work`) and whether an automatic
-build-entry hold has been released for the current preparation. Work decides
-that wait, by the rule it owns for its `Needs you` marker
-(`project/instrukt/spec/feature/work/github-record`); workflow answers only
-whether an approval gate currently waits for a human, as it does for that
-marker, and relays work's decision and the claim's session from the evidence of
-the same derivation. From that evidence it also states whether a role attempt
-of the todo is live: a workspace or child attempt neither released nor
-declared not started. The runner consumes these for phase-gated pickup
-(`project/instrukt/spec/feature/runner/work-dispatch`) and execution observation
-(`project/instrukt/spec/feature/runner/session-continuity`).
-<!-- change:hold-records-who-it-waits-on -->
 The current assignment workflow derives for a todo also names the session holding
 its execution claim, states whether the todo is held and whether it waits on a
 person, and reports the
@@ -99,7 +84,6 @@ of the todo is live: a workspace or child attempt neither released nor
 declared not started. The runner consumes these for phase-gated pickup
 (`project/instrukt/spec/feature/runner/work-dispatch`) and execution observation
 (`project/instrukt/spec/feature/runner/session-continuity`).
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 Workflow also derives the standing of each todo worktree git lists for a
 project on a computer: delivered, idle or under way. It is derived on request
@@ -162,7 +146,11 @@ CI-generated output authority is the separate commit-policy contract.
 
 - **Workflow → runner (worktree standing):** workflow supplies each todo worktree's standing on the computer, and what a delivered todo still owes of its worktree and work branch; the runner reclaims by it and derives none of it.
 - **Configuration → workflow:** configuration supplies the effective boolean `workflow.irreversible_sign_off` setting (`project/instrukt/spec/feature/configuration/layered-configuration`), which workflow consults when deriving the irreversibility sign-off gate, `waiting_for_human_approval`, `WorkflowAssignments`, and `WorkflowMentionStanding`.
-- **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved scheduled task execution without a todo orchestrator, `waiting_for_human_approval` — covering PRD approval, task-plan approval, and irreversibility sign-off waits — or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
+- **Workflow → runner, work (mention standing):** workflow supplies a read-only local `WorkflowMentionStanding` derivation (unsatisfied prerequisites, `finalize_handoff_pending`, approved task execution outside orchestrator pickup, `waiting_for_human_approval` — covering PRD approval, task-plan approval, and irreversibility sign-off waits — or active lane autostart phase/gate) so reflection and dispatch select fixed status replies vs orchestrator wake without duplicating workflow rules.
+- **Workflow → runner (task execution):** After prerequisite delivery and
+  approval under `project/instrukt/spec/feature/workflow/preparation`,
+  workflow selects task execution independently of scheduling. The assignment
+  identifies the authorized plan version. No new orchestrator is selected.
 
 ## Governing designs and decisions
 

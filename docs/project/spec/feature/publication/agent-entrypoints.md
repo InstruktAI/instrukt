@@ -585,10 +585,10 @@ And no agent runtime loads it
 ### UC-AE17: An operator gives hosted company agents live awareness of company capabilities from committed configuration
 
 ```gherkin
-Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and its people alongside secret references and transport or OAuth settings
+Given an operator commits a company's configuration declaring its connectors with handles and purposes, its connected services, and stored-login member bindings alongside secret references and transport or OAuth settings
 When the operator commits through instrukt's hook or renders the repository's entrypoints
-Then the committed root instruction file includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope, each connected service's name and endpoint or purpose, and each person's display name and email address
-And secret references, transport and session settings, OAuth plumbing, companion skills, and live runtime status are absent from the rendered file
+Then the committed root instruction file includes a computed Company Capabilities section naming each agent's handle, channel kind, purpose or role, and admission scope and each connected service's name and endpoint or purpose
+And projected people rosters from member bindings, secret references, transport and session settings, OAuth plumbing, companion skills, and live runtime status are absent from the rendered file
 And rendering on another computer without local company secrets produces byte-identical output
 But when the company configuration is absent, invalid, or a symbolic link
 Then rendering reports the finding and leaves the existing root instruction file unchanged

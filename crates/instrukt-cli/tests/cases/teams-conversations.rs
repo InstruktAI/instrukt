@@ -1,0 +1,703 @@
+//! End-to-end Microsoft Teams conversation journeys (`UC-TM1..UC-TM4`),
+//! runtime-input snapshots, receiver refusal boundaries, and Microsoft call
+//! cost verification through the real `instrukt` binary (`webhooks serve`,
+//! `run`, `company reply`, and `status`) against the loopback `FakeTeams`
+//! Microsoft boundary.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::fixtures::teams::{
+    APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TeamsCompany,
+    USER_ADA_ID, USER_BOB_ID, channel_activity, group_chat_activity, next_activity_id,
+    personal_activity, wait_condition,
+};
+
+fn parse_logfmt_fields(line: &str) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let Some((key, after_eq)) = rest.split_once('=') else {
+            break;
+        };
+        let key_token = key.rsplit_once(char::is_whitespace).map_or(key, |(_, k)| k);
+        if let Some(quoted) = after_eq.strip_prefix('"') {
+            let mut value = String::new();
+            let mut chars = quoted.chars();
+            let mut consumed = 0usize;
+            while let Some(ch) = chars.next() {
+                consumed += ch.len_utf8();
+                if ch == '\\'
+                    && let Some(escaped) = chars.next()
+                {
+                    consumed += escaped.len_utf8();
+                    value.push(escaped);
+                    continue;
+                }
+                if ch == '"' {
+                    break;
+                }
+                value.push(ch);
+            }
+            fields.insert(key_token.to_owned(), value);
+            rest = &quoted[consumed..];
+        } else {
+            let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
+            fields.insert(key_token.to_owned(), after_eq[..end].to_owned());
+            rest = &after_eq[end..];
+        }
+    }
+    fields
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM1
+#[test]
+fn personal_question_gets_only_a_private_reply() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let conv_id = "a:1personal-ada-uc-tm1";
+    let activity = personal_activity(
+        &next_activity_id("pm"),
+        conv_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "Can you summarize today's release notes?",
+    );
+
+    let before = c.runtime.threads();
+    let status = c.deliver_activity(&activity, Some(&jwt))?;
+    assert_eq!(status, 200);
+
+    let session = c.wait_for_session(&before)?;
+    insta::assert_snapshot!("personal-input", c.input(&session, 0)?);
+
+    // Send the explicit answer from a separate real CLI process reopening the
+    // same home and reading the persisted personal reply reference.
+    c.reply_via_cli(&session, "Here is your private release summary.")?;
+
+    let posts = c.wait_for_posts(1)?;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].conversation_id, conv_id);
+    assert_eq!(
+        posts[0].text.as_deref(),
+        Some("Here is your private release summary.")
+    );
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM2
+#[test]
+fn only_the_channel_mention_starts_a_thread_reply() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let team_aad_id = "88888888-8888-4888-8888-888888888888";
+    let channel_id = "19:chan-release@thread.tacv2";
+    let root_id = "1700000100000";
+    let followup_id = "1700000105000";
+
+    c.teams.set_channel_thread(
+        team_aad_id,
+        channel_id,
+        root_id,
+        json!({
+            "id": root_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:01:00Z",
+            "channelIdentity": { "teamId": team_aad_id, "channelId": channel_id },
+            "from": { "user": { "id": USER_BOB_ID, "displayName": "Bob Example" } },
+            "body": { "contentType": "html", "content": "<p>Hey office, we are checking the Q4 release checklist.</p>" },
+            "mentions": [],
+            "attachments": [],
+        }),
+        vec![json!({
+            "id": followup_id,
+            "replyToId": root_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:05:00Z",
+            "channelIdentity": { "teamId": team_aad_id, "channelId": channel_id },
+            "from": { "user": { "id": USER_ADA_ID, "displayName": "Ada Example" } },
+            "body": { "contentType": "html", "content": "<p><at id=\"0\">office</at> what is the rollout status?</p>" },
+            "mentions": [{
+                "id": 0,
+                "mentionText": "office",
+                "mentioned": { "application": { "id": APP_ID, "displayName": "office" } },
+            }],
+            "attachments": [],
+        })],
+    );
+
+    // 1. Plain-name message without a bot mention entity is acknowledged as ignored.
+    let before = c.runtime.threads();
+    let unmentioned = channel_activity(
+        root_id,
+        ChannelThread {
+            team_aad_id,
+            channel_id,
+            root_id,
+        },
+        USER_BOB_ID,
+        "Bob Example",
+        "Hey office, we are checking the Q4 release checklist.",
+        false,
+    );
+    assert_eq!(c.deliver_activity(&unmentioned, Some(&jwt))?, 200);
+
+    // 2. Mentioned follow-up starts the ONLY session and ONLY turn, carrying the
+    //    earlier unmentioned message as context (proving deterministically that
+    //    the unmentioned delivery started no turn).
+    let mentioned = channel_activity(
+        followup_id,
+        ChannelThread {
+            team_aad_id,
+            channel_id,
+            root_id,
+        },
+        USER_ADA_ID,
+        "Ada Example",
+        "<at>office</at> what is the rollout status?",
+        true,
+    );
+    assert_eq!(c.deliver_activity(&mentioned, Some(&jwt))?, 200);
+
+    let session = c.wait_for_session(&before)?;
+    assert_eq!(c.runtime.threads().len(), 1);
+    assert_eq!(c.runtime.message_count(&session), 1);
+    insta::assert_snapshot!("channel-input", c.input(&session, 0)?);
+
+    c.reply_via_cli(&session, "Rollout is on track for Thursday.")?;
+
+    let expected_conv = format!("{channel_id};messageid={root_id}");
+    let posts = c.wait_for_posts(1)?;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].conversation_id, expected_conv);
+    assert_eq!(
+        posts[0].card_body_text.as_deref(),
+        Some("Rollout is on track for Thursday.")
+    );
+    assert!(
+        posts[0].card_origin_id.is_some(),
+        "shared channel reply must carry Adaptive Card TextBlock origin marker"
+    );
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM3
+#[test]
+fn group_question_carries_its_shared_document() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let chat_id = "19:group-ops-uc-tm3@thread.v2";
+    let msg_id = "1700000205000";
+
+    let shared_bytes = b"%PDF-1.7-SHARED-PROPOSAL-BYTES".to_vec();
+    let shared_uid = "99999999-9999-4999-8999-999999999991";
+    let shared_url = format!("{SHAREPOINT_ORIGIN}/personal/ada_example_com/Documents/proposal.pdf");
+
+    c.teams
+        .set_chat_members(chat_id, vec![USER_ADA_ID, USER_BOB_ID]);
+    c.teams.host_file(HostedFile {
+        drive_id: DRIVE_ADA_ID.to_owned(),
+        item_id: "item-shared-1".to_owned(),
+        unique_id: shared_uid.to_owned(),
+        name: "proposal.pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        web_url: shared_url.clone(),
+        bytes: shared_bytes.clone(),
+        permitted_user_ids: vec![USER_ADA_ID.to_owned(), USER_BOB_ID.to_owned()],
+    });
+
+    // Graph message carries the reference attachment even though the Bot
+    // Framework notification omits `attachments`.
+    c.teams.set_chat_messages(
+        chat_id,
+        vec![json!({
+            "id": msg_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:10:00Z",
+            "from": { "user": { "id": USER_ADA_ID, "displayName": "Ada Example" } },
+            "body": { "contentType": "html", "content": "<p><at id=\"0\">office</at> please review the attached doc.</p>" },
+            "mentions": [{
+                "id": 0,
+                "mentionText": "office",
+                "mentioned": { "application": { "id": APP_ID, "displayName": "office" } },
+            }],
+            "attachments": [{
+                "id": shared_uid,
+                "contentType": "reference",
+                "contentUrl": shared_url,
+                "name": "proposal.pdf",
+            }],
+        })],
+    );
+
+    let before = c.runtime.threads();
+    let activity = group_chat_activity(
+        msg_id,
+        chat_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "<at>office</at> please review the attached doc.",
+        true,
+    );
+    assert_eq!(c.deliver_activity(&activity, Some(&jwt))?, 200);
+
+    let session = c.wait_for_session(&before)?;
+    let input = c.input(&session, 0)?;
+    insta::assert_snapshot!("group-shared-file-input", input);
+
+    let files = c.runtime.message_attachments(&session, 0);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "proposal.pdf");
+    assert_eq!(files[0].mime_type, "application/pdf");
+    assert_eq!(std::fs::read(&files[0].path)?, shared_bytes);
+    Ok(())
+}
+
+#[test]
+fn group_question_omits_cross_audience_file_and_logs_sanitized_cause() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let chat_id = "19:group-ops-uc-tm3@thread.v2";
+    let msg_id = "1700000205000";
+
+    let shared_bytes = b"%PDF-1.7-SHARED-PROPOSAL-BYTES".to_vec();
+    let restricted_bytes = b"%PDF-1.7-RESTRICTED-DO-NOT-FETCH".to_vec();
+    let shared_uid = "99999999-9999-4999-8999-999999999991";
+    let restricted_uid = "99999999-9999-4999-8999-999999999992";
+    let shared_url = format!("{SHAREPOINT_ORIGIN}/personal/ada_example_com/Documents/proposal.pdf");
+    let restricted_url =
+        format!("{SHAREPOINT_ORIGIN}/personal/ada_example_com/Documents/restricted.pdf");
+
+    c.teams
+        .set_chat_members(chat_id, vec![USER_ADA_ID, USER_BOB_ID]);
+    c.teams.host_file(HostedFile {
+        drive_id: DRIVE_ADA_ID.to_owned(),
+        item_id: "item-shared-1".to_owned(),
+        unique_id: shared_uid.to_owned(),
+        name: "proposal.pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        web_url: shared_url.clone(),
+        bytes: shared_bytes.clone(),
+        permitted_user_ids: vec![USER_ADA_ID.to_owned(), USER_BOB_ID.to_owned()],
+    });
+    c.teams.host_file(HostedFile {
+        drive_id: DRIVE_ADA_ID.to_owned(),
+        item_id: "item-restricted-2".to_owned(),
+        unique_id: restricted_uid.to_owned(),
+        name: "restricted.pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        web_url: restricted_url.clone(),
+        bytes: restricted_bytes,
+        permitted_user_ids: vec![USER_ADA_ID.to_owned()],
+    });
+
+    c.teams.set_chat_messages(
+        chat_id,
+        vec![json!({
+            "id": msg_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:10:00Z",
+            "from": { "user": { "id": USER_ADA_ID, "displayName": "Ada Example" } },
+            "body": { "contentType": "html", "content": "<p><at id=\"0\">office</at> please review the attached docs.</p>" },
+            "mentions": [{
+                "id": 0,
+                "mentionText": "office",
+                "mentioned": { "application": { "id": APP_ID, "displayName": "office" } },
+            }],
+            "attachments": [
+                {
+                    "id": shared_uid,
+                    "contentType": "reference",
+                    "contentUrl": shared_url,
+                    "name": "proposal.pdf",
+                },
+                {
+                    "id": restricted_uid,
+                    "contentType": "reference",
+                    "contentUrl": restricted_url,
+                    "name": "restricted.pdf",
+                },
+            ],
+        })],
+    );
+
+    let before = c.runtime.threads();
+    let activity = group_chat_activity(
+        msg_id,
+        chat_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "<at>office</at> please review the attached docs.",
+        true,
+    );
+    assert_eq!(c.deliver_activity(&activity, Some(&jwt))?, 200);
+
+    let session = c.wait_for_session(&before)?;
+    let input = c.input(&session, 0)?;
+    insta::assert_snapshot!("group-file-input", input);
+
+    let files = c.runtime.message_attachments(&session, 0);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "proposal.pdf");
+
+    // Reliability checklist (Issue #689): degraded restricted attachment yields
+    // exactly one sanitized structured log record naming company, connector,
+    // conversation, message, item, and distinguishing cause with zero secrets/URLs.
+    let home = c.home();
+    let stored_conversation: String = instrukt_core::state_db::StateRead::open(&home)?
+        .ok_or_else(|| anyhow::anyhow!("missing state db"))?
+        .conn()
+        .query_row(
+            "SELECT conversation FROM conversation_turns WHERE message = ?1",
+            [msg_id],
+            |r| r.get(0),
+        )?;
+    let run_log = std::fs::read_to_string(c.env.log_dir().join("run.log"))?;
+    let degraded_lines: Vec<BTreeMap<String, String>> = run_log
+        .lines()
+        .map(parse_logfmt_fields)
+        .filter(|fields| {
+            fields.get("event").map(String::as_str) == Some("conversation_attachment_not_delivered")
+        })
+        .collect();
+    assert_eq!(degraded_lines.len(), 1, "expected one degraded log record");
+    let record = &degraded_lines[0];
+    assert_eq!(record.get("conversation"), Some(&stored_conversation));
+    let mut normalized_record = BTreeMap::new();
+    for key in [
+        "event",
+        "company",
+        "connector",
+        "msg",
+        "attachment",
+        "cause",
+    ] {
+        if let Some(val) = record.get(key) {
+            normalized_record.insert(key, val.as_str());
+        }
+    }
+    insta::assert_snapshot!(
+        "group-degraded-attachment-log",
+        serde_json::to_string_pretty(&normalized_record)?
+    );
+    assert!(!run_log.contains("preauth-token"));
+    assert!(!run_log.contains("synthetic-graph-access-token"));
+    assert!(!run_log.contains("RESTRICTED-DO-NOT-FETCH"));
+    assert!(!run_log.contains(&restricted_url));
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM4
+#[test]
+fn designated_group_member_is_an_administrator() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(true)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+
+    let before = c.runtime.threads();
+    let ada_conv = "a:1personal-ada-uc-tm4";
+    let ada_activity = personal_activity(
+        &next_activity_id("pm-ada"),
+        ada_conv,
+        USER_ADA_ID,
+        "Ada Example",
+        "Run the monthly audit.",
+    );
+    assert_eq!(c.deliver_activity(&ada_activity, Some(&jwt))?, 200);
+
+    let session = c.wait_for_session(&before)?;
+    insta::assert_snapshot!("administrator-input", c.input(&session, 0)?);
+    Ok(())
+}
+
+#[test]
+fn non_admin_member_is_refused_under_admins_only() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(true)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+
+    let bob_conv = "a:1personal-bob-uc-tm4";
+    let bob_activity = personal_activity(
+        &next_activity_id("pm-bob"),
+        bob_conv,
+        USER_BOB_ID,
+        "Bob Example",
+        "Change the company configuration.",
+    );
+    assert_eq!(c.deliver_activity(&bob_activity, Some(&jwt))?, 200);
+    let refusal_posts = c.wait_for_posts(1)?;
+    assert_eq!(refusal_posts.len(), 1);
+    assert_eq!(refusal_posts[0].conversation_id, bob_conv);
+    assert!(
+        c.runtime.threads().is_empty(),
+        "non-admin member must not start a session under admins_only"
+    );
+    Ok(())
+}
+
+#[test]
+fn healthy_idle_teams_connector_makes_zero_microsoft_calls() -> anyhow::Result<()> {
+    let mut c = TeamsCompany::start(false)?;
+    let home = c.home();
+    let runner_state = instrukt_runner::state::RunnerState::new(&home);
+    let before_wakeup = instrukt_runner::ticks::last_wakeup(&runner_state)?;
+    let wire_after_startup = c.teams.total_wire_requests();
+    c.clock.advance(60);
+    wait_condition(
+        "runner observes advanced clock and records new wake-up",
+        Duration::from_secs(15),
+        || {
+            instrukt_runner::ticks::last_wakeup(&runner_state)
+                .ok()
+                .flatten()
+                > before_wakeup
+        },
+    )?;
+    let here = c.env.path("");
+    let status_out = c.env.run(&here, ["status", "--json"]).success();
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.get_output().stdout)?;
+    assert!(status_json.is_object());
+    assert_eq!(
+        c.teams.total_wire_requests(),
+        wire_after_startup,
+        "healthy idle Teams connector must make zero Microsoft calls"
+    );
+    Ok(())
+}
+
+#[test]
+fn unsigned_delivery_is_refused_without_starting_session() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let unsigned_activity = personal_activity(
+        &next_activity_id("unauth"),
+        "a:1personal-unauth",
+        USER_ADA_ID,
+        "Ada Example",
+        "Unauthorized attempt",
+    );
+    assert_eq!(c.deliver_activity(&unsigned_activity, None)?, 401);
+    assert!(c.runtime.threads().is_empty());
+    Ok(())
+}
+
+#[test]
+fn wrong_audience_delivery_is_refused_without_starting_session() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let activity = personal_activity(
+        &next_activity_id("wrong-aud"),
+        "a:1personal-wrong-aud",
+        USER_ADA_ID,
+        "Ada Example",
+        "Wrong audience attempt",
+    );
+    let wrong_jwt = c
+        .teams
+        .sign_bot_jwt("99999999-9999-4999-8999-999999999999")?;
+    assert_eq!(c.deliver_activity(&activity, Some(&wrong_jwt))?, 401);
+    assert!(c.runtime.threads().is_empty());
+    Ok(())
+}
+
+#[test]
+fn microsoft_call_cost_budgets_match_wire_totals_for_intake_standing_and_retries()
+-> anyhow::Result<()> {
+    let mut c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+
+    // Cold intake fetches OpenID + JWKS (2 calls), then warm ignored activity costs 0 calls.
+    let ignored_activity = json!({
+        "type": "conversationUpdate",
+        "id": next_activity_id("ign"),
+        "timestamp": "2026-12-10T12:10:00Z",
+        "serviceUrl": "https://smba.trafficmanager.net/emea/",
+        "channelId": "msteams",
+        "recipient": { "id": BOT_ID, "name": "office" },
+        "conversation": {
+            "id": "a:1personal-ada-cost",
+            "conversationType": "personal",
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+        },
+        "channelData": { "tenant": { "id": "11111111-1111-4111-8111-111111111111" } },
+    });
+    assert_eq!(c.deliver_activity(&ignored_activity, Some(&jwt))?, 200);
+    let wire_after_cold_jwks = c.teams.total_wire_requests();
+    assert_eq!(c.deliver_activity(&ignored_activity, Some(&jwt))?, 200);
+    assert_eq!(
+        c.teams.total_wire_requests(),
+        wire_after_cold_jwks,
+        "warm ignored Teams activity must cost zero Microsoft calls"
+    );
+
+    let ingress_count = c.wait_for_caller_count("ingress.teams", 2)?;
+    assert_eq!(ingress_count, 2);
+
+    // Admitted personal question + failed-then-succeeded CLI reply.
+    let before = c.runtime.threads();
+    let question = personal_activity(
+        &next_activity_id("pm-cost"),
+        "a:1personal-ada-cost",
+        USER_ADA_ID,
+        "Ada Example",
+        "Budget check question.",
+    );
+    assert_eq!(c.deliver_activity(&question, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+
+    c.teams.fail_next_once("/emea/v3/conversations/");
+    let native = c.runtime.native_id(&session);
+    crate::fixtures::conversing::wait_for_binding(&c.env, &native);
+    let here = c.env.path("");
+    c.env
+        .instrukt(&here)
+        .env("T3CODE_THREAD_ID", &native)
+        .args(["company", "reply", "--text", "-"])
+        .write_stdin("First attempt fails with 503.")
+        .assert()
+        .failure();
+
+    c.reply_via_cli(&session, "Second attempt succeeds.")?;
+    let _ = c.wait_for_posts(1)?;
+
+    // Advance clock by one runner wake interval so `instrukt run` flushes its meter.
+    c.clock.advance(2);
+
+    let expected_wire = i64::try_from(c.teams.total_wire_requests())?;
+    wait_condition(
+        "all Microsoft callers handed over to outside_call_counts",
+        Duration::from_secs(15),
+        || {
+            c.outside_call_totals()
+                .ok()
+                .map(|m| m.values().sum::<i64>())
+                .unwrap_or(0)
+                >= expected_wire
+        },
+    )?;
+    let totals = c.outside_call_totals()?;
+    assert_eq!(totals.values().sum::<i64>(), expected_wire);
+    assert_eq!(totals.get("ingress.teams").copied().unwrap_or(0), 2);
+    assert!(totals.get("connector.teams").copied().unwrap_or(0) >= 5);
+    assert_eq!(totals.get("company.reply").copied().unwrap_or(0), 4);
+    Ok(())
+}
+
+#[test]
+fn secret_rotation_and_independent_restart_preserve_reply_delivery() -> anyhow::Result<()> {
+    let mut c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let conv_id = "a:1personal-ada-restart";
+
+    let before = c.runtime.threads();
+    let q1 = personal_activity(
+        &next_activity_id("pm-restart"),
+        conv_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "Hold this turn across restart and rotation.",
+    );
+    assert_eq!(c.deliver_activity(&q1, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    let native = c.runtime.native_id(&session);
+    crate::fixtures::conversing::wait_for_binding(&c.env, &native);
+
+    let here = c.env.path("");
+    let rotated_secret = "rotated-synthetic-teams-bot-secret-v2";
+    c.env
+        .instrukt(&here)
+        .args(["secrets", "set", "TEAMS_APP_SECRET", "--company", "acme"])
+        .write_stdin(rotated_secret)
+        .assert()
+        .success();
+    c.restart_processes()?;
+
+    c.reply_via_cli(&session, "Answered after restart and rotation.")?;
+    let posts = c.wait_for_posts(1)?;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].conversation_id, conv_id);
+    assert_eq!(
+        posts[0].text.as_deref(),
+        Some("Answered after restart and rotation.")
+    );
+
+    for entry in std::fs::read_dir(c.env.log_dir())? {
+        let content = std::fs::read_to_string(entry?.path())?;
+        assert!(!content.contains(rotated_secret));
+        assert!(!content.contains("synthetic-teams-bot-secret"));
+    }
+    Ok(())
+}
+
+#[test]
+fn route_withdrawal_rejects_new_deliveries() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let conv_id = "a:1personal-ada-withdraw-in";
+
+    let global_path = c.home().global_config();
+    let global_yaml = std::fs::read_to_string(&global_path)?;
+    let stripped = global_yaml
+        .split("  conversations:\n")
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing conversations section"))?;
+    std::fs::write(&global_path, stripped)?;
+
+    let after_withdraw = personal_activity(
+        &next_activity_id("pm-after-withdraw"),
+        conv_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "Should be rejected after withdrawal.",
+    );
+    assert_eq!(c.deliver_activity(&after_withdraw, Some(&jwt))?, 404);
+    assert!(c.runtime.threads().is_empty());
+    Ok(())
+}
+
+#[test]
+fn route_withdrawal_refuses_outbound_replies() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let conv_id = "a:1personal-ada-withdraw-out";
+
+    let before = c.runtime.threads();
+    let q1 = personal_activity(
+        &next_activity_id("pm-before-withdraw"),
+        conv_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "Turn before route withdrawal.",
+    );
+    assert_eq!(c.deliver_activity(&q1, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    let native = c.runtime.native_id(&session);
+    crate::fixtures::conversing::wait_for_binding(&c.env, &native);
+
+    let global_path = c.home().global_config();
+    let global_yaml = std::fs::read_to_string(&global_path)?;
+    let stripped = global_yaml
+        .split("  conversations:\n")
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing conversations section"))?;
+    std::fs::write(&global_path, stripped)?;
+
+    let here = c.env.path("");
+    let refused = c
+        .env
+        .instrukt(&here)
+        .env("T3CODE_THREAD_ID", &native)
+        .args(["company", "reply", "--text", "-"])
+        .write_stdin("Must be refused after withdrawal.")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "teams-reply-after-route-withdrawal",
+        c.env.normalized_stderr(&refused)
+    );
+    assert_eq!(
+        c.teams.posts().len(),
+        0,
+        "no reply may be posted after route withdrawal"
+    );
+    Ok(())
+}

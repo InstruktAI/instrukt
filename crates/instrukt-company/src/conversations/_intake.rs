@@ -1,14 +1,16 @@
 //! Wire payload for inbound company conversation messages, deterministic
 //! JetStream message identity, connector demand discovery, and display titles.
-use instrukt_connector::{Attachment, ConversationDisplay, Incoming};
+use instrukt_connector::{Attachment, ConnectorError, ConversationDisplay, Incoming};
 use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_runner::interfaces::ConversationPublisher;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::_attachments::is_audio_media_type;
 use super::_envelopes::control_field;
+use super::read_back::blocking;
 use super::{ConversationError, LOG_TARGET};
 
 /// Wire message published by thin protocol connectors onto `INSTRUKT_CONVERSATIONS`.
@@ -32,9 +34,42 @@ pub fn message_id(company: &str, incoming: &Incoming) -> String {
     format!("conv:{}", hex::encode(hasher.finalize()))
 }
 
+/// Encode one verified [`Incoming`] message into its deterministic
+/// `Nats-Msg-Id` and serialized [`InboundConversationMessage`] payload.
+pub(crate) fn encode_incoming(
+    company: &str,
+    incoming: Incoming,
+) -> Result<(String, Vec<u8>), ConnectorError> {
+    let msg_id = message_id(company, &incoming);
+    let payload = serde_json::to_vec(&InboundConversationMessage {
+        company: company.to_owned(),
+        incoming,
+    })
+    .map_err(|error| ConnectorError::new(error.to_string()))?;
+    Ok((msg_id, payload))
+}
+
+/// Encode and durably publish one addressed company message onto
+/// `INSTRUKT_CONVERSATIONS` with its deterministic `Nats-Msg-Id`, returning
+/// only after the publisher confirms persistence.
+pub(crate) fn retain_incoming(
+    publisher: &dyn ConversationPublisher,
+    company: &ProjectSlug,
+    incoming: Incoming,
+) -> Result<(), ConnectorError> {
+    let (msg_id, payload) = encode_incoming(company.as_str(), incoming)?;
+    blocking(|| publisher.publish(&msg_id, payload))
+        .map_err(|error| ConnectorError::new(error.to_string()))
+}
+
+/// Provider-neutral fallback label used only when neither display enrichment
+/// nor a connector-supplied fallback label is available.
+const FALLBACK_CONVERSATION_LABEL: &str = "conversation";
+
 pub(super) fn conversation_title(
     company: &str,
     display: Option<&ConversationDisplay>,
+    fallback_label: Option<&str>,
     text: &str,
     attachments: &[Attachment],
 ) -> String {
@@ -76,7 +111,13 @@ pub(super) fn conversation_title(
                 format!("{company} · #{channel} · \"\"")
             }
         }
-        None => format!("{company} · Slack thread"),
+        None => {
+            let label = fallback_label
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(FALLBACK_CONVERSATION_LABEL);
+            format!("{company} · {label}")
+        }
     }
 }
 
@@ -139,23 +180,45 @@ mod tests {
             conversation_title(
                 "acme",
                 Some(&display),
+                Some("Slack thread"),
                 "Please review the Q4 numbers",
                 &[attachment("voice.m4a", "audio/mp4")],
             ),
             conversation_title(
                 "acme",
                 Some(&display),
+                Some("Slack thread"),
                 "   ",
                 &[attachment("clip.ogg", "audio/ogg; codecs=opus")],
             ),
             conversation_title(
                 "acme",
                 Some(&display),
+                Some("Slack thread"),
                 "",
                 &[attachment("invoice\n2026.pdf", "application/pdf")],
             ),
-            conversation_title("acme", Some(&display), "", &[]),
+            conversation_title("acme", Some(&display), Some("Slack thread"), "", &[]),
         ];
         insta::assert_snapshot!("channel-conversation-titles", cases.join("\n"));
+    }
+
+    #[test]
+    fn fallback_titles_use_connector_label_or_neutral_default() {
+        let cases = [
+            conversation_title("acme", None, Some("Teams chat"), "", &[]),
+            conversation_title("acme", None, Some("Slack thread"), "", &[]),
+            conversation_title("acme", None, None, "", &[]),
+            conversation_title("acme", None, Some("   "), "", &[]),
+        ];
+        insta::assert_snapshot!(
+            cases.join("\n"),
+            @"
+        acme · Teams chat
+        acme · Slack thread
+        acme · conversation
+        acme · conversation
+        "
+        );
     }
 }

@@ -10,11 +10,11 @@ visibility: internal
 - Every authored doc snippet must have its scope determined before creation.
 
 - A snippet belongs to exactly one of three positions:
-  - **System** (`docs/system/`): minimal always-on bootstrap policies that every agent session on every computer that adopts it must hold before loading any domain. Examples: context retrieval, message framing, per-runtime `agents` corrections.
-  - **Domain** (`docs/domain/<x>/`): it belongs to one body of knowledge a single publisher is the authority on, read on demand when a task enters that domain. Examples: shared cross-project operating doctrine in `docs/domain/general/`, software-development policies and procedures in `docs/domain/sdlc/`.
+  - **System** (`docs/system/`): minimal always-on bootstrap principles and policies that every agent session on every computer that adopts it must hold before loading any domain. Examples: context retrieval, message framing, per-runtime `agents` corrections.
+  - **Domain** (`docs/domain/<x>/`): it belongs to one body of knowledge a single publisher is the authority on, read on demand when a task enters that domain. Example: shared cross-project operating doctrine in `docs/domain/general/`.
   - **Project** (`docs/project/`): it belongs to this project; its committed main is published to `~/.instrukt/docs/project/<slug>/…` and served from there. Examples: project architecture, repo-specific workflows.
 
-- The position decides where a snippet is served from and how its identity reads: a project snippet's identity begins with `project/<slug>/`, a system one's with `system/`, a domain one's with the domain name (such as `general/` or `sdlc/`). A project snippet stays reachable from any location by that identity.
+- The position decides where a snippet is served from and how its identity reads: a project snippet's identity begins with `project/<slug>/`, a system one's with `system/`, a domain one's with the domain name (such as `general/`). A project snippet stays reachable from any location by that identity.
 - The position never decides who may read a snippet; `visibility` does. The ordered audience levels (`local` < `internal` (default) < `public`), cross-position reading rules, and mechanical visibility closure are defined in `general/spec/snippet-authoring-schema` and enforced by construction across publication targets and retrieval rather than by asking an agent to hide text; where a snippet should not reach some agents on the computer, change where it is filed.
 - Classify `visibility` by these heuristics (semantic author and reviewer judgment — never a type validator, `general/principle/intelligence-boundaries`):
   1. **Voice decides `public`.** A snippet is `public` when it is written to be read by an outsider, not because of its taxonomy type.
@@ -28,7 +28,7 @@ visibility: internal
 - **Classification authority:** Authors set `visibility` directly and independent review confirms it (`general/policy/commits`). Raising a snippet to `public` requires no separate human approval once a company's public line is established; human involvement is reserved for establishing a company's public line once and for the first outward commitment to a channel.
 - Scope must not be inferred or assumed. Apply these criteria:
   1. Does this snippet reference code, architecture, configuration, or knowledge specific to this project? → Project (`docs/project/`).
-  2. Must every agent session hold it before loading any domain (bootstrap retrieval, message framing, or per-runtime corrections)? → System (`docs/system/`).
+  2. Must every agent session hold it before loading any domain (for instance retrieval, authority and audience, or per-runtime corrections)? → System (`docs/system/`).
   3. Is it shared cross-project operating doctrine needed when working with humans or entering another domain? → the `general` domain (`docs/domain/general/`).
   4. Would it be useful in a different project with no changes, for work in one specialized body of knowledge? → that knowledge's domain (`docs/domain/<x>/`).
   5. If no criterion gives a clear answer, ask the requester before proceeding.

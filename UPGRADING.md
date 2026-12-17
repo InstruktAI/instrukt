@@ -2,6 +2,181 @@
 
 ## 0.1.0
 
+### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
+
+Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
+same effort, in the same place in its order, except `architect`, which keeps
+Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
+the candidates it sets. To keep Fable 5.2 in a role, name it in your own
+`roles.<role>.candidates` with `instrukt config patch --agents`.
+
+### Review the thread retention window before upgrading
+
+Check `runner.purge_finished_after` in the global configuration before the
+upgraded runner starts. A duration left in the file after an earlier release
+rejected it can now enable deletion. Set it to `off` if you are unsure.
+An omitted setting stays off. An earlier archive preference still converts
+to off.
+
+Use `instrukt config schema --global runner.purge_finished_after` to check
+the units and `instrukt config validate --global` to check the chosen value.
+The same window applies to dialogue and background work. A short window
+can allow deletion of existing threads on the next maintenance pass.
+Keep an independent runtime backup if you need to resume those threads.
+
+To stop further selection or before returning to an older release, set
+the window to `off` and validate the global configuration. Changing the
+setting or reverting the binary cannot restore deleted runtime threads.
+Captured dialogue preserves text only.
+
+### Feature intake by the todo-orchestrator
+
+The `todo-orchestrator` now performs a feature's intake itself, and the
+shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
+take the models the `intaker` entry named, except that the Claude candidate is
+Claude Opus 5.5. Where its runtime can switch a
+conversation's model, the orchestrator steps down to its profile's candidate
+under `default` once intake is over.
+
+1. Read `instrukt config show agents`. An `agents.yaml` that sets its own
+   `roles.todo-orchestrator.candidates` keeps them, so intake runs on those
+   models. Set the models you want intake to run on with
+   `instrukt config patch --agents`.
+2. Check `default.candidates`: they are the models the orchestrator steps
+   down to. On a runtime that cannot switch, the orchestrator keeps its
+   starting model for the whole todo.
+3. Remove a `roles.intaker` entry of your own. It stays valid, and no
+   procedure uses it.
+
+### Disk headroom for unattended work
+
+1. After completing the pre-upgrade checks for this release, install the
+   published binary through the installer and run `instrukt install` on
+   each computer. It backs up the home before
+   converting the global configuration from version 16 to 17. Existing
+   settings survive. No project or company document needs editing.
+2. Check `instrukt config get --global runner.disk_headroom_floor` for the
+   effective floor in GiB. To override it, use `instrukt config patch` on
+   the global layer. The runner can defer new unattended work immediately
+   after upgrade, including on computers without remote backup.
+3. For push alerts, check event transport and the notification route in
+   `instrukt events status`. Match a disk alert's occurrence to the latest
+   stall on the emitting computer before using its directory references.
+   Pickup resumes automatically when all monitored volumes reach the
+   recovery mark.
+
+For a downgrade, preserve subsequent changes and restore a global document
+compatible with the older binary from the pre-migration backup. Reconcile
+later edits before resuming the service. Keep the local event history.
+
+### MCP requests use the speaker's own access
+
+The `--obo` option is retired from `mcp list-tools` and `mcp call`. Both
+commands reject it before contacting the service, including for workspace
+administrators. Existing audit records and saved logins remain in place.
+
+1. At workspace version `0.1.0`, `edge` is the only release tag. No stable
+   release has exposed `--obo`. Announce the removal to script and agent
+   maintainers in the delivery PR and release notes. Keep the option
+   available from that notice through the last compatible edge build.
+   Confirm affected callers have migrated before shipping this removal
+   in the next edge build.
+2. Stop requests that depend on a colleague's connection. Have that person
+   make a fresh request with their own access. Simply dropping the option
+   can run the action under the wrong login. For role checks, sign in with
+   a dedicated test account and sample data.
+3. If rollback is necessary, pause affected automation first. The previous
+   release can use another member's connection again. Keep those requests
+   disabled until the corrected release is in place.
+
+### Machine MCP access for custom focused roles
+
+Before upgrading, review the effective grants in `instrukt agents list`,
+including the bundles each focused role uses. A focused role bound to the
+platform with `mcp-access` at `own` gains access to machine servers, including
+existing static logins, without a new consent prompt. Remove unintended
+grants or disable the affected servers before activation. The shipped
+focused roles receive no new grants.
+
+For containment, stop affected callers and withdraw their access. Before
+reverting, use the upgraded CLI in machine scope to run
+`instrukt mcp sign-out <name>` for each affected interactive login. This
+also cancels pending sign-in. Revoke provider access or rotate static
+credentials and review activity at the provider. Remove global server
+`sign_in` settings before running an older release. Revocation cannot
+recall data already returned or undo completed operations.
+
+### Breaking edge transition to explicit role models
+
+**Before release.** Publish this deprecation and migration notice in the
+delivery PR. Serve the existing flags and format from that notice through
+the last compatible green edge build. Before merging, the release owner
+records that build identity and confirms in the release communication that
+known script, editor and agent consumers have migrated or handle both
+formats. Extend the window on the old build if consumers need longer.
+Green main can reach unattended edge installations immediately. If a
+stable version ships the old interface first, keep serving it for a
+documented deprecation window and reserve removal for a major release.
+
+1. Remove `--agent` and `--tier` from `todo create` and `todo update` now.
+   After cutover either flag fails. Drop the optional agent line and agent
+   preference field from todo display parsers. There is no replacement
+   task flag. Previously pinned tasks, including scheduled work whose
+   instructions name a provider, use the applicable role for new starts,
+   worker assignments and future firings. Instructions stay intact. Review
+   scheduled work and company routes before deliberate rollout. A role edit
+   affects every user of that role.
+2. Follow the normal installer and `instrukt install` path. On deliberate
+   upgrades use `instrukt install --check` to inspect pending work first.
+   Installation backs up the old agents document, deployment record when
+   present and database under `backups/pre-migrate-*` before conversion.
+   Agents schema 4 becomes 5. The converter resolves both inherited axes
+   against the earlier defaults, preserves distinct choices in order and
+   keeps accounts outside that order available only to explicitly routed
+   companies. Unused catalogue entries remain recoverable in the backup.
+   Recognized unedited copies and empty overrides can disappear.
+
+   If a schema 4 file explicitly names both `roles.coordinator` and
+   `roles.sdlc-coordinator`, resolve the conflict before retrying installation.
+   A single custom `coordinator` entry can legitimately produce both keys
+   in schema 5 when a profile edit also changes the standing coordinator's
+   models. Keep both entries in that case. Deleting either can discard its
+   model choices or change its permissions. Only `sdlc-coordinator` serves
+   as the standing project coordinator.
+
+   Database version 57 preserves old pins and request preferences as
+   inactive evidence. Existing sessions and unresolved launches keep their
+   captured selections. Only an authorized fresh retry selects again.
+3. Branch automation on `schema_version` from `instrukt config get --agents
+   --json`. In `config show agents` and `agents list`, replace `default.order`,
+   `default.tier`, `roles.<role>.order`, `roles.<role>.tier` and
+   `profiles.<profile>.<light|standard|strong|premium>` lookups with
+   `default.candidates` and `roles.<role>.candidates`. Each item carries
+   `profile`, `model`, optional `effort`, native settings and optional
+   `company_only`. Profiles retain `kind` and `instance`. Read literal
+   dotted paths such as `roles.builder.candidates.0.model`, fetch
+   `config get --agents --revision` and replace complete lists via
+   `config patch --agents --revision <rev> --from-file <patch>`.
+   Confirm inherited lists with `config show agents`. Refresh both
+   `instrukt` and `instrukt-configure` skills and the agents editor schema
+   from the matching release before editing.
+4. For `events bind --reserve --json`, retain the token and key, respect
+   `start_allowed` and read `selection` instead of `preferences`. The
+   selection fields are unchanged on reservations and native attempts.
+   Historical captures may lack a selection. Never infer permission to
+   start from that absence.
+
+**Recovery.** If backup or validation fails, repair the reported cause and
+rerun installation. A committed database migration can precede a failure
+converting a file. Keep the backup and completed-step notices and prefer
+forward repair. For rollback, stop dispatch, preserve newer work separately
+and restore a matching pre-upgrade home, protected secrets and compatible
+release together. Reconcile later work, claims, outstanding native keys and
+role routes before restarting. Never run the earlier reader against the new
+database, downgrade encrypted records in place or replay an uncertain start.
+An alternate-directory archive extraction checks bytes only. Restoring to
+the live home runs the upgrade boundary.
+
 ### Workspace source records (`.meta.yaml` schema v2) and retirement of `--promoted`
 
 Living-workspace envelopes (`~/.instrukt/workspaces/{global,project/<slug>}/<name>/.meta.yaml`,
@@ -1156,8 +1331,11 @@ The project's coordinator is now `sdlc-coordinator`, a standing role woken by
 `runner.attention.*` events, and agents can raise a condition about their
 project's active todos with `instrukt events raise`.
 
-An agents file holding both `roles.coordinator` and `roles.sdlc-coordinator`
-is refused, and left as it is, until one of them is removed.
+The two-name conflict applies only to explicit schema 4 overrides. If that
+source names both `roles.coordinator` and `roles.sdlc-coordinator`, the
+upgrade leaves it intact until one is removed. Schema 5 treats the custom
+role and the standing role independently, each with its own choices, grants
+and GitHub App reference.
 
 The shipped `technical-coordinator` role now selects at `tier: strong`. A kept
 agents file that sets its own tier for that role keeps it.

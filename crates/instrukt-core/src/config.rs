@@ -11,6 +11,7 @@
 mod _admitted;
 mod _agents;
 mod _agents_file;
+mod _agents_v4;
 mod _autostart;
 mod _backup;
 mod _capabilities;
@@ -18,6 +19,8 @@ mod _channel;
 mod _company;
 mod _company_document;
 mod _connectors;
+mod _conversation_routes;
+mod _disk_headroom;
 mod _edit;
 mod _effective;
 mod _error;
@@ -51,9 +54,9 @@ mod _webhooks;
 use std::path::{Path, PathBuf};
 
 pub use _agents::{
-    AgentPreference, AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
-    RETIRED_ORCHESTRATOR_ROLES, RoleSelection, SHIPPED_AGENTS, TODO_ORCHESTRATOR_ROLE,
-    current_role,
+    AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
+    RETIRED_ORCHESTRATOR_ROLES, RoleCandidate, RoleSelection, SHIPPED_AGENTS,
+    TODO_ORCHESTRATOR_ROLE, current_role,
 };
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
 
@@ -67,8 +70,8 @@ pub use _backup::{
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _capabilities::{
-    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedPerson,
-    ProjectedService, committed_company_capabilities,
+    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedService,
+    committed_company_capabilities,
 };
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
 pub use _company::{Member, Members};
@@ -77,7 +80,18 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
-pub use _effective::{BoardRef, Configuration, OfflineDefaults, Tier, WatchedRef};
+pub use _conversation_routes::{
+    AdmittedConversationRoute, AdmittedRouteDelivery, AdmittedRoutePairing,
+    CONVERSATION_ROUTES_KEY, ConversationRoute, ConversationRouteDelivery,
+    ConversationRouteIdentity, ResolvedRouteKey, RoutePairing, https_ingress_url_admitted,
+    is_valid_route_token, is_valid_xkey_public, withholds_conversation_route,
+};
+pub use _disk_headroom::{
+    BYTES_PER_GIB, DEFAULT_DISK_HEADROOM_FLOOR_GIB, DISK_HEADROOM_RECOVERY_MARGIN_GIB,
+    DiskHeadroomRefusal, DiskHeadroomThresholds, MAX_DISK_HEADROOM_FLOOR_GIB,
+    MIN_DISK_HEADROOM_FLOOR_GIB, RUNNER_DISK_HEADROOM_FLOOR_KEY,
+};
+pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _generation::{
@@ -143,6 +157,10 @@ pub use _validate::{
 pub use _webhooks::{
     Ingress, SigningSecrets, WebhookProtocol, WebhookSource, WebhookSources, ingress_url_admitted,
     webhook_domain, webhook_name,
+};
+pub use instrukt_connector::{
+    CONVERSATION_INGRESS_DEADLINE, CONVERSATION_INGRESS_MAX_BODY_BYTES,
+    CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES, CONVERSATION_INGRESS_MAX_HEADERS,
 };
 
 use crate::home::Home;

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::Incoming;
+use instrukt_connector::{Attachment, Incoming};
 use instrukt_core::config::Admitted;
 use instrukt_runner::consumers::{CONVERSATION_MAX_DELIVER, KeyedDelivery, KeyedOutcome};
 use instrukt_runner::runtime::Presence;
@@ -26,26 +26,57 @@ use super::super::_turns::{
     classify_turn,
 };
 use super::super::{ConversationError, LOG_TARGET};
-use super::{ConversationHandler, ObserveOutcome, RETRY_POLL, TURN_POLL, sleep_or_stop};
+use super::{
+    CachedAttachments, ConversationHandler, ObserveOutcome, RETRY_POLL, TURN_POLL, sleep_or_stop,
+};
+
+pub(super) struct AttachmentPrepRequest<'a> {
+    pub delivery: &'a KeyedDelivery,
+    pub admitted_gen: &'a Arc<Admitted>,
+    pub binding: &'a Conversation,
+    pub k: &'a TurnKey<'a>,
+    pub incoming: &'a Incoming,
+    pub effective: &'a [Attachment],
+}
 
 impl ConversationHandler {
     pub(super) async fn prepare_attachments_cached(
         &self,
-        delivery: &KeyedDelivery,
-        admitted_gen: &Admitted,
-        binding: &Conversation,
-        k: &TurnKey<'_>,
-        incoming: &Incoming,
-        cached: &mut Option<Arc<[PreparedAttachment]>>,
+        req: AttachmentPrepRequest<'_>,
+        cached: &mut Option<CachedAttachments>,
     ) -> Result<Arc<[PreparedAttachment]>, KeyedOutcome> {
-        if let Some(prepared) = cached.as_ref() {
-            return Ok(Arc::clone(prepared));
+        let AttachmentPrepRequest {
+            delivery,
+            admitted_gen,
+            binding,
+            k,
+            incoming,
+            effective,
+        } = req;
+        if let Some(entry) = cached.as_ref()
+            && Arc::ptr_eq(&entry.admitted, admitted_gen)
+            && entry.effective.as_slice() == effective
+        {
+            return Ok(Arc::clone(&entry.prepared));
         }
-        if incoming.attachments.is_empty() {
+        if effective.is_empty() {
             let empty: Arc<[PreparedAttachment]> = Arc::from([]);
-            *cached = Some(Arc::clone(&empty));
+            *cached = Some(CachedAttachments {
+                admitted: Arc::clone(admitted_gen),
+                effective: Vec::new(),
+                prepared: Arc::clone(&empty),
+            });
             return Ok(empty);
         }
+        let validated = match self.validate_incoming(admitted_gen, k.company, incoming) {
+            Ok(validated) => validated,
+            Err(error) => {
+                self.clear_ephemeral(k);
+                return Err(KeyedOutcome::DeadLetter {
+                    failure: error.to_string(),
+                });
+            }
+        };
         let runtime_limits = admitted_gen
             .global()
             .runner_runtime()
@@ -59,7 +90,8 @@ impl ConversationHandler {
                     admitted_gen.llm_transcription(),
                     runtime_limits.as_ref(),
                     k,
-                    &incoming.attachments,
+                    effective,
+                    validated.request_context(),
                 )
                 .await
             }
@@ -71,7 +103,11 @@ impl ConversationHandler {
         match prepared {
             Ok(prepared) => {
                 let shared: Arc<[PreparedAttachment]> = Arc::from(prepared);
-                *cached = Some(Arc::clone(&shared));
+                *cached = Some(CachedAttachments {
+                    admitted: Arc::clone(admitted_gen),
+                    effective: effective.to_vec(),
+                    prepared: Arc::clone(&shared),
+                });
                 Ok(shared)
             }
             Err(unavailable) => {
@@ -422,19 +458,37 @@ impl ConversationHandler {
             .as_ref()
             .map_or_else(|| binding.semantic_key.clone(), ToString::to_string);
         let admitted = self.current.get();
-        let post_err = match self.connectors.open(&admitted, k.company, k.connector) {
-            Ok(connector) => {
-                let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
-                let mut err = None;
-                for part in &parts {
-                    if let Err(e) = connector.answer(k.conversation, part).await {
-                        err = Some(ConversationError::Refused(e.cause));
-                        break;
+        let post_err = match self.validate_incoming(&admitted, k.company, incoming) {
+            Ok(validated) => match self.connectors.open(&admitted, k.company, k.connector) {
+                Ok(connector) => {
+                    let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
+                    let mut err = None;
+                    for (index, part) in parts.iter().enumerate() {
+                        if index > 0
+                            && let Err(e) =
+                                self.validate_incoming(&self.current.get(), k.company, incoming)
+                        {
+                            err = Some(e);
+                            break;
+                        }
+                        if let Err(e) = connector
+                            .answer(
+                                &validated.provider_conversation,
+                                part,
+                                None,
+                                validated.request_context(),
+                            )
+                            .await
+                        {
+                            err = Some(ConversationError::Refused(e.cause));
+                            break;
+                        }
                     }
+                    err
                 }
-                err
-            }
-            Err(error) => Some(ConversationError::from(error)),
+                Err(error) => Some(ConversationError::from(error)),
+            },
+            Err(error) => Some(error),
         };
         let now = self.now();
         let (recorded, claimed) =

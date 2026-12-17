@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 17;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 18;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -164,6 +164,7 @@ enum Shape {
     Mcp,
     McpClients,
     IngressUrl,
+    ConversationRoutes,
     Runtimes,
     MachineId,
     Port,
@@ -198,6 +199,8 @@ enum Shape {
     RetentionWindow,
     /// Safety-sweep cadence (`runner.sweep`), parsed by `_sweep::parse`.
     SweepCadence,
+    /// Minimum available disk headroom floor in GiB (`runner.disk_headroom_floor`).
+    DiskHeadroomFloor,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
@@ -294,6 +297,7 @@ fn schema() -> Node {
                 ("port", Leaf(GlobalOnly, Shape::Port)),
                 ("reactions", Leaf(GlobalOnly, Shape::MachineId)),
                 ("url", Leaf(GlobalOnly, Shape::IngressUrl)),
+                ("conversations", Leaf(GlobalOnly, Shape::ConversationRoutes)),
             ]),
         ),
         (
@@ -344,6 +348,10 @@ fn schema() -> Node {
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
                 ("sweep", Leaf(GlobalOnly, Shape::SweepCadence)),
+                (
+                    "disk_headroom_floor",
+                    Leaf(GlobalOnly, Shape::DiskHeadroomFloor),
+                ),
             ]),
         ),
         (
@@ -529,6 +537,9 @@ fn check_shape(
                 ));
             }
         }
+        Shape::ConversationRoutes => {
+            super::_conversation_routes::check_structure(value, path, out);
+        }
         Shape::MachineId => {
             if value
                 .as_str()
@@ -654,6 +665,7 @@ fn check_shape(
         Shape::Regenerable => super::_regenerable::check(value, path, out),
         Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
         Shape::SweepCadence => super::_sweep::check(value, path, out),
+        Shape::DiskHeadroomFloor => super::_disk_headroom::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
@@ -829,6 +841,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
             insert_at(
                 &mut root,
+                &["runner", "disk_headroom_floor"],
+                Value::Number(super::_disk_headroom::DEFAULT_DISK_HEADROOM_FLOOR_GIB.into()),
+            );
+            insert_at(
+                &mut root,
                 &["workflow", "irreversible_sign_off"],
                 Value::Bool(false),
             );
@@ -884,7 +901,7 @@ mod tests {
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
         modules: {history: true}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m, disk_headroom_floor: 20}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         modules: {todos: false}\n\
@@ -892,7 +909,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 17\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 18\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -924,9 +941,16 @@ mod tests {
             }
             Some("boolean") => value.is_boolean(),
             Some("null") => value.is_null(),
-            Some("integer") => value
-                .as_u64()
-                .is_some_and(|n| object["minimum"].as_u64().is_none_or(|min| n >= min)),
+            Some("integer") => value.as_u64().is_some_and(|n| {
+                object
+                    .get("minimum")
+                    .and_then(J::as_u64)
+                    .is_none_or(|min| n >= min)
+                    && object
+                        .get("maximum")
+                        .and_then(J::as_u64)
+                        .is_none_or(|max| n <= max)
+            }),
             Some("array") => value.as_array().is_some_and(|items| {
                 object
                     .get("minItems")
@@ -1074,6 +1098,21 @@ runner: {{purge_finished_after: {window}}}
     #[test]
     fn validation_and_the_global_schema_admit_a_counted_window() {
         assert_eq!(window_admitted("90d"), (true, true));
+    }
+
+    #[test]
+    fn validation_and_the_global_schema_admit_a_fourteen_day_window() {
+        assert_eq!(window_admitted("14d"), (true, true));
+    }
+
+    #[test]
+    fn validation_and_the_global_schema_admit_the_minimum_window() {
+        assert_eq!(window_admitted("1s"), (true, true));
+    }
+
+    #[test]
+    fn validation_refuses_an_unrepresentable_window_that_matches_the_schema_grammar() {
+        assert_eq!(window_admitted("99999999w"), (false, true));
     }
 
     #[test]
@@ -1294,6 +1333,7 @@ runner: {{purge_finished_after: {window}}}
                 ("runner.runtime", N),
                 ("runner.purge_finished_after", N),
                 ("runner.sweep", N),
+                ("runner.disk_headroom_floor", N),
                 ("github.api_url", N),
             ]
         );
@@ -1693,7 +1733,6 @@ runner: {{purge_finished_after: {window}}}
             &as_json(&invalid)
         ));
     }
-
     #[test]
     fn global_json_schema_accepts_ordered_screening_list_and_singleton_transcription() {
         let schema = layer_json_schema(LayerKind::Global);
@@ -1744,5 +1783,31 @@ llm:
         );
         assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
         assert!(!fits(&schema, &as_json(&invalid)));
+    }
+
+    #[test]
+    fn runner_disk_headroom_floor_valid_value_fits_global_validator_and_json_schema() {
+        let valid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: 42\n"
+        );
+        assert!(check(&yaml(&valid), LayerKind::Global).is_empty());
+        assert!(fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&valid)
+        ));
+    }
+
+    #[test]
+    fn runner_disk_headroom_floor_invalid_value_fails_global_validator_and_json_schema() {
+        let invalid =
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: 0\n");
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.disk_headroom_floor", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
     }
 }

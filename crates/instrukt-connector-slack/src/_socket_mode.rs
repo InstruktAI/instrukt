@@ -22,7 +22,8 @@ use tracing::instrument::WithSubscriber as _;
 
 use crate::_outside::{socket_judgment, token_key};
 use crate::{
-    LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, failed, newly_written, slack_failed, ts_time,
+    AddressEvidence, LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, addressed_sender, failed,
+    slack_failed, ts_time,
 };
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -349,28 +350,35 @@ pub(crate) fn receive(
     raw_event: &Value,
     event: SlackEventCallbackBody,
 ) -> Result<Option<Incoming>, String> {
-    let event = match event {
+    let parsed = match event {
         SlackEventCallbackBody::Unknown(raw) => raw,
         event => serde_json::to_value(event).map_err(|error| error.to_string())?,
     };
-    let text = |field: &str| event.get(field).and_then(Value::as_str);
-    let (Some(channel), Some(ts), Some(sender)) = (text("channel"), text("ts"), text("user"))
-    else {
+    let field = |name: &str| {
+        raw_event
+            .get(name)
+            .and_then(Value::as_str)
+            .or_else(|| parsed.get(name).and_then(Value::as_str))
+    };
+    let (Some(channel), Some(ts)) = (field("channel"), field("ts")) else {
         return Ok(None);
     };
-    if !newly_written(&event) {
-        return Ok(None);
-    }
-    let thread = match text("type") {
-        Some("app_mention") => Some(text("thread_ts").unwrap_or(ts)),
-        Some("message")
-            if text("channel_type") == Some("im")
-                && event.get("bot_id").is_none()
-                && sender != me.user =>
-        {
-            None
+    let evidence = match field("type") {
+        Some("app_mention") => AddressEvidence::LiveAppMention,
+        Some("message") if field("channel_type") == Some("im") => {
+            AddressEvidence::LiveDirectMessage
         }
         _ => return Ok(None),
+    };
+    let Some(sender) = addressed_sender(raw_event, me, evidence) else {
+        return Ok(None);
+    };
+    let thread = match evidence {
+        AddressEvidence::LiveAppMention => Some(field("thread_ts").unwrap_or(ts)),
+        AddressEvidence::LiveDirectMessage => None,
+        AddressEvidence::HistoryDirectMessage | AddressEvidence::HistoryChannelOrThread => {
+            unreachable!("live receive only classifies live address evidence")
+        }
     };
     let is_direct = thread.is_none();
     let incoming = Incoming {
@@ -382,10 +390,12 @@ pub(crate) fn receive(
         message: ts.to_owned(),
         sender: sender.to_owned(),
         written_at: ts_time(ts).ok_or("message without a valid time")?,
-        text: text("text").unwrap_or_default().to_owned(),
+        text: field("text").unwrap_or_default().to_owned(),
         is_direct,
         thread: thread.map(str::to_owned),
         attachments: crate::_files::extract_attachments(raw_event),
+        registration: None,
+        reply_reference: None,
     };
     Ok(Some(incoming))
 }
@@ -484,5 +494,72 @@ mod tests {
         assert_eq!(incoming.attachments[0].id, "FVOICE");
         assert_eq!(incoming.attachments[0].media_type, "audio/mp4");
         assert_eq!(incoming.attachments[0].size, Some(12345));
+    }
+
+    fn assert_receive_excluded(raw: serde_json::Value) {
+        let body: SlackEventCallbackBody = serde_json::from_value(raw.clone()).unwrap();
+        assert!(
+            receive("slack", &me(), &raw, body).unwrap().is_none(),
+            "expected event to be excluded: {raw}"
+        );
+    }
+
+    #[test]
+    fn receive_excludes_self_app_mention() {
+        assert_receive_excluded(json!({
+            "type": "app_mention",
+            "channel": "C1",
+            "user": "UAGENT",
+            "text": "<@UAGENT> self mention",
+            "ts": "1700000001.000500"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_bot_app_mention() {
+        assert_receive_excluded(json!({
+            "type": "app_mention",
+            "channel": "C1",
+            "user": "U1",
+            "bot_id": "BOTHER",
+            "text": "<@UAGENT> bot mention",
+            "ts": "1700000001.000501"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_empty_sender_app_mention() {
+        assert_receive_excluded(json!({
+            "type": "app_mention",
+            "channel": "C1",
+            "user": "",
+            "text": "<@UAGENT> empty sender",
+            "ts": "1700000001.000502"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_bare_channel_message() {
+        assert_receive_excluded(json!({
+            "type": "message",
+            "channel": "C1",
+            "channel_type": "channel",
+            "user": "U1",
+            "text": "<@UAGENT> bare channel message",
+            "ts": "1700000001.000503"
+        }));
+    }
+
+    #[test]
+    fn receive_excludes_edited_direct_message() {
+        assert_receive_excluded(json!({
+            "type": "message",
+            "channel": "D1",
+            "channel_type": "im",
+            "user": "U1",
+            "text": "edited dm",
+            "ts": "1700000001.000504",
+            "edited": {"user": "U1", "ts": "1700000002.000000"}
+        }));
     }
 }

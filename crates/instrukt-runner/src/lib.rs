@@ -34,6 +34,7 @@
 pub mod agents;
 pub mod anomaly;
 pub mod backup;
+pub mod capacity;
 pub mod ci;
 pub mod computer_fleet;
 pub mod consumers;
@@ -45,6 +46,7 @@ pub mod executions;
 pub mod fleet_attention;
 pub mod github_mention;
 pub mod history;
+pub mod host_resources;
 pub mod install;
 pub mod interfaces;
 pub mod keyed;
@@ -71,7 +73,10 @@ pub mod worktree_submission;
 pub mod webhooks;
 
 mod _attention;
+mod _command_inputs;
 mod _mention_dispatch;
+mod _task_dispatch;
+mod _task_interfaces;
 pub mod inputs;
 
 pub use _attention::deliver_approval_attention;

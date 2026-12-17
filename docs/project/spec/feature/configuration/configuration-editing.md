@@ -93,7 +93,7 @@ overrides of the shipped agent selection
   defaults. Mappings — the top-level sections, each role and profile entry,
   and each mapping within them — are compared key by key. Any other value is
   dropped when it equals the shipped value whole; that includes lists, such as
-  each bundle entry's grants and a role's `can` and `order`. A mapping left
+  each bundle entry's grants and a role's `can` and `candidates`. A mapping left
   empty is dropped. When nothing but `schema_version` remains,
   the file is removed. An empty patch therefore reduces a full copy of the
   defaults to its overrides and leaves the effective selection unchanged.
@@ -116,13 +116,11 @@ verb.
   in one or a few lines: the text the type declares, which the specification
   owning the key states. A key that holds a `${NAME}` reference says so and
   names `instrukt secrets set` as the way its value is written.
-- Under `connectors`, it shows each connector kind instrukt has, with the
-  fields its declaration takes and the kind's setup: what is created at the
-  provider, with any manifest the kind's specification gives in full, which
-  tokens come from there and the field each one's reference goes into, and
-  where the agent has to be made present. A kind's declaration and setup are
-  published by the company context as data
-  (`project/instrukt/spec/domain/company`); this verb prints them.
+- Under `connectors`, show each kind's declared fields and setup, including
+  its full manifest when present, credential references, any inbound route,
+  provider approvals and checks for access. The company context supplies
+  these as data (`project/instrukt/spec/domain/company`). Schema inspection
+  makes no provider request.
 - `<path>` is a dotted key path, such as `mcp` or `connectors.<kind>`; the
   output is then that key and what lies under it. A path the document cannot
   declare fails non-zero, naming the keys it can declare at that level.

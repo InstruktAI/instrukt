@@ -1,7 +1,6 @@
 //! Reflection's shared credentials at Work's HTTP boundary.
 #![cfg(test)]
-#[path = "support/github/mod.rs"]
-pub mod github;
+use instrukt_test_support::github;
 
 use instrukt_core::{
     config::{
@@ -16,7 +15,7 @@ use instrukt_runner::interfaces::{
     ProjectRef, Reflection, ReflectionReport, ReflectionScope, TodoKind,
 };
 use instrukt_todos::work::{
-    CreateRequest, ReflectionStatus, TodoAddress, UpdateRequest, Work, describe,
+    CreateRequest, ManualHold, ReflectionStatus, TodoAddress, UpdateRequest, Work, describe,
 };
 use serde_json::{Value, json};
 
@@ -59,9 +58,14 @@ impl Fixture {
                 "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n"
             ),
         )?;
-        let github = github::FakeGitHub::start();
-        github.configure_at(home.user_home(), home.root());
-        github.add_repo("fixture/project").add_project("fixture", 1);
+        let github = github::FakeGitHub::start(|error| {
+            assert!(std::thread::panicking(), "{error}");
+            eprintln!("{error}");
+        })?;
+        github.configure_at(home.user_home(), home.root())?;
+        github
+            .add_repo("fixture/project")?
+            .add_project("fixture", 1)?;
         let root = dir.path().join("project");
         fsx::create_dir_all(&root)?;
         git::run(&root, ["init", "-q", "-b", "main"])?;
@@ -138,7 +142,6 @@ impl Fixture {
                 group: None,
                 schedule: None,
                 catch_up: None,
-                agent: None,
                 human_involved: None,
                 hold: None,
             },
@@ -157,38 +160,44 @@ fn one_multi_item_reflection_reuses_authenticated_actor_facts_and_operation_cred
     for slug in &slugs {
         fixture.create(&work, slug)?;
     }
-    assert!(github.requests().is_empty());
+    assert!(github.requests()?.is_empty());
     assert!(fixture.reflect(&work)?.pending.is_empty());
-    assert_eq!(github.issues("fixture/project").len(), 2);
-    github.clear_requests();
+    assert_eq!(github.issues("fixture/project")?.len(), 2);
+    github.clear_requests()?;
 
     for slug in &slugs {
         work.update(
             &fixture.project,
             slug,
             UpdateRequest {
-                hold: Some("waiting".into()),
+                hold: Some(ManualHold {
+                    reason: "waiting".into(),
+                    needs_human: true,
+                }),
                 ..Default::default()
             },
             None,
         )?;
     }
-    assert!(github.requests().is_empty());
+    assert!(github.requests()?.is_empty());
     // A new invocation starts with no verified App or operation credentials.
     let work = fixture.work();
     assert!(fixture.reflect(&work)?.pending.is_empty());
     assert_eq!(
         github
-            .requests_to("POST", "/app/installations/1/access_tokens")
+            .requests_to("POST", "/app/installations/1/access_tokens")?
             .len(),
         2
     );
-    assert_eq!(github.requests_to("GET", "/app").len(), 1);
+    assert_eq!(github.requests_to("GET", "/app")?.len(), 1);
     assert_eq!(
         github
-            .requests()
+            .requests()?
             .iter()
-            .filter(|r| r.path.starts_with("/apps/"))
+            .filter(|r| matches!(
+                r.path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "apps", _]
+            ))
             .count(),
         0
     );
@@ -206,12 +215,12 @@ fn rejected_credential(
     let slug = TodoSlug::parse("pending-app")?;
     fixture.create(&work, &slug)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
-    let comments = github.comments("fixture/project", 1);
-    let artifacts = github.artifacts("fixture/project", 1);
-    let before = github.requests().len();
+    let comments = github.comments("fixture/project", 1)?;
+    let artifacts = github.artifacts("fixture/project", 1)?;
+    let before = github.requests()?.len();
     let written = work.write_artifact(&fixture.project, &slug, "log", "accepted locally")?;
     assert!(matches!(written.reflection, ReflectionStatus::Pending(_)));
-    assert_eq!(github.requests().len(), before);
+    assert_eq!(github.requests()?.len(), before);
     github.respond_once(
         method,
         endpoint,
@@ -220,10 +229,10 @@ fn rejected_credential(
             headers: vec![],
             body,
         },
-    );
+    )?;
     let work = fixture.work();
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
-    let before = github.requests().len();
+    let before = github.requests()?.len();
     let address = TodoAddress {
         slug,
         identity: None,
@@ -242,9 +251,9 @@ fn rejected_credential(
         written.value.content.as_ref()
     );
     assert!(persisted.and_then(|version| version.remote).is_none());
-    assert_eq!(github.requests().len(), before);
-    assert_eq!(github.comments("fixture/project", 1), comments);
-    assert_eq!(github.artifacts("fixture/project", 1), artifacts);
+    assert_eq!(github.requests()?.len(), before);
+    assert_eq!(github.comments("fixture/project", 1)?, comments);
+    assert_eq!(github.artifacts("fixture/project", 1)?, artifacts);
     match shown.reflection {
         ReflectionStatus::Pending(reason) => Ok(describe(&reason)),
         ReflectionStatus::Reflected => Err("work was incorrectly marked reflected".into()),
@@ -328,7 +337,7 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
                 headers: vec![],
                 body,
             },
-        );
+        )
     };
     let write = |content: &str| work.write_artifact(&fixture.project, &slug, "prd", content);
     let show = || fixture.work().show(&fixture.project, &address);
@@ -342,7 +351,7 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
         "POST",
         "/issues/1/artifacts",
         Some("https://docs.github.com/rest/issues/artifacts"),
-    );
+    )?;
     let first = write(FIRST)?.value;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     let refused = show()?;
@@ -357,23 +366,30 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
             .and_then(|v| v.content.as_deref()),
         Some(FIRST)
     );
-    let attempts = github.requests_to("POST", "/issues/1/artifacts").len();
+    let attempts = github
+        .requests_to("POST", "/repos/fixture/project/issues/1/artifacts")?
+        .len();
 
     work.update(
         &fixture.project,
         &slug,
         UpdateRequest {
-            hold: Some("waiting".into()),
+            hold: Some(ManualHold {
+                reason: "waiting".into(),
+                needs_human: true,
+            }),
             ..Default::default()
         },
         None,
     )?;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     assert_eq!(
-        github.requests_to("POST", "/issues/1/artifacts").len(),
+        github
+            .requests_to("POST", "/repos/fixture/project/issues/1/artifacts")?
+            .len(),
         attempts
     );
-    let issue = github.issue(REPO, 1).ok_or("missing reflected issue")?;
+    let issue = github.issue(REPO, 1)?.ok_or("missing reflected issue")?;
     assert!(
         issue["labels"]
             .as_array()
@@ -385,7 +401,9 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
     assert_ne!(write(FIRST)?.value.sequence, first.sequence);
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     assert_eq!(
-        github.requests_to("POST", "/issues/1/artifacts").len(),
+        github
+            .requests_to("POST", "/repos/fixture/project/issues/1/artifacts")?
+            .len(),
         attempts
     );
     assert_eq!(show()?.reflection, refused.reflection);
@@ -399,8 +417,8 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
         .artifact("prd")
         .and_then(|a| a.address)
         .ok_or("missing reflected artifact")?;
-    let endpoint = format!("/issues/1/artifacts/{number}");
-    refuse("PATCH", &endpoint, None);
+    let endpoint = format!("/repos/{REPO}/issues/1/artifacts/{number}");
+    refuse("PATCH", &endpoint, None)?;
     write(LATER)?;
     assert_eq!(fixture.reflect(&work)?.pending, vec![slug.clone()]);
     let ReflectionStatus::Pending(reason) = &show()?.reflection else {
@@ -409,20 +427,21 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
     insta::assert_snapshot!(describe(reason), @"GitHub refused artifact `prd` version 5: Validation Failed (IssueArtifact.body: too_long)");
     write(FINAL)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
-    let patches = github.requests_to("PATCH", &endpoint).len();
+    let patches = github.requests_to("PATCH", &endpoint)?.len();
     move_grounding()?;
     write(FINAL)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
-    assert_eq!(github.requests_to("PATCH", &endpoint).len(), patches);
+    assert_eq!(github.requests_to("PATCH", &endpoint)?.len(), patches);
     assert_eq!(show()?.reflection, ReflectionStatus::Reflected);
     for content in [FIRST, LATER] {
         assert_eq!(
             github
-                .requests()
+                .requests()?
                 .iter()
-                .filter(|r| r
-                    .path
-                    .starts_with("/repos/fixture/project/issues/1/artifacts"))
+                .filter(|r| r.repository_path(REPO).is_some_and(|path| matches!(
+                    path.as_slice(),
+                    ["issues", "1", "artifacts", ..]
+                )))
                 .filter(|r| serde_json::from_str::<Value>(&r.body)
                     .is_ok_and(|body| body["body"].as_str() == Some(content)))
                 .count(),
@@ -451,36 +470,35 @@ fn scoped_notice_reads_only_named_todo_never_siblings() -> Result<(), Box<dyn st
     // Human puts `on-hold` on alpha's issue only; beta is untouched.
     fixture
         .github
-        .set_collaborator_permission("fixture/project", "alice", "write");
+        .set_collaborator_permission("fixture/project", "alice", "write")?;
     fixture
         .github
         .edit_issue("fixture/project", alpha_issue, |issue| {
             issue.labels.push("on-hold".into())
-        });
+        })?;
     fixture.github.seed_event(
         "fixture/project",
         alpha_issue,
         json!({"event": "labeled", "label": {"name": "on-hold"}, "actor": {"login": "alice"}, "created_at": "2030-03-01T10:00:00Z"}),
-    );
+    )?;
     let _ = meter.drain();
-    let reqs_before = fixture.github.requests().len();
+    let reqs_before = fixture.github.requests()?.len();
 
     let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([alpha_issue]));
     let mut pass = work.begin_pass(&fixture.project)?;
     let inbound = pass.pull_inbound(&Default::default(), &scope)?;
     assert!(!inbound.incomplete);
 
-    let new_reqs = &fixture.github.requests()[reqs_before..];
+    let new_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
-        new_reqs
-            .iter()
-            .any(|r| r.method == "GET" && r.path.contains(&format!("/issues/{alpha_issue}"))),
+        new_reqs.iter().any(|r| r.method == "GET"
+            && r.path == format!("/repos/fixture/project/issues/{alpha_issue}")),
         "named todo issue must be read on notice: {new_reqs:?}"
     );
     assert!(
         new_reqs
             .iter()
-            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+            .all(|r| !r.repository_path("fixture/project").is_some_and(|path| matches!(path.as_slice(), ["issues", id, ..] if id.parse::<u64>() == Ok(beta_issue)))),
         "sibling todo issue {beta_issue} must NOT be read on notice for {alpha_issue}: {new_reqs:?}"
     );
     let shown = work.show(
@@ -547,7 +565,7 @@ fn pr_review_update_moments_batch_at_one_graphql_call_per_100_reviews()
             association: None,
             fork: None,
         },
-    );
+    )?;
     let _ = fixture.reflect(&work)?;
     let shown = work.show(
         &fixture.project,
@@ -569,18 +587,18 @@ fn pr_review_update_moments_batch_at_one_graphql_call_per_100_reviews()
             "alice",
             "COMMENTED",
             &format!("review {idx}"),
-        );
+        )?;
     }
 
     let _ = meter.drain();
-    let reqs_before = fixture.github.requests().len();
+    let reqs_before = fixture.github.requests()?.len();
     let mut pass = work.begin_pass(&fixture.project)?;
     let _ = pass.pull_inbound(
         &Default::default(),
         &ReflectionScope::Notices(std::collections::BTreeSet::from([pr_number])),
     )?;
 
-    let new_reqs = &fixture.github.requests()[reqs_before..];
+    let new_reqs = &fixture.github.requests()?[reqs_before..];
     let graphql_posts: Vec<_> = new_reqs
         .iter()
         .filter(|r| r.method == "POST" && r.path == "/graphql")
@@ -604,12 +622,12 @@ fn scoped_notice_for_unknown_number_makes_zero_github_calls()
     assert!(fixture.reflect(&work)?.pending.is_empty());
 
     let _ = meter.drain();
-    let reqs_before = fixture.github.requests().len();
+    let reqs_before = fixture.github.requests()?.len();
     let scope = ReflectionScope::Notices(std::collections::BTreeSet::from([9999]));
     fixture.reflect_with(&work, &scope)?;
 
     assert_eq!(
-        fixture.github.requests().len(),
+        fixture.github.requests()?.len(),
         reqs_before,
         "unknown issue/PR notice must make zero GitHub calls"
     );
@@ -637,35 +655,37 @@ fn local_todo_edit_reflects_outbound_with_empty_notice_scope()
         &fixture.project,
         &alpha,
         UpdateRequest {
-            hold: Some("waiting locally".into()),
+            hold: Some(instrukt_todos::work::ManualHold {
+                reason: "waiting locally".into(),
+                needs_human: true,
+            }),
             ..Default::default()
         },
         None,
     )?;
 
-    let reqs_before = fixture.github.requests().len();
+    let reqs_before = fixture.github.requests()?.len();
     let scope = ReflectionScope::Notices(std::collections::BTreeSet::new());
     let mut pass = work.begin_pass(&fixture.project)?;
     let inbound = pass.pull_inbound(&Default::default(), &scope)?;
     assert!(!inbound.incomplete);
     assert_eq!(
-        fixture.github.requests().len(),
+        fixture.github.requests()?.len(),
         reqs_before,
         "empty notice scope must perform zero GitHub requests during pull_inbound"
     );
     assert!(pass.sync_reflection()?.pending.is_empty());
 
-    let new_reqs = &fixture.github.requests()[reqs_before..];
+    let new_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
-        new_reqs
-            .iter()
-            .any(|r| r.method == "PATCH" && r.path.ends_with(&format!("/issues/{alpha_issue}"))),
+        new_reqs.iter().any(|r| r.method == "PATCH"
+            && r.path == format!("/repos/fixture/project/issues/{alpha_issue}")),
         "local todo edit must still reflect outbound without waiting for sweep: {new_reqs:?}"
     );
     assert!(
         new_reqs
             .iter()
-            .all(|r| !r.path.contains(&format!("/issues/{beta_issue}"))),
+            .all(|r| !r.repository_path("fixture/project").is_some_and(|path| matches!(path.as_slice(), ["issues", id, ..] if id.parse::<u64>() == Ok(beta_issue)))),
         "unchanged sibling todo must not be touched during outbound flush: {new_reqs:?}"
     );
     Ok(())
@@ -686,7 +706,7 @@ fn sweep_reads_all_reflected_todos_conditionally_with_zero_charged_304()
     assert!(fixture.reflect(&work)?.pending.is_empty());
 
     let _ = meter.drain();
-    let reqs_before = fixture.github.requests().len();
+    let reqs_before = fixture.github.requests()?.len();
     assert!(
         fixture
             .reflect_with(&work, &ReflectionScope::Sweep)?
@@ -694,7 +714,7 @@ fn sweep_reads_all_reflected_todos_conditionally_with_zero_charged_304()
             .is_empty()
     );
 
-    let new_reqs = &fixture.github.requests()[reqs_before..];
+    let new_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
         !new_reqs.is_empty(),
         "sweep must conditionally check reflected todos"
@@ -756,18 +776,18 @@ fn installation_credential_reuses_within_expiry_with_zero_github_calls()
     assert_eq!(
         fixture
             .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
+            .requests_to("POST", "/app/installations/1/access_tokens")?
             .len(),
         1
     );
 
-    let reqs_before_reuse = fixture.github.requests().len();
+    let reqs_before_reuse = fixture.github.requests()?.len();
     let work = fixture.work().with_github(std::sync::Arc::clone(&access));
     let _pass = work.begin_pass(&fixture.project)?;
     let second = access.credential("fixture/project", Operation::Observe, t_within_expiry)?;
     assert_eq!(first.token(), second.token());
     assert_eq!(
-        fixture.github.requests().len(),
+        fixture.github.requests()?.len(),
         reqs_before_reuse,
         "reused credential within expiry must make 0 GitHub calls"
     );
@@ -793,7 +813,7 @@ fn rate_limited_403_keeps_live_installation_credential() -> Result<(), Box<dyn s
     let first = access.credential("fixture/project", Operation::Observe, t0)?;
     let token_posts_before = fixture
         .github
-        .requests_to("POST", "/app/installations/1/access_tokens")
+        .requests_to("POST", "/app/installations/1/access_tokens")?
         .len();
 
     access.observe_http_status("fixture/project", Operation::Observe, 403, true);
@@ -802,7 +822,7 @@ fn rate_limited_403_keeps_live_installation_credential() -> Result<(), Box<dyn s
     assert_eq!(
         fixture
             .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
+            .requests_to("POST", "/app/installations/1/access_tokens")?
             .len(),
         token_posts_before,
         "rate-limited 403 must never evict a live credential"
@@ -824,7 +844,7 @@ fn non_rate_limit_401_evicts_and_reissues_installation_credential()
     let issue_num = fixture.show_issue(&work, &alpha)?;
     let token_posts_before_401 = fixture
         .github
-        .requests_to("POST", "/app/installations/1/access_tokens")
+        .requests_to("POST", "/app/installations/1/access_tokens")?
         .len();
 
     fixture.github.respond_once(
@@ -835,13 +855,13 @@ fn non_rate_limit_401_evicts_and_reissues_installation_credential()
             headers: vec![],
             body: json!({"message": "Bad credentials"}),
         },
-    );
+    )?;
     let _ = fixture.reflect(&work)?;
     assert!(fixture.reflect(&work)?.pending.is_empty());
     assert_eq!(
         fixture
             .github
-            .requests_to("POST", "/app/installations/1/access_tokens")
+            .requests_to("POST", "/app/installations/1/access_tokens")?
             .len(),
         token_posts_before_401 + 1,
         "401 failure on a GitHub client call must evict the cached credential and re-issue once"
@@ -919,7 +939,7 @@ fn octocrab_post_send_eof_leaves_reflection_pending_and_records_charged_call()
     // answering (post-send EOF).
     let beta = TodoSlug::parse("post-send-eof-beta")?;
     fixture.create(&work, &beta)?;
-    fixture.github.stop();
+    fixture.github.stop()?;
 
     let _report = fixture.reflect(&work)?;
     let ReflectionStatus::Pending(reason) = work
@@ -985,11 +1005,11 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
         .set_installation_permissions(
             3,
             json!({"contents":"read","pull_requests":"write","statuses":"write","issues":"write","checks":"read"}),
-        );
+        )?;
     fixture
         .github
-        .set_branch("fixture/project", "main", base.as_str())
-        .set_branch("fixture/project", "feature", head.as_str());
+        .set_branch("fixture/project", "main", base.as_str())?
+        .set_branch("fixture/project", "feature", head.as_str())?;
     let pull = fixture.github.seed_pull(
         "fixture/project",
         github::PullSeed {
@@ -998,7 +1018,7 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
             base: "main".into(),
             ..github::PullSeed::default()
         },
-    );
+    )?;
 
     let review_project = review::project(fixture.project.slug.clone(), &fixture.project.root);
     let reviewer = SessionRef::parse("t3:reviewer-1")?;
@@ -1012,7 +1032,7 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
     let eligible = [(pull, head.clone())];
 
     // 1. Publish initial approving verdict so `review_publications` records it.
-    github::sync_auth_clock(fixture.home.user_home(), Some(&t0.to_string()));
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t0.to_string()))?;
     review::record(
         &fixture.home,
         &review_project,
@@ -1041,14 +1061,14 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
         t0,
         &|| t0,
     )?;
-    assert_eq!(fixture.github.reviews("fixture/project", pull).len(), 1);
+    assert_eq!(fixture.github.reviews("fixture/project", pull)?.len(), 1);
 
     // 2. Revise verdict to `needs_work`; GitHub accepts the POST review and
     //    then drops the TCP connection without writing HTTP response bytes
     //    (real post-send octocrab EOF). `map_octocrab_error` must classify
     //    this as `TransportInterrupted` (`write_outcome_unknown() == true`) so
     //    the prior `review_publications` row is invalidated.
-    github::sync_auth_clock(fixture.home.user_home(), Some(&t1.to_string()));
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t1.to_string()))?;
     review::record(
         &fixture.home,
         &review_project,
@@ -1065,7 +1085,7 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
     fixture.github.accept_then_drop_once(
         "POST",
         &format!("/repos/fixture/project/pulls/{pull}/reviews"),
-    );
+    )?;
     let between_sweeps = PublishTrigger::default();
     let _ = review_work.publish(
         &PublishPass {
@@ -1079,7 +1099,7 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
         &|| t1,
     )?;
     assert_eq!(
-        fixture.github.reviews("fixture/project", pull).len(),
+        fixture.github.reviews("fixture/project", pull)?.len(),
         2,
         "GitHub must have accepted the revised review before dropping the TCP stream"
     );
@@ -1089,12 +1109,12 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
     //    recognises the already-accepted revision, posts ZERO duplicate
     //    reviews, and updates the commit status to `failure`. A fresh
     //    `GitHubAccess` models the next tick after the outside-gate backoff.
-    github::sync_auth_clock(fixture.home.user_home(), Some(&t2.to_string()));
+    github::sync_auth_clock(fixture.home.user_home(), Some(&t2.to_string()))?;
     let retry_access = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::new(
         fixture.home.clone(),
     ));
     let retry_work = ReviewWork::new(fixture.home.clone(), retry_access, None);
-    let reqs_before = fixture.github.requests().len();
+    let reqs_before = fixture.github.requests()?.len();
     retry_work.publish(
         &PublishPass {
             project: &fixture.project,
@@ -1106,27 +1126,27 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
         t2,
         &|| t2,
     )?;
-    let retry_reqs = &fixture.github.requests()[reqs_before..];
+    let retry_reqs = &fixture.github.requests()?[reqs_before..];
     assert!(
-        retry_reqs
-            .iter()
-            .any(|r| r.method == "GET" && r.path.ends_with(&format!("/pulls/{pull}/reviews"))),
+        retry_reqs.iter().any(|r| r.method == "GET"
+            && r.path == format!("/repos/fixture/project/pulls/{pull}/reviews")),
         "retry after post-send EOF must GET reviews conditionally: {retry_reqs:?}"
     );
     assert_eq!(
         retry_reqs
             .iter()
-            .filter(|r| r.method == "POST" && r.path.ends_with(&format!("/pulls/{pull}/reviews")))
+            .filter(|r| r.method == "POST"
+                && r.path == format!("/repos/fixture/project/pulls/{pull}/reviews"))
             .count(),
         0,
         "retry must recognise accepted review and POST zero duplicates: {retry_reqs:?}"
     );
     assert_eq!(
-        fixture.github.reviews("fixture/project", pull).len(),
+        fixture.github.reviews("fixture/project", pull)?.len(),
         2,
         "accepted review must not be duplicated on retry"
     );
-    let newest_status = &fixture.github.statuses("fixture/project", head.as_str())[0];
+    let newest_status = &fixture.github.statuses("fixture/project", head.as_str())?[0];
     assert_eq!(newest_status["state"].as_str(), Some("failure"));
     Ok(())
 }
@@ -1136,23 +1156,25 @@ fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inpu
 -> Result<(), Box<dyn std::error::Error>> {
     use instrukt_outside::{Gate, Report};
     use instrukt_todos::work::review::{ReviewProject, read_review_inputs};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
     let fixture = Fixture::new()?;
     let now: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
-    github::sync_auth_clock(fixture.home.user_home(), Some(&now.to_string()));
+    github::sync_auth_clock(fixture.home.user_home(), Some(&now.to_string()))?;
     fixture
         .github
-        .set_collaborator_permission("fixture/project", "alice", "admin")
-        .set_collaborator_permission("fixture/project", "outsider", "none");
+        .set_collaborator_permission("fixture/project", "alice", "admin")?
+        .set_collaborator_permission("fixture/project", "outsider", "none")?;
     let head = git::run(&fixture.project.root, ["rev-parse", "HEAD"])?
         .trim()
         .to_owned();
     fixture
         .github
-        .set_branch("fixture/project", "main", &head)
-        .set_branch("fixture/project", "feature", &head);
+        .set_branch("fixture/project", "main", &head)?
+        .set_branch("fixture/project", "feature", &head)?;
     let pull = fixture.github.seed_pull(
         "fixture/project",
         github::PullSeed {
@@ -1161,33 +1183,29 @@ fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inpu
             base: "main".into(),
             ..Default::default()
         },
-    );
+    )?;
     fixture.github.seed_comment(
         "fixture/project",
         pull,
         "outsider",
         "NONE",
         "Please check this harmless outside comment for review clarity.",
-    );
+    )?;
     fixture.github.seed_comment(
         "fixture/project",
         pull,
         "alice",
         "OWNER",
         "@instruktai-reviewer Please evaluate the outside comment above.",
-    );
+    )?;
 
     // Scripted loopback server for 2 screening endpoints:
     // Call 1: /primary -> 503 with Retry-After: 60, /fallback -> benign (check 1),
     //         /fallback -> benign (check 2, skipping cooled /primary).
     // Call 2 (on same Gate, even with a fresh GitHubAccess):
     //         /fallback -> benign (check 1), /fallback -> benign (check 2).
-    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
-    let port = server
-        .server_addr()
-        .to_ip()
-        .ok_or("missing server ip")?
-        .port();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_c = Arc::clone(&seen);
     let handle = std::thread::spawn(move || -> Result<(), String> {
@@ -1199,19 +1217,47 @@ fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inpu
         })
         .to_string();
         for i in 0..5 {
-            let req = server.recv().map_err(|e| e.to_string())?;
-            let path = req.url().to_owned();
+            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+            let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+            let mut request_line = String::new();
+            reader
+                .read_line(&mut request_line)
+                .map_err(|e| e.to_string())?;
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_owned();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                if line == "\r\n" || line == "\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((name, val)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = val.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_len > 0 {
+                let mut sink = vec![0u8; content_len];
+                reader.read_exact(&mut sink).map_err(|e| e.to_string())?;
+            }
             seen_c.lock().map_err(|e| e.to_string())?.push(path);
-            let resp = if i == 0 {
-                let hdr = tiny_http::Header::from_bytes(b"Retry-After", b"60")
-                    .map_err(|()| "header".to_owned())?;
-                tiny_http::Response::from_string("unavailable")
-                    .with_status_code(503)
-                    .with_header(hdr)
+            let response = if i == 0 {
+                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 60\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable"
+                    .to_owned()
             } else {
-                tiny_http::Response::from_string(benign.clone()).with_status_code(200)
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{benign}",
+                    benign.len()
+                )
             };
-            req.respond(resp).map_err(|e| e.to_string())?;
+            stream
+                .write_all(response.as_bytes())
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     });
@@ -1275,5 +1321,393 @@ fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inpu
         ],
         "shared screening_gate must preserve /primary cooldown across read_review_inputs calls and GitHubAccess replacement"
     );
+    Ok(())
+}
+
+#[test]
+fn missing_remote_artifact_is_recreated_and_delivery_closes_issue()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-artifact-recreate")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "first draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let stale_addr = work
+        .show(&fixture.project, &address)?
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing prd artifact address")?;
+
+    // Simulate missing remote artifact (e.g., recreated repo / deleted artifact).
+    github.delete_artifact(REPO, issue_num, stale_addr)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "second draft")?;
+    let head = instrukt_core::ids::CommitSha::parse(
+        git::run(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
+    )?;
+    let delivered = work.deliver(&fixture.project, &slug, &head)?;
+
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    assert_eq!(issue["state"].as_str(), Some("closed"));
+    assert_eq!(issue["state_reason"].as_str(), Some("completed"));
+
+    let shown = work.show(&fixture.project, &TodoAddress::exact(&delivered.value))?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let prd = shown.record.artifact("prd").ok_or("missing local prd")?;
+    let new_addr = prd.address.ok_or("missing reconciled prd address")?;
+    assert_ne!(new_addr, stale_addr);
+    assert_eq!(
+        prd.versions.iter().map(|v| v.remote).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+
+    let remote_prds: Vec<_> = github
+        .artifacts(REPO, issue_num)?
+        .into_iter()
+        .filter(|a| a["artifact"]["name"].as_str() == Some("prd"))
+        .collect();
+    assert_eq!(remote_prds.len(), 1);
+    assert_eq!(
+        remote_prds[0]["artifact"]["number"].as_u64(),
+        Some(new_addr)
+    );
+    let remote_bodies: Vec<_> = remote_prds[0]["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| (v["version"].as_u64(), v["body"].as_str()))
+        .collect();
+    assert_eq!(
+        remote_bodies,
+        vec![
+            (Some(2), Some("second draft")),
+            (Some(1), Some("first draft"))
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_remote_artifact_readdresses_existing_artifact_by_name_without_duplicates()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-artifact-readdress")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "first draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let stale_addr = work
+        .show(&fixture.project, &address)?
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing prd artifact address")?;
+
+    // Replace the remote artifact at a different address that already carries v1.
+    github.delete_artifact(REPO, issue_num, stale_addr)?;
+    let existing_addr =
+        github.seed_artifact(REPO, issue_num, "generic", "prd", &["first draft"])?;
+    assert_ne!(existing_addr, stale_addr);
+
+    work.write_artifact(&fixture.project, &slug, "prd", "second draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let prd = shown.record.artifact("prd").ok_or("missing local prd")?;
+    assert_eq!(prd.address, Some(existing_addr));
+    assert_eq!(
+        prd.versions.iter().map(|v| v.remote).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+
+    let remote_prds: Vec<_> = github
+        .artifacts(REPO, issue_num)?
+        .into_iter()
+        .filter(|a| a["artifact"]["name"].as_str() == Some("prd"))
+        .collect();
+    assert_eq!(remote_prds.len(), 1);
+    assert_eq!(
+        remote_prds[0]["artifact"]["number"].as_u64(),
+        Some(existing_addr)
+    );
+    let remote_bodies: Vec<_> = remote_prds[0]["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| (v["version"].as_u64(), v["body"].as_str()))
+        .collect();
+    assert_eq!(
+        remote_bodies,
+        vec![
+            (Some(2), Some("second draft")),
+            (Some(1), Some("first draft"))
+        ]
+    );
+
+    // Subsequent writes PATCH the persisted re-addressed artifact directly without hitting stale_addr.
+    github.clear_requests()?;
+    work.write_artifact(&fixture.project, &slug, "prd", "third draft")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let stale_path = format!("/repos/{REPO}/issues/{issue_num}/artifacts/{stale_addr}");
+    assert!(
+        github.requests_to("PATCH", &stale_path)?.is_empty(),
+        "must not retry stale address after reconciliation persisted"
+    );
+    let new_path = format!("/repos/{REPO}/issues/{issue_num}/artifacts/{existing_addr}");
+    assert_eq!(github.requests_to("PATCH", &new_path)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn missing_remote_artifact_reconciles_fully_confirmed_siblings_without_collision()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("stale-confirmed-siblings")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v2")?;
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let before = work.show(&fixture.project, &address)?;
+    let old_addrs: Vec<u64> = before
+        .record
+        .artifacts
+        .iter()
+        .filter_map(|a| a.address)
+        .collect();
+    assert_eq!(old_addrs.len(), 3);
+
+    // Simulate a recreated issue that holds no artifacts while `input` and
+    // `implementation-plan` are fully confirmed and `prd` gets a new version.
+    for addr in old_addrs {
+        github.delete_artifact(REPO, issue_num, addr)?;
+    }
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v2")?;
+    let head = instrukt_core::ids::CommitSha::parse(
+        git::run(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
+    )?;
+    let delivered = work.deliver(&fixture.project, &slug, &head)?;
+
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    assert_eq!(issue["state"].as_str(), Some("closed"));
+    assert_eq!(issue["state_reason"].as_str(), Some("completed"));
+
+    let shown = work.show(&fixture.project, &TodoAddress::exact(&delivered.value))?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+
+    let remote = github.artifacts(REPO, issue_num)?;
+    assert_eq!(
+        remote.len(),
+        3,
+        "every artifact must be reconciled onto the issue"
+    );
+    for artifact in &shown.record.artifacts {
+        let local_addr = artifact.address.ok_or("missing local artifact address")?;
+        let matching: Vec<_> = remote
+            .iter()
+            .filter(|a| a["artifact"]["number"].as_u64() == Some(local_addr))
+            .collect();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(
+            matching[0]["artifact"]["name"].as_str(),
+            Some(artifact.name.as_str()),
+            "recorded address {local_addr} must name `{}` on GitHub",
+            artifact.name
+        );
+    }
+    let plan_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["name"].as_str() == Some("implementation-plan"))
+        .ok_or("missing reconciled implementation-plan on GitHub")?;
+    let plan_bodies: Vec<_> = plan_remote["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| v["body"].as_str())
+        .collect();
+    assert_eq!(plan_bodies, vec![Some("plan v2"), Some("plan v1")]);
+    Ok(())
+}
+
+#[test]
+fn recreated_issue_reconciles_all_fully_confirmed_artifacts()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("recreated-issue-confirmed")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v2")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    // Recreate the repository while all artifacts are already confirmed locally.
+    github.add_repo(REPO)?;
+
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let new_issue = shown.issue.ok_or("missing recreated issue")?;
+    let remote = github.artifacts(REPO, new_issue)?;
+    assert_eq!(remote.len(), 2);
+    for artifact in &shown.record.artifacts {
+        let local_addr = artifact.address.ok_or("missing local artifact address")?;
+        let found = remote
+            .iter()
+            .find(|a| a["artifact"]["number"].as_u64() == Some(local_addr))
+            .ok_or("recorded address missing on recreated issue")?;
+        assert_eq!(
+            found["artifact"]["name"].as_str(),
+            Some(artifact.name.as_str())
+        );
+    }
+
+    // Subsequent edits PATCH the reconciled artifact cleanly.
+    work.write_artifact(&fixture.project, &slug, "implementation-plan", "plan v3")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let plan_remote = github
+        .artifacts(REPO, new_issue)?
+        .into_iter()
+        .find(|a| a["artifact"]["name"].as_str() == Some("implementation-plan"))
+        .ok_or("missing implementation-plan")?;
+    let plan_bodies: Vec<_> = plan_remote["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| v["body"].as_str())
+        .collect();
+    assert_eq!(
+        plan_bodies,
+        vec![Some("plan v3"), Some("plan v2"), Some("plan v1")]
+    );
+    Ok(())
+}
+
+#[test]
+fn mismatched_artifact_name_at_recorded_address_is_reconciled_instead_of_colliding()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("mismatched-artifact-name")?;
+    let address = TodoAddress {
+        slug: slug.clone(),
+        identity: None,
+    };
+    fixture.create(&work, &slug)?;
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v1")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let issue_num = fixture.show_issue(&work, &slug)?;
+    let orig_issue = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    let orig_title = orig_issue["title"]
+        .as_str()
+        .ok_or("missing title")?
+        .to_owned();
+    let orig_body = orig_issue["body"]
+        .as_str()
+        .ok_or("missing body")?
+        .to_owned();
+
+    // Recreate the repository with the same issue number holding an unrelated
+    // artifact at #1 (the address locally recorded for `input`) and no #2 (`prd`).
+    github.add_repo(REPO)?;
+    let seeded_issue = github.seed_issue(
+        REPO,
+        github::IssueSeed {
+            title: orig_title,
+            body: orig_body,
+            labels: vec!["instrukt".into()],
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(seeded_issue, issue_num);
+    let other_addr = github.seed_artifact(REPO, issue_num, "generic", "other", &["unrelated"])?;
+    assert_eq!(other_addr, 1);
+
+    work.write_artifact(&fixture.project, &slug, "prd", "prd v2")?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+
+    let shown = work.show(&fixture.project, &address)?;
+    assert_eq!(shown.reflection, ReflectionStatus::Reflected);
+    let input_addr = shown
+        .record
+        .artifact("input")
+        .and_then(|a| a.address)
+        .ok_or("missing reconciled input address")?;
+    let prd_addr = shown
+        .record
+        .artifact("prd")
+        .and_then(|a| a.address)
+        .ok_or("missing reconciled prd address")?;
+    assert_ne!(input_addr, other_addr);
+    assert_ne!(prd_addr, other_addr);
+    assert_ne!(input_addr, prd_addr);
+
+    let remote = github.artifacts(REPO, issue_num)?;
+    let other_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["number"].as_u64() == Some(other_addr))
+        .ok_or("unrelated artifact disappeared")?;
+    assert_eq!(other_remote["artifact"]["name"].as_str(), Some("other"));
+    let other_bodies: Vec<_> = other_remote["versions"]
+        .as_array()
+        .ok_or("missing versions")?
+        .iter()
+        .map(|v| v["body"].as_str())
+        .collect();
+    assert_eq!(other_bodies, vec![Some("unrelated")]);
+
+    let input_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["number"].as_u64() == Some(input_addr))
+        .ok_or("missing reconciled input on GitHub")?;
+    assert_eq!(input_remote["artifact"]["name"].as_str(), Some("input"));
+
+    let prd_remote = remote
+        .iter()
+        .find(|a| a["artifact"]["number"].as_u64() == Some(prd_addr))
+        .ok_or("missing reconciled prd on GitHub")?;
+    assert_eq!(prd_remote["artifact"]["name"].as_str(), Some("prd"));
     Ok(())
 }

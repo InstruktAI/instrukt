@@ -1,14 +1,14 @@
 //! Direct outbound company messaging (`instrukt company reply`,
-//! `instrukt company targets`, `instrukt company message`) and shared
-//! ordered-piece connector posting.
+//! `instrukt company members`, `instrukt company channels`,
+//! `instrukt company message`) and shared ordered-piece connector posting.
 //!
 //! Invariants:
 //! - Strictly confined to the calling session's bound `(company, connector)`
 //!   read via lock-free WAL `StateRead`, loading only that company's
 //!   configuration and secrets (never unrelated companies/projects).
-//! - Outbound connector I/O (`Connector::answer`, `Connector::list_targets`,
-//!   `Connector::resolve_target`) executes directly outside any database lock
-//!   or transaction (`sdlc/policy/state-storage`).
+//! - Outbound connector I/O (`Connector::answer`, `Connector::list_members`,
+//!   `Connector::list_channels`, `Connector::resolve_target`) executes directly
+//!   outside any database lock or transaction (`sdlc/policy/state-storage`).
 //! - `instrukt company reply` commits one short post-effect local settlement
 //!   transaction to `state/instrukt.db` strictly after every piece is accepted
 //!   by the connector, preserving `dispatch_command_id`, `observed_run_id`, and
@@ -20,7 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_connector::{
-    AnswerReceipt, Connector, ConnectorError, ReachableTargets, SecretResolver, TargetSpec,
+    AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember, RequestContext,
+    SecretResolver, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -35,6 +36,11 @@ use serde::{Deserialize, Serialize};
 use crate::RegisteredKind;
 use crate::connector_host::declared_values;
 
+use super::_binding::{
+    current_push_registration_from_home, provider_conversation, resolve_persisted_reply_reference,
+    verify_binding_registration,
+};
+use super::_delivery_identity::create_post_origin;
 use super::_speaker::{
     ConversationBinding, SpeakerError, conversation_binding, resolve_active_turn_within,
     validate_target_conversation,
@@ -171,7 +177,13 @@ pub(super) fn open_company_connector(
                 declared.kind
             ))
         })?;
-    let kind = (entry.build)(env_lookup, gate, kinds.meter.clone(), meter_caller)?;
+    let kind = (entry.build)(
+        env_lookup,
+        gate,
+        kinds.meter.clone(),
+        meter_caller,
+        instrukt_connector::CallMode::OneShot,
+    )?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),
@@ -224,6 +236,9 @@ fn open_bound_connector(
             "this session is not bound to an active company conversation".into(),
         ));
     };
+    let current_reg =
+        current_push_registration_from_home(home, &binding.company, &binding.connector)?;
+    verify_binding_registration(&binding.conversation, current_reg.as_deref())?;
     let connector = open_connector_for_binding(
         home,
         &binding,
@@ -264,20 +279,60 @@ fn resolve_reply_origin(
     }
 }
 
+/// Session scope for minting one fresh per-piece authorship marker on ordinary
+/// session posts (`instrukt company reply` and `instrukt company message`).
+#[derive(Clone, Copy)]
+pub(super) struct PostOriginScope<'a> {
+    pub company: &'a str,
+    pub connector: &'a str,
+    pub session: &'a SessionRef,
+}
+
 /// Post ordered text pieces directly through `connector` outside any database
 /// lock, returning each provider receipt in order or failing immediately if any
-/// piece is refused.
+/// piece is refused or local marker creation fails.
 pub(super) fn post_direct_pieces(
     connector: &dyn Connector,
     conversation: &str,
     parts: &[String],
+    origin_scope: Option<PostOriginScope<'_>>,
+    context: RequestContext<'_>,
     now: Timestamp,
 ) -> Result<Vec<AnswerReceipt>, ConversationError> {
+    post_direct_pieces_with_check(
+        connector,
+        conversation,
+        parts,
+        origin_scope,
+        context,
+        now,
+        |_| Ok(()),
+    )
+}
+
+fn post_direct_pieces_with_check(
+    connector: &dyn Connector,
+    conversation: &str,
+    parts: &[String],
+    origin_scope: Option<PostOriginScope<'_>>,
+    context: RequestContext<'_>,
+    now: Timestamp,
+    mut before_piece: impl FnMut(usize) -> Result<(), ConversationError>,
+) -> Result<Vec<AnswerReceipt>, ConversationError> {
     let mut receipts = Vec::with_capacity(parts.len());
-    for part in parts {
-        let mut receipt = instrukt_outside::runtime::block_on(connector.answer(conversation, part))
-            .map_err(|err| ConversationError::Refused(err.to_string()))?
-            .map_err(|err| ConversationError::Refused(err.cause))?;
+    for (index, part) in parts.iter().enumerate() {
+        before_piece(index)?;
+        let origin = origin_scope
+            .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
+            .transpose()?;
+        let mut receipt = instrukt_outside::runtime::block_on(connector.answer(
+            conversation,
+            part,
+            origin.as_ref(),
+            context,
+        ))
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .map_err(|err| ConversationError::Refused(err.cause))?;
         receipt.posted_at.get_or_insert(now);
         receipts.push(receipt);
     }
@@ -359,8 +414,26 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
             "reply text must not be empty".into(),
         ));
     }
+    let current_reg =
+        current_push_registration_from_home(home, &binding.company, &binding.connector)?;
+    verify_binding_registration(&binding.conversation, current_reg.as_deref())?;
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
+    let exact_message = match &origin {
+        ReplyOrigin::AddressedTurn { message } => Some(message.as_str()),
+        ReplyOrigin::DirectOrCrossConversation => None,
+    };
+    let reply_ref = match current_reg.as_deref() {
+        Some(reg) => Some(resolve_persisted_reply_reference(
+            home,
+            &binding.company,
+            &binding.connector,
+            &target,
+            exact_message,
+            reg,
+        )?),
+        None => None,
+    };
     let connector = open_connector_for_binding(
         home,
         &binding,
@@ -377,7 +450,35 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         ));
     }
     let reply_id = format!("reply:{}", keyed::request_id()?);
-    let receipts = post_direct_pieces(connector.as_ref(), &target, &parts, now)?;
+    let origin_scope = PostOriginScope {
+        company: binding.company.as_str(),
+        connector: &binding.connector,
+        session: caller,
+    };
+    let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
+    let receipts = post_direct_pieces_with_check(
+        connector.as_ref(),
+        provider_conversation(&target),
+        &parts,
+        Some(origin_scope),
+        context,
+        now,
+        |index| {
+            if index > 0 && current_reg.is_some() {
+                let live_reg = current_push_registration_from_home(
+                    home,
+                    &binding.company,
+                    &binding.connector,
+                )?;
+                if live_reg != current_reg {
+                    return Err(ConversationError::Refused(
+                        "provider registration changed while posting reply pieces".into(),
+                    ));
+                }
+            }
+            Ok(())
+        },
+    )?;
     record_posted_reply(PostedSettlement {
         home,
         binding: &binding,
@@ -389,32 +490,56 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     Ok(PostedReply {
         company: binding.company.to_string(),
         connector: binding.connector,
-        conversation: target,
+        conversation: provider_conversation(&target).to_owned(),
         turn: reply_id,
         pieces: parts.len(),
     })
 }
 
-/// List reachable channels and full workspace members for the calling
-/// session's bound `(company, connector)`.
-pub fn list_targets(
+/// List full workspace members for the calling session's bound
+/// `(company, connector)`.
+pub fn list_members(
     home: &Home,
     caller: &SessionRef,
     builders: &[RegisteredKind],
     env_lookup: &dyn Fn(&str) -> Option<String>,
     meter: &instrukt_outside::CallMeter,
     now: Timestamp,
-) -> Result<ReachableTargets, ConversationError> {
+) -> Result<Vec<ReachableMember>, ConversationError> {
     let (_binding, connector) = open_bound_connector(
         home,
         caller,
         builders,
         env_lookup,
         meter,
-        "company.targets",
+        "company.members",
         now,
     )?;
-    let result = instrukt_outside::runtime::block_on(connector.list_targets())
+    let result = instrukt_outside::runtime::block_on(connector.list_members())
+        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    Ok(result?)
+}
+
+/// List reachable joined channels for the calling session's bound
+/// `(company, connector)`.
+pub fn list_channels(
+    home: &Home,
+    caller: &SessionRef,
+    builders: &[RegisteredKind],
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+    meter: &instrukt_outside::CallMeter,
+    now: Timestamp,
+) -> Result<Vec<ReachableChannel>, ConversationError> {
+    let (_binding, connector) = open_bound_connector(
+        home,
+        caller,
+        builders,
+        env_lookup,
+        meter,
+        "company.channels",
+        now,
+    )?;
+    let result = instrukt_outside::runtime::block_on(connector.list_channels())
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
 }
@@ -464,7 +589,19 @@ pub fn send_outreach(
         ));
     }
     let outreach_id = format!("outreach:{}", keyed::request_id()?);
-    let _receipts = post_direct_pieces(connector.as_ref(), &resolved.conversation, &parts, now)?;
+    let origin_scope = PostOriginScope {
+        company: binding.company.as_str(),
+        connector: &binding.connector,
+        session: caller,
+    };
+    let _receipts = post_direct_pieces(
+        connector.as_ref(),
+        &resolved.conversation,
+        &parts,
+        Some(origin_scope),
+        RequestContext::default(),
+        now,
+    )?;
     let is_direct = resolved.is_direct();
     Ok(PostedOutreach {
         company: binding.company.to_string(),

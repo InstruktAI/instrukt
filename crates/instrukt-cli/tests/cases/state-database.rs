@@ -207,10 +207,13 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     symlink(&outside, &sidecar).unwrap();
     let refused = launch(&b, "linked-sidecar").wait_with_output().unwrap();
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("link the instrukt home or state/ directory instead")
-    );
+    let linked_error = |stderr: &[u8]| {
+        let canonical = state.canonicalize().unwrap();
+        env.normalized_text(
+            &String::from_utf8_lossy(stderr).replace(canonical.to_str().unwrap(), "[STATE]"),
+        )
+    };
+    insta::assert_snapshot!(linked_error(&refused.stderr), @"instrukt: [STATE]/instrukt.db-shm is a symbolic link; link the instrukt home or state/ directory instead");
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
     std::fs::rename(sidecar, state.join("rejected-sidecar")).unwrap();
 
@@ -220,23 +223,7 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     symlink(original, &db).unwrap();
     let refused = launch(&b, "linked-file").wait_with_output().unwrap();
     assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains(
-            db.canonicalize()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("instrukt.db")
-                .to_str()
-                .unwrap()
-        ),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("link the instrukt home or state/ directory instead"),
-        "{stderr}"
-    );
+    insta::assert_snapshot!(linked_error(&refused.stderr), @"instrukt: [STATE]/instrukt.db is a symbolic link; link the instrukt home or state/ directory instead");
 }
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD4
@@ -351,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 56);
+    assert_eq!(current, 61);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -359,15 +346,22 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49..v55: a pre-v49
+    // Golden forward migration from v48 through v49..v61: a pre-v49
     // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v55 (adding sign_off_reflected, dropping retired
+    // full chain through schema v61 (adding sign_off_reflected, dropping retired
     // conversation tables, creating the co-review tables, adding MCP issuer-proof columns,
-    // and adding the outside-call, read-head and review-publication records).
+    // adding the outside-call, read-head and review-publication records, encrypting
+    // credentials, retiring task preferences, backfilling `holds.needs_human`,
+    // normalizing pre-change task bindings, and releasing completed prior-executor
+    // task bindings).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS outside_call_counts;
+        "DROP TABLE holds;
+         CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
+         CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);
+         DROP TABLE IF EXISTS outside_call_counts;
          DROP TABLE IF EXISTS outside_allowance_marks;
          DROP TABLE IF EXISTS read_heads;
          DROP TABLE IF EXISTS review_publications;
@@ -408,6 +402,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          ALTER TABLE stamps ADD COLUMN source_comment INTEGER;
          ALTER TABLE stamps DROP COLUMN source_comment_key;
          CREATE UNIQUE INDEX stamps_decision_source ON stamps(todo_id, source_comment) WHERE source_comment IS NOT NULL;
+         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
          PRAGMA user_version=48;",
     )
     .unwrap();
@@ -420,7 +416,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        56
+        61
     );
     assert_eq!(
         db.query_row(
@@ -528,7 +524,11 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE IF EXISTS outside_call_counts;
+        "DROP TABLE holds;
+         CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
+         CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);
+         DROP TABLE IF EXISTS outside_call_counts;
          DROP TABLE IF EXISTS outside_allowance_marks;
          DROP TABLE IF EXISTS read_heads;
          DROP TABLE IF EXISTS review_publications;
@@ -558,6 +558,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          INSERT INTO conversation_answers(company, connector, conversation, turn, piece, source_message, posted_at, provider_post_id) VALUES ('acme', 'settled-conn', 'D1', 't1', 0, 'm1', '2026-11-18T00:01:00Z', 'p1');
          INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, failed_turns)
          VALUES ('acme', 'unsettled-conn', 'D2', 'm2', 'USTEVEN', 'Steven', 'steven@example.com', 0, 1, 1699999500000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'pending', 'Still waiting', 1);
+         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
          PRAGMA user_version=50;",
     )
     .unwrap();
@@ -595,7 +597,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        56
+        61
     );
     for retired in [
         "conversation_messages",
@@ -654,6 +656,155 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     );
     assert!(std::fs::symlink_metadata(&legacy_rb).is_ok());
     std::fs::remove_file(&legacy_rb).unwrap();
+
+    // Golden forward migration v57 -> v58: an old-shape v57 `holds` table
+    // carrying both a released hold row and a current hold row migrates with
+    // exact `rowid` order, `needs_human = 1`, `needs_human_by = set_by`,
+    // `needs_human_at = set_at`, and loads cleanly through the real binary
+    // and new `HoldRecord` model (`instrukt todo show` + `--json`).
+    drop(db);
+    project
+        .todo([
+            "create",
+            "v57-held",
+            "Carry existing holds over as person waits.",
+            "--kind",
+            "change",
+            "--approved",
+        ])
+        .success();
+    let db = Connection::open(&file).unwrap();
+    let v57_todo_id: String = db
+        .query_row("SELECT id FROM todos WHERE slug = 'v57-held'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    db.execute_batch(
+        "DROP TABLE holds;
+         CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
+         CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);
+         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+         PRAGMA user_version=57;",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO holds (rowid, todo_id, source, reason, set_by, set_at, released_at, released_by)
+         VALUES (?1, ?2, 'manual', 'earlier wait', '{\"person\":\"Alice\"}', '2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z', '{\"person\":\"Bob\"}')",
+        instrukt_core::state_db::rusqlite::params![10_i64, &v57_todo_id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO holds (rowid, todo_id, source, reason, set_by, set_at, released_at, released_by)
+         VALUES (?1, ?2, 'automatic', 'waiting on release', '{\"person\":\"instrukt runner\"}', '2026-11-02T12:00:00Z', NULL, NULL)",
+        instrukt_core::state_db::rusqlite::params![20_i64, &v57_todo_id],
+    )
+    .unwrap();
+    drop(db);
+
+    let refused_v57 = project.todo(["list"]).failure();
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_v57.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 57, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+    );
+    env.upgrade().success();
+    let db = Connection::open(&file).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        61
+    );
+    #[derive(Debug, PartialEq, Eq)]
+    struct MigratedHold {
+        rowid: i64,
+        reason: String,
+        needs_human: i64,
+        needs_human_by: String,
+        needs_human_at: String,
+        set_by: String,
+        set_at: String,
+        released_at: Option<String>,
+    }
+    let migrated_holds: Vec<MigratedHold> = {
+        let mut stmt = db
+            .prepare(
+                "SELECT rowid, reason, needs_human, needs_human_by, needs_human_at, set_by, set_at, released_at
+                 FROM holds WHERE todo_id = ?1 ORDER BY rowid",
+            )
+            .unwrap();
+        stmt.query_map([&v57_todo_id], |row| {
+            Ok(MigratedHold {
+                rowid: row.get(0)?,
+                reason: row.get(1)?,
+                needs_human: row.get(2)?,
+                needs_human_by: row.get(3)?,
+                needs_human_at: row.get(4)?,
+                set_by: row.get(5)?,
+                set_at: row.get(6)?,
+                released_at: row.get(7)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    assert_eq!(
+        migrated_holds,
+        vec![
+            MigratedHold {
+                rowid: 10,
+                reason: "earlier wait".into(),
+                needs_human: 1,
+                needs_human_by: "{\"person\":\"Alice\"}".into(),
+                needs_human_at: "2026-11-01T10:00:00Z".into(),
+                set_by: "{\"person\":\"Alice\"}".into(),
+                set_at: "2026-11-01T10:00:00Z".into(),
+                released_at: Some("2026-11-01T11:00:00Z".into()),
+            },
+            MigratedHold {
+                rowid: 20,
+                reason: "waiting on release".into(),
+                needs_human: 1,
+                needs_human_by: "{\"person\":\"instrukt runner\"}".into(),
+                needs_human_at: "2026-11-02T12:00:00Z".into(),
+                set_by: "{\"person\":\"instrukt runner\"}".into(),
+                set_at: "2026-11-02T12:00:00Z".into(),
+                released_at: None,
+            },
+        ]
+    );
+    drop(db);
+
+    let shown_migrated = project.todo(["show", "v57-held"]).success();
+    let shown_text = String::from_utf8(shown_migrated.get_output().stdout.clone()).unwrap();
+    let hold_section: String = shown_text
+        .lines()
+        .filter(|line| {
+            line.starts_with("record status:")
+                || line.starts_with("hold:")
+                || line.starts_with("released holds:")
+                || line.starts_with("  earlier wait")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(hold_section, @r#"
+    record status: held
+    hold: waiting on release (automatic, waits on person, by instrukt runner, 2026-11-02T12:00:00Z)
+    released holds:
+      earlier wait (released 2026-11-01T11:00:00Z by Bob)
+    "#);
+    let shown_json_out = project.todo(["show", "v57-held", "--json"]).success();
+    let shown_json: serde_json::Value =
+        serde_json::from_slice(&shown_json_out.get_output().stdout).unwrap();
+    assert_eq!(
+        shown_json["ledger"]["hold_reason"],
+        serde_json::json!("waiting on release")
+    );
+    assert_eq!(
+        shown_json["ledger"]["hold_needs_human"],
+        serde_json::json!(true)
+    );
+    let db = Connection::open(&file).unwrap();
 
     // A database from a newer release is reported with the installer
     // command, configuration still shown, and a write against it refused.
@@ -738,18 +889,21 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let read = || finished_within(todo(&["artifacts", "read", "list-depth", "log"]), UNBLOCKED);
 
     // Record the first local change; it returns locally without contacting GitHub.
-    let requests_before = project.github.requests().len();
+    let requests_before = project.github.requests().unwrap().len();
     project.ok(["artifacts", "write", "list-depth", "log", FIRST]);
     assert_eq!(
-        project.github.requests().len(),
+        project.github.requests().unwrap().len(),
         requests_before,
         "artifacts write must not contact GitHub"
     );
 
     // The runner's reflection pass stops at its artifact upload, and again at
     // the issue fields once GitHub holds the artifact version.
-    let upload = project.github.pause_once("POST", "/issues/1/artifacts");
-    let fields = project.github.pause_once("PATCH", "/issues/1");
+    let upload = project
+        .github
+        .pause_once("POST", "/issues/1/artifacts")
+        .unwrap();
+    let fields = project.github.pause_once("PATCH", "/issues/1").unwrap();
     let first = project
         .tick_command()
         .stdout(Stdio::piped())
@@ -878,6 +1032,7 @@ fn local_work_proceeds_while_a_github_reflection_is_in_flight() {
     let on_github: Vec<String> = project
         .github
         .artifacts(support::REPOSITORY, 1)
+        .unwrap()
         .iter()
         .filter(|a| a["artifact"]["name"] == "log")
         .flat_map(|a| a["versions"].as_array().unwrap().clone())
@@ -1048,6 +1203,29 @@ fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_
          DROP TABLE conversation_missed_identities;
          DROP TABLE connector_read_back_seed;
          DROP TABLE conversation_relay;
+         CREATE TABLE conversation_turns (
+             company             TEXT NOT NULL,
+             connector           TEXT NOT NULL,
+             conversation        TEXT NOT NULL,
+             message             TEXT NOT NULL,
+             dispatch_command_id TEXT,
+             attempt_status      TEXT NOT NULL CHECK (attempt_status IN ('dispatched', 'retry_pending', 'settled')),
+             retry_count         INTEGER NOT NULL DEFAULT 0,
+             boundary            TEXT,
+             packet_ref          TEXT,
+             sender              TEXT,
+             sender_name         TEXT,
+             sender_email        TEXT,
+             sender_is_admin     INTEGER NOT NULL DEFAULT 0,
+             is_direct           INTEGER NOT NULL DEFAULT 0,
+             observed_run_id     TEXT,
+             replied_at          TEXT,
+             provider_post_id    TEXT,
+             settled_at          TEXT,
+             failure             TEXT,
+             updated_at          TEXT NOT NULL,
+             PRIMARY KEY (company, connector, conversation, message)
+         );
          INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
          VALUES ('33333333333333333333333333333333', 'demo', 'v51-item', 'feature', 'active',
                  '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
@@ -1303,7 +1481,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 56; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 61; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
@@ -1341,7 +1519,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         live_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        56
+        instrukt_core::state_db::schema_version()
     );
     let retained_count: i64 = live_conn
         .query_row(
@@ -1553,7 +1731,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         restored_conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
             .unwrap(),
-        56
+        instrukt_core::state_db::schema_version()
     );
     let (restored_access, restored_refresh): (String, String) = restored_conn
         .query_row(

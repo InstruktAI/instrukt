@@ -148,11 +148,7 @@ pub fn run(args: ConfigArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         ConfigCommand::Get(args) => get(args, ctx),
         ConfigCommand::Show { name: _ } => {
-            let mut agents = config::Agents::load(&ctx.home)?;
-            for entry in agents.roles.values_mut() {
-                entry.order = entry.order.take().or_else(|| agents.default.order.clone());
-                entry.tier = entry.tier.or(agents.default.tier);
-            }
+            let agents = config::Agents::load(&ctx.home)?;
             let mut inspected = serde_json::to_value(&agents)?;
             for role in agents.roles.keys() {
                 inspected["roles"][role]["effective_grants"] =

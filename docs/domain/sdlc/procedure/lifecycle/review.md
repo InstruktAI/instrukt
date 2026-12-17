@@ -328,12 +328,26 @@ Use this format:
 
 ```text
 Severity — Policy: <citation>
-Location: <file:line>
+Location: <file:line | commit-sha:metadata-field>
 Violation: <one sentence stating what the target does that the cited rule forbids>
 Method: <how the finding was discovered or reproduced — e.g. direct source or document comparison, concrete deliberate-misuse path, or real-use producer / unassisted ordinary-use steps — explicitly disclosing any constructed inputs, synthetic setup, state tampering, environment modification, or timing control>
 Evidence: <each factual premise of the violation, with the observation that shows it>
 Closure: <the state of the target that resolves it, within the frozen scope, stated without prescribing implementation>
 ```
+
+Apply `system/policy/public-surface-privacy` across the report, including
+leads and replies. For a privacy finding give the location and disclosed
+category without copying private values. Where publishing a location,
+method or observation would itself cause exposure, cite a non-disclosing
+reference in the affected field that an authorized reader can resolve to
+the precise evidence. Verify the evidence yourself. A reference can carry
+an observation privately, never substitute for one you lack.
+
+Keep the supported finding and its severity in the verdict calculation.
+If a complete safe report is impossible even with references, follow
+`general/procedure/exposure-response` and Recovery before writing the report.
+The review remains blocked. Never drop or downgrade a supported finding to
+make the report publishable.
 
 Every finding states its `Method:` by default without being asked, so the
 reviewer checks admissibility before filing and the receiving author and

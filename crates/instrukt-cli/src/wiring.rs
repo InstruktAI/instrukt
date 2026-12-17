@@ -17,7 +17,18 @@ mod _runner;
 mod _work;
 mod _workflow;
 
-use std::sync::Arc;
+use anyhow::Context as _;
+use instrukt_runner::{
+    install::{Scheduler, WakeUp},
+    installation::{self, InstallScope},
+    runner::{self, Maintenance},
+};
+use std::{
+    os::unix::process::CommandExt as _,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Arc,
+};
 
 use instrukt_core::interfaces::CoreWiring;
 use instrukt_runner::events::EventLog;
@@ -26,6 +37,7 @@ use instrukt_todos::evidence::WorkEvidence;
 use instrukt_todos::workflow::WorkflowSchema;
 
 use crate::context::Ctx;
+use instrukt_runner::mcp::{McpError, Speaker};
 
 /// Caller context is resolved once at the composition root. No runtime is
 /// inferred from native variables, and no runtime command is executed here.
@@ -175,12 +187,16 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     })
 }
 
-/// The SQLite stores of the contexts outside the runner: work's activity
-/// store (`state/activity.db`, under `state/activity.lock`).
-pub fn module_stores(
+/// Installation and live restore must consider every owner, including
+/// stores left by modules which are now disabled.
+pub fn migration_sources(
     home: &instrukt_core::home::Home,
-) -> Result<Vec<instrukt_core::state_db::Store>, instrukt_core::config::ConfigError> {
-    Ok(vec![instrukt_todos::activity::store(home)])
+) -> Result<instrukt_runner::installation::MigrationSources, instrukt_core::config::ConfigError> {
+    Ok(instrukt_runner::installation::MigrationSources {
+        stores: vec![instrukt_todos::activity::store(home)],
+        review: Some(instrukt_todos::work::review::review_migration),
+        company: Some(instrukt_company::conversations::company_migration),
+    })
 }
 
 /// The company the runner hosts, built with the binary's connector
@@ -192,6 +208,20 @@ pub fn company(
         crate::connectors::builders(),
         meter.clone(),
     ))
+}
+
+/// Provider-neutral conversation ingress port for `webhooks serve`, built
+/// directly from the binary's connector registry and process meter
+/// (independently of `Ports.hosted`).
+pub fn conversation_intake(
+    ctx: &Ctx,
+) -> std::sync::Arc<dyn instrukt_runner::interfaces::ConversationIntake> {
+    instrukt_company::conversations::conversation_intake(
+        crate::connectors::builders(),
+        instrukt_core::config::Env::from_process(),
+        ctx.meter.clone(),
+        ctx.clock.shared(),
+    )
 }
 
 /// Work's lock-free todo workspace/branch ownership lookup, wired
@@ -249,5 +279,145 @@ impl instrukt_core::interfaces::SessionRoleLookup for RecordedRole {
             module: "assignments",
             message: e.to_string(),
         })
+    }
+}
+
+pub fn execute_runner(ctx: &Ctx, command: runner::Command) -> anyhow::Result<runner::TickOutcome> {
+    let clock = ctx.clock.clone();
+    runner::Invocation {
+        home: &ctx.home,
+        cwd: &ctx.cwd,
+        company: company(&ctx.meter).as_ref(),
+        meter: &ctx.meter,
+    }
+    .execute(
+        command,
+        move || clock.now(),
+        || Ok((environment(ctx)?, runner_wiring(ctx)?)),
+        |owner| start_maintenance(ctx, owner),
+    )
+}
+
+pub fn install(
+    ctx: &mut Ctx,
+    scope: InstallScope,
+    check: bool,
+    defer_restart: bool,
+) -> anyhow::Result<installation::Report> {
+    installation::install(
+        ctx,
+        check,
+        defer_restart,
+        |ctx| with_installation(ctx, false, scope, installation::upgrade),
+        Ctx::turn_writing,
+        |ctx, apply| with_installation(ctx, check, scope, apply),
+    )
+}
+
+pub fn with_installation<T, E>(
+    ctx: &Ctx,
+    check: bool,
+    scope: InstallScope,
+    action: impl FnOnce(&installation::Request<'_>) -> Result<T, E>,
+) -> anyhow::Result<T>
+where
+    E: Into<anyhow::Error>,
+{
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let executable = executable()?;
+    let company = company(&ctx.meter);
+    // An inspection reports what it can read: a machine layer that cannot
+    // be read leaves it without the caller's identity, and the inspection
+    // names what it could not read.
+    let env = match environment(ctx) {
+        Ok(env) => env,
+        Err(error) if check => {
+            tracing::debug!(event = "inspection_without_caller", %error);
+            instrukt_core::config::Env::from_process()
+        }
+        Err(error) => return Err(error),
+    };
+    let runtimes = crate::runtimes::registry();
+    action(&installation::Request {
+        home: &ctx.home,
+        cwd: &ctx.cwd,
+        env: &env,
+        runtimes: &runtimes,
+        scheduler: Scheduler::detect(Some(&path_env)),
+        wake: WakeUp {
+            home: &ctx.home,
+            locations: instrukt_runner::install::SchedulerLocations::resolve(&ctx.home, &env)?,
+            executable: &executable,
+            path_env: &path_env,
+        },
+        check,
+        scope,
+        github: ctx.github.as_ref(),
+        now: ctx.clock.now(),
+        company: Some(company.as_ref()),
+        migrations: migration_sources(&ctx.home)?,
+        migrated: false,
+        defer_runner_restart: false,
+        meter: &ctx.meter,
+    })
+    .map_err(Into::into)
+}
+
+/// This `instrukt` binary.
+fn executable() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe().context("cannot locate the instrukt binary")?;
+    std::fs::canonicalize(&exe)
+        .with_context(|| format!("cannot resolve the instrukt binary {}", exe.display()))
+}
+
+/// Finite owner work follows the established hook-worker process pattern;
+/// the foreground caller and unrelated commands wait on no maintenance lock.
+fn start_maintenance(ctx: &Ctx, maintenance: Maintenance) -> anyhow::Result<()> {
+    let (arguments, owner) = match maintenance {
+        Maintenance::History => (["history", "maintain"], "history"),
+        Maintenance::Activity => (["tick", "--activity-capture"], "activity-capture"),
+        Maintenance::Retention => (["tick", "--retention-maintenance"], "thread-retention"),
+    };
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(&executable);
+    instrukt_core::git::strip_repository_env(&mut command)
+        .args(arguments)
+        .env("INSTRUKT_HOME", ctx.home.root())
+        .current_dir(&ctx.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn()?;
+    std::thread::Builder::new()
+        .name(format!("{owner}-maintenance-reaper"))
+        .spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(event="maintenance_process_failed",owner,%status),
+            Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
+        })?;
+    Ok(())
+}
+
+pub fn active_speaker(
+    ctx: &Ctx,
+    session: &instrukt_core::ids::SessionRef,
+) -> Result<Option<Speaker>, McpError> {
+    let env = environment(ctx).map_err(|error| McpError::Operation(error.to_string()))?;
+    let runtime = instrukt_core::config::Configuration::load_global(&ctx.home)?.runner_runtime()?;
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)
+        .map_err(|error| McpError::Operation(error.to_string()))?;
+    instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
+        .map_err(map_speaker_error)
+}
+
+fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> McpError {
+    match error {
+        instrukt_company::conversations::SpeakerError::Unbound { company } => {
+            McpError::Unbound { company }
+        }
+        other => McpError::Turn {
+            cause: other.to_string(),
+        },
     }
 }
