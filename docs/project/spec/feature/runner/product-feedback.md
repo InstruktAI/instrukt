@@ -32,9 +32,10 @@ The flow has three separated stages:
    JSON shape, and optional shared secret, publishes immediately to a dedicated
    bounded cluster NATS JetStream stream (`INSTRUKT_FEEDBACK`), and returns
    accepted (`202`). It stores nothing locally and runs no model on ingress.
-3. **Nightly safety-screened curation.** On the reacting computer, a scheduled
-   nightly job pulls pending messages from `INSTRUKT_FEEDBACK` through a
-   durable consumer. On empty days it finishes silently without screening,
+3. **Nightly safety-screened curation.** On the explicitly named reacting
+   computer (distinct from the ingress computer and free of public listeners), a
+   scheduled nightly job pulls pending messages from `INSTRUKT_FEEDBACK` through
+   a durable consumer. On empty days it finishes silently without screening,
    starting a thread, or notifying. When pending submissions exist, it screens
    each submission through `instrukt-screening` (`is_safe`) first, discarding
    unsafe entries before any agent sees them; when safe submissions remain, it
@@ -118,11 +119,11 @@ concise reference-and-link operator alerting lives in
 ### Nightly curation contract
 
 - **Scheduled execution on reacting computer:** Runs on a nightly schedule on
-  the reacting computer (`ingress.reactions`, or the ingress computer when
-  unset), pulling pending submissions from `INSTRUKT_FEEDBACK` through a
-  durable JetStream consumer. When no pending submissions exist, the run
-  finishes silently without screening, launching a thread, or notifying
-  (`sdlc/policy/outside-call-cost`).
+  the explicitly named reacting computer (`ingress.reactions`, distinct from
+  `ingress.computer` and free of public listeners), pulling pending submissions
+  from `INSTRUKT_FEEDBACK` through a durable JetStream consumer. When no pending
+  submissions exist, the run finishes silently without screening, launching a
+  thread, or notifying (`sdlc/policy/outside-call-cost`).
 - **Mandatory safety screening before agent handoff:** Every pending submission
   is screened through `instrukt-screening` (`is_safe`,
   `project/instrukt/spec/feature/screening/untrusted-text-screening`) before
