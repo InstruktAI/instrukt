@@ -268,6 +268,80 @@ impl WakeUp<'_> {
     }
 }
 
+/// Explicit allowlist environment for launching a finite maintenance worker
+/// (`project/instrukt/spec/domain/runner`, Preparing a local candidate).
+/// `set` carries every permitted variable; `unset` names isolation/root
+/// variables that were absent in the caller so a service manager's default
+/// environment cannot inject an install target or alter isolation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceEnvironment {
+    pub set: std::collections::BTreeMap<String, String>,
+    pub unset: Vec<&'static str>,
+}
+
+/// Optional isolation, clock, temp, toolchain, and locale variables forwarded
+/// to a maintenance worker only when present, and explicitly unset on manager
+/// launches when absent.
+const MAINTENANCE_OPTIONAL_VARIABLES: [&str; 14] = [
+    "INSTRUKT_INSTALL_DIR",
+    "XDG_BIN_HOME",
+    instrukt_core::fsx::FENCE_VARIABLE,
+    "INSTRUKT_NOW",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "LANG",
+    "LC_ALL",
+];
+
+/// Builds a unique ephemeral systemd transient service unit name scoped to
+/// `home` for one finite self-update worker invocation.
+pub fn transient_self_update_unit(home: &instrukt_core::home::Home, nonce: u64) -> String {
+    let stem = systemd_stem("instrukt-self-update", home);
+    format!("{stem}-{}-{nonce}.service", std::process::id())
+}
+
+/// Builds the allowlisted environment for a finite maintenance worker from
+/// `SchedulerLocations::resolve` and `WakeUp::environment`. Never includes
+/// credentials, session identifiers, or ambient secrets.
+pub fn maintenance_environment(
+    home: &instrukt_core::home::Home,
+    env: &instrukt_core::config::Env,
+    executable: &Path,
+    path_env: &str,
+) -> Result<MaintenanceEnvironment, InstallError> {
+    let locations = SchedulerLocations::resolve(home, env)?;
+    let wake = WakeUp {
+        home,
+        locations,
+        executable,
+        path_env,
+    };
+    let mut set = wake.environment();
+    let mut unset = Vec::new();
+    for key in LOCATION_VARIABLES {
+        if !set.contains_key(key) {
+            unset.push(key);
+        }
+    }
+    for key in MAINTENANCE_OPTIONAL_VARIABLES {
+        match env.get(key) {
+            Some(value) if !value.is_empty() => {
+                set.insert(key.to_owned(), value.to_owned());
+            }
+            _ => {
+                unset.push(key);
+            }
+        }
+    }
+    Ok(MaintenanceEnvironment { set, unset })
+}
+
 /// A file the registration writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationFile {

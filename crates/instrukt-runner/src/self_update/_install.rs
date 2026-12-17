@@ -2,12 +2,12 @@
 //! invocation, and deterministic local post-install health assessment
 //! (`project/instrukt/spec/feature/runner/self-update`).
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use instrukt_core::BuildIdentity;
-use instrukt_core::config::{Configuration, Env};
+use instrukt_core::config::{Configuration, Env, ReleaseChannel};
 use instrukt_core::fsx;
 use instrukt_core::home::{HOME_DIR_NAME, Home, Opening};
 use instrukt_core::process::Invocation;
@@ -38,13 +38,148 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 /// Timeout for checking `<binary> --version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Resolves the target binary path for self-update, enforcing the
-/// development-build safety guard. Returns `Ok(None)` when self-update is
-/// inactive (e.g. a development build without an explicitly isolated
-/// `INSTRUKT_INSTALL_DIR`).
-pub(crate) fn resolve_install_target(home: &Home, env: &Env) -> Result<Option<PathBuf>, String> {
-    let is_dev = instrukt_core::BUILD == BuildIdentity::Development || home.is_development();
-    if is_dev && targets_live_home(home) {
+/// Typed installation destination carrying deployment-authority classification
+/// (`project/instrukt/policy/deployment-authority`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallDestination {
+    /// Installed release-class binary operating on the real live home
+    /// (`~/.instrukt`). Only this class may request `INSTRUKT_RELEASE_BUILD=local`.
+    Live { path: PathBuf },
+    /// Explicitly isolated absolute directory outside live home, default bin,
+    /// and `XDG_BIN_HOME`, paired with a non-live home. Never requests live
+    /// release build authority.
+    Isolated { path: PathBuf },
+}
+
+impl InstallDestination {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Live { path } | Self::Isolated { path } => path.as_path(),
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self, Self::Live { .. })
+    }
+
+    /// Revalidates that `self` is still admitted with the exact same class and
+    /// canonical target path and that neither the target nor its parent became
+    /// a symlink or directory.
+    pub(crate) fn revalidate(&self, home: &Home, env: &Env) -> Result<(), String> {
+        let current = resolve_install_destination(home, env)?
+            .ok_or_else(|| "self-update destination is no longer admitted".to_owned())?;
+        if current.is_live() != self.is_live()
+            || canonical_location(current.path()) != canonical_location(self.path())
+        {
+            return Err("self-update destination changed during pass".into());
+        }
+        verify_target_path(self.path())
+    }
+
+    /// Reads the active binary's identity for admission. For isolated `edge`
+    /// destinations, queries the present target binary's exact `--version` and
+    /// falls back to the running version only when the target is absent.
+    /// Live destinations and `stable` keep the running compiled version.
+    pub(crate) fn active_release_for_admission(
+        &self,
+        channel: ReleaseChannel,
+    ) -> Result<String, String> {
+        if self.is_live() || channel != ReleaseChannel::Edge {
+            return Ok(instrukt_core::BUILD_VERSION.to_owned());
+        }
+        let target = self.path();
+        match std::fs::symlink_metadata(target) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+                "refusing to read symbolic link target {}",
+                target.display()
+            )),
+            Ok(meta) if !meta.is_file() => Err(format!(
+                "install target {} is not a regular file",
+                target.display()
+            )),
+            Ok(_) => read_binary_version(target),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(instrukt_core::BUILD_VERSION.to_owned())
+            }
+            Err(err) => Err(format!(
+                "cannot inspect install target {}: {err}",
+                target.display()
+            )),
+        }
+    }
+}
+
+/// Snapshot of the target file's identity at pass entry so a stale process
+/// detects if another writer replaced the binary underneath it before swap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetSnapshot {
+    Absent,
+    Present { dev: u64, ino: u64, size: u64 },
+}
+
+impl TargetSnapshot {
+    pub(crate) fn capture(target: &Path) -> Result<Self, String> {
+        match std::fs::symlink_metadata(target) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+                "refusing to replace symbolic link target {}",
+                target.display()
+            )),
+            Ok(meta) if !meta.is_file() => Err(format!(
+                "refusing to replace non-regular target {}",
+                target.display()
+            )),
+            Ok(meta) => Ok(Self::Present {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                size: meta.len(),
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::Absent),
+            Err(err) => Err(format!(
+                "cannot inspect install target {}: {err}",
+                target.display()
+            )),
+        }
+    }
+}
+
+/// Resolves and classifies the target binary destination for self-update,
+/// enforcing deployment-authority guards for both live and isolated homes
+/// (including unmarked isolated roots where `home.is_development()` is false).
+pub(crate) fn resolve_install_destination(
+    home: &Home,
+    env: &Env,
+) -> Result<Option<InstallDestination>, String> {
+    resolve_install_destination_with(
+        instrukt_core::BUILD,
+        home.root(),
+        home.machine_user_home(),
+        home.is_development(),
+        env,
+        || {
+            std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .map_err(|err| format!("cannot locate active instrukt executable: {err}"))
+        },
+    )
+}
+
+fn resolve_install_destination_with(
+    build: BuildIdentity,
+    home_root: &Path,
+    machine_user_home: &Path,
+    is_dev_home: bool,
+    env: &Env,
+    current_exe: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<Option<InstallDestination>, String> {
+    let is_dev_build = build == BuildIdentity::Development;
+    let is_live_home = targets_live_home_paths(home_root, machine_user_home);
+    let is_dev = is_dev_build || is_dev_home;
+    let xdg_bin = env
+        .get("XDG_BIN_HOME")
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+
+    if is_dev && is_live_home {
         return Ok(None);
     }
 
@@ -54,39 +189,50 @@ pub(crate) fn resolve_install_target(home: &Home, env: &Env) -> Result<Option<Pa
         .filter(|s| !s.is_empty())
     {
         let dir = PathBuf::from(raw_dir);
-        if is_dev {
-            let xdg_bin = env
-                .get("XDG_BIN_HOME")
-                .filter(|s| !s.is_empty())
-                .map(Path::new);
-            if !is_allowed_dev_install_dir(&dir, home.machine_user_home(), xdg_bin) {
-                return Ok(None);
+        if !is_live_home {
+            // Non-live home (whether marked development or unmarked isolated):
+            // always requires an explicitly isolated absolute directory outside
+            // live home, default bin, and XDG_BIN_HOME, and never receives Live authority.
+            if !is_allowed_dev_install_dir(&dir, machine_user_home, xdg_bin) {
+                return if is_dev {
+                    Ok(None)
+                } else {
+                    Err(format!(
+                        "refusing non-isolated INSTRUKT_INSTALL_DIR `{raw_dir}` for non-live home"
+                    ))
+                };
             }
-        } else if !dir.is_absolute() {
+            let target = dir.join("instrukt");
+            verify_target_path(&target)?;
+            return Ok(Some(InstallDestination::Isolated { path: target }));
+        }
+        // Release build on the real live home with explicit INSTRUKT_INSTALL_DIR.
+        if !dir.is_absolute() {
             return Err(format!(
                 "INSTRUKT_INSTALL_DIR must be an absolute path (got `{raw_dir}`)"
             ));
         }
         let target = dir.join("instrukt");
         verify_target_path(&target)?;
-        return Ok(Some(target));
+        let exe = current_exe()?;
+        if canonical_location(&target) == canonical_location(&exe) {
+            return Ok(Some(InstallDestination::Live { path: target }));
+        }
+        return Ok(Some(InstallDestination::Isolated { path: target }));
     }
 
-    if is_dev {
+    if is_dev || !is_live_home {
         return Ok(None);
     }
 
-    let exe = std::env::current_exe()
-        .map_err(|err| format!("cannot locate active instrukt executable: {err}"))?;
-    let canonical = std::fs::canonicalize(&exe)
-        .map_err(|err| format!("cannot canonicalize active instrukt executable: {err}"))?;
+    let canonical = current_exe()?;
     verify_target_path(&canonical)?;
-    Ok(Some(canonical))
+    Ok(Some(InstallDestination::Live { path: canonical }))
 }
 
-fn targets_live_home(home: &Home) -> bool {
-    let live = home.machine_user_home().join(HOME_DIR_NAME);
-    canonical_location(home.root()) == canonical_location(&live)
+fn targets_live_home_paths(home_root: &Path, machine_user_home: &Path) -> bool {
+    let live = machine_user_home.join(HOME_DIR_NAME);
+    canonical_location(home_root) == canonical_location(&live)
 }
 
 /// Whether `install_dir` is an explicitly isolated absolute directory strictly
@@ -122,7 +268,8 @@ fn canonical_location(path: &Path) -> PathBuf {
     }
 }
 
-/// Refuses symlink or directory targets before writing or replacing the binary.
+/// Refuses symlink or directory targets (or symlinked parent directories)
+/// before reading, writing, or replacing the binary.
 fn verify_target_path(target: &Path) -> Result<(), String> {
     if let Some(parent) = target.parent()
         && let Ok(meta) = std::fs::symlink_metadata(parent)
@@ -140,6 +287,10 @@ fn verify_target_path(target: &Path) -> Result<(), String> {
         )),
         Ok(meta) if meta.is_dir() => Err(format!(
             "refusing to replace directory target {}",
+            target.display()
+        )),
+        Ok(meta) if !meta.is_file() => Err(format!(
+            "refusing to replace non-regular target {}",
             target.display()
         )),
         Ok(_) => Ok(()),
@@ -469,7 +620,7 @@ pub(crate) fn assess_installed_binary(
     Ok(())
 }
 
-pub(crate) fn verify_binary_version(binary: &Path, expected_release: &str) -> Result<(), String> {
+pub(crate) fn read_binary_version(binary: &Path) -> Result<String, String> {
     let done = Invocation::program(&binary.display().to_string(), &["--version"])
         .run(VERSION_TIMEOUT)
         .map_err(|err| format!("failed to run `--version` on {}: {err}", binary.display()))?;
@@ -486,6 +637,11 @@ pub(crate) fn verify_binary_version(binary: &Path, expected_release: &str) -> Re
             done.stdout.trim()
         ));
     };
+    Ok(reported.to_owned())
+}
+
+pub(crate) fn verify_binary_version(binary: &Path, expected_release: &str) -> Result<(), String> {
+    let reported = read_binary_version(binary)?;
     if reported != expected_release {
         return Err(format!(
             "binary version mismatch: expected `{expected_release}`, reported `{reported}`"
@@ -646,6 +802,142 @@ mod tests {
         insta::assert_snapshot!(
             install_failure_detail("", "instrukt: cannot write pre-migration backup\n"),
             @"instrukt: cannot write pre-migration backup"
+        );
+    }
+
+    #[test]
+    fn destination_resolution_classifies_live_isolated_unmarked_and_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_home = dir.path().join("user");
+        let live_home_dir = user_home.join(HOME_DIR_NAME);
+        let iso_home_dir = dir.path().join("unmarked-home");
+        let iso_bin = dir.path().join("isolated-bin");
+        let live_bin = user_home.join(".local/bin");
+        let xdg_bin = dir.path().join("xdg-bin");
+        std::fs::create_dir_all(&live_home_dir).unwrap();
+        std::fs::create_dir_all(&iso_home_dir).unwrap();
+        std::fs::create_dir_all(&iso_bin).unwrap();
+        std::fs::create_dir_all(&live_bin).unwrap();
+        std::fs::create_dir_all(&xdg_bin).unwrap();
+        let live_exe = live_bin.join("instrukt");
+        std::fs::write(&live_exe, b"bin").unwrap();
+
+        // Release build + real live home + actual installed exe -> Live.
+        let empty_env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
+        let live_dest = resolve_install_destination_with(
+            BuildIdentity::Release,
+            &live_home_dir,
+            &user_home,
+            false,
+            &empty_env,
+            || Ok(live_exe.clone()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            live_dest,
+            InstallDestination::Live {
+                path: live_exe.clone()
+            }
+        );
+
+        // Release build + unmarked non-live home without explicit isolated dir -> None (never Live).
+        assert!(
+            resolve_install_destination_with(
+                BuildIdentity::Release,
+                &iso_home_dir,
+                &user_home,
+                false,
+                &empty_env,
+                || Ok(live_exe.clone()),
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // Release build + unmarked non-live home + explicit isolated dir -> Isolated (never Live).
+        let iso_env = Env::from_pairs([
+            ("INSTRUKT_INSTALL_DIR", iso_bin.to_str().unwrap()),
+            ("XDG_BIN_HOME", xdg_bin.to_str().unwrap()),
+        ]);
+        let iso_dest = resolve_install_destination_with(
+            BuildIdentity::Release,
+            &iso_home_dir,
+            &user_home,
+            false,
+            &iso_env,
+            || Ok(live_exe.clone()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            iso_dest,
+            InstallDestination::Isolated {
+                path: iso_bin.join("instrukt")
+            }
+        );
+
+        // Release build + non-live home targeting XDG_BIN_HOME or live bin is refused.
+        let xdg_env = Env::from_pairs([
+            ("INSTRUKT_INSTALL_DIR", xdg_bin.to_str().unwrap()),
+            ("XDG_BIN_HOME", xdg_bin.to_str().unwrap()),
+        ]);
+        assert!(
+            resolve_install_destination_with(
+                BuildIdentity::Release,
+                &iso_home_dir,
+                &user_home,
+                false,
+                &xdg_env,
+                || Ok(live_exe.clone()),
+            )
+            .is_err()
+        );
+
+        // Development build on live home is always inactive even with INSTRUKT_INSTALL_DIR.
+        assert!(
+            resolve_install_destination_with(
+                BuildIdentity::Development,
+                &live_home_dir,
+                &user_home,
+                false,
+                &iso_env,
+                || Ok(live_exe.clone()),
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // Marked development home on non-live home with isolated dir -> Isolated.
+        assert_eq!(
+            resolve_install_destination_with(
+                BuildIdentity::Development,
+                &iso_home_dir,
+                &user_home,
+                true,
+                &iso_env,
+                || Ok(live_exe.clone()),
+            )
+            .unwrap(),
+            Some(InstallDestination::Isolated {
+                path: iso_bin.join("instrukt")
+            })
+        );
+
+        // Symlinked target or parent dir is refused.
+        let link_dir = dir.path().join("link-bin");
+        std::os::unix::fs::symlink(&iso_bin, &link_dir).unwrap();
+        let link_env = Env::from_pairs([("INSTRUKT_INSTALL_DIR", link_dir.to_str().unwrap())]);
+        assert!(
+            resolve_install_destination_with(
+                BuildIdentity::Development,
+                &iso_home_dir,
+                &user_home,
+                false,
+                &link_env,
+                || Ok(live_exe.clone()),
+            )
+            .is_err()
         );
     }
 

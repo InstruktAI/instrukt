@@ -35,7 +35,7 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
 mod _command;
-pub use _command::{Command, Invocation, Maintenance};
+pub use _command::{Command, Invocation, LaunchOutcome, Maintenance, WorkerIdentity};
 mod _github_pass;
 pub(crate) use _github_pass::RoundTrigger;
 mod _holder;
@@ -85,6 +85,15 @@ pub fn hosted(home: &Home) -> Vec<(String, String)> {
         .filter(|record| record.pid == pid && record.started == started)
         .map(|record| record.connectors)
         .unwrap_or_default()
+}
+
+/// Whether a live `instrukt run` or `instrukt run --service` process currently
+/// holds `state/runner.lock`. A simultaneous `instrukt tick` is not a takeover.
+pub(crate) fn live_run_or_service_active(home: &Home) -> bool {
+    matches!(
+        _holder::holder(&home.runner_lock_file()),
+        Some(_holder::Holder::Service | _holder::Holder::Run)
+    )
 }
 
 /// The argument the owned runner service passes to `instrukt run`.
@@ -217,8 +226,17 @@ pub fn tick(
     cx: &RunnerContext<'_>,
     clock: &(dyn Fn() -> Timestamp + Sync),
 ) -> Result<TickOutcome, RunnerError> {
+    tick_with_launcher(cx, clock, None)
+}
+
+pub(crate) fn tick_with_launcher(
+    cx: &RunnerContext<'_>,
+    clock: &(dyn Fn() -> Timestamp + Sync),
+    launcher: Option<&dyn Fn(Duration) -> LaunchOutcome>,
+) -> Result<TickOutcome, RunnerError> {
     // The scheduler's moment is the tick's arrival: the locking, admission
     // and readiness work below never make an on-time occurrence late.
+    let tick_started = std::time::Instant::now();
     let now = clock();
     let state = RunnerState::new(cx.home);
     let Some(runner) = _holder::tick(cx.home)? else {
@@ -327,14 +345,19 @@ pub fn tick(
     if let Some(deferred) = deferred {
         deferred.run(&mut crate::reclamation::Reported::default(), now);
     }
-    crate::self_update::tick_pass(&crate::self_update::PassContext {
-        home: cx.home,
-        config: admitted.global(),
-        env: cx.env,
-        company: cx.wiring.company.as_deref(),
-        meter: Some(cx.meter),
-        now: clock(),
-    });
+    crate::self_update::tick_route_pass(
+        &crate::self_update::PassContext {
+            home: cx.home,
+            config: admitted.global(),
+            env: cx.env,
+            company: cx.wiring.company.as_deref(),
+            meter: Some(cx.meter),
+            now: clock(),
+        },
+        &admitted,
+        tick_started,
+        launcher,
+    );
     let finish_now = clock();
     if !cx.meter.is_empty() {
         crate::outside_calls::record_handover(cx.home, cx.meter.drain(), finish_now);
@@ -674,11 +697,12 @@ fn run(
             Ok(true) => return Ok(()),
             Ok(false) => {
                 let home = cx.home.clone();
-                let config = admitted.global().clone();
+                let admitted_pass = Arc::clone(&admitted);
                 let env = cx.env.clone();
                 let company = cx.wiring.company.clone();
                 let gate = Arc::clone(&self_update_gate);
                 let meter = cx.meter.clone();
+                let clock_pass = Arc::clone(&clock);
                 let restart_tx = self_update_restart_tx.clone();
                 DeferredPass::start(
                     "self-update",
@@ -687,14 +711,19 @@ fn run(
                     move |restart| {
                         let pass_cx = crate::self_update::PassContext {
                             home: &home,
-                            config: &config,
+                            config: admitted_pass.global(),
                             env: &env,
                             company: company.as_deref(),
                             meter: Some(&meter),
                             now: woke_at,
                         };
-                        if crate::self_update::execute_pass(&pass_cx, Some(gate.as_ref()), service)
-                        {
+                        if crate::self_update::execute_deferred_pass(
+                            &pass_cx,
+                            &admitted_pass,
+                            Some(gate.as_ref()),
+                            service,
+                            &*clock_pass,
+                        ) {
                             *restart = true;
                             let _ = restart_tx.try_send(());
                         }

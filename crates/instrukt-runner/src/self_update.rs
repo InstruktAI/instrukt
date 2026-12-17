@@ -4,6 +4,7 @@
 //! (`project/instrukt/spec/feature/runner/self-update`).
 
 pub(crate) mod _admit;
+pub(crate) mod _checkout;
 pub(crate) mod _install;
 pub(crate) mod _poll;
 pub(crate) mod _standing;
@@ -13,8 +14,9 @@ mod _tests;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use instrukt_core::config::{Configuration, Env, ReleaseChannel};
+use instrukt_core::config::{Admitted, Configuration, Env, ReleaseChannel};
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage};
@@ -467,12 +469,244 @@ pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instruk
     ))
 }
 
-/// One-shot self-update pass invoked from `runner::tick` after releasing
-/// `state/runner.lock`.
+/// Minute wake window used to bound maintenance worker startup wait.
+const MINUTE_WAKE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Time reserved for ordinary tick teardown after launching maintenance.
+const WAKE_TEARDOWN_RESERVE: Duration = Duration::from_secs(5);
+
+/// Maximum monotonic time a tick may wait for maintenance worker startup.
+const MAX_LAUNCH_WAIT: Duration = Duration::from_secs(5);
+
+pub(crate) fn maintenance_launch_budget(tick_started: Instant) -> Duration {
+    MINUTE_WAKE_WINDOW
+        .saturating_sub(WAKE_TEARDOWN_RESERVE)
+        .saturating_sub(tick_started.elapsed())
+        .min(MAX_LAUNCH_WAIT)
+}
+
+/// One-shot self-update pass invoked directly when no launcher or project
+/// inventory is supplied.
 pub fn tick_pass(cx: &PassContext<'_>) {
-    // `tick` is one-shot (`from_service = false`), so it never requests a
-    // service restart.
     let _restart = execute_pass(cx, None, false);
+}
+
+/// Single post-lock wake routing entry for `instrukt tick`:
+/// - `stable` and hosts with no possible registered checkout stay inline on
+///   published-only execution,
+/// - `edge` hosts with registered projects hand the whole due pass to one
+///   finite maintenance worker within the bounded startup budget,
+/// - definite launch refusal falls back to published-only execution under
+///   `self-update.lock` while preserving the preflight obstruction on no-change,
+/// - uncertain launch submission reports the uncertainty without a second
+///   launch, fallback race, or state write.
+pub(crate) fn tick_route_pass(
+    cx: &PassContext<'_>,
+    admitted: &Admitted,
+    tick_started: Instant,
+    launcher: Option<&dyn Fn(Duration) -> crate::runner::LaunchOutcome>,
+) {
+    let destination = match _install::resolve_install_destination(cx.home, cx.env) {
+        Ok(Some(dest)) => dest,
+        Ok(None) => return,
+        Err(reason) => {
+            tracing::warn!(event = "self_update_target_refused", reason = %reason);
+            return;
+        }
+    };
+
+    let edge_with_projects = cx.config.release_channel().ok() == Some(ReleaseChannel::Edge)
+        && _checkout::may_have_adopted_checkout(admitted);
+    if !edge_with_projects {
+        let _restart =
+            execute_pass_on_destination(cx, None, None, false, false, &destination, &|| cx.now);
+        return;
+    }
+
+    // Local-only nonblocking busy and due check to avoid launching a worker
+    // when an active pass already holds the lock or nothing is due yet.
+    // Performs zero network I/O, Git I/O, or state writes.
+    let Some(peek_lock) = acquire_self_update_lock(cx.home, "tick_route_peek") else {
+        return;
+    };
+    drop(peek_lock);
+    if let Ok(Some(state)) = read_state(cx.home) {
+        if state.pending_convergence.is_some() {
+            return;
+        }
+        if let Ok(api_url) = cx.config.github_api_url() {
+            let api_base = api_url.trim().trim_end_matches('/');
+            if !_poll::poll_is_due(&state, ReleaseChannel::Edge, api_base, cx.now) {
+                return;
+            }
+        }
+    }
+
+    let budget = maintenance_launch_budget(tick_started);
+    let outcome = if budget.is_zero() {
+        crate::runner::LaunchOutcome::Refused("no startup budget remaining in minute wake".into())
+    } else if let Some(launch) = launcher {
+        launch(budget)
+    } else {
+        crate::runner::LaunchOutcome::Refused("maintenance launcher unavailable".into())
+    };
+
+    match outcome {
+        crate::runner::LaunchOutcome::Started(worker) => {
+            tracing::info!(event = "self_update_maintenance_launched", ?worker);
+        }
+        crate::runner::LaunchOutcome::Uncertain(reason) => {
+            let redacted = _state::redact_error(&reason);
+            tracing::warn!(
+                event = "self_update_maintenance_launch_uncertain",
+                reason = %redacted,
+            );
+        }
+        crate::runner::LaunchOutcome::Refused(reason) => {
+            let redacted = _state::redact_error(&reason);
+            tracing::warn!(
+                event = "self_update_maintenance_launch_refused",
+                reason = %redacted,
+            );
+            execute_published_fallback_after_launch_refusal(cx, &destination, &redacted);
+        }
+    }
+}
+
+/// Executes one finite self-update maintenance pass (`instrukt tick --self-update`)
+/// without acquiring `state/runner.lock`, yielding to any live `instrukt run` or
+/// `instrukt run --service` holder at entry and before replacement.
+pub(crate) fn maintenance_pass(
+    home: &Home,
+    admitted: &Admitted,
+    env: &Env,
+    company: Option<&dyn crate::interfaces::CompanyPorts>,
+    meter: Option<&instrukt_outside::CallMeter>,
+    clock: &(dyn Fn() -> Timestamp + Sync),
+) {
+    let destination = match _install::resolve_install_destination(home, env) {
+        Ok(Some(dest)) => dest,
+        Ok(None) => return,
+        Err(reason) => {
+            tracing::warn!(event = "self_update_target_refused", reason = %reason);
+            return;
+        }
+    };
+    let cx = PassContext {
+        home,
+        config: admitted.global(),
+        env,
+        company,
+        meter,
+        now: clock(),
+    };
+    let _restart =
+        execute_pass_on_destination(&cx, Some(admitted), None, false, true, &destination, clock);
+}
+
+/// Executes one off-loop self-update pass from `instrukt run` / `instrukt run --service`
+/// with full home admission (`admitted`) and current clock. Never vetoed by the
+/// live-holder takeover guard that applies only to maintenance workers.
+pub(crate) fn execute_deferred_pass(
+    cx: &PassContext<'_>,
+    admitted: &Admitted,
+    gate: Option<&instrukt_outside::Gate>,
+    from_service: bool,
+    clock: &(dyn Fn() -> Timestamp + Sync),
+) -> bool {
+    let destination = match _install::resolve_install_destination(cx.home, cx.env) {
+        Ok(Some(dest)) => dest,
+        Ok(None) => return false,
+        Err(reason) => {
+            tracing::warn!(event = "self_update_target_refused", reason = %reason);
+            return false;
+        }
+    };
+    execute_pass_on_destination(
+        cx,
+        Some(admitted),
+        gate,
+        from_service,
+        false,
+        &destination,
+        clock,
+    )
+}
+
+/// On definite launch refusal, rechecks nonblocking exclusion and due state and
+/// runs the published-only pass while surfacing the launch refusal as an install
+/// preflight obstruction whenever no healthy published replacement succeeds.
+fn execute_published_fallback_after_launch_refusal(
+    cx: &PassContext<'_>,
+    destination: &_install::InstallDestination,
+    launch_reason: &str,
+) {
+    let PassContext { home, now, .. } = *cx;
+    let Some(_lock) = acquire_self_update_lock(home, "launch_refusal_fallback") else {
+        return;
+    };
+    let mut state = match read_state(home) {
+        Ok(Some(state)) => state,
+        Ok(None) => SelfUpdateState::default(),
+        Err(error) => {
+            tracing::warn!(event = "self_update_state_unreadable", %error);
+            return;
+        }
+    };
+    if state.pending_convergence.is_some() {
+        return;
+    }
+    let channel = cx.config.release_channel().unwrap_or(ReleaseChannel::Edge);
+    let api_base = cx
+        .config
+        .github_api_url()
+        .map(|url| url.trim().trim_end_matches('/').to_owned())
+        .unwrap_or_default();
+    if !_poll::poll_is_due(&state, channel, &api_base, now) {
+        return;
+    }
+    let active_release = match destination.active_release_for_admission(channel) {
+        Ok(active) => active,
+        Err(reason) => {
+            let redacted = _state::redact_error(&reason);
+            record_install_failure(cx, &mut state, &redacted, instrukt_core::BUILD_VERSION);
+            record_state(home, &state, "active_release_unreadable");
+            return;
+        }
+    };
+    let preflight_msg = _state::redact_error(&format!(
+        "local self-update worker launch refused: {launch_reason}"
+    ));
+    let action = poll_channel(cx, &mut state, &active_release, None);
+    match action {
+        PollAction::NotDue => {}
+        PollAction::UpToDate | PollAction::TemporaryUnavailable(_) => {
+            // Preserve the launch refusal through a no-change answer.
+            record_install_failure(cx, &mut state, &preflight_msg, &active_release);
+            record_state(home, &state, "launch_refusal_preserved");
+        }
+        PollAction::Failed(_) => {
+            notify_failure(cx, &mut state, UpdateFailureStage::Poll, &active_release);
+            record_state(home, &state, "poll_failed");
+        }
+        PollAction::Install(target) => {
+            let _restart =
+                apply_published_target(cx, &mut state, destination, *target, false, false, None);
+        }
+    }
+}
+
+fn record_install_failure(
+    cx: &PassContext<'_>,
+    state: &mut SelfUpdateState,
+    redacted: &str,
+    target_release: &str,
+) {
+    state.last_attempt_at = Some(cx.now);
+    state.last_outcome = Some(UpdateOutcome::Failed);
+    state.failure_stage = Some(UpdateFailureStage::Install);
+    state.last_error = Some(redacted.to_owned());
+    notify_failure(cx, state, UpdateFailureStage::Install, target_release);
 }
 
 fn persist_state(home: &Home, state: &SelfUpdateState, context: &'static str) -> bool {
@@ -534,10 +768,10 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
     if pending_peek.target_release != instrukt_core::BUILD_VERSION {
         return;
     }
-    let target_binary = match _install::resolve_install_target(home, env) {
-        Ok(Some(path)) => path,
+    let destination = match _install::resolve_install_destination(home, env) {
+        Ok(Some(dest)) => dest,
         Ok(None) => match std::env::current_exe().and_then(std::fs::canonicalize) {
-            Ok(exe) => exe,
+            Ok(exe) => _install::InstallDestination::Isolated { path: exe },
             Err(error) => {
                 tracing::warn!(
                     event = "self_update_pending_exe_unavailable",
@@ -551,6 +785,7 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
             return;
         }
     };
+    let target_binary = destination.path().to_path_buf();
     let Some(_lock) = acquire_self_update_lock(home, "complete_pending_convergence") else {
         return;
     };
@@ -648,33 +883,104 @@ pub fn execute_pass(
     gate: Option<&instrukt_outside::Gate>,
     from_service: bool,
 ) -> bool {
-    let target_binary = match _install::resolve_install_target(cx.home, cx.env) {
-        Ok(Some(path)) => path,
+    let destination = match _install::resolve_install_destination(cx.home, cx.env) {
+        Ok(Some(dest)) => dest,
         Ok(None) => return false,
         Err(reason) => {
             tracing::warn!(event = "self_update_target_refused", reason = %reason);
             return false;
         }
     };
-    execute_pass_on_target(cx, gate, from_service, &target_binary)
+    execute_pass_on_destination(cx, None, gate, from_service, false, &destination, &|| {
+        cx.now
+    })
 }
 
+struct PassOptions<'a> {
+    admitted: Option<&'a Admitted>,
+    gate: Option<&'a instrukt_outside::Gate>,
+    from_service: bool,
+    worker_mode: bool,
+    revalidate_env: bool,
+    clock: &'a (dyn Fn() -> Timestamp + Sync),
+}
+
+#[cfg(test)]
 fn execute_pass_on_target(
     cx: &PassContext<'_>,
     gate: Option<&instrukt_outside::Gate>,
     from_service: bool,
     target_binary: &Path,
 ) -> bool {
+    let destination = _install::InstallDestination::Isolated {
+        path: target_binary.to_path_buf(),
+    };
+    execute_pass_on_destination_with(
+        cx,
+        &destination,
+        &PassOptions {
+            admitted: None,
+            gate,
+            from_service,
+            worker_mode: false,
+            revalidate_env: false,
+            clock: &|| cx.now,
+        },
+    )
+}
+
+fn execute_pass_on_destination(
+    cx: &PassContext<'_>,
+    admitted: Option<&Admitted>,
+    gate: Option<&instrukt_outside::Gate>,
+    from_service: bool,
+    worker_mode: bool,
+    destination: &_install::InstallDestination,
+    clock: &(dyn Fn() -> Timestamp + Sync),
+) -> bool {
+    execute_pass_on_destination_with(
+        cx,
+        destination,
+        &PassOptions {
+            admitted,
+            gate,
+            from_service,
+            worker_mode,
+            revalidate_env: true,
+            clock,
+        },
+    )
+}
+
+fn execute_pass_on_destination_with(
+    cx: &PassContext<'_>,
+    destination: &_install::InstallDestination,
+    opts: &PassOptions<'_>,
+) -> bool {
+    let PassOptions {
+        admitted,
+        gate,
+        from_service,
+        worker_mode,
+        revalidate_env,
+        clock: _clock,
+    } = *opts;
     let PassContext {
         home,
         config,
+        env,
         now,
-        meter,
         ..
     } = *cx;
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
+    // A finite maintenance worker yields to any live `instrukt run` or
+    // `instrukt run --service` holder; a simultaneous `tick` is not a takeover.
+    if worker_mode && crate::runner::live_run_or_service_active(home) {
+        tracing::info!(event = "self_update_worker_yielded_to_run", stage = "entry");
+        return false;
+    }
     let mut state = match read_state(home) {
         Ok(Some(state)) => state,
         Ok(None) => SelfUpdateState::default(),
@@ -688,25 +994,65 @@ fn execute_pass_on_target(
     }
 
     let initial_state = state.clone();
-    let active_release = instrukt_core::BUILD_VERSION;
+    let target_binary = destination.path();
+    let channel = match config.release_channel() {
+        Ok(channel) => channel,
+        Err(error) => {
+            let reason = _state::redact_error(&error.to_string());
+            record_poll_failure(&mut state, &reason, now);
+            notify_failure(
+                cx,
+                &mut state,
+                UpdateFailureStage::Poll,
+                instrukt_core::BUILD_VERSION,
+            );
+            record_state(home, &state, "poll_failed");
+            return false;
+        }
+    };
+    let active_release = match destination.active_release_for_admission(channel) {
+        Ok(active) => active,
+        Err(reason) => {
+            let redacted = _state::redact_error(&reason);
+            record_install_failure(cx, &mut state, &redacted, instrukt_core::BUILD_VERSION);
+            record_state(home, &state, "active_release_unreadable");
+            return false;
+        }
+    };
+    let target_snapshot = _install::TargetSnapshot::capture(target_binary).ok();
+    if channel == ReleaseChannel::Edge
+        && let Some(admitted) = admitted
+        && let Ok(api_url) = config.github_api_url()
+    {
+        let api_base = api_url.trim().trim_end_matches('/');
+        if let _checkout::CheckoutEligibility::Unreadable(reason) =
+            _checkout::check_adopted_checkout(home, admitted, api_base)
+        {
+            tracing::warn!(
+                event = "self_update_checkout_unreadable",
+                reason = %_state::redact_error(&reason),
+            );
+        }
+    }
+
     if state.next_poll_at.is_none_or(|due| now >= due)
         && state.last_outcome == Some(UpdateOutcome::Failed)
         && matches!(
             state.failure_stage,
             Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
         )
-        && _install::assess_installed_binary(target_binary, home, active_release).is_ok()
+        && _install::assess_installed_binary(target_binary, home, &active_release).is_ok()
     {
         end_recorded_failure(&mut state);
         state.assessment = Some(UpdateAssessment::Healthy);
-        state.assessed_release = Some(active_release.to_owned());
+        state.assessed_release = Some(active_release.clone());
         state.last_assessed_at = Some(now);
         tracing::info!(
             event = "self_update_reassessment_healthy",
             active = %active_release,
         );
     }
-    let action = poll_channel(cx, &mut state, active_release, gate);
+    let action = poll_channel(cx, &mut state, &active_release, gate);
     match action {
         PollAction::NotDue => {
             if state != initial_state {
@@ -719,58 +1065,117 @@ fn execute_pass_on_target(
             false
         }
         PollAction::Failed(_) => {
-            notify_failure(cx, &mut state, UpdateFailureStage::Poll, active_release);
+            notify_failure(cx, &mut state, UpdateFailureStage::Poll, &active_release);
             record_state(home, &state, "poll_failed");
             false
         }
         PollAction::Install(target) => {
-            let api_url = config
-                .github_api_url()
-                .map(|url| url.trim().trim_end_matches('/').to_owned())
-                .unwrap_or_default();
-            state.last_attempt_at = Some(now);
-            if !persist_state(home, &state, "pre_install") {
+            if worker_mode && crate::runner::live_run_or_service_active(home) {
+                tracing::info!(
+                    event = "self_update_worker_yielded_to_run",
+                    stage = "pre_swap"
+                );
                 return false;
             }
-
-            if let Err(reason) =
-                _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
-            {
+            if revalidate_env && let Err(reason) = destination.revalidate(home, env) {
                 let redacted = _state::redact_error(&reason);
-                state.last_outcome = Some(UpdateOutcome::Failed);
-                state.failure_stage = Some(UpdateFailureStage::Install);
-                state.last_error = Some(redacted.clone());
-                notify_failure(
-                    cx,
-                    &mut state,
-                    UpdateFailureStage::Install,
-                    &target.expected_release,
-                );
-                record_state(home, &state, "install_failed");
-                tracing::warn!(
-                    event = "self_update_install_failed",
-                    target = %target.expected_release,
-                    reason = %redacted,
-                );
+                record_install_failure(cx, &mut state, &redacted, &target.expected_release);
+                record_state(home, &state, "target_revalidation_failed");
                 return false;
             }
-
-            state.etag = target.response_etag;
-            if target.channel == ReleaseChannel::Edge {
-                state.record_applied_edge(
-                    target.expected_release.clone(),
-                    target.asset_updated_at.clone(),
-                );
-            }
-            converge_and_assess_installed_binary(
+            apply_published_target(
                 cx,
                 &mut state,
-                target_binary,
-                &target.expected_release,
+                destination,
+                *target,
                 from_service,
+                worker_mode,
+                target_snapshot.as_ref(),
             )
         }
     }
+}
+
+fn apply_published_target(
+    cx: &PassContext<'_>,
+    state: &mut SelfUpdateState,
+    destination: &_install::InstallDestination,
+    target: InstallTarget,
+    from_service: bool,
+    worker_mode: bool,
+    initial_snapshot: Option<&_install::TargetSnapshot>,
+) -> bool {
+    let PassContext {
+        home,
+        config,
+        now,
+        meter,
+        ..
+    } = *cx;
+    let target_binary = destination.path();
+    let api_url = config
+        .github_api_url()
+        .map(|url| url.trim().trim_end_matches('/').to_owned())
+        .unwrap_or_default();
+    state.last_attempt_at = Some(now);
+    if !persist_state(home, state, "pre_install") {
+        return false;
+    }
+
+    if let Some(expected_snap) = initial_snapshot
+        && let Ok(current_snap) = _install::TargetSnapshot::capture(target_binary)
+        && &current_snap != expected_snap
+    {
+        tracing::warn!(
+            event = "self_update_target_changed_underneath",
+            target = %target.expected_release,
+        );
+        return false;
+    }
+    if worker_mode && crate::runner::live_run_or_service_active(home) {
+        tracing::info!(
+            event = "self_update_worker_yielded_to_run",
+            stage = "pre_replace"
+        );
+        return false;
+    }
+
+    if let Err(reason) =
+        _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
+    {
+        let redacted = _state::redact_error(&reason);
+        state.last_outcome = Some(UpdateOutcome::Failed);
+        state.failure_stage = Some(UpdateFailureStage::Install);
+        state.last_error = Some(redacted.clone());
+        notify_failure(
+            cx,
+            state,
+            UpdateFailureStage::Install,
+            &target.expected_release,
+        );
+        record_state(home, state, "install_failed");
+        tracing::warn!(
+            event = "self_update_install_failed",
+            target = %target.expected_release,
+            reason = %redacted,
+        );
+        return false;
+    }
+
+    state.etag = target.response_etag;
+    if target.channel == ReleaseChannel::Edge {
+        state.record_applied_edge(
+            target.expected_release.clone(),
+            target.asset_updated_at.clone(),
+        );
+    }
+    converge_and_assess_installed_binary(
+        cx,
+        state,
+        target_binary,
+        &target.expected_release,
+        from_service,
+    )
 }
 
 /// Persists the post-swap convergence checkpoint, runs `instrukt install`
