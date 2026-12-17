@@ -388,7 +388,7 @@ fn start_with_work(
         let thread = adapter.read_state(session)?;
         if thread.presence() == Presence::Present {
             capture_legacy(adapter, guard, input, &recorded, &thread)?;
-            adapter.verify_placement(input, &thread)?;
+            adapter.verify_start(input, &thread)?;
             if adapter
                 .observe_input(session, &input.brief, assignment.now)?
                 .state
