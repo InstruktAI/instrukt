@@ -132,6 +132,51 @@ fn inspect_global_purpose(
     admit_purpose_from_layer(home, &path, &global, purpose_key, default_timeout_secs)
 }
 
+/// Result of inspecting one `llm.<purpose>` declaration in a global or
+/// effective document before projecting into caller-specific errors or types.
+enum PurposeAssessment<'a> {
+    Absent,
+    Invalid(Vec<KeyFinding>),
+    Valid {
+        raw: &'a Value,
+        secrets: Option<SecretSnapshot>,
+    },
+}
+
+fn assess_purpose<'a>(
+    home: &Home,
+    doc: Option<&'a Value>,
+    purpose_key: &str,
+) -> PurposeAssessment<'a> {
+    let Some(raw) = doc
+        .and_then(|value| value.get(LLM_KEY))
+        .filter(|value| !value.is_null())
+    else {
+        return PurposeAssessment::Absent;
+    };
+    let mut findings = Vec::new();
+    check_purpose(raw, LLM_KEY, purpose_key, &mut findings);
+    let purpose_raw = raw
+        .as_mapping()
+        .and_then(|map| map.get(purpose_key))
+        .filter(|value| !value.is_null());
+    if findings.is_empty() && purpose_raw.is_none() {
+        return PurposeAssessment::Absent;
+    }
+    let secrets = needs_purpose_secret(raw, purpose_key)
+        .then(|| SecretSnapshot::read(home, &SecretSource::Machine));
+    if let Some(secrets) = &secrets {
+        check_purpose_secrets(raw, purpose_key, secrets, &mut findings);
+    }
+    if !findings.is_empty() {
+        return PurposeAssessment::Invalid(findings);
+    }
+    match purpose_raw {
+        Some(raw) => PurposeAssessment::Valid { raw, secrets },
+        None => PurposeAssessment::Absent,
+    }
+}
+
 /// Resolves one `llm.<purpose>` admission from an already-read global layer
 /// document using `<selected INSTRUKT_HOME>/secrets.env`.
 pub(super) fn admit_purpose_from_layer(
@@ -141,45 +186,26 @@ pub(super) fn admit_purpose_from_layer(
     purpose_key: &str,
     default_timeout_secs: u64,
 ) -> Result<LlmAdmission, ConfigError> {
-    let Some(raw) = global.get(LLM_KEY).filter(|value| !value.is_null()) else {
-        return Ok(LlmAdmission::Unconfigured);
-    };
-    let mut key_findings = Vec::new();
-    check_purpose(raw, LLM_KEY, purpose_key, &mut key_findings);
-    let purpose_raw = raw
-        .as_mapping()
-        .and_then(|map| map.get(purpose_key))
-        .filter(|value| !value.is_null());
-    if key_findings.is_empty() && purpose_raw.is_none() {
-        return Ok(LlmAdmission::Unconfigured);
+    match assess_purpose(home, Some(global), purpose_key) {
+        PurposeAssessment::Absent => Ok(LlmAdmission::Unconfigured),
+        PurposeAssessment::Invalid(key_findings) => {
+            let findings = key_findings
+                .into_iter()
+                .map(|finding| Finding {
+                    document: document.to_path_buf(),
+                    key: finding.key,
+                    kind: finding.kind,
+                    message: finding.message,
+                })
+                .collect();
+            Ok(LlmAdmission::Withheld(findings))
+        }
+        PurposeAssessment::Valid { raw, secrets } => {
+            let config =
+                parse_endpoint_for(raw, purpose_key, default_timeout_secs, secrets.as_ref())?;
+            Ok(LlmAdmission::Admitted(Box::new(config)))
+        }
     }
-    let secrets = needs_purpose_secret(raw, purpose_key)
-        .then(|| SecretSnapshot::read(home, &SecretSource::Machine));
-    if let Some(secrets) = &secrets {
-        check_purpose_secrets(raw, purpose_key, secrets, &mut key_findings);
-    }
-    if !key_findings.is_empty() {
-        let findings = key_findings
-            .into_iter()
-            .map(|finding| Finding {
-                document: document.to_path_buf(),
-                key: finding.key,
-                kind: finding.kind,
-                message: finding.message,
-            })
-            .collect();
-        return Ok(LlmAdmission::Withheld(findings));
-    }
-    let Some(endpoint_raw) = purpose_raw else {
-        return Ok(LlmAdmission::Unconfigured);
-    };
-    let config = parse_endpoint_for(
-        endpoint_raw,
-        purpose_key,
-        default_timeout_secs,
-        secrets.as_ref(),
-    )?;
-    Ok(LlmAdmission::Admitted(Box::new(config)))
 }
 
 /// Resolves `llm.screening` from an effective configuration's value using
@@ -211,39 +237,25 @@ fn from_effective_purpose(
     purpose_key: &str,
     default_timeout_secs: u64,
 ) -> Result<Option<LlmEndpointConfig>, ConfigError> {
-    let Some(raw) = value.get(LLM_KEY).filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let mut findings = Vec::new();
-    check_purpose(raw, LLM_KEY, purpose_key, &mut findings);
-    let purpose_raw = raw
-        .as_mapping()
-        .and_then(|map| map.get(purpose_key))
-        .filter(|v| !v.is_null());
-    if findings.is_empty() && purpose_raw.is_none() {
-        return Ok(None);
+    match assess_purpose(home, Some(value), purpose_key) {
+        PurposeAssessment::Absent => Ok(None),
+        PurposeAssessment::Invalid(findings) => {
+            let first = findings
+                .into_iter()
+                .next()
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: join(LLM_KEY, purpose_key),
+                    message: "invalid endpoint declaration".into(),
+                })?;
+            Err(ConfigError::InvalidValue {
+                key: first.key,
+                message: first.message,
+            })
+        }
+        PurposeAssessment::Valid { raw, secrets } => {
+            parse_endpoint_for(raw, purpose_key, default_timeout_secs, secrets.as_ref()).map(Some)
+        }
     }
-    let secrets = needs_purpose_secret(raw, purpose_key)
-        .then(|| SecretSnapshot::read(home, &SecretSource::Machine));
-    if let Some(secrets) = &secrets {
-        check_purpose_secrets(raw, purpose_key, secrets, &mut findings);
-    }
-    if let Some(first) = findings.into_iter().next() {
-        return Err(ConfigError::InvalidValue {
-            key: first.key,
-            message: first.message,
-        });
-    }
-    let Some(endpoint_raw) = purpose_raw else {
-        return Ok(None);
-    };
-    parse_endpoint_for(
-        endpoint_raw,
-        purpose_key,
-        default_timeout_secs,
-        secrets.as_ref(),
-    )
-    .map(Some)
 }
 
 /// Redacts non-reference literal `api_key` values and embedded URL credentials,
@@ -440,48 +452,28 @@ pub(super) fn needs_secret_snapshot(raw: &Value) -> bool {
 /// `None` when ready, or a `TodosNeedScreening` finding at `modules.todos`
 /// naming the repair doors without disclosing secret values.
 pub(super) fn todos_screening_finding(home: &Home, global: Option<&Value>) -> Option<KeyFinding> {
-    let Some(raw) = global
-        .and_then(|doc| doc.get(LLM_KEY))
-        .filter(|v| !v.is_null())
-    else {
-        return Some(KeyFinding::new(
+    match assess_purpose(home, global, LLM_SCREENING_KEY) {
+        PurposeAssessment::Absent => Some(KeyFinding::new(
             "modules.todos",
             FindingKind::TodosNeedScreening,
             "todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
-        ));
-    };
-    let mut findings = Vec::new();
-    check_purpose(raw, LLM_KEY, LLM_SCREENING_KEY, &mut findings);
-    let screening_raw = raw
-        .as_mapping()
-        .and_then(|map| map.get(LLM_SCREENING_KEY))
-        .filter(|v| !v.is_null());
-    if findings.is_empty() && screening_raw.is_none() {
-        return Some(KeyFinding::new(
-            "modules.todos",
-            FindingKind::TodosNeedScreening,
-            "todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
-        ));
+        )),
+        PurposeAssessment::Invalid(findings) => {
+            let detail = findings
+                .iter()
+                .map(|f| format!("{}: {}", f.key, f.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Some(KeyFinding::new(
+                "modules.todos",
+                FindingKind::TodosNeedScreening,
+                format!(
+                    "todos require a valid global `llm.screening` configuration ({detail}); fix it with `instrukt config patch --global` or `instrukt secrets set <NAME>`"
+                ),
+            ))
+        }
+        PurposeAssessment::Valid { .. } => None,
     }
-    if needs_purpose_secret(raw, LLM_SCREENING_KEY) {
-        let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
-        check_purpose_secrets(raw, LLM_SCREENING_KEY, &secrets, &mut findings);
-    }
-    if !findings.is_empty() {
-        let detail = findings
-            .iter()
-            .map(|f| format!("{}: {}", f.key, f.message))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Some(KeyFinding::new(
-            "modules.todos",
-            FindingKind::TodosNeedScreening,
-            format!(
-                "todos require a valid global `llm.screening` configuration ({detail}); fix it with `instrukt config patch --global` or `instrukt secrets set <NAME>`"
-            ),
-        ));
-    }
-    None
 }
 
 /// Whether `finding` withholds todos admission while leaving the rest of the
