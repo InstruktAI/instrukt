@@ -15,6 +15,16 @@ const COMMENT_CLOSE: &str = " -->";
 /// The label every reflected todo carries.
 pub(crate) const TODO_LABEL: &str = "instrukt";
 
+/// Prefix for fallback kind output labels (`kind:<kind>`).
+const KIND_LABEL_PREFIX: &str = "kind:";
+
+/// Whether `label` is a reserved fallback kind output label (`kind:<kind>`).
+pub(crate) fn is_kind_output_label(label: &str) -> bool {
+    label
+        .strip_prefix(KIND_LABEL_PREFIX)
+        .is_some_and(|k| TodoKind::ALL.iter().any(|kind| kind.as_str() == k))
+}
+
 /// The issue as the record shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IssueFields {
@@ -126,7 +136,7 @@ pub(crate) fn output_labels(
 ) -> Vec<String> {
     let mut labels = vec![TODO_LABEL.to_owned()];
     if emit_kind_label {
-        labels.push(format!("kind:{}", record.kind));
+        labels.push(format!("{KIND_LABEL_PREFIX}{}", record.kind));
     }
     labels.push(format!("status:{}", status_name(record.status)));
     if record.hold.is_some() {

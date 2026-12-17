@@ -543,7 +543,7 @@ fn output_labels_drifted(
     let include = |label: &str| {
         (!defer_bidirectional_labels
             || (label != "on-hold" && label != _reflect::NEEDS_SIGN_OFF_LABEL))
-            && (!defer_kind_label || !label.starts_with("kind:"))
+            && (!defer_kind_label || !super::_envelope::is_kind_output_label(label))
     };
     let expected: std::collections::BTreeSet<&str> = expected_labels
         .iter()

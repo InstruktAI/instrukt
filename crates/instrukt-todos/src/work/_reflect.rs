@@ -1147,11 +1147,7 @@ pub(crate) fn output_label(label: &str) -> bool {
         || label == "instrukt:todo"
         || label == "on-hold"
         || label == NEEDS_SIGN_OFF_LABEL
-        || label.strip_prefix("kind:").is_some_and(|k| {
-            instrukt_runner::interfaces::TodoKind::ALL
-                .iter()
-                .any(|kind| kind.as_str() == k)
-        })
+        || _envelope::is_kind_output_label(label)
         || label.strip_prefix("status:").is_some_and(|s| {
             _envelope::ALL_STATUSES
                 .iter()
