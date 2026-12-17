@@ -1,14 +1,15 @@
 //! Work-owned SQLite persistence helpers for `contribution_settlements`
 //! (`project/instrukt/spec/feature/work/state-database`).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ComparisonDigest, OfferId, ProjectSlug};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
-use instrukt_runner::state::{RunnerState, StateError};
-use instrukt_runner::validators::RequestValidators;
+use instrukt_runner::state::StateError;
+use instrukt_runner::validators::{CachedValidator, RequestValidators};
 use jiff::Timestamp;
 
 use super::_error::WorkError;
@@ -779,37 +780,62 @@ pub(crate) fn load_settlement_for_source(
         .transpose()
 }
 
-/// Persists a conditional ETag validator for one source PR's action comment
-/// stream in one short local writer transaction.
+/// Persists a conditional ETag + tail-cursor body for one source PR's action
+/// comment stream in Runner's `request_validators` home.
 pub(crate) fn save_action_validator(
     home: &Home,
     project: &ProjectSlug,
     validator_key: &str,
-    etag: Option<&str>,
+    validator: CachedValidator,
 ) -> Result<(), WorkError> {
-    let Some(etag) = etag else {
-        return Ok(());
-    };
-    let path = home.state_db_file();
-    let mut db = StateDb::open(home)?;
-    let tx = db.transaction()?;
-    let on_sql = StateDbError::sqlite(&path);
-    RequestValidators::put_etag_in_tx(&tx, project, validator_key, etag)
+    let mut entries = BTreeMap::new();
+    entries.insert(validator_key.to_owned(), Some(validator));
+    RequestValidators::for_home(home)
+        .save(project, &entries)
+        .map_err(map_runner_state_error)
+}
+
+/// Deletes a conditional action validator row once a source PR settles.
+pub(crate) fn delete_action_validator(
+    home: &Home,
+    project: &ProjectSlug,
+    validator_key: &str,
+) -> Result<(), WorkError> {
+    RequestValidators::for_home(home)
+        .delete(project, validator_key)
+        .map_err(map_runner_state_error)
+}
+
+/// Prunes stale `contributions:actions:<repo>:` validator rows whose PR no
+/// longer has an active unsettled offer, skipping the writer lock when nothing
+/// needs pruning.
+pub(crate) fn prune_action_validators(
+    home: &Home,
+    project: &ProjectSlug,
+    prefix: &str,
+    keep_keys: &BTreeSet<String>,
+) -> Result<(), WorkError> {
+    let validators = RequestValidators::for_home(home);
+    let existing = validators
+        .load_prefix(project, prefix)
         .map_err(map_runner_state_error)?;
-    tx.commit().map_err(&on_sql)?;
+    if existing.keys().any(|k| !keep_keys.contains(k)) {
+        validators
+            .prune_prefix(project, prefix, keep_keys)
+            .map_err(map_runner_state_error)?;
+    }
     Ok(())
 }
 
-/// Lock-free read of a cached conditional ETag validator for one source PR's
-/// action comment stream.
+/// Lock-free read of a cached conditional validator + tail-cursor body for one
+/// source PR's action comment stream.
 pub(crate) fn load_action_validator(
     home: &Home,
     project: &ProjectSlug,
     validator_key: &str,
-) -> Result<Option<String>, WorkError> {
-    let validators = RequestValidators::new(RunnerState::new(home));
-    validators
-        .get_etag(project, validator_key)
+) -> Result<Option<CachedValidator>, WorkError> {
+    RequestValidators::for_home(home)
+        .get(project, validator_key)
         .map_err(map_runner_state_error)
 }
 

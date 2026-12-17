@@ -1021,3 +1021,131 @@ fn deliberate_todo_work_rejects_unrelated_branch_and_descendant_before_acceptanc
 
     Ok(())
 }
+
+#[test]
+fn hundred_post_offer_comments_and_rejected_commands_never_hide_owner_decision_or_charge_idle_sweeps()
+-> TestResult {
+    let (mut project, _t3) = ContributionProject::opted_in_for_adoption(true, 500)?;
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "owner-alice", "admin")?;
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "outsider-spam", "none")?;
+
+    let (pr_number, head1) = project.open_outside_pr(
+        "contrib-long-thread",
+        &[("src.txt", "baseline line\nlong discussion fix\n")],
+        "feat: long discussion change",
+        "Long discussion improvement",
+        "## Problem\nFixes an issue.\n\n## Verification\nVerified.\n",
+        "outsider-spam",
+    )?;
+    enqueue_benign_assessment(&project, "adopt");
+
+    let t0: jiff::Timestamp = "2026-12-17T12:00:00Z".parse()?;
+    project.tick_at(t0);
+    let comments0 = project.github.comments(REPOSITORY, pr_number)?;
+    let offer1 = parse_offer_marker(comments0[0]["body"].as_str().ok_or("missing offer1")?)
+        .ok_or("missing offer1 marker")?;
+
+    // Seed 99 post-offer comments (so offer + 99 = exactly 100 comments on page 1),
+    // including 3 unauthorized `adopt` commands from the outside contributor.
+    let bogus_cmd = format!("adopt {head1} {}", offer1.offer_id);
+    for idx in 1..=99u32 {
+        let body = if matches!(idx, 5 | 50 | 99) {
+            bogus_cmd.as_str()
+        } else {
+            "ordinary discussion reply"
+        };
+        project.github.seed_comment(
+            REPOSITORY,
+            pr_number,
+            "outsider-spam",
+            "FIRST_TIME_CONTRIBUTOR",
+            body,
+        )?;
+    }
+
+    // First sweep processes all 100 comments, rejects the 3 unauthorized commands,
+    // and advances the tail cursor without caching page-1's full-page ETag.
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+    assert!(list_stored_todos(&project)?.is_empty());
+
+    // Unchanged sweep: conditional request must hit 304 and make zero
+    // comment-verification, GraphQL, or permission requests.
+    let reqs_before_idle = project.github.requests()?.len();
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t2);
+    let idle_reqs = &project.github.requests()?[reqs_before_idle..];
+    let idle_verifications = idle_reqs
+        .iter()
+        .filter(|r| {
+            r.path.contains("/issues/comments/")
+                || (r.path.contains("/graphql") && r.body.contains("userContentEdits"))
+                || r.path.contains("/collaborators/outsider-spam/permission")
+        })
+        .count();
+    assert_eq!(
+        idle_verifications, 0,
+        "unchanged sweep must not re-verify rejected commands: {idle_reqs:?}"
+    );
+    let idle_comment_gets: Vec<_> = idle_reqs
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.ends_with(&format!("/issues/{pr_number}/comments")))
+        .collect();
+    assert_eq!(
+        idle_comment_gets.len(),
+        1,
+        "unchanged sweep must issue one conditional tail read: {idle_comment_gets:?}"
+    );
+    assert_eq!(
+        idle_comment_gets[0].status, 304,
+        "unchanged sweep over 100 comments must return 304 Not Modified: {idle_comment_gets:?}"
+    );
+
+    // Comment #101 (prose) must NOT re-verify the earlier rejected commands.
+    project.github.seed_comment(
+        REPOSITORY,
+        pr_number,
+        "outsider-spam",
+        "FIRST_TIME_CONTRIBUTOR",
+        "comment 101 after full page",
+    )?;
+    let reqs_before_101 = project.github.requests()?.len();
+    let t3 = t2 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t3);
+    let after_101_reqs = &project.github.requests()?[reqs_before_101..];
+    let reverified = after_101_reqs
+        .iter()
+        .filter(|r| {
+            r.path.contains("/issues/comments/")
+                || (r.path.contains("/graphql") && r.body.contains("userContentEdits"))
+                || r.path.contains("/collaborators/outsider-spam/permission")
+        })
+        .count();
+    assert_eq!(
+        reverified, 0,
+        "comment #101 must not re-verify previously rejected commands: {after_101_reqs:?}"
+    );
+
+    // Comment #102 by an owner (`adopt`) lands past comment #100 and must be
+    // read immediately (never hidden behind a stale page-1 ETag).
+    project.github.seed_comment(
+        REPOSITORY,
+        pr_number,
+        "owner-alice",
+        "OWNER",
+        &format!("adopt {head1} {}", offer1.offer_id),
+    )?;
+    let t4 = t3 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t4);
+    let todos = list_stored_todos(&project)?;
+    assert_eq!(
+        todos.len(),
+        1,
+        "owner decision posted as comment #102 must adopt the current offer"
+    );
+    Ok(())
+}

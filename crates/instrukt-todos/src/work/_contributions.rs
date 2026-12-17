@@ -10,6 +10,7 @@
 //! head/comparison revalidation, isolated Git custody pin outside all locks,
 //! and atomic compare-and-set settlement inside `Session::commit_with`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use instrukt_core::config::ContributionBar;
@@ -25,23 +26,26 @@ use instrukt_runner::state::{
     ContributionObservationRecord, RunnerState, current_contribution_offer_in_tx,
     load_project_contribution_observations,
 };
-use instrukt_runner::validators::CONTRIBUTIONS_PREFIX;
+use instrukt_runner::validators::{CONTRIBUTIONS_PREFIX, CachedValidator};
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::_error::WorkError;
 use super::_github::GitHubError;
 use super::_github_surfaces::{
-    CommentKey, ConditionalList, compare_entry_timestamps, is_bot_login, is_project_owner,
+    CommentKey, ISSUE_COMMENTS_PAGE_SIZE, TailConditionalList, compare_entry_timestamps,
+    is_bot_actor, is_project_owner,
 };
 use super::_model::{TodoId, TodoRecord, digest_of};
 use super::_ops::{NewRecordInit, build_new_record, pick_free_contribution_slug};
 use super::_reflection_session::ReflectionSession;
 use super::_store::LocalItem;
 use super::_store_contributions::{
-    DeclineSettlementInput, FinalizeAdoptionInput, finalize_adoption_in_tx,
-    insert_decline_settlement_in_tx, load_action_validator, load_settlement_for_source,
-    load_settlement_for_todo, mark_pin_released, save_action_validator,
+    DeclineSettlementInput, FinalizeAdoptionInput, delete_action_validator,
+    finalize_adoption_in_tx, insert_decline_settlement_in_tx, load_action_validator,
+    load_settlement_for_source, load_settlement_for_todo, mark_pin_released,
+    prune_action_validators, save_action_validator,
 };
 use crate::evidence::{Actor, AdoptedContribution, TodoStatus};
 
@@ -146,8 +150,137 @@ pub(crate) struct AdoptedInputParts<'a> {
     pub body: &'a str,
 }
 
+fn action_validator_prefix(repository: &str) -> String {
+    format!("{CONTRIBUTIONS_PREFIX}actions:{repository}:")
+}
+
 fn action_validator_key(repository: &str, pull_request: u64) -> String {
-    format!("{CONTRIBUTIONS_PREFIX}actions:{repository}:{pull_request}")
+    format!("{}{pull_request}", action_validator_prefix(repository))
+}
+
+/// Persisted tail-polling cursor stored in `request_validators.body` alongside
+/// the non-full tail-page `ETag` under `contributions:actions:<repo>:<pr>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionPollCursor {
+    offer_id: OfferId,
+    since: Timestamp,
+    page: u32,
+    /// Rejected current-offer candidate commands already verified within the
+    /// active `(since, page)` window (`comment_id -> updated_at`), skipped on
+    /// future 200 responses unless edited.
+    #[serde(default)]
+    evaluated: BTreeMap<u64, String>,
+}
+
+impl ActionPollCursor {
+    fn for_offer(offer_id: &OfferId, published_at: Timestamp) -> Self {
+        Self {
+            offer_id: offer_id.clone(),
+            since: published_at,
+            page: 1,
+            evaluated: BTreeMap::new(),
+        }
+    }
+
+    fn from_cached(
+        cached: Option<CachedValidator>,
+        offer_id: &OfferId,
+        published_at: Timestamp,
+    ) -> (Self, Option<String>) {
+        if let Some(cached) = cached
+            && let Ok(cursor) = serde_json::from_str::<Self>(&cached.body)
+            && &cursor.offer_id == offer_id
+            && cursor.page >= 1
+        {
+            let etag = (!cached.etag.is_empty()).then_some(cached.etag);
+            return (cursor, etag);
+        }
+        (Self::for_offer(offer_id, published_at), None)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CursorRollover {
+    /// Already on a single non-full page: persist `cursor` and `etag` directly.
+    Keep {
+        cursor: ActionPollCursor,
+        etag: Option<String>,
+    },
+    /// Advance to `(next_since, next_page)` and probe once to prime a non-full
+    /// tail `ETag` so the next unchanged sweep returns 304.
+    ProbeTail { cursor: ActionPollCursor },
+}
+
+fn plan_cursor_rollover(
+    current: &ActionPollCursor,
+    last_page: u32,
+    last_page_len: usize,
+    tail_etag: Option<String>,
+    max_updated_at: Option<Timestamp>,
+    seen_ids: &BTreeSet<u64>,
+    evaluated: BTreeMap<u64, String>,
+) -> CursorRollover {
+    let single_non_full = last_page == current.page && last_page_len < ISSUE_COMMENTS_PAGE_SIZE;
+    if single_non_full {
+        let mut retained = evaluated;
+        retained.retain(|id, _| seen_ids.contains(id));
+        return CursorRollover::Keep {
+            cursor: ActionPollCursor {
+                offer_id: current.offer_id.clone(),
+                since: current.since,
+                page: current.page,
+                evaluated: retained,
+            },
+            etag: tail_etag,
+        };
+    }
+
+    if let Some(max_ts) = max_updated_at
+        && max_ts > current.since
+    {
+        let mut retained = evaluated;
+        retained.retain(|_, ts| ts.parse::<Timestamp>().is_ok_and(|parsed| parsed >= max_ts));
+        return CursorRollover::ProbeTail {
+            cursor: ActionPollCursor {
+                offer_id: current.offer_id.clone(),
+                since: max_ts,
+                page: 1,
+                evaluated: retained,
+            },
+        };
+    }
+
+    if last_page_len < ISSUE_COMMENTS_PAGE_SIZE {
+        let mut retained = evaluated;
+        retained.retain(|id, _| seen_ids.contains(id));
+        return CursorRollover::Keep {
+            cursor: ActionPollCursor {
+                offer_id: current.offer_id.clone(),
+                since: current.since,
+                page: last_page,
+                evaluated: retained,
+            },
+            etag: tail_etag,
+        };
+    }
+
+    CursorRollover::ProbeTail {
+        cursor: ActionPollCursor {
+            offer_id: current.offer_id.clone(),
+            since: current.since,
+            page: last_page.saturating_add(1),
+            evaluated: BTreeMap::new(),
+        },
+    }
+}
+
+fn comment_updated_at(raw: &Value) -> &str {
+    raw["updated_at"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| raw["created_at"].as_str())
+        .unwrap_or_default()
 }
 
 /// Evaluates discussion comments on currently offered, unsettled outside pull
@@ -193,16 +326,41 @@ pub(super) fn settle_inbound_contributions(
     };
 
     let repository = reflection.repository.clone();
-    let offered: Vec<ContributionObservationRecord> = observations
+    let active_offered: Vec<ContributionObservationRecord> = observations
         .into_iter()
         .filter(|obs| {
             obs.repository.eq_ignore_ascii_case(&repository)
                 && obs.bar_passed
                 && obs.offer.is_some()
-                && match scope {
-                    ReflectionScope::Sweep => true,
-                    ReflectionScope::Notices(numbers) => numbers.contains(&obs.pull_request),
-                }
+        })
+        .collect();
+    if matches!(scope, ReflectionScope::Sweep) {
+        let mut keep_keys = BTreeSet::new();
+        for obs in &active_offered {
+            if load_settlement_for_source(
+                reflection.session.home(),
+                &project_slug,
+                &repository,
+                obs.pull_request,
+            )?
+            .is_none()
+            {
+                keep_keys.insert(action_validator_key(&repository, obs.pull_request));
+            }
+        }
+        prune_action_validators(
+            reflection.session.home(),
+            &project_slug,
+            &action_validator_prefix(&repository),
+            &keep_keys,
+        )?;
+    }
+
+    let offered: Vec<ContributionObservationRecord> = active_offered
+        .into_iter()
+        .filter(|obs| match scope {
+            ReflectionScope::Sweep => true,
+            ReflectionScope::Notices(numbers) => numbers.contains(&obs.pull_request),
         })
         .collect();
     if offered.is_empty() {
@@ -267,29 +425,31 @@ fn process_source_pr(
     };
 
     let validator_key = action_validator_key(&repository, pr_number);
-    let etag = load_action_validator(reflection.session.home(), &project_slug, &validator_key)?;
-    let since_str = offer.published_at.to_string();
+    let cached = load_action_validator(reflection.session.home(), &project_slug, &validator_key)?;
+    let (cursor, etag) = ActionPollCursor::from_cached(cached, &offer.offer_id, offer.published_at);
+    let since_str = cursor.since.to_string();
 
-    let listed =
-        match gh.list_issue_comments_conditional(pr_number, etag.as_deref(), Some(&since_str)) {
-            Ok(ConditionalList::NotModified) => return Ok(false),
-            Ok(ConditionalList::Fresh {
-                items,
-                etag: new_etag,
-                incomplete,
-                ..
-            }) => (items, new_etag, incomplete),
-            Err(err) => {
-                tracing::warn!(
-                    event = "contribution_action_list_failed",
-                    project = %project_slug,
-                    pull = pr_number,
-                    error = %err
-                );
-                return Ok(true);
-            }
-        };
-    let (mut items, new_etag, list_incomplete) = listed;
+    let (mut items, last_page, last_page_len, tail_etag, list_incomplete) = match gh
+        .list_issue_comments_tail_conditional(pr_number, cursor.page, etag.as_deref(), &since_str)
+    {
+        Ok(TailConditionalList::NotModified) => return Ok(false),
+        Ok(TailConditionalList::Fresh {
+            items,
+            last_page,
+            last_page_len,
+            tail_etag,
+            incomplete,
+        }) => (items, last_page, last_page_len, tail_etag, incomplete),
+        Err(err) => {
+            tracing::warn!(
+                event = "contribution_action_list_failed",
+                project = %project_slug,
+                pull = pr_number,
+                error = %err
+            );
+            return Ok(true);
+        }
+    };
 
     items.sort_by(|a, b| {
         let a_at = a["created_at"].as_str().unwrap_or_default();
@@ -303,12 +463,24 @@ fn process_source_pr(
     });
 
     let mut blocked = list_incomplete;
+    let mut settled_now = false;
+    let mut evaluated = cursor.evaluated.clone();
+    let mut seen_versions: BTreeMap<u64, String> = BTreeMap::new();
+    let mut max_updated_at: Option<Timestamp> = None;
 
     for raw in &items {
         let Some(comment_id) = raw["id"].as_u64() else {
             blocked = true;
             break;
         };
+        let updated_str = comment_updated_at(raw);
+        seen_versions.insert(comment_id, updated_str.to_owned());
+        if let Ok(ts) = updated_str.parse::<Timestamp>() {
+            max_updated_at = Some(match max_updated_at {
+                Some(prev) => prev.max(ts),
+                None => ts,
+            });
+        }
         let comment_key = CommentKey::IssueComment(comment_id).to_string();
 
         // Ignore comments at or before the current project-App offer comment.
@@ -316,11 +488,16 @@ fn process_source_pr(
             continue;
         }
 
-        let is_bot = raw["user"]["type"]
-            .as_str()
-            .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
-            || raw["user"]["login"].as_str().is_some_and(is_bot_login);
-        if is_bot {
+        // Skip previously rejected current-offer candidates whose updated_at
+        // has not changed so unchanged commands are never re-verified.
+        if evaluated.get(&comment_id).map(String::as_str) == Some(updated_str) {
+            continue;
+        }
+
+        if is_bot_actor(
+            raw["user"]["type"].as_str(),
+            raw["user"]["login"].as_str().unwrap_or(""),
+        ) {
             continue;
         }
 
@@ -351,6 +528,7 @@ fn process_source_pr(
         ) {
             Ok(comment) => comment,
             Err(GitHubError::NotFound { .. } | GitHubError::Invalid { .. }) => {
+                evaluated.insert(comment_id, updated_str.to_owned());
                 continue;
             }
             Err(err) => {
@@ -367,9 +545,11 @@ fn process_source_pr(
         };
 
         let Some(live_cmd) = parse_decision_command(&live_comment.body) else {
+            evaluated.insert(comment_id, updated_str.to_owned());
             continue;
         };
         if live_cmd != cmd {
+            evaluated.insert(comment_id, updated_str.to_owned());
             continue;
         }
 
@@ -443,6 +623,7 @@ fn process_source_pr(
                 pull = pr_number,
                 comment_key = %comment_key
             );
+            evaluated.insert(comment_id, updated_str.to_owned());
             continue;
         }
 
@@ -511,6 +692,7 @@ fn process_source_pr(
 
         match settled {
             SettleOutcome::Settled | SettleOutcome::StaleOrAlreadySettled => {
+                settled_now = true;
                 break;
             }
             SettleOutcome::Retry => {
@@ -520,14 +702,87 @@ fn process_source_pr(
         }
     }
 
-    let etag_to_save = (!blocked).then_some(new_etag.as_deref()).flatten();
+    if settled_now {
+        delete_action_validator(reflection.session.home(), &project_slug, &validator_key)?;
+        return Ok(false);
+    }
+
+    if blocked {
+        // Keep cursor unadvanced and drop any stale ETag so the next pass retries cleanly.
+        let kept = ActionPollCursor {
+            evaluated,
+            ..cursor
+        };
+        let body = serde_json::to_string(&kept)
+            .map_err(|err| WorkError::refused(format!("cannot encode action cursor: {err}")))?;
+        save_action_validator(
+            reflection.session.home(),
+            &project_slug,
+            &validator_key,
+            CachedValidator {
+                etag: String::new(),
+                body,
+            },
+        )?;
+        return Ok(true);
+    }
+
+    let seen_ids: BTreeSet<u64> = seen_versions.keys().copied().collect();
+    let (next_cursor, next_etag) = match plan_cursor_rollover(
+        &cursor,
+        last_page,
+        last_page_len,
+        tail_etag,
+        max_updated_at,
+        &seen_ids,
+        evaluated,
+    ) {
+        CursorRollover::Keep { cursor, etag } => (cursor, etag),
+        CursorRollover::ProbeTail { mut cursor } => {
+            let probe_since = cursor.since.to_string();
+            let primed_etag = match gh.list_issue_comments_tail_conditional(
+                pr_number,
+                cursor.page,
+                None,
+                &probe_since,
+            ) {
+                Ok(TailConditionalList::Fresh {
+                    items: probe_items,
+                    last_page: probe_last_page,
+                    tail_etag: probe_etag,
+                    incomplete: false,
+                    ..
+                }) => {
+                    let all_seen = probe_items.iter().all(|item| {
+                        item["id"].as_u64().is_some_and(|id| {
+                            seen_versions.get(&id).map(String::as_str)
+                                == Some(comment_updated_at(item))
+                        })
+                    });
+                    if all_seen {
+                        cursor.page = probe_last_page;
+                        probe_etag
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            (cursor, primed_etag)
+        }
+    };
+    let body = serde_json::to_string(&next_cursor)
+        .map_err(|err| WorkError::refused(format!("cannot encode action cursor: {err}")))?;
     save_action_validator(
         reflection.session.home(),
         &project_slug,
         &validator_key,
-        etag_to_save,
+        CachedValidator {
+            etag: next_etag.unwrap_or_default(),
+            body,
+        },
     )?;
-    Ok(blocked)
+    Ok(false)
 }
 
 fn verify_live_pull_matches_observation(
@@ -1324,6 +1579,111 @@ mod tests {
         assert!(
             matches!(dup_decline, Err(WorkError::Refused(_))),
             "decline after adopt must be refused: {dup_decline:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cursor_rollover_never_caches_etag_on_exact_full_page_at_same_timestamp()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let offer_id = OfferId::parse("0123456789abcdef")?;
+        let t0: Timestamp = "2026-12-17T10:00:00Z".parse()?;
+        let current = ActionPollCursor::for_offer(&offer_id, t0);
+        let seen_ids: BTreeSet<u64> = (1..=100).collect();
+
+        let next = plan_cursor_rollover(
+            &current,
+            1,
+            ISSUE_COMMENTS_PAGE_SIZE,
+            None,
+            Some(t0),
+            &seen_ids,
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            next,
+            CursorRollover::ProbeTail {
+                cursor: ActionPollCursor {
+                    offer_id,
+                    since: t0,
+                    page: 2,
+                    evaluated: BTreeMap::new(),
+                },
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cursor_rollover_advances_since_and_drops_older_rejected_entries_on_full_page()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let offer_id = OfferId::parse("0123456789abcdef")?;
+        let t0: Timestamp = "2026-12-17T10:00:00Z".parse()?;
+        let t1: Timestamp = "2026-12-17T10:05:00Z".parse()?;
+        let current = ActionPollCursor::for_offer(&offer_id, t0);
+        let seen_ids: BTreeSet<u64> = (1..=100).collect();
+        let mut evaluated = BTreeMap::new();
+        evaluated.insert(10, "2026-12-17T10:01:00Z".into());
+        evaluated.insert(99, "2026-12-17T10:05:00Z".into());
+
+        let next = plan_cursor_rollover(
+            &current,
+            1,
+            ISSUE_COMMENTS_PAGE_SIZE,
+            None,
+            Some(t1),
+            &seen_ids,
+            evaluated,
+        );
+        let mut expected_eval = BTreeMap::new();
+        expected_eval.insert(99, "2026-12-17T10:05:00Z".into());
+        assert_eq!(
+            next,
+            CursorRollover::ProbeTail {
+                cursor: ActionPollCursor {
+                    offer_id,
+                    since: t1,
+                    page: 1,
+                    evaluated: expected_eval,
+                },
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cursor_rollover_keeps_non_full_single_page_etag_and_rejected_map()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let offer_id = OfferId::parse("0123456789abcdef")?;
+        let t0: Timestamp = "2026-12-17T10:00:00Z".parse()?;
+        let current = ActionPollCursor::for_offer(&offer_id, t0);
+        let seen_ids: BTreeSet<u64> = [1, 2, 3].into_iter().collect();
+        let mut evaluated = BTreeMap::new();
+        evaluated.insert(2, "2026-12-17T10:00:05Z".into());
+        evaluated.insert(999, "2026-12-17T10:00:01Z".into());
+
+        let next = plan_cursor_rollover(
+            &current,
+            1,
+            3,
+            Some("W/\"abc\"".into()),
+            Some(t0),
+            &seen_ids,
+            evaluated,
+        );
+        let mut expected_eval = BTreeMap::new();
+        expected_eval.insert(2, "2026-12-17T10:00:05Z".into());
+        assert_eq!(
+            next,
+            CursorRollover::Keep {
+                cursor: ActionPollCursor {
+                    offer_id,
+                    since: t0,
+                    page: 1,
+                    evaluated: expected_eval,
+                },
+                etag: Some("W/\"abc\"".into()),
+            }
         );
         Ok(())
     }
