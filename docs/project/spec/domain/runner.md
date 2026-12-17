@@ -952,13 +952,15 @@ or interrupted pass leaves the batch unsettled
 
 An empty safe set settles a fully judged batch immediately. Otherwise the
 handoff is the accepted, placement-verified opening of the exact safe set
-under `project/instrukt/spec/feature/runner/session-continuity`. Its identity
-binds the ordered stream coordinates of those observations. Reconcile
-repeated delivery against that binding. A different set cannot inherit its
-acceptance. Only after handoff may the reader acknowledge each member of
-the judged batch, including exclusions. Acknowledgement failure can cause
-redelivery. Neither digest completion nor operator alert delivery is part
-of that transaction (`sdlc/concept/defect-evidence`).
+under `project/instrukt/spec/feature/runner/session-continuity`. The start
+key identifies the ordered safe set within its stream incarnation. A retry
+of that set reuses the binding. A changed set gets its own start and can
+repeat an observation after partial acknowledgement. The broker alone
+tracks unsettled observations (`sdlc/policy/state-storage`).
+
+Only after handoff may the reader acknowledge each member of the judged
+batch, including exclusions. Digest completion and operator alert delivery
+are independent of settlement (`sdlc/concept/defect-evidence`).
 <!-- /planned:upstream-feedback-loop -->
 
 #### Conversation intake through ingress
