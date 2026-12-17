@@ -4,18 +4,308 @@
 //! `project/instrukt/spec/feature/runner/module-installation`).
 
 pub(crate) mod _directories;
+pub(crate) mod _measure;
 
-use instrukt_core::config::BYTES_PER_GIB;
+use instrukt_core::config::{Admitted, BYTES_PER_GIB, DiskHeadroomThresholds, Env};
 use instrukt_core::home::Home;
 use instrukt_core::publication::PublishedRecord;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::event_log::{self, LastStanding};
 use crate::events::{EventRef, ReferenceKind};
-use crate::maintenance::{DiskHeadroomStalled, UpkeepArea, validate_disk_headroom_stalled_payload};
+use crate::interfaces::RunnerWiring;
+use crate::maintenance::{
+    AnnouncePolicy, DiskHeadroomStalled, DiskVolumeRef, ObserveOutcome, UpkeepArea, UpkeepFact,
+    UpkeepObservation, read_local_standing, stuck_state_digest,
+    validate_disk_headroom_stalled_payload,
+};
+use crate::reclamation::{PressureBudget, reclaim_for_pressure};
+use crate::runner::Considered;
 use crate::state::RunnerState;
 
 pub use _directories::{ResolvedRoot, is_valid_root_label, project_root_label, resolve_local_root};
+
+/// Ceiling-only constant identity for a disk headroom breach episode so
+/// repeated wakes while pressure persists never emit duplicate stalled
+/// transitions as free bytes or directory rankings drift.
+const DISK_HEADROOM_STUCK_NAMESPACE: &str = "disk_headroom_stuck_v1";
+
+/// Host-resource ceilings enforced synchronously on the runner wake admission seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostResourceCeiling {
+    DiskHeadroom,
+}
+
+/// Why host-resource admission deferred fresh unattended `work`-phase pickup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostDeferReason {
+    /// At least one monitored volume remained below the configured floor.
+    BelowFloor,
+    /// A disk-headroom episode is open and at least one monitored volume is
+    /// still below the recovery mark (`floor + 5 GiB`).
+    AwaitingRecovery,
+    /// Volume sampling could not complete cleanly, so admission failed closed.
+    MeasurementIncomplete,
+    /// Local maintenance standing could not be read or updated.
+    StandingUnavailable,
+}
+
+/// Synchronous host-resource admission decision for one runner wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostResourceAdmission {
+    Permit,
+    Defer {
+        ceiling: HostResourceCeiling,
+        reason: HostDeferReason,
+    },
+}
+
+impl HostResourceAdmission {
+    /// Whether fresh unattended `work`-phase pickup is permitted on this wake.
+    pub fn permits_new_work(self) -> bool {
+        matches!(self, Self::Permit)
+    }
+
+    /// Checks whether fresh unattended `work`-phase pickup is permitted for
+    /// `todo`, logging a structured deferral record when paused.
+    pub(crate) fn admit_new_work(
+        self,
+        project: &instrukt_core::ids::ProjectSlug,
+        todo: &instrukt_core::ids::TodoSlug,
+        phase: instrukt_core::config::AutostartPhase,
+    ) -> bool {
+        if self.permits_new_work() {
+            return true;
+        }
+        tracing::info!(
+            event = "todo_host_resource_deferred",
+            project = %project,
+            todo = %todo,
+            phase = phase.as_str(),
+        );
+        false
+    }
+}
+
+/// Inputs required to evaluate host-resource admission once per runner wake.
+pub struct WakeAdmissionContext<'a> {
+    pub home: &'a Home,
+    pub state: &'a RunnerState,
+    pub env: &'a Env,
+    pub admitted: &'a Admitted,
+    pub considered: &'a [Considered],
+    pub wiring: &'a RunnerWiring,
+    pub now: Timestamp,
+    pub deferred_reclamation_busy: bool,
+}
+
+/// Pure action derived from comparing prior disk-headroom standing against
+/// the post-reclamation volume sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiskHeadroomAction {
+    PermitUnchanged,
+    CommitClearAndPermit,
+    CommitStalledAndDefer { device: u64 },
+    DeferUnchanged(HostDeferReason),
+}
+
+pub(crate) fn decide_disk_headroom(
+    standing: &LastStanding,
+    sample: &_measure::VolumeSample,
+    thresholds: DiskHeadroomThresholds,
+) -> DiskHeadroomAction {
+    let floor_bytes = thresholds.floor_bytes();
+    let recovery_bytes = thresholds.recovery_bytes();
+    match standing {
+        LastStanding::NotStuck { .. } => {
+            if let Some(worst) = sample.least_available_below(floor_bytes) {
+                DiskHeadroomAction::CommitStalledAndDefer {
+                    device: worst.device,
+                }
+            } else if sample.incomplete || sample.volumes.is_empty() {
+                DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
+            } else {
+                DiskHeadroomAction::PermitUnchanged
+            }
+        }
+        LastStanding::Stuck { .. } => {
+            if sample.all_at_least(recovery_bytes) {
+                DiskHeadroomAction::CommitClearAndPermit
+            } else if sample.has_confirmed_below(floor_bytes) {
+                DiskHeadroomAction::DeferUnchanged(HostDeferReason::BelowFloor)
+            } else if sample.incomplete || sample.volumes.is_empty() {
+                DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
+            } else {
+                DiskHeadroomAction::DeferUnchanged(HostDeferReason::AwaitingRecovery)
+            }
+        }
+    }
+}
+
+/// Evaluates host-resource admission synchronously once at the start of a wake
+/// (shared by both `instrukt tick` and `instrukt run`).
+///
+/// Runs without LLM turns or event transport:
+/// 1. samples available space across home and present registered checkouts;
+/// 2. if any confirmed volume is below the floor, runs bounded synchronous
+///    owned reclamation (unless the run loop's deferred reclamation thread is
+///    currently running) and re-samples synchronously;
+/// 3. reads committed local `UpkeepArea::DiskHeadroom` standing, records any
+///    owed stalled/recovered transition, and returns whether fresh unattended
+///    `work`-phase pickup is permitted on this wake.
+pub fn evaluate_wake(cx: WakeAdmissionContext<'_>) -> HostResourceAdmission {
+    let thresholds = match cx.admitted.global().runner_disk_headroom() {
+        Ok(thresholds) => thresholds,
+        Err(error) => {
+            tracing::warn!(event = "disk_headroom_config_unreadable", %error);
+            return HostResourceAdmission::Defer {
+                ceiling: HostResourceCeiling::DiskHeadroom,
+                reason: HostDeferReason::MeasurementIncomplete,
+            };
+        }
+    };
+
+    let floor_bytes = thresholds.floor_bytes();
+    let first = _measure::sample_volumes(cx.home);
+    let sample = if first.has_confirmed_below(floor_bytes) {
+        if cx.deferred_reclamation_busy {
+            tracing::info!(
+                event = "disk_headroom_reclamation_skipped_busy",
+                "skipping synchronous pressure reclamation while deferred reclamation thread is running"
+            );
+            first
+        } else {
+            let report = reclaim_for_pressure(
+                cx.home,
+                cx.env,
+                cx.admitted,
+                cx.considered,
+                cx.wiring,
+                PressureBudget::default(),
+            );
+            tracing::info!(
+                event = "disk_headroom_pressure_reclamation",
+                todo_paths_staged = report.todo_paths_staged,
+                todo_remnants_deleted = report.todo_remnants_deleted,
+                ad_hoc_paths_moved = report.ad_hoc_paths_moved,
+                ad_hoc_busy = report.ad_hoc_busy,
+                budget_exhausted = report.budget_exhausted,
+            );
+            _measure::sample_volumes(cx.home)
+        }
+    } else {
+        first
+    };
+
+    let local_standing =
+        match read_local_standing(cx.home, cx.state, UpkeepArea::DiskHeadroom, None) {
+            Ok(standing) => standing,
+            Err(error) => {
+                tracing::warn!(event = "disk_headroom_standing_unreadable", %error);
+                return HostResourceAdmission::Defer {
+                    ceiling: HostResourceCeiling::DiskHeadroom,
+                    reason: HostDeferReason::StandingUnavailable,
+                };
+            }
+        };
+
+    match decide_disk_headroom(&local_standing.standing, &sample, thresholds) {
+        DiskHeadroomAction::PermitUnchanged => HostResourceAdmission::Permit,
+        DiskHeadroomAction::CommitClearAndPermit => {
+            match local_standing.commit_observation(
+                cx.home,
+                cx.state,
+                cx.now,
+                AnnouncePolicy::DeferToWake,
+                UpkeepObservation::Clear,
+            ) {
+                Ok(ObserveOutcome::Committed { occurrence_id }) => {
+                    tracing::info!(
+                        event = "disk_headroom_recovered",
+                        occurrence_id = %occurrence_id,
+                    );
+                    HostResourceAdmission::Permit
+                }
+                Ok(ObserveOutcome::Unchanged) => HostResourceAdmission::Permit,
+                Err(error) => {
+                    tracing::warn!(event = "disk_headroom_recovery_record_failed", %error);
+                    HostResourceAdmission::Defer {
+                        ceiling: HostResourceCeiling::DiskHeadroom,
+                        reason: HostDeferReason::StandingUnavailable,
+                    }
+                }
+            }
+        }
+        DiskHeadroomAction::CommitStalledAndDefer { device } => {
+            if let Some(worst) = sample.volumes.iter().find(|v| v.device == device) {
+                let (directories, rank_partial) = _measure::rank_directories_on_device(
+                    &sample.candidates,
+                    device,
+                    _measure::RankLimits::default(),
+                );
+                let partial = sample.incomplete || rank_partial;
+                let stuck_state = stuck_state_digest(&[DISK_HEADROOM_STUCK_NAMESPACE]);
+                let payload = DiskHeadroomStalled {
+                    stuck_state: stuck_state.clone(),
+                    floor_bytes,
+                    available_bytes: worst.available_bytes,
+                    volume: DiskVolumeRef {
+                        device: worst.device,
+                        root: worst.root.clone(),
+                    },
+                    directories,
+                    partial,
+                };
+                if let Err(reason) = validate_disk_headroom_stalled_payload(&payload) {
+                    tracing::error!(event = "disk_headroom_stalled_payload_invalid", reason,);
+                } else {
+                    match local_standing.commit_observation(
+                        cx.home,
+                        cx.state,
+                        cx.now,
+                        AnnouncePolicy::DeferToWake,
+                        UpkeepObservation::stuck(
+                            stuck_state,
+                            UpkeepFact::DiskHeadroomStalled(payload),
+                        ),
+                    ) {
+                        Ok(ObserveOutcome::Committed { occurrence_id }) => {
+                            tracing::warn!(
+                                event = "disk_headroom_stalled",
+                                occurrence_id = %occurrence_id,
+                                device = worst.device,
+                                root = %worst.root,
+                                available_bytes = worst.available_bytes,
+                                floor_bytes,
+                                partial,
+                            );
+                        }
+                        Ok(ObserveOutcome::Unchanged) => {}
+                        Err(error) => {
+                            tracing::warn!(event = "disk_headroom_stall_record_failed", %error);
+                        }
+                    }
+                }
+            }
+            HostResourceAdmission::Defer {
+                ceiling: HostResourceCeiling::DiskHeadroom,
+                reason: HostDeferReason::BelowFloor,
+            }
+        }
+        DiskHeadroomAction::DeferUnchanged(reason) => {
+            tracing::info!(
+                event = "disk_headroom_deferred",
+                ?reason,
+                "deferring fresh unattended work-phase pickup under disk headroom admission"
+            );
+            HostResourceAdmission::Defer {
+                ceiling: HostResourceCeiling::DiskHeadroom,
+                reason,
+            }
+        }
+    }
+}
 
 /// Maximum length in Unicode scalar values for a formatted disk-headroom
 /// operator-alert reference (shared by shell command and connector routes).
@@ -408,6 +698,138 @@ mod tests {
         assert_eq!(
             moved["active_episode"]["directories"][1]["resolved"]["resolution"],
             "unresolved"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn decide_disk_headroom_enforces_complete_standing_hysteresis_and_uncertainty_matrix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
+        let floor = thresholds.floor_bytes();
+        let recovery = thresholds.recovery_bytes();
+        let not_stuck = LastStanding::NotStuck { last_id: None };
+        let stuck = LastStanding::Stuck {
+            stalled_id: "occ-1".into(),
+            stuck_state: stuck_state_digest(&[DISK_HEADROOM_STUCK_NAMESPACE]),
+        };
+
+        let reading = |device: u64, root: &str, available_bytes: u64| _measure::VolumeReading {
+            device,
+            root: root.into(),
+            available_bytes,
+        };
+        let make_sample =
+            |volumes: Vec<_measure::VolumeReading>, incomplete: bool| _measure::VolumeSample {
+                volumes,
+                candidates: Vec::new(),
+                incomplete,
+            };
+
+        // NotStuck + complete >= floor -> PermitUnchanged.
+        assert_eq!(
+            decide_disk_headroom(
+                &not_stuck,
+                &make_sample(vec![reading(1, "home", floor)], false),
+                thresholds,
+            ),
+            DiskHeadroomAction::PermitUnchanged
+        );
+
+        // NotStuck + confirmed below floor -> CommitStalledAndDefer on least available,
+        // breaking ties by smallest device ID.
+        assert_eq!(
+            decide_disk_headroom(
+                &not_stuck,
+                &make_sample(
+                    vec![
+                        reading(20, "project:0123456789abcdef", floor - 10),
+                        reading(10, "home", floor - 10),
+                        reading(30, "project:fedcba9876543210", floor - 5),
+                    ],
+                    false,
+                ),
+                thresholds,
+            ),
+            DiskHeadroomAction::CommitStalledAndDefer { device: 10 }
+        );
+
+        // NotStuck + incomplete with NO confirmed low -> DeferUnchanged (no transition opened!).
+        assert_eq!(
+            decide_disk_headroom(
+                &not_stuck,
+                &make_sample(vec![reading(1, "home", recovery)], true),
+                thresholds,
+            ),
+            DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
+        );
+
+        // NotStuck + empty sample -> DeferUnchanged (fail closed).
+        assert_eq!(
+            decide_disk_headroom(&not_stuck, &make_sample(vec![], false), thresholds),
+            DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
+        );
+
+        // NotStuck + incomplete WITH a confirmed low device -> CommitStalledAndDefer on that device.
+        assert_eq!(
+            decide_disk_headroom(
+                &not_stuck,
+                &make_sample(vec![reading(7, "home", floor - 1)], true),
+                thresholds,
+            ),
+            DiskHeadroomAction::CommitStalledAndDefer { device: 7 }
+        );
+
+        // Stuck + complete >= recovery on ALL volumes -> CommitClearAndPermit.
+        assert_eq!(
+            decide_disk_headroom(
+                &stuck,
+                &make_sample(
+                    vec![
+                        reading(1, "home", recovery),
+                        reading(2, "project:0123456789abcdef", recovery + BYTES_PER_GIB),
+                    ],
+                    false,
+                ),
+                thresholds,
+            ),
+            DiskHeadroomAction::CommitClearAndPermit
+        );
+
+        // Stuck + complete in hysteresis band [floor, recovery) -> DeferUnchanged(AwaitingRecovery).
+        assert_eq!(
+            decide_disk_headroom(
+                &stuck,
+                &make_sample(
+                    vec![
+                        reading(1, "home", recovery),
+                        reading(2, "project:0123456789abcdef", recovery - 1),
+                    ],
+                    false,
+                ),
+                thresholds,
+            ),
+            DiskHeadroomAction::DeferUnchanged(HostDeferReason::AwaitingRecovery)
+        );
+
+        // Stuck + still below floor -> DeferUnchanged(BelowFloor), no duplicate stall!
+        assert_eq!(
+            decide_disk_headroom(
+                &stuck,
+                &make_sample(vec![reading(1, "home", floor - 1)], false),
+                thresholds,
+            ),
+            DiskHeadroomAction::DeferUnchanged(HostDeferReason::BelowFloor)
+        );
+
+        // Stuck + incomplete even if known volumes >= recovery -> DeferUnchanged(MeasurementIncomplete).
+        assert_eq!(
+            decide_disk_headroom(
+                &stuck,
+                &make_sample(vec![reading(1, "home", recovery + BYTES_PER_GIB)], true),
+                thresholds,
+            ),
+            DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
         );
         Ok(())
     }

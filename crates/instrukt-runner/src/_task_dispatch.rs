@@ -865,6 +865,13 @@ pub(crate) fn dispatch_task(
         );
     }
 
+    if !cx
+        .host_admission
+        .admit_new_work(&project.slug, todo, assignment.autostart_phase)
+    {
+        return None;
+    }
+
     // Verify unambiguous preparing session identity.
     let (writer, writer_role) = match &timing.preparer {
         TaskPreparerStatus::Resolved { session, role } => (session.clone(), role.clone()),
