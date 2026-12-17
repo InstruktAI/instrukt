@@ -221,17 +221,9 @@ fn try_direct_retire(
 }
 
 /// Captures ephemeral pre-convergence snapshot inventory before self-update
-/// runs `invoke_install`. Returns `None` if `backups/` is unsafe or unreadable.
+/// runs `invoke_install`. Logs and returns `None` if `backups/` is unsafe or unreadable.
 pub(crate) fn capture_baseline(home: &Home) -> Option<Inventory> {
-    match confined_backups_root(home)
-        .and_then(|opt| opt.map_or_else(|| Ok(Inventory::default()), |root| scan_inventory(&root)))
-    {
-        Ok(inventory) => Some(inventory),
-        Err(reason) => {
-            log_skip("self_update_baseline_unavailable", &reason);
-            None
-        }
-    }
+    scan_home_inventory(home, "self_update_baseline", true)
 }
 
 /// Compares pre- and post-`invoke_install` inventories to identify one unambiguous
@@ -241,8 +233,7 @@ pub(crate) fn identify_inline_successor(
     baseline: Option<Inventory>,
 ) -> Option<RetirementPlan> {
     let before = baseline?;
-    let root = confined_backups_root(home).ok()??;
-    let after = scan_inventory(&root).ok()?;
+    let after = scan_home_inventory(home, "self_update_inline_select", false)?;
     if after.ambiguous != before.ambiguous {
         return None;
     }
@@ -286,8 +277,7 @@ pub(crate) fn identify_restart_successor(
     if now < installed_at || end_sec < start_sec {
         return None;
     }
-    let root = confined_backups_root(home).ok()??;
-    let after = scan_inventory(&root).ok()?;
+    let after = scan_home_inventory(home, "self_update_restart_select", false)?;
     if after.ambiguous.iter().any(|g| g.timestamp >= start_sec)
         || after.recognized.keys().any(|g| g.timestamp > end_sec)
     {
@@ -608,8 +598,22 @@ fn detach_and_reclaim(
     }
 }
 
-fn log_skip(event: &'static str, reason: &str) {
-    tracing::warn!(event, reason);
+fn scan_home_inventory(home: &Home, stage: &'static str, allow_missing: bool) -> Option<Inventory> {
+    let result = confined_backups_root(home).and_then(|opt| match opt {
+        Some(root) => scan_inventory(&root).map(Some),
+        None => Ok(allow_missing.then(Inventory::default)),
+    });
+    match result {
+        Ok(inventory) => inventory,
+        Err(reason) => {
+            log_skip(stage, &reason);
+            None
+        }
+    }
+}
+
+fn log_skip(stage: &'static str, reason: &str) {
+    tracing::warn!(event = "pre_migrate_backup_rotation_skipped", stage, reason);
 }
 
 fn report_error(
