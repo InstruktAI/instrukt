@@ -440,7 +440,6 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             json!({
                 "type": "string",
                 "pattern": super::super::_thread_retention::WINDOW_PATTERN,
-                "enum": super::super::_thread_retention::allowed_values(),
                 "default": super::super::_thread_retention::OFF,
             }),
             &super::super::_thread_retention::window_contract(),

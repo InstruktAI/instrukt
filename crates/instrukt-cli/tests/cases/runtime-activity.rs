@@ -12,6 +12,8 @@ use instrukt_core::home::Home;
 use instrukt_todos::activity::{ActivityStore, RuntimeActKind};
 
 const NOW: &str = "2026-12-01T00:00:00Z";
+// 31 days after LONG_AGO: past the configured 30d window and before 90d.
+const AFTER_30D_WINDOW: &str = "2026-06-01T00:00:00Z";
 const LONG_AGO: &str = "2026-05-01T00:00:00Z";
 const LONG_AGO_PLUS_1M: &str = "2026-05-01T00:01:00Z";
 
@@ -31,7 +33,7 @@ fn setup_retaining_env() -> std::io::Result<(TestEnv, std::path::PathBuf, FakeT3
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: 'off'\n  purge_finished_after: 90d\nmodules:\n  history: true\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: 'off'\n  purge_finished_after: 30d\nmodules:\n  history: true\n"
         ),
     )?;
 
@@ -98,7 +100,7 @@ fn runtime_activity_survives_retention_purge_without_payload_leak() {
         }),
     );
 
-    env.set_env("INSTRUKT_NOW", NOW);
+    env.set_env("INSTRUKT_NOW", AFTER_30D_WINDOW);
     // History capture alone must not allow deletion before behavioral activity capture.
     env.run(&root, ["history", "extract", "--json"]).success();
     env.run(&root, ["tick", "--retention-maintenance"])

@@ -341,7 +341,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(env.normalized_stdout(&validated), @"");
-    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 16; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 16; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
@@ -369,7 +369,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
@@ -429,11 +429,11 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
             "--revision",
             revision.trim(),
             "--yaml",
-            "{runner: {purge_finished_after: 90d}} ",
+            "{runner: {purge_finished_after: 30d}} ",
         ],
     )
     .success();
-    insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"90d");
+    insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"30d");
     assert_eq!(retention()["enabled"].as_bool(), Some(true));
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();

@@ -272,14 +272,13 @@ Adding a company extends this boundary
 ### Destructive-retention configuration
 
 Configuration owns the global-only `runner.purge_finished_after` setting,
-the deliberate retention policy, its off state, admission and one-way
-conversion. Its typed policy declaration owns the settled T3 duration and
-permitted-window validation, supplying one shared admitted window for all
-dialogue categories. Runtime declarations supply native purge-capability facts,
-not retention-duration policy. Category-specific settings are not part of the
-shape. Configuration validates compiled purge support; runtime independently
-checks the installed realization under
-`project/instrukt/spec/domain/runtime` before mutation.
+its off state, duration validation and one-way conversion. It supplies the
+runner with one operator-selected window for all dialogue categories.
+The admitted values are defined in
+`project/instrukt/spec/feature/configuration/layered-configuration`.
+Configuration checks the selected runtime's compiled purge capability.
+The runtime checks the installed realization before mutation under
+`project/instrukt/spec/domain/runtime`.
 
 The global schema's forward conversion consumes
 `runner.archive_finished_after` and removes it from the owned current shape.

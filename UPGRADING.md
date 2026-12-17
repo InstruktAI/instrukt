@@ -10,6 +10,25 @@ Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
 the candidates it sets. To keep Fable 5.2 in a role, name it in your own
 `roles.<role>.candidates` with `instrukt config patch --agents`.
 
+### Review the thread retention window before upgrading
+
+Check `runner.purge_finished_after` in the global configuration before the
+upgraded runner starts. A duration left in the file after an earlier release
+rejected it can now enable deletion. Set it to `off` if you are unsure.
+An omitted setting stays off. An earlier archive preference still converts
+to off.
+
+Use `instrukt config schema --global runner.purge_finished_after` to check
+the units and `instrukt config validate --global` to check the chosen value.
+The same window applies to dialogue and background work. A short window
+can allow deletion of existing threads on the next maintenance pass.
+Keep an independent runtime backup if you need to resume those threads.
+
+To stop further selection or before returning to an older release, set
+the window to `off` and validate the global configuration. Changing the
+setting or reverting the binary cannot restore deleted runtime threads.
+Captured dialogue preserves text only.
+
 ### Feature intake by the todo-orchestrator
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
