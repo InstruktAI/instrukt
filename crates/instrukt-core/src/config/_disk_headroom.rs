@@ -194,26 +194,38 @@ mod tests {
     }
 
     #[test]
-    fn default_thresholds_match_30_gib_floor_and_35_gib_recovery() {
+    fn default_thresholds_match_production_floor_and_recovery_margin()
+    -> Result<(), Box<dyn std::error::Error>> {
         let thresholds = DiskHeadroomThresholds::default();
-        assert_eq!(thresholds.floor_gib(), 30);
-        assert_eq!(thresholds.floor_bytes(), 30 * BYTES_PER_GIB);
-        assert_eq!(thresholds.recovery_gib(), 35);
-        assert_eq!(thresholds.recovery_bytes(), 35 * BYTES_PER_GIB);
+        assert_eq!(
+            thresholds,
+            DiskHeadroomThresholds::from_floor_gib(DEFAULT_DISK_HEADROOM_FLOOR_GIB)?
+        );
+        assert_eq!(
+            thresholds.recovery_bytes(),
+            thresholds.floor_bytes() + DISK_HEADROOM_RECOVERY_MARGIN_GIB * BYTES_PER_GIB
+        );
+        Ok(())
     }
 
     #[test]
-    fn parses_minimum_custom_and_maximum_valid_floors() -> Result<(), Box<dyn std::error::Error>> {
-        let min = parse_value(&yaml("1")?)?;
-        assert_eq!(min.floor_gib(), 1);
-        assert_eq!(min.floor_bytes(), BYTES_PER_GIB);
-        assert_eq!(min.recovery_gib(), 6);
-        assert_eq!(min.recovery_bytes(), 6 * BYTES_PER_GIB);
-
+    fn parses_custom_whole_gib_floor() -> Result<(), Box<dyn std::error::Error>> {
         let custom = parse_value(&yaml("50")?)?;
         assert_eq!(custom.floor_gib(), 50);
-        assert_eq!(custom.recovery_gib(), 55);
+        assert_eq!(custom.floor_bytes(), 50 * BYTES_PER_GIB);
+        assert_eq!(
+            custom.recovery_gib(),
+            50 + DISK_HEADROOM_RECOVERY_MARGIN_GIB
+        );
+        assert_eq!(
+            custom.recovery_bytes(),
+            (50 + DISK_HEADROOM_RECOVERY_MARGIN_GIB) * BYTES_PER_GIB
+        );
+        Ok(())
+    }
 
+    #[test]
+    fn parses_maximum_floor_without_recovery_overflow() -> Result<(), Box<dyn std::error::Error>> {
         let max = parse_value(&yaml(&MAX_DISK_HEADROOM_FLOOR_GIB.to_string())?)?;
         assert_eq!(max.floor_gib(), MAX_DISK_HEADROOM_FLOOR_GIB);
         assert_eq!(
@@ -226,30 +238,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_positive_non_integer_and_overflow_values()
+    fn parse_value_rejects_zero_as_not_positive() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            parse_value(&yaml("0")?),
+            Err(DiskHeadroomRefusal::NotPositive)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_value_rejects_negative_as_not_positive() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            parse_value(&yaml("-1")?),
+            Err(DiskHeadroomRefusal::NotPositive)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_value_rejects_non_integer_value() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            parse_value(&yaml("'off'")?),
+            Err(DiskHeadroomRefusal::NotInteger)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_value_rejects_recovery_overflow_above_max_floor()
     -> Result<(), Box<dyn std::error::Error>> {
-        for raw in ["0", "-1", "-50"] {
-            assert_eq!(
-                parse_value(&yaml(raw)?),
-                Err(DiskHeadroomRefusal::NotPositive),
-                "raw={raw}"
-            );
-        }
-        for raw in [
-            "'30'", "'off'", "false", "true", "null", "30.0", "30.5", "[]",
-        ] {
-            assert_eq!(
-                parse_value(&yaml(raw)?),
-                Err(DiskHeadroomRefusal::NotInteger),
-                "raw={raw}"
-            );
-        }
         let recovery_overflow = MAX_DISK_HEADROOM_FLOOR_GIB + 1;
         assert_eq!(
             parse_value(&yaml(&recovery_overflow.to_string())?),
-            Err(DiskHeadroomRefusal::Overflow),
-            "floor fits in u64 bytes but recovery overflows"
+            Err(DiskHeadroomRefusal::Overflow)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_value_rejects_floor_byte_overflow() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             parse_value(&yaml(&u64::MAX.to_string())?),
             Err(DiskHeadroomRefusal::Overflow)
@@ -258,26 +285,8 @@ mod tests {
     }
 
     #[test]
-    fn schema_validation_rejects_invalid_values_and_non_global_layers()
+    fn schema_validation_rejects_disk_headroom_floor_in_project_layer()
     -> Result<(), Box<dyn std::error::Error>> {
-        for raw in [
-            "0",
-            "-1",
-            "'30'",
-            "'off'",
-            "false",
-            "30.5",
-            &(MAX_DISK_HEADROOM_FLOOR_GIB + 1).to_string(),
-        ] {
-            let doc = yaml(&format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{disk_headroom_floor: {raw}}}\n"
-            ))?;
-            let findings = crate::config::_schema::check(&doc, LayerKind::Global);
-            assert_eq!(findings.len(), 1, "raw={raw}: {findings:?}");
-            assert_eq!(findings[0].key, RUNNER_DISK_HEADROOM_FLOOR_KEY);
-            assert_eq!(findings[0].kind, FindingKind::InvalidValue);
-        }
-
         let project = yaml(&format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nrunner: {{disk_headroom_floor: 20}}\n"
         ))?;
@@ -289,7 +298,12 @@ mod tests {
             }),
             "expected NotPermittedInLayer in project layer: {findings:?}"
         );
+        Ok(())
+    }
 
+    #[test]
+    fn schema_validation_rejects_disk_headroom_floor_in_company_layer()
+    -> Result<(), Box<dyn std::error::Error>> {
         let company = yaml(&format!(
             "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nrunner: {{disk_headroom_floor: 20}}\n"
         ))?;

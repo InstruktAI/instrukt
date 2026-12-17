@@ -564,22 +564,18 @@ mod tests {
     }
 
     #[test]
-    fn rank_sets_partial_when_depth_entry_candidate_or_permission_limits_hit()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn rank_marks_partial_when_depth_limit_exceeded() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("deep");
-        let deep_file = root.join("a/b/c/d/file.bin");
-        write_allocated_file(&deep_file, 16 * 1024)?;
+        write_allocated_file(&root.join("a/b/c/d/file.bin"), 16 * 1024)?;
         let dev = std::fs::metadata(&root)?.dev();
         let candidates = vec![CandidateDir {
             label: "home".into(),
-            path: root.clone(),
+            path: root,
             device: Some(dev),
             optional: false,
         }];
-
-        // Depth limit hit -> partial.
-        let (_, depth_partial) = rank_directories_on_device(
+        let (_, partial) = rank_directories_on_device(
             &candidates,
             dev,
             RankLimits {
@@ -587,10 +583,23 @@ mod tests {
                 ..RankLimits::default()
             },
         );
-        assert!(depth_partial, "exceeding max_depth must set partial");
+        assert!(partial, "exceeding max_depth must set partial");
+        Ok(())
+    }
 
-        // Entry limit hit -> partial.
-        let (_, entry_partial) = rank_directories_on_device(
+    #[test]
+    fn rank_marks_partial_when_entry_limit_exceeded() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("entries");
+        write_allocated_file(&root.join("a/b/file.bin"), 16 * 1024)?;
+        let dev = std::fs::metadata(&root)?.dev();
+        let candidates = vec![CandidateDir {
+            label: "home".into(),
+            path: root,
+            device: Some(dev),
+            optional: false,
+        }];
+        let (_, partial) = rank_directories_on_device(
             &candidates,
             dev,
             RankLimits {
@@ -598,9 +607,17 @@ mod tests {
                 ..RankLimits::default()
             },
         );
-        assert!(entry_partial, "exceeding max_entries must set partial");
+        assert!(partial, "exceeding max_entries must set partial");
+        Ok(())
+    }
 
-        // Candidate limit hit -> partial.
+    #[test]
+    fn rank_marks_partial_when_candidate_limit_exceeded() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("many");
+        write_allocated_file(&root.join("file.bin"), 16 * 1024)?;
+        let dev = std::fs::metadata(&root)?.dev();
         let many: Vec<CandidateDir> = (0..3)
             .map(|i| CandidateDir {
                 label: format!("project:{i:016x}"),
@@ -609,7 +626,7 @@ mod tests {
                 optional: false,
             })
             .collect();
-        let (_, cand_partial) = rank_directories_on_device(
+        let (_, partial) = rank_directories_on_device(
             &many,
             dev,
             RankLimits {
@@ -617,16 +634,22 @@ mod tests {
                 ..RankLimits::default()
             },
         );
-        assert!(cand_partial, "exceeding max_candidates must set partial");
+        assert!(partial, "exceeding max_candidates must set partial");
+        Ok(())
+    }
 
-        // Unreadable subdirectory -> partial (skip assertion if running as root).
+    #[test]
+    fn rank_marks_partial_when_subdirectory_is_unreadable() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
         let locked = dir.path().join("locked");
         let sub = locked.join("secret");
         write_allocated_file(&sub.join("data.bin"), 16 * 1024)?;
+        let dev = std::fs::metadata(&locked)?.dev();
         std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000))?;
         let locked_candidates = vec![CandidateDir {
             label: "home".into(),
-            path: locked.clone(),
+            path: locked,
             device: Some(dev),
             optional: false,
         }];

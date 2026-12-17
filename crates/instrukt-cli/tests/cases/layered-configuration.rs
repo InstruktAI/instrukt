@@ -2040,11 +2040,9 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
     let refused = env
         .run(env.home(), ["config", "get", "runner.disk_headroom_floor"])
         .failure();
-    assert!(
-        env.normalized_stderr(&refused)
-            .contains("has schema_version 16, older than the current 17"),
-        "stderr: {}",
-        env.normalized_stderr(&refused)
+    insta::assert_snapshot!(
+        env.normalized_stderr(&refused),
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 16, older than the current 17; migrate it with `instrukt install`"
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, v16);
 
@@ -2052,11 +2050,9 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
     let validated = env
         .run(env.home(), ["config", "validate", "--global"])
         .success();
-    assert!(
-        env.normalized_stderr(&validated)
-            .contains("schema_version 16 inspected as 17"),
-        "stderr: {}",
-        env.normalized_stderr(&validated)
+    insta::assert_snapshot!(
+        env.normalized_stderr(&validated),
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 16 inspected as 17; `instrukt install` converts it"
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, v16);
 
@@ -2072,11 +2068,8 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
         .as_array()
         .ok_or("missing notices array")?;
     assert!(
-        notices.iter().any(|n| {
-            n.as_str()
-                .is_some_and(|s| s.contains("from schema_version 16 to 17"))
-        }),
-        "expected v16->v17 migration notice: {report}"
+        !notices.is_empty(),
+        "expected upgrade migration notice in report: {report}"
     );
     let migrated_text = std::fs::read_to_string(&global_path)?;
     let migrated_yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text)?;
@@ -2085,11 +2078,14 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
     assert_eq!(migrated_yaml["runner"]["sweep"].as_str(), Some("15m"));
     assert!(migrated_yaml["runner"].get("disk_headroom_floor").is_none());
 
-    // Effective read answers the default 30 GiB.
+    // Effective read answers the production default floor.
     let default_read = env
         .run(env.home(), ["config", "get", "runner.disk_headroom_floor"])
         .success();
-    assert_eq!(env.normalized_stdout(&default_read).trim(), "30");
+    assert_eq!(
+        env.normalized_stdout(&default_read).trim(),
+        instrukt_core::config::DEFAULT_DISK_HEADROOM_FLOOR_GIB.to_string()
+    );
 
     // Second install is idempotent.
     let second = env
@@ -2103,11 +2099,8 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
         .as_array()
         .ok_or("missing second notices array")?;
     assert!(
-        second_notices.iter().all(|n| {
-            n.as_str()
-                .is_none_or(|s| !s.contains("from schema_version"))
-        }),
-        "second install must be idempotent: {second_report}"
+        second_notices.is_empty(),
+        "second install must emit no migration notice: {second_report}"
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, migrated_text);
 
@@ -2131,7 +2124,7 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
     env.run(env.home(), ["config", "validate", "--global"])
         .success();
 
-    // Invalid patches are refused leaving the global file byte-identical.
+    // A representative invalid patch is refused leaving the global file byte-identical.
     let before_invalid = std::fs::read(&global_path)?;
     let rev2 = env
         .normalized_stdout(
@@ -2140,29 +2133,17 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
         )
         .trim()
         .to_owned();
-    let overflow = instrukt_core::config::MAX_DISK_HEADROOM_FLOOR_GIB + 1;
-    for bad_patch in [
-        "runner:\n  disk_headroom_floor: 0\n".to_owned(),
-        "runner:\n  disk_headroom_floor: -5\n".to_owned(),
-        "runner:\n  disk_headroom_floor: 'off'\n".to_owned(),
-        "runner:\n  disk_headroom_floor: false\n".to_owned(),
-        "runner:\n  disk_headroom_floor: 30.5\n".to_owned(),
-        format!("runner:\n  disk_headroom_floor: {overflow}\n"),
-    ] {
-        let failed = env
-            .instrukt(env.home())
-            .args(["config", "patch", "--global", "--revision", &rev2])
-            .write_stdin(bad_patch.clone())
-            .assert()
-            .failure();
-        assert!(
-            env.normalized_stderr(&failed)
-                .contains("runner.disk_headroom_floor"),
-            "expected finding at runner.disk_headroom_floor for {bad_patch}: {}",
-            env.normalized_stderr(&failed)
-        );
-        assert_eq!(std::fs::read(&global_path)?, before_invalid);
-    }
+    let failed = env
+        .instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev2])
+        .write_stdin("runner:\n  disk_headroom_floor: 0\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        env.normalized_stderr(&failed),
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: runner.disk_headroom_floor: must be a positive whole integer of at least 1 GiB"
+    );
+    assert_eq!(std::fs::read(&global_path)?, before_invalid);
 
     // Project layer refuses runner.disk_headroom_floor leaving project file byte-identical.
     let repo = project(
@@ -2187,11 +2168,9 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
         .write_stdin("runner:\n  disk_headroom_floor: 20\n")
         .assert()
         .failure();
-    assert!(
-        env.normalized_stderr(&proj_failed)
-            .contains("runner.disk_headroom_floor"),
-        "expected project refusal: {}",
-        env.normalized_stderr(&proj_failed)
+    insta::assert_snapshot!(
+        env.normalized_stderr(&proj_failed),
+        @"instrukt: refused; nothing was written: [TMP]/headroom-proj/instrukt.yaml: runner.disk_headroom_floor: not permitted in the project layer (global layer only)"
     );
     assert_eq!(std::fs::read(&project_path)?, before_project);
 

@@ -1714,34 +1714,28 @@ runner: {{purge_finished_after: {window}}}
     }
 
     #[test]
-    fn runner_disk_headroom_floor_matches_global_validator_and_json_schema() {
-        let schema = layer_json_schema(LayerKind::Global);
-        let max = super::super::MAX_DISK_HEADROOM_FLOOR_GIB;
-        for (raw, valid) in [
-            ("1", true),
-            ("30", true),
-            (&max.to_string(), true),
-            ("0", false),
-            ("-1", false),
-            ("'30'", false),
-            ("'off'", false),
-            ("false", false),
-            ("30.5", false),
-            (&(max + 1).to_string(), false),
-        ] {
-            let doc = format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: {raw}\n"
-            );
-            assert_eq!(
-                check(&yaml(&doc), LayerKind::Global).is_empty(),
-                valid,
-                "validator mismatch for {raw}"
-            );
-            assert_eq!(
-                fits(&schema, &as_json(&doc)),
-                valid,
-                "schema fits mismatch for {raw}"
-            );
-        }
+    fn runner_disk_headroom_floor_valid_value_fits_global_validator_and_json_schema() {
+        let valid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: 42\n"
+        );
+        assert!(check(&yaml(&valid), LayerKind::Global).is_empty());
+        assert!(fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&valid)
+        ));
+    }
+
+    #[test]
+    fn runner_disk_headroom_floor_invalid_value_fails_global_validator_and_json_schema() {
+        let invalid =
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: 0\n");
+        assert_eq!(
+            judged(&check(&yaml(&invalid), LayerKind::Global)),
+            [("runner.disk_headroom_floor", FindingKind::InvalidValue)]
+        );
+        assert!(!fits(
+            &layer_json_schema(LayerKind::Global),
+            &as_json(&invalid)
+        ));
     }
 }

@@ -740,50 +740,62 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn decide_disk_headroom_enforces_complete_standing_hysteresis_and_uncertainty_matrix()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
-        let floor = thresholds.floor_bytes();
-        let recovery = thresholds.recovery_bytes();
-        let not_stuck = LastStanding::NotStuck { last_id: None };
-        let stuck = LastStanding::Stuck {
-            stalled_id: "occ-1".into(),
-            stuck_state: stuck_state_digest(&[DISK_HEADROOM_STUCK_NAMESPACE]),
-        };
-
-        let reading = |device: u64, root: &str, available_bytes: u64| _measure::VolumeReading {
+    fn test_reading(device: u64, root: &str, available_bytes: u64) -> _measure::VolumeReading {
+        _measure::VolumeReading {
             device,
             root: root.into(),
             available_bytes,
-        };
-        let make_sample =
-            |volumes: Vec<_measure::VolumeReading>, incomplete: bool| _measure::VolumeSample {
-                volumes,
-                candidates: Vec::new(),
-                incomplete,
-            };
+        }
+    }
 
-        // NotStuck + complete >= floor -> PermitUnchanged.
+    fn test_sample(
+        volumes: Vec<_measure::VolumeReading>,
+        incomplete: bool,
+    ) -> _measure::VolumeSample {
+        _measure::VolumeSample {
+            volumes,
+            candidates: Vec::new(),
+            incomplete,
+        }
+    }
+
+    fn stuck_standing() -> LastStanding {
+        LastStanding::Stuck {
+            stalled_id: "occ-1".into(),
+            stuck_state: stuck_state_digest(&[DISK_HEADROOM_STUCK_NAMESPACE]),
+        }
+    }
+
+    #[test]
+    fn decide_not_stuck_at_floor_permits_unchanged() -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
         assert_eq!(
             decide_disk_headroom(
-                &not_stuck,
-                &make_sample(vec![reading(1, "home", floor)], false),
+                &LastStanding::NotStuck { last_id: None },
+                &test_sample(
+                    vec![test_reading(1, "home", thresholds.floor_bytes())],
+                    false
+                ),
                 thresholds,
             ),
             DiskHeadroomAction::PermitUnchanged
         );
+        Ok(())
+    }
 
-        // NotStuck + confirmed below floor -> CommitStalledAndDefer on least available,
-        // breaking ties by smallest device ID.
+    #[test]
+    fn decide_not_stuck_below_floor_commits_stall_on_least_available_with_device_tiebreak()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
+        let floor = thresholds.floor_bytes();
         assert_eq!(
             decide_disk_headroom(
-                &not_stuck,
-                &make_sample(
+                &LastStanding::NotStuck { last_id: None },
+                &test_sample(
                     vec![
-                        reading(20, "project:0123456789abcdef", floor - 10),
-                        reading(10, "home", floor - 10),
-                        reading(30, "project:fedcba9876543210", floor - 5),
+                        test_reading(20, "project:0123456789abcdef", floor - 10),
+                        test_reading(10, "home", floor - 10),
+                        test_reading(30, "project:fedcba9876543210", floor - 5),
                     ],
                     false,
                 ),
@@ -791,41 +803,71 @@ mod tests {
             ),
             DiskHeadroomAction::CommitStalledAndDefer { device: 10 }
         );
+        Ok(())
+    }
 
-        // NotStuck + incomplete with NO confirmed low -> DeferUnchanged (no transition opened!).
+    #[test]
+    fn decide_not_stuck_incomplete_without_confirmed_low_defers_without_opening_stall()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
         assert_eq!(
             decide_disk_headroom(
-                &not_stuck,
-                &make_sample(vec![reading(1, "home", recovery)], true),
+                &LastStanding::NotStuck { last_id: None },
+                &test_sample(
+                    vec![test_reading(1, "home", thresholds.recovery_bytes())],
+                    true,
+                ),
                 thresholds,
             ),
             DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
         );
+        Ok(())
+    }
 
-        // NotStuck + empty sample -> DeferUnchanged (fail closed).
-        assert_eq!(
-            decide_disk_headroom(&not_stuck, &make_sample(vec![], false), thresholds),
-            DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
-        );
-
-        // NotStuck + incomplete WITH a confirmed low device -> CommitStalledAndDefer on that device.
+    #[test]
+    fn decide_not_stuck_empty_sample_defers_closed() -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
         assert_eq!(
             decide_disk_headroom(
-                &not_stuck,
-                &make_sample(vec![reading(7, "home", floor - 1)], true),
+                &LastStanding::NotStuck { last_id: None },
+                &test_sample(vec![], false),
+                thresholds,
+            ),
+            DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn decide_not_stuck_confirmed_low_dominates_incomplete_peer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
+        assert_eq!(
+            decide_disk_headroom(
+                &LastStanding::NotStuck { last_id: None },
+                &test_sample(
+                    vec![test_reading(7, "home", thresholds.floor_bytes() - 1)],
+                    true,
+                ),
                 thresholds,
             ),
             DiskHeadroomAction::CommitStalledAndDefer { device: 7 }
         );
+        Ok(())
+    }
 
-        // Stuck + complete >= recovery on ALL volumes -> CommitClearAndPermit.
+    #[test]
+    fn decide_stuck_all_at_recovery_commits_clear_and_permits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
+        let recovery = thresholds.recovery_bytes();
         assert_eq!(
             decide_disk_headroom(
-                &stuck,
-                &make_sample(
+                &stuck_standing(),
+                &test_sample(
                     vec![
-                        reading(1, "home", recovery),
-                        reading(2, "project:0123456789abcdef", recovery + BYTES_PER_GIB),
+                        test_reading(1, "home", recovery),
+                        test_reading(2, "project:0123456789abcdef", recovery + BYTES_PER_GIB),
                     ],
                     false,
                 ),
@@ -833,15 +875,21 @@ mod tests {
             ),
             DiskHeadroomAction::CommitClearAndPermit
         );
+        Ok(())
+    }
 
-        // Stuck + complete in hysteresis band [floor, recovery) -> DeferUnchanged(AwaitingRecovery).
+    #[test]
+    fn decide_stuck_inside_hysteresis_band_awaits_recovery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
+        let recovery = thresholds.recovery_bytes();
         assert_eq!(
             decide_disk_headroom(
-                &stuck,
-                &make_sample(
+                &stuck_standing(),
+                &test_sample(
                     vec![
-                        reading(1, "home", recovery),
-                        reading(2, "project:0123456789abcdef", recovery - 1),
+                        test_reading(1, "home", recovery),
+                        test_reading(2, "project:0123456789abcdef", recovery - 1),
                     ],
                     false,
                 ),
@@ -849,22 +897,42 @@ mod tests {
             ),
             DiskHeadroomAction::DeferUnchanged(HostDeferReason::AwaitingRecovery)
         );
+        Ok(())
+    }
 
-        // Stuck + still below floor -> DeferUnchanged(BelowFloor), no duplicate stall!
+    #[test]
+    fn decide_stuck_still_below_floor_defers_without_duplicate_stall()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
         assert_eq!(
             decide_disk_headroom(
-                &stuck,
-                &make_sample(vec![reading(1, "home", floor - 1)], false),
+                &stuck_standing(),
+                &test_sample(
+                    vec![test_reading(1, "home", thresholds.floor_bytes() - 1)],
+                    false,
+                ),
                 thresholds,
             ),
             DiskHeadroomAction::DeferUnchanged(HostDeferReason::BelowFloor)
         );
+        Ok(())
+    }
 
-        // Stuck + incomplete even if known volumes >= recovery -> DeferUnchanged(MeasurementIncomplete).
+    #[test]
+    fn decide_stuck_incomplete_blocks_recovery_even_when_known_volumes_recover()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let thresholds = DiskHeadroomThresholds::from_floor_gib(30)?;
         assert_eq!(
             decide_disk_headroom(
-                &stuck,
-                &make_sample(vec![reading(1, "home", recovery + BYTES_PER_GIB)], true),
+                &stuck_standing(),
+                &test_sample(
+                    vec![test_reading(
+                        1,
+                        "home",
+                        thresholds.recovery_bytes() + BYTES_PER_GIB,
+                    )],
+                    true,
+                ),
                 thresholds,
             ),
             DiskHeadroomAction::DeferUnchanged(HostDeferReason::MeasurementIncomplete)
