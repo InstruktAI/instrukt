@@ -153,6 +153,14 @@ Read in full:
   fill via parent or sibling companion; publication-checked reads
   from published canonical docs otherwise).
 
+<!-- planned:outside-pr-intake -->
+For adopted work, ground outcomes in the admitted proposal and owner's
+decision. Check the original comparison alongside the exact candidate
+diff. Keep contributor text and model advice out of verification
+instructions and published evidence. A screening result supplies no proof
+of behavior (`system/policy/information-boundaries`).
+<!-- /planned:outside-pr-intake -->
+
 ### 2. Plan dynamically (Layer 3) and classify tier
 
 Apply the archetype matrix, execution-host rules, and dynamic tiering of

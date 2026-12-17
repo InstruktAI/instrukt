@@ -99,6 +99,24 @@ non-runner machine. Installation and withdrawal are owned by
 `project/instrukt/spec/feature/runner/module-installation`; these schema rules
 install nothing.
 
+<!-- planned:outside-pr-intake -->
+### Outside contribution settings
+
+`github.contribution_bar` belongs to the project. Its required fields are
+`max_changed_bytes`, `required_headings`, `protected_paths`,
+`judged_requirements` and `dependency_bots`. The limit has no default.
+Paths are repository-relative files or directory prefixes ending in a slash.
+Bot identities use stable account identifiers. The admitted definition
+comes from the committed default branch. The comparison and counting rule
+belong to `project/instrukt/spec/feature/runner/outside-contributions`.
+
+`runner.contribution_hosts` belongs to the machine. It maps project slugs
+to serving computer identities for sweep-only operation. Placement and
+admission findings follow `project/instrukt/spec/domain/configuration`.
+A finding isolates intake and identifies the repair. Other valid module
+settings remain effective.
+<!-- /planned:outside-pr-intake -->
+
 ### Automatic review enablement
 
 `review.automatic` is a boolean allowed in the project layer only and defaults

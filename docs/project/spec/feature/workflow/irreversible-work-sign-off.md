@@ -66,6 +66,13 @@ current sign-off current. The gate reads the classification and the setting
 when build starts and at hand-off, so a change to either takes effect at the
 next of those points.
 
+<!-- planned:outside-pr-intake -->
+For an adopted change the current input binds the source decision and
+proposal. The existing-work entry is a sign-off boundary on classification.
+An owner adopting a proposal supplies no sign-off for execution or delivery
+(`general/policy/leadership`).
+<!-- /planned:outside-pr-intake -->
+
 ### Who signs off
 
 Only a human approval record satisfies the gate, from either source that work

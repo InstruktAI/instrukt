@@ -194,6 +194,25 @@ wake on the resulting event; they do not repeatedly inspect repositories to
 discover whether anything changed. Time-based task due logic belongs to
 `project/instrukt/spec/feature/runner/task-timing`.
 
+<!-- planned:outside-pr-intake -->
+### Outside contributions
+
+The serving computer shares the conditional open-pull listing with
+automatic review. Either capability can require it independently. Pull
+changes refresh comparisons, discussion changes refresh owner decisions
+and commit notices refresh the affected check. A sweep recovers missing
+notices and unfinished reads. A changed target or bar invalidates affected
+comparisons even without a push. Repeated observations of an unchanged
+offer cost no new model calls or publications
+(`project/instrukt/spec/feature/runner/outside-contributions`).
+
+Raw GitHub events can contain the proposal itself. The routing check in
+`project/instrukt/spec/domain/configuration` applies at acceptance and
+before delivery of retained activations, including after republication.
+A withheld handoff leaves independent machine consumption and unrelated
+procedures available (`system/policy/information-boundaries`).
+<!-- /planned:outside-pr-intake -->
+
 ### Fork-upstream response
 
 When a watched upstream ref changes, its subscribed standing agent is activated.

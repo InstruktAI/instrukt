@@ -313,6 +313,7 @@ runtime-owned, and extracted history belongs to
 
 ### One worktree per todo team
 
+<!-- planned-change:outside-pr-intake -->
 Each repository todo uses one runtime-managed `<slug>/work` worktree and branch
 (`kind: task` creates no git worktree). Before creating `<slug>/work`, fetch
 `origin` and create the worktree from the canonical remote default branch (or
@@ -321,6 +322,19 @@ to main). A fetch failure leaves startup unperformed with its cause visible.
 The orchestrator and its delegated workers share that one worktree; a terminal
 successor attaches its verified retained worktree and never starts a
 replacement in the project root when a retained worktree is required.
+<!-- change:outside-pr-intake -->
+Each repository todo uses one runtime-managed `<slug>/work` worktree and branch
+(`kind: task` creates no git worktree). For a first placement from an
+adopted contribution, use the captured local commit through
+`project/instrukt/spec/domain/runtime`, including on unaccepted replay.
+For ordinary remote creation of `<slug>/work`, fetch
+`origin` and create the worktree from the canonical remote default branch (or
+continue an already-published `origin/<slug>/work` branch without resetting it
+to main). A fetch failure leaves startup unperformed with its cause visible.
+The orchestrator and its delegated workers share that one worktree; a terminal
+successor attaches its verified retained worktree and never starts a
+replacement in the project root when a retained worktree is required.
+<!-- /planned-change:outside-pr-intake -->
 
 Deliberate entry returns placement and the configured native start instruction;
 after startup, `todo work <slug> --placement-evidence <file|->` records the

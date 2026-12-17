@@ -137,6 +137,14 @@ None of `work_gate_held`, `work_gate_released`, or `irreversibility_wait` is a
 direct `instrukt todo stamp` CLI flag; all render in `instrukt todo show` so
 build-entry gates stay auditable and bound to the preparation that earned them.
 
+<!-- planned:outside-pr-intake -->
+An adoption is source evidence under
+`project/instrukt/spec/feature/work/contribution-adoption`. It supplies
+no stamp. Later build starts retain the original comparison base.
+Contributor trailers provide no session authority, exemption or approval
+(`system/policy/information-boundaries`).
+<!-- /planned:outside-pr-intake -->
+
 ### Build start, completion and review rounds
 
 A later build-start stamp preserves the original base. A workspace completion

@@ -257,6 +257,20 @@ adapter; an actor as JSON text, one of
   reads it through SQLite from then on, also where another reader takes an
   image of the store.
 
+<!-- planned:outside-pr-intake -->
+### Contribution records
+
+Work indexes decisions by project, repository and source pull request.
+The offer, comparison digest, owner, comment and decision identify the
+settlement. An adoption retains the unique todo binding, attributed input,
+head and comparison base with the todo. A decline stays until reflected
+closure. Receipts follow the disposition. Only Git holds commit objects.
+
+The work reservation and captured runtime requests retain the placement
+mode. Migration preserves existing resolution, including an unspecified
+native origin choice (`project/instrukt/spec/domain/runtime`).
+<!-- /planned:outside-pr-intake -->
+
 ### Work tables
 
 Owned and written by work through its command contract. Reflection to
@@ -1239,6 +1253,7 @@ per project and Git-observed subject (`project/instrukt/spec/domain/runner`,
 Change notices and the sweep; added in schema migration 55). Key:
 `(project, subject_kind, subject_key)`.
 
+<!-- planned-change:outside-pr-intake -->
 | Column | Meaning |
 | --- | --- |
 | `project` | Project slug. |
@@ -1246,12 +1261,33 @@ Change notices and the sweep; added in schema migration 55). Key:
 | `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
 | `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+<!-- change:outside-pr-intake -->
+| Column | Meaning |
+| --- | --- |
+| `project` | Project slug. |
+| `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, `proposal` or `contribution`. |
+| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull or check subject for `contribution`. |
+| `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+| Contribution coordinates | Current comparison identity and confirmed App publication references for contribution subjects only. |
+<!-- /planned-change:outside-pr-intake -->
 
+<!-- planned-change:outside-pr-intake -->
 Rows are written in one short transaction under `state/writer.lock` after the
 GitHub read (or proposal opening or unmet readiness check) finishes, never
 spanning network I/O. One row exists per subject Git observation currently
 finds; rows for subjects Git observation no longer finds (candidate promoted or
 replaced, dependency branch deleted, proposal merged or closed) are removed.
+<!-- change:outside-pr-intake -->
+Rows are written in one short transaction under `state/writer.lock` after the
+GitHub read (or proposal opening or unmet readiness check) finishes, never
+spanning network I/O. Contribution rows retain the current observation until
+superseded or closed and settled. Conditional reads use `request_validators`.
+Neither store archives proposal bodies or advice. For other subjects one row
+exists per subject Git observation currently
+finds; rows for subjects Git observation no longer finds (candidate promoted or
+replaced, dependency branch deleted, proposal merged or closed) are removed.
+<!-- /planned-change:outside-pr-intake -->
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
 on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,

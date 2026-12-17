@@ -299,6 +299,15 @@ Inspection writes no local state and reflects no pending work. Other projects
 use only this machine's retained repository and board settings; their checkouts
 are not read.
 
+<!-- planned:outside-pr-intake -->
+For a project declaring outside contributions, inspection reports
+intake readiness separately. It shows the selected computer and any
+placement, subscription or App finding from
+`project/instrukt/spec/domain/configuration` and
+`project/instrukt/spec/feature/work/github-apps`. Inspection publishes
+no check, changes no protection and sends no proposal data.
+<!-- /planned:outside-pr-intake -->
+
 ### Shared minute wake-up
 
 One registration calls `instrukt tick` each minute for all enabled work. Use the

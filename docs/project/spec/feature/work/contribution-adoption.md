@@ -40,6 +40,21 @@ contribution. It is the owner's to give for any head put to them, a head that
 screening flagged included, and no screening verdict or assessment gives it
 in their place.
 
+<!-- planned:outside-pr-intake -->
+The project App shows the full head and a fresh offer identifier, asks
+owners to inspect the original change and check the intent for publication,
+and gives two standalone comment forms, `adopt <head> <offer>` and
+`decline <head> <offer>`. Only a whole command on that source after
+the current offer counts. Work verifies the live comment, every writer's
+owner standing and the ready comparison again before recording the first
+valid action in discussion order. Missing history leaves the decision
+unsettled. A returning head needs its new offer.
+
+Currency ends at the last live observation. A concurrent push cannot
+change admitted material. A decline closes only the observed proposal.
+If that close overtakes a push, work reopens the replacement for intake.
+<!-- /planned:outside-pr-intake -->
+
 ### The adopted todo
 
 | Part | Value |

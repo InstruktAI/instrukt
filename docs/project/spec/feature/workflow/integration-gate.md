@@ -53,6 +53,21 @@ reactions) and emits
 the candidate commit and check outcome. Promotion applies to
 exactly the verified commit; a different commit does not inherit that result.
 
+<!-- planned:outside-pr-intake -->
+On an opted-in project first separate the contribution check for the
+verified project App from CI, including on canonical and dependency
+heads. Other sources with the same name retain their ordinary treatment.
+An active candidate needs its own successful or inapplicable neutral
+result. Missing, unresolved or failing bar evidence holds promotion
+independently of CI. A genuine CI failure still reports red. The bar
+alone neither tests the candidate nor prevents `no_ci`. Its result
+comes from `project/instrukt/spec/feature/runner/outside-contributions`.
+
+An integration candidate carrying adopted work must contain the original
+adopted commit in its history. A matching tree alone loses authorship
+(`project/instrukt/spec/feature/workflow/delivery-cycle`).
+<!-- /planned:outside-pr-intake -->
+
 The candidate's own statuses and check runs are judged against the checks
 GitHub requires on the canonical branch. A required result belongs to that
 exact candidate and, where GitHub specifies a source, to that source.

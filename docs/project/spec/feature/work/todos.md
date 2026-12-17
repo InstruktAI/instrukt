@@ -33,6 +33,15 @@ records a dispatch hold in the creation transaction. `--icebox` sets the initial
 to iceboxed.
 
 
+<!-- planned:outside-pr-intake -->
+An adoption under `project/instrukt/spec/feature/work/contribution-adoption`
+creates a change through the same local creation transaction. Its source
+binding follows the durable identity across renames and retention. The
+local input separates the owner's authorization from the title, description
+and address of the proposal. Replaying a decision cannot create another
+entry.
+<!-- /planned:outside-pr-intake -->
+
 ### Kinds
 
 | Kind | Purpose | Completion evidence |

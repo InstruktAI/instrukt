@@ -67,6 +67,32 @@ reads. Each requirement is one of two kinds:
   judges these; code never does
   (`general/principle/intelligence-boundaries`).
 
+<!-- planned:outside-pr-intake -->
+The check compares the unique merge base with the proposed head.
+Changed bytes are the sum of removed and added line bytes, including
+their original terminators. For a nontext replacement count both whole
+objects. Additions and deletions count only the side present. Compare by
+path without rename detection, so moves count as removal and addition.
+A mode-only change adds no bytes. Count a gitlink by the raw length of
+its object ID on each changed side without traversing it. Neither
+attributes nor a shortened display patch
+can change the comparison.
+
+Required sections come from Markdown headings with content beyond
+whitespace and template comments. A linked issue cannot replace a missing
+section. The path check includes both sides of moves. The character
+check covers introduced text, names and supplied prose, allowing ordinary
+formatting whitespace. The assessment receives nontext, mode, link and
+gitlink changes as inventory. An incomplete comparison remains outstanding.
+
+A check run belongs to the project App and the head commit. Each failed
+requirement names the affected pull request. Any failure blocks that
+commit, even if another proposal at the same head passes independently.
+Outstanding comparisons prevent success. With no applicable comparison
+a project head receives a neutral result. The host being down leaves
+the result expected or unfinished.
+<!-- /planned:outside-pr-intake -->
+
 ### Stages of a head
 
 | Stage | Reads the head's text | Outcome |

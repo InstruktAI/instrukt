@@ -32,6 +32,16 @@ report is unchanged. A later commit, a clean upstream merge included, or a
 rewritten report leaves no disposition current until one is recorded for the
 new head and report.
 
+<!-- planned:outside-pr-intake -->
+### Adopted work evidence
+
+The initial comparison remains current for work entry while its adopted
+input stands and no later preparation or kickback supersedes it.
+Subsequent build evidence takes over in record order. Supersession
+does not release the ancestry requirement
+(`project/instrukt/spec/feature/workflow/delivery-cycle`).
+<!-- /planned:outside-pr-intake -->
+
 ### Drift evidence
 
 The provider compares recorded artifact provenance with current code,

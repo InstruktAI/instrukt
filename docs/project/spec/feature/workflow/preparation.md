@@ -38,6 +38,12 @@ status of the human approval gates.
   target digest; nothing configures another approver. A peer approval stamp
   recorded earlier stays in the record as history and satisfies no gate.
 
+<!-- planned:outside-pr-intake -->
+An adopted change with current work entry counts as active work for
+the sign-off wait
+(`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`).
+<!-- /planned:outside-pr-intake -->
+
 ### Carry and attribution
 
 `--carry-from <stamp-id>` applies to PRD and task-plan approvals only,
@@ -53,9 +59,16 @@ by `work`'s reflection pass (`project/instrukt/spec/feature/work/github-record`)
 
 ### Single workspace
 
+<!-- planned-change:outside-pr-intake -->
 Repository todos record a single `<slug>/work` branch and worktree. Placement
 uses the published todo branch when present or the published default branch
 for a new workspace. Task child assignments carry no Git placement.
+<!-- change:outside-pr-intake -->
+Repository todos record a single `<slug>/work` branch and worktree. For a new
+adopted change, work supplies local placement under
+`project/instrukt/spec/feature/work/contribution-adoption`. Otherwise placement uses the published todo branch when present or the published default branch
+for a new workspace. Task child assignments carry no Git placement.
+<!-- /planned-change:outside-pr-intake -->
 
 ## Use cases
 

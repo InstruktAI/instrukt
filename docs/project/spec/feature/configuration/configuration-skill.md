@@ -165,6 +165,16 @@ references in the existing `roles` map. Write App keys only through
 reviewer actors without exposing keys or tokens. A missing permission or failed
 identity/issuance check leaves setup visibly incomplete with its repair door.
 
+<!-- planned:outside-pr-intake -->
+For outside contributions, check the project declaration and serving
+computer under `project/instrukt/spec/feature/configuration/layered-configuration`.
+Show any conflicting subscription and the missing installation grant.
+Confirm who receives screening data, that the endpoint has no tools and
+that outside code runs only in read-only, secret-free hosted jobs. Check
+the required source against the installed project App before reporting
+setup complete (`sdlc/policy/security-awareness`).
+<!-- /planned:outside-pr-intake -->
+
 ### Runtime coordination
 
 The shared operation procedure renders `runtime.discover_environments`,

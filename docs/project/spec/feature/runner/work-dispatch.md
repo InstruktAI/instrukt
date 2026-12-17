@@ -238,12 +238,24 @@ The runner starts or reuses lane orchestrators and due tasks through the adapter
 selected by `runner.runtime`. Event activation, keyed singleton discovery and
 instrukt event/approval delivery use that same selection.
 
+<!-- planned-change:outside-pr-intake -->
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
 worktree. A repository todo starts with `t3 thread start <project> - --worktree
 origin/main --branch <slug>/work --title <key>` (continuing from
 `origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
 Recorded native placement is verified before binding. `kind: task` creates no
 git worktree.
+<!-- change:outside-pr-intake -->
+instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
+worktree. An adopted contribution enters pickup according to
+`project/instrukt/spec/domain/workflow`. The runner forwards the selected
+local commit and resolution mode on first placement and replay. Ordinary
+remote placement starts with `t3 thread start <project> - --worktree
+origin/main --branch <slug>/work --title <key>` (continuing from
+`origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
+Recorded native placement is verified before binding. `kind: task` creates no
+git worktree.
+<!-- /planned-change:outside-pr-intake -->
 
 The orchestrator delegates workers through `runtime.dispatch` with shared
 isolation. Repository workers inherit `todo-orchestrator`'s `<slug>/work`
