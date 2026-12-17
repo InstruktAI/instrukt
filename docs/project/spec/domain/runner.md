@@ -1574,9 +1574,8 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     from both the active and current published builds. An unchanged release
     response does not imply an unchanged `main`. Reuse a conditional result
     only for a settled comparison that still applies. Never acknowledge a
-    deferred publication as installed. If local preparation fails, preserve
-    the failure for inspection and give an eligible publication priority
-    at the next due pass, before retrying local work.
+    deferred publication as installed. A local failure leaves an eligible
+    publication first in line on the next due pass.
 <!-- /planned-change:self-update-from-checkout -->
   - On `stable`: by true SemVer ordering against the active binary's SemVer
     core, the runner selects the highest strictly newer compatible release
@@ -1624,10 +1623,25 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     the build. Verify the resulting regular executable against the expected
     local identity before the shared atomic replacement and convergence.
   - A disk skip, failed build or failed test is an `install` obstruction
-    with a bounded, redacted reason identifying the failed step. A poll
-    alone cannot clear it while the local candidate remains outstanding.
+    with a bounded, redacted reason identifying the failed step. An
+    unchanged publication alone cannot clear an outstanding local failure.
     A healthy replacement or a pass establishing that no update is owed
-    ends it. Temporary outside unavailability follows the outside gate.
+    ends the obstruction. Temporary outside unavailability follows the
+    outside gate.
+  - Runner records one failed local revision and obstruction kind with
+    the existing per-home install result in `state/self-update.json`.
+    This is external bookkeeping under `sdlc/policy/state-storage`. Losing
+    it permits one cold attempt. An unchanged failed build or test waits
+    for a different canonical tip. A preflight refusal is reconsidered
+    through cheap local checks, with no source or dependency fetch while
+    blocked. A disk stop during a build requires additional headroom
+    beyond that attempt's starting budget before trying the same tip.
+  - A due pass still checks for a changed tip and a published release
+    across restarts. Neither an unchanged validator nor a failed local
+    revision suppresses an eligible publication. A different tip supersedes
+    the bookmark. Retire it when the tip is covered or local updates cease
+    to apply. An intervening publication behind the failed tip does not
+    make the same cold build due again.
 <!-- /planned:self-update-from-checkout -->
 - **Native verified atomic binary installation:** Rather than downloading or
   executing an unverified remote shell script, the runner executes the
