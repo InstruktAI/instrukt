@@ -21,7 +21,10 @@ underneath an adapter, behind the node-link contract.
 
 ## Canonical fields
 
-A graph is generated for every remote-main revision obtained by a machine: on push through pre-push or on a pull advancing main through post-merge/post-rewrite, never per local commit. The user installs the graph engine; a missing engine names what to install, and instrukt installs nothing.
+`instrukt install` manages the release-pinned Graphify binary for projects
+using the shipped adapter. If that binary is missing, the adapter points to
+`instrukt install`. A separately configured engine command remains the
+operator's responsibility.
 
 ### Ubiquitous language
 
@@ -55,8 +58,10 @@ A thin or empty answer is low confidence, never proof of no dependents. Read bli
 
 ### Generation (automation, never agents)
 
-Blueprint generation follows remote-main revisions obtained through push or pull, never individual
-commits, and runs neither in CI nor after a CI result. When the `pre-push` hook
+Blueprint generation follows remote-main revisions obtained through push or
+pull, never individual commits. A pull advancing main triggers generation
+through `post-merge` or `post-rewrite`. Generation runs neither in CI nor
+after a CI result. When the `pre-push` hook
 sees a push to `main`, it records the pushed SHA and starts generation
 detached, so the push never waits. One generation runs at a time per project;
 a newer SHA supersedes a queued older one. Generation extracts the committed

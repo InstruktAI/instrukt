@@ -6,68 +6,53 @@ visibility: local
 
 # Blast Radius Discovery — Procedure
 
-## Required reads
-
-- [sdlc/spec/codebase-blueprint](../spec/codebase-blueprint.md)
-
 ## Goal
 
-Derive the dependents of an intended change from the latest Blueprint before
-editing existing code or concluding that a symbol or file has no dependents.
-What the graph is and which revision it reflects belong to
-`sdlc/spec/codebase-blueprint`.
+Identify affected callers and use cases before changing existing code or
+concluding that a symbol or file has no dependents.
 
 ## Preconditions
 
 - The change touches existing code (not a brand-new, standalone file with no callers).
-- The `blueprint` module is on for the project (see the codebase-blueprint spec).
+- The project's `blueprint` module is on. Use the `instrukt blueprint` commands
+  for graph queries, never the underlying engine directly.
 
 ## Steps
 
-1. Run `instrukt blueprint affected <changed-files>` for every file the
-   change touches. It resolves the files' nodes and names the revision its
-   answer reflects.
-2. Use the answer as given: it comes from the latest graph, and you never check
-   its freshness (`sdlc/spec/codebase-blueprint`). When it reports that no graph
-   exists yet, state the gap and explore the affected files manually.
-3. Treat the returned dependents as candidates, not an oracle. Verify each
-   against the source and decide relevance; bias to over-inclusion — a missed
-   dependent is a build-time surprise, an extra candidate is a discarded read.
-4. Check whether a Blind spot (per the codebase-blueprint spec) applies to the
-   area you're editing — dynamic dispatch, registry/string-keyed wiring,
-   config-driven behavior, cross-language boundaries, reflection. Name the
-   categories that apply and read those areas directly. An empty or thin
-   TypeScript result is low-confidence, not evidence of no dependents.
-5. For reachability beyond direct dependents, use
-   `instrukt blueprint path <A> <B>`; for seed discovery,
-   `instrukt blueprint query "<terms>"` or `instrukt blueprint explain "<symbol>"`
-   where the configured adapter offers them. When the intended change starts
-   from a use case rather than a source file, run
-   `instrukt specs trace <spec_id> <UC-id>` for the tests binding it and the
-   code they reach. To see the use cases the change puts at stake, run
-   `instrukt specs trace --file <a> [--file <b> …]` with every file the change
-   touches; it groups the use cases by the folder of their spec. Trace links
-   are evidence, not proof that every reached symbol implements the behavior.
-6. Ground your change surface — or your plan, or your understanding of the
-   codebase — in the verified candidate set from steps 3–4.
+1. When starting from a use case, run `instrukt specs trace` with its spec
+   and use-case ids to find the binding tests and code they reach.
+   Keep use-case ids in specs and test bindings only
+   (`sdlc/spec/codebase-blueprint`).
+2. Run `instrukt blueprint affected` for every file the change touches.
+   Use the latest complete graph as given, without checking freshness.
+   The answer names the mapped revision of remote main. Branch-only and
+   uncommitted changes fall outside it. Use `instrukt blueprint status`
+   for the last generation's outcome if needed.
+3. Use `instrukt blueprint path` to follow a chain beyond direct dependents.
+   For seed discovery use `instrukt blueprint query` or
+   `instrukt blueprint explain` where the adapter offers them.
+4. Run `instrukt specs trace` with every touched file to identify affected
+   use cases grouped by spec folder. Verify candidates against source and
+   decide relevance. A test also reaches helpers, so a link alone cannot
+   establish which code implements the behavior.
+5. Name the applicable blind spots and inspect them directly. Check dynamic
+   dispatch, registry or string keys, configuration, reflection and calls
+   across languages. Treat thin or empty answers, including TypeScript
+   results, as low confidence. Investigate doubtful candidates because
+   overlooking a caller costs more than an extra read.
 
 ## Outputs
 
-- A verified dependent set, or an explicit stated gap when the Blueprint is
-  unavailable or unsupported for the area — grounding the change surface.
+Ground the plan, edits or codebase assessment in the verified dependent set.
+State gaps and the manual investigation used to cover them.
 
 ## Recovery
 
-- If the CLI reports the Blueprint unavailable, do not attempt to
-  regenerate it. State the gap and fall back to manual `grep`/exploration,
-  noting the fallback explicitly rather than silently proceeding as if no
-  dependents exist.
+For unknown files, unsupported languages or an unavailable graph, inspect
+the affected source and callers manually. Leave generation to automation.
+An empty result cannot establish that a change is safe
+(`sdlc/principle/design-fundamentals`).
 
-## Discipline
+## See Also
 
-Blast-radius discovery gets skipped for two reasons: the agent doesn't know
-this procedure exists, or the agent treats a thin/empty result as proof of no
-dependents rather than a blind-spot signal. Both produce the same failure — a
-change lands, breaks an unseen caller, and nobody grepped for it. Run this
-before concluding a file is unreferenced or safe to change; an empty result
-from a Blind-spot area is not evidence of safety.
+- [sdlc/spec/codebase-blueprint](../spec/codebase-blueprint.md) — graph format, adapter, generation and storage.
