@@ -295,7 +295,7 @@ fn owned_output_restores_pickup_in_the_same_tick() -> Result<(), Box<dyn std::er
     );
     let status = events_status_json(&project)?;
     assert_eq!(status["disk_headroom"]["standing"], "healthy");
-    assert!(status["disk_headroom"]["active_episode"].is_null());
+    assert!(status["disk_headroom"]["latest_stall"].is_null());
     Ok(())
 }
 
@@ -446,14 +446,15 @@ fn persistent_shortage_defers_only_new_work_and_notifies_once()
     let status = events_status_json(&project)?;
     assert_eq!(status["disk_headroom"]["standing"], "stalled");
     assert_eq!(
-        status["disk_headroom"]["active_episode"]["occurrence_id"],
+        status["disk_headroom"]["latest_stall"]["occurrence_id"],
         occ_id.as_str()
     );
+    assert_eq!(status["disk_headroom"]["latest_stall"]["open"], true);
     assert_eq!(
-        status["disk_headroom"]["active_episode"]["volume"]["resolved"]["resolution"],
+        status["disk_headroom"]["latest_stall"]["volume"]["resolved"]["resolution"],
         "home"
     );
-    let dirs = status["disk_headroom"]["active_episode"]["directories"]
+    let dirs = status["disk_headroom"]["latest_stall"]["directories"]
         .as_array()
         .ok_or("expected directories array in events status")?;
     assert!(
@@ -545,7 +546,19 @@ fn restarted_runner_waits_for_recovery_then_resumes_once() -> Result<(), Box<dyn
     );
     let healthy_status = events_status_json(&project)?;
     assert_eq!(healthy_status["disk_headroom"]["standing"], "healthy");
-    assert!(healthy_status["disk_headroom"]["active_episode"].is_null());
+    assert!(healthy_status["disk_headroom"]["repair_door"].is_null());
+    assert_eq!(
+        healthy_status["disk_headroom"]["latest_stall"]["occurrence_id"],
+        events_after_breach[0].0.as_str()
+    );
+    assert_eq!(
+        healthy_status["disk_headroom"]["latest_stall"]["open"],
+        false
+    );
+    assert_eq!(
+        healthy_status["disk_headroom"]["latest_stall"]["volume"]["resolved"]["resolution"],
+        "home"
+    );
 
     // Process 4: subsequent healthy tick is silent.
     project.tick().success();
@@ -592,9 +605,18 @@ fn disk_headroom_admission_and_status_work_without_event_transport()
         before,
         "admission must still defer fresh work even when NATS transport is unconfigured"
     );
+    let stalled_events = disk_headroom_events(&project)?;
+    assert_eq!(stalled_events.len(), 1);
     let stalled_status = events_status_json(&project)?;
     assert_eq!(stalled_status["disk_headroom"]["standing"], "stalled");
-    assert_eq!(disk_headroom_events(&project)?.len(), 1);
+    assert_eq!(
+        stalled_status["disk_headroom"]["latest_stall"]["occurrence_id"],
+        stalled_events[0].0.as_str()
+    );
+    assert_eq!(
+        stalled_status["disk_headroom"]["latest_stall"]["open"],
+        true
+    );
 
     set_disk_headroom_floor(&project, 1)?;
     project.tick().success();
@@ -605,6 +627,19 @@ fn disk_headroom_admission_and_status_work_without_event_transport()
     );
     let recovered_status = events_status_json(&project)?;
     assert_eq!(recovered_status["disk_headroom"]["standing"], "healthy");
+    assert!(recovered_status["disk_headroom"]["repair_door"].is_null());
+    assert_eq!(
+        recovered_status["disk_headroom"]["latest_stall"]["occurrence_id"],
+        stalled_events[0].0.as_str()
+    );
+    assert_eq!(
+        recovered_status["disk_headroom"]["latest_stall"]["open"],
+        false
+    );
+    assert_eq!(
+        recovered_status["disk_headroom"]["latest_stall"]["volume"]["resolved"]["resolution"],
+        "home"
+    );
     assert_eq!(disk_headroom_events(&project)?.len(), 2);
     Ok(())
 }

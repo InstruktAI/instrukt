@@ -384,39 +384,49 @@ pub fn format_alert_reference(
     Ok(assembled.chars().take(MAX_ALERT_REFERENCE_CHARS).collect())
 }
 
+fn status_healthy_no_stall() -> Value {
+    json!({
+        "standing": "healthy",
+        "latest_stall": null,
+        "repair_door": null,
+    })
+}
+
+fn status_error(stage: &str, reason: impl Into<String>, repair_door: &str) -> Value {
+    json!({
+        "standing": "error",
+        "latest_stall": null,
+        "errors": [{"stage": stage, "reason": reason.into()}],
+        "repair_door": repair_door,
+    })
+}
+
 /// Local read-only inspection section for `instrukt events status` under
 /// `"disk_headroom"`. Reads committed local standing from the event log without
 /// creating a machine ID, sizing directories, mutating state, or requiring
-/// event transport. Any read/parse/resolution error is isolated inside the
-/// returned JSON object.
+/// event transport. Identifies and resolves the latest local stall occurrence
+/// even after recovery; skips lookup when no prior stall exists. Any
+/// read/parse/resolution error is isolated inside the returned JSON object.
 pub fn events_status_json(home: &Home) -> Value {
     let machine_id = match instrukt_core::machine::existing_machine_id(home) {
         Ok(Some(id)) => id,
-        Ok(None) => {
-            return json!({
-                "standing": "healthy",
-                "active_episode": null,
-                "repair_door": null,
-            });
-        }
+        Ok(None) => return status_healthy_no_stall(),
         Err(error) => {
-            return json!({
-                "standing": "error",
-                "active_episode": null,
-                "errors": [{"stage": "machine_id", "reason": error.to_string()}],
-                "repair_door": "inspect machine-id under the instrukt state directory",
-            });
+            return status_error(
+                "machine_id",
+                error.to_string(),
+                "inspect machine-id under the instrukt state directory",
+            );
         }
     };
     let subject = match EventRef::new(ReferenceKind::Install, &format!("{machine_id}/instrukt")) {
         Ok(subject) => subject,
         Err(error) => {
-            return json!({
-                "standing": "error",
-                "active_episode": null,
-                "errors": [{"stage": "subject", "reason": error.to_string()}],
-                "repair_door": "inspect machine-id under the instrukt state directory",
-            });
+            return status_error(
+                "subject",
+                error.to_string(),
+                "inspect machine-id under the instrukt state directory",
+            );
         }
     };
     let state = RunnerState::new(home);
@@ -430,22 +440,20 @@ pub fn events_status_json(home: &Home) -> Value {
     ) {
         Ok(standing) => standing,
         Err(error) => {
-            return json!({
-                "standing": "error",
-                "active_episode": null,
-                "errors": [{"stage": "event_log", "reason": error.to_string()}],
-                "repair_door": "inspect the local state database and run `instrukt install --check`",
-            });
+            return status_error(
+                "event_log",
+                error.to_string(),
+                "inspect the local state database and run `instrukt install --check`",
+            );
         }
     };
 
-    let LastStanding::Stuck { stalled_id, .. } = standing else {
-        return json!({
-            "standing": "healthy",
-            "active_episode": null,
-            "repair_door": null,
-        });
+    let expected_open_id = match standing {
+        LastStanding::NotStuck { last_id: None } => return status_healthy_no_stall(),
+        LastStanding::NotStuck { last_id: Some(_) } => None,
+        LastStanding::Stuck { stalled_id, .. } => Some(stalled_id),
     };
+    let is_open = expected_open_id.is_some();
 
     let stalled_envelope = match event_log::latest_local_upkeep_stalled(
         &state,
@@ -454,34 +462,38 @@ pub fn events_status_json(home: &Home) -> Value {
         machine_id.as_str(),
         &subject,
     ) {
-        Ok(Some(envelope)) if envelope.id == stalled_id => envelope,
+        Ok(Some(envelope))
+            if expected_open_id
+                .as_ref()
+                .is_none_or(|open_id| envelope.id == *open_id) =>
+        {
+            envelope
+        }
+        Ok(None) if !is_open => return status_healthy_no_stall(),
         Ok(_) => {
-            return json!({
-                "standing": "error",
-                "active_episode": null,
-                "errors": [{"stage": "event_log", "reason": "open disk headroom occurrence could not be read consistently"}],
-                "repair_door": "re-run `instrukt events status` or inspect the local state database",
-            });
+            return status_error(
+                "event_log",
+                "open disk headroom occurrence could not be read consistently",
+                "re-run `instrukt events status` or inspect the local state database",
+            );
         }
         Err(error) => {
-            return json!({
-                "standing": "error",
-                "active_episode": null,
-                "errors": [{"stage": "event_log", "reason": error.to_string()}],
-                "repair_door": "inspect the local state database and run `instrukt install --check`",
-            });
+            return status_error(
+                "event_log",
+                error.to_string(),
+                "inspect the local state database and run `instrukt install --check`",
+            );
         }
     };
 
     let payload = match crate::maintenance::validate_disk_headroom_stalled(&stalled_envelope.data) {
         Ok(payload) => payload,
         Err(reason) => {
-            return json!({
-                "standing": "error",
-                "active_episode": null,
-                "errors": [{"stage": "payload", "reason": reason}],
-                "repair_door": "inspect the recorded disk headroom event in the local state database",
-            });
+            return status_error(
+                "payload",
+                reason,
+                "inspect the recorded disk headroom event in the local state database",
+            );
         }
     };
 
@@ -510,10 +522,19 @@ pub fn events_status_json(home: &Home) -> Value {
         })
         .collect();
 
+    let repair_door = if is_open {
+        Value::String(
+            "free disk space on the affected volume above the configured floor plus 5 GiB recovery margin, or adjust global `runner.disk_headroom_floor`"
+                .to_owned(),
+        )
+    } else {
+        Value::Null
+    };
     let mut out = json!({
-        "standing": "stalled",
-        "active_episode": {
+        "standing": if is_open { "stalled" } else { "healthy" },
+        "latest_stall": {
             "occurrence_id": stalled_envelope.id,
+            "open": is_open,
             "recorded_at": stalled_envelope.time.as_str(),
             "floor_bytes": payload.floor_bytes,
             "floor_gib": format_gib_floor(payload.floor_bytes),
@@ -527,7 +548,7 @@ pub fn events_status_json(home: &Home) -> Value {
             },
             "directories": directories,
         },
-        "repair_door": "free disk space on the affected volume above the configured floor plus 5 GiB recovery margin, or adjust global `runner.disk_headroom_floor`",
+        "repair_door": repair_door,
     });
     if !errors.is_empty()
         && let Some(obj) = out.as_object_mut()
@@ -605,7 +626,8 @@ mod tests {
         let home = Home::at_user_home(dir.path().to_path_buf());
         let status = events_status_json(&home);
         assert_eq!(status["standing"], "healthy");
-        assert!(status["active_episode"].is_null());
+        assert!(status["latest_stall"].is_null());
+        assert!(status["repair_door"].is_null());
         assert!(!home.machine_id_file().exists());
         assert!(!home.state_db_file().exists());
         Ok(())
@@ -677,26 +699,54 @@ mod tests {
 
         let status = events_status_json(&home);
         assert_eq!(status["standing"], "stalled");
-        assert_eq!(status["active_episode"]["occurrence_id"], occurrence_id);
+        assert_eq!(status["latest_stall"]["occurrence_id"], occurrence_id);
+        assert_eq!(status["latest_stall"]["open"], true);
+        assert!(status["repair_door"].is_string());
         assert_eq!(
-            status["active_episode"]["volume"]["resolved"]["resolution"],
+            status["latest_stall"]["volume"]["resolved"]["resolution"],
             "home"
         );
         assert_eq!(
-            status["active_episode"]["directories"][1]["resolved"]["resolution"],
+            status["latest_stall"]["directories"][1]["resolved"]["resolution"],
             "project"
         );
         assert_eq!(
-            status["active_episode"]["directories"][1]["resolved"]["project"],
+            status["latest_stall"]["directories"][1]["resolved"]["project"],
+            "demo"
+        );
+
+        // After recovery, standing returns to healthy with no repair door, yet the
+        // latest local stall occurrence and its resolved references remain inspectable.
+        let while_open =
+            crate::maintenance::read_local_standing(&home, &state, UpkeepArea::DiskHeadroom, None)?;
+        let _ = while_open.commit_observation(
+            &home,
+            &state,
+            now,
+            crate::maintenance::AnnouncePolicy::DeferToWake,
+            crate::maintenance::UpkeepObservation::Clear,
+        )?;
+        let recovered = events_status_json(&home);
+        assert_eq!(recovered["standing"], "healthy");
+        assert!(recovered["repair_door"].is_null());
+        assert_eq!(recovered["latest_stall"]["occurrence_id"], occurrence_id);
+        assert_eq!(recovered["latest_stall"]["open"], false);
+        assert_eq!(
+            recovered["latest_stall"]["volume"]["resolved"]["resolution"],
+            "home"
+        );
+        assert_eq!(
+            recovered["latest_stall"]["directories"][1]["resolved"]["project"],
             "demo"
         );
 
         // Moving/removing the checkout surfaces an explicit unresolved entry without failing status.
         std::fs::remove_dir_all(&checkout)?;
         let moved = events_status_json(&home);
-        assert_eq!(moved["standing"], "stalled");
+        assert_eq!(moved["standing"], "healthy");
+        assert_eq!(moved["latest_stall"]["occurrence_id"], occurrence_id);
         assert_eq!(
-            moved["active_episode"]["directories"][1]["resolved"]["resolution"],
+            moved["latest_stall"]["directories"][1]["resolved"]["resolution"],
             "unresolved"
         );
         Ok(())
