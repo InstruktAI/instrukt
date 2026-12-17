@@ -16,8 +16,8 @@ use instrukt_runner::events::{
 };
 use instrukt_runner::maintenance::{
     AnnouncePolicy, BackupObstructionStanding, BackupStalled, CheckoutRefusal, CheckoutStalled,
-    EvalContext, ReviewReadinessStalled, UpkeepArea, UpkeepFact, UpkeepObservation, evaluate,
-    observe_checkout_sync_error,
+    EvalContext, ObserveOutcome, ReviewReadinessStalled, UpkeepArea, UpkeepFact, UpkeepObservation,
+    decide_transition, evaluate, observe_checkout_sync_error, read_local_standing,
 };
 use instrukt_runner::sources::{
     MainObservation, SourceError, SyncRefusal, observe_main, synchronize_main,
@@ -499,5 +499,216 @@ fn checkout_diverged_observation_reports_unique_commits_and_marks_failed_inspect
     let with_unique = observe_stalled_checkout(&slug, &local)?;
     assert_eq!(with_unique.unique_commits, vec![local_unique]);
     assert_eq!(with_unique.failure, None);
+    Ok(())
+}
+
+#[test]
+fn fallible_standing_observation_distinguishes_open_clear_reopen_and_isolates_subject_and_emitter()
+-> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let now: Timestamp = "2026-12-08T10:00:00Z".parse()?;
+    let state = RunnerState::new(&home);
+    let local_id = machine_id(&home)?.to_string();
+
+    let backup_stuck = || {
+        UpkeepObservation::stuck(
+            "stale-v1".into(),
+            UpkeepFact::BackupStalled(BackupStalled {
+                stuck_state: "stale-v1".into(),
+                standing: BackupObstructionStanding::Stale,
+                stale: true,
+                last_success: Some(now),
+                failure: None,
+            }),
+        )
+    };
+
+    // Initial standing is NotStuck; Clear returns Unchanged without writing.
+    let initial = read_local_standing(&home, &state, UpkeepArea::Backup, None)?;
+    assert_eq!(initial.standing, LastStanding::NotStuck { last_id: None });
+    assert_eq!(
+        initial.commit_observation(
+            &home,
+            &state,
+            now,
+            AnnouncePolicy::DeferToWake,
+            UpkeepObservation::Clear,
+        )?,
+        ObserveOutcome::Unchanged
+    );
+    assert_eq!(count_events(&state)?, 0);
+
+    // Opening a stall commits one occurrence and updates standing to Stuck.
+    let ObserveOutcome::Committed {
+        occurrence_id: first_stall_id,
+    } = initial.commit_observation(
+        &home,
+        &state,
+        now,
+        AnnouncePolicy::DeferToWake,
+        backup_stuck(),
+    )?
+    else {
+        return Err("expected first stall commit".into());
+    };
+
+    // Insert a newer row from another emitter AND a newer row from this emitter
+    // with a different subject; local standing must still see our open stall.
+    let db_path = home.state_db_file();
+    for (source, subject_id, id) in [
+        (
+            "other-computer",
+            format!("{local_id}/instrukt"),
+            "remote-rec-id",
+        ),
+        (
+            local_id.as_str(),
+            "other-computer/instrukt".to_owned(),
+            "other-subject-rec-id",
+        ),
+    ] {
+        let mut env = UpkeepFact::InstallRecovered {
+            area: UpkeepArea::Backup,
+            payload: instrukt_runner::maintenance::InstallUpkeepRecovered {
+                stuck_state: "stale-v1".into(),
+            },
+        }
+        .envelope(
+            &EmissionContext {
+                source: source.to_owned(),
+                time: now,
+                project_owner: EventHomeOwner::None,
+                caller_session: None,
+            },
+            id.to_owned(),
+        )?;
+        env.subject = EventRef::new(ReferenceKind::Install, &subject_id)?;
+        let encoded = env.encode()?;
+        state.write::<_, StateError>(|tx| {
+            tx.execute(
+                "INSERT INTO events (seq, id, name, project, payload, envelope, idempotency_key, logged_at, publication_scope, publication_state)
+                 VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM events), ?1, ?2, NULL, '{}', ?3, ?1, ?4, 'local', 'confirmed')",
+                instrukt_core::state_db::rusqlite::params![
+                    env.id,
+                    env.event_type,
+                    encoded,
+                    now.to_string()
+                ],
+            )
+            .map_err(StateDbError::sqlite(&db_path))?;
+            Ok(())
+        })?;
+    }
+
+    let while_open = read_local_standing(&home, &state, UpkeepArea::Backup, None)?;
+    assert_eq!(
+        while_open.standing,
+        LastStanding::Stuck {
+            stalled_id: first_stall_id.clone(),
+            stuck_state: "stale-v1".into(),
+        }
+    );
+    // Same stuck_state while open is Unchanged.
+    assert_eq!(
+        while_open.commit_observation(
+            &home,
+            &state,
+            now,
+            AnnouncePolicy::DeferToWake,
+            backup_stuck(),
+        )?,
+        ObserveOutcome::Unchanged
+    );
+
+    // Clearance commits one recovery linked to the open stall.
+    let ObserveOutcome::Committed {
+        occurrence_id: recovered_id,
+    } = while_open.commit_observation(
+        &home,
+        &state,
+        now,
+        AnnouncePolicy::DeferToWake,
+        UpkeepObservation::Clear,
+    )?
+    else {
+        return Err("expected recovery commit".into());
+    };
+    let after_clear = read_local_standing(&home, &state, UpkeepArea::Backup, None)?;
+    assert_eq!(
+        after_clear.standing,
+        LastStanding::NotStuck {
+            last_id: Some(recovered_id.clone()),
+        }
+    );
+
+    // Reopening produces a fresh predecessor-chained occurrence ID.
+    let ObserveOutcome::Committed {
+        occurrence_id: second_stall_id,
+    } = after_clear.commit_observation(
+        &home,
+        &state,
+        now,
+        AnnouncePolicy::DeferToWake,
+        backup_stuck(),
+    )?
+    else {
+        return Err("expected reopened stall commit".into());
+    };
+    assert_ne!(first_stall_id, second_stall_id);
+
+    // Changing subject or predecessor changes the derived occurrence ID.
+    let expected = decide_transition(
+        UpkeepArea::Backup,
+        None,
+        &after_clear.subject,
+        &LastStanding::NotStuck {
+            last_id: Some(recovered_id.clone()),
+        },
+        backup_stuck(),
+    );
+    let instrukt_runner::maintenance::Transition::Emit {
+        occurrence_id: expected_id,
+        ..
+    } = expected
+    else {
+        return Err("expected recurrence transition".into());
+    };
+    assert_eq!(second_stall_id, expected_id);
+
+    let other_subject = EventRef::new(ReferenceKind::Install, "different-box/instrukt")?;
+    let instrukt_runner::maintenance::Transition::Emit {
+        occurrence_id: other_subject_id,
+        ..
+    } = decide_transition(
+        UpkeepArea::Backup,
+        None,
+        &other_subject,
+        &LastStanding::NotStuck {
+            last_id: Some(recovered_id),
+        },
+        backup_stuck(),
+    )
+    else {
+        return Err("expected other-subject transition".into());
+    };
+    assert_ne!(second_stall_id, other_subject_id);
+
+    let instrukt_runner::maintenance::Transition::Emit {
+        occurrence_id: other_predecessor_id,
+        ..
+    } = decide_transition(
+        UpkeepArea::Backup,
+        None,
+        &after_clear.subject,
+        &LastStanding::NotStuck {
+            last_id: Some("different-predecessor".into()),
+        },
+        backup_stuck(),
+    )
+    else {
+        return Err("expected other-predecessor transition".into());
+    };
+    assert_ne!(second_stall_id, other_predecessor_id);
     Ok(())
 }
