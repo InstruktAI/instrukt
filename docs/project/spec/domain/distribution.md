@@ -193,6 +193,22 @@ command installs.
     workspace version, archives and publication refer to the selected commit
     even if `main` advances. A failed check ends the refresh without trying
     another revision that night.
+  - **Nightly selection cost** (`sdlc/policy/outside-call-cost`). Between
+    scheduled runs, pushes add zero selection calls. Each preparation
+    observes main and the edge tag once. If main is already published,
+    verifying the tag against the manifest costs one release listing read
+    per page of 100 releases, one asset listing and one manifest download,
+    with zero Actions reads or builds. A matching tag alone cannot skip
+    recovery.
+  - Otherwise charge one Actions request per page of up to 100 main push
+    runs inspected, one exact latest-run check for the selected SHA and
+    one more after macOS succeeds. No job-list reads. A one-page successful
+    selection costs three Actions requests. An unchanged ineligible range
+    still costs its pages each night. Confirmation repeats the two Git
+    observations and checks the manifest again on tag equality. Reads
+    grow with pages inspected, never once per commit, target or host.
+    At most one suite and one three-target build run per nightly selection.
+    Incomplete or over-budget evidence stops selection.
 <!-- /planned-change:self-update-from-checkout -->
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a

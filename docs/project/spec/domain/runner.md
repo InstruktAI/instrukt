@@ -1666,6 +1666,38 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     the bookmark. Retire it when the tip is covered or local updates cease
     to apply. An intervening publication behind the failed tip does not
     make the same cold build due again.
+- **Edge update call costs** (`sdlc/policy/outside-call-cost`,
+  `project/instrukt/design/architecture/outside-gate`). Count per home.
+  Charge unauthenticated reads even on a 304. Busy and not-due passes
+  add zero calls. A worker replaces the tick as caller for its pass.
+  - **Release poll.** Each due poll costs one metadata request and one
+    manifest download on a full release answer. A settled 304 costs one
+    request total. At five-minute cadence that is at most 12 regular
+    polls per hour per unchanged scope. A selected publication adds one
+    target archive. A long build rechecks at most once if due, using the
+    same budget. Neither projects nor commits multiply these reads.
+  - **Remote ancestry.** Zero on an unchanged settled response. Each
+    publication needing remote proof costs one edge tag read, one main
+    ref read and at most two comparisons. Equality skips the corresponding
+    comparison. Cost grows with publications needing proof, independent
+    of the distance between commits. Incomplete evidence can incur this
+    cost again on a later due poll.
+  - **Canonical Git.** At most one tip query per eligible due pass, zero
+    extra when shared. At idle this is at most 12 queries per hour. One
+    admitted attempt adds one main fetch, at most one stable tag fetch,
+    one final tip query and at most one delta fetch if main advanced.
+    Charge each discovery and protocol request. Over Git HTTP v2 a tip
+    query normally costs two requests and a fetch adds one request per
+    negotiation round to those two. Transfer grows with history and
+    missing objects. Superseded intermediate tips add no attempts.
+  - **Host dependencies.** Zero while idle or skipping a failed tip.
+    One cold acquisition per attempted revision shares its private Cargo
+    home across tests and build. For the sparse registry budget one
+    configuration read per index opened, one read per requested crate
+    index entry and one download per missing package version. Count
+    repeats and failed sends as well. Cost grows with the locked
+    dependencies fetched for the host, independent of adopted projects.
+    A second build phase uses the acquired dependencies offline.
 <!-- /planned:self-update-from-checkout -->
 - **Native verified atomic binary installation:** Rather than downloading or
   executing an unverified remote shell script, the runner executes the
