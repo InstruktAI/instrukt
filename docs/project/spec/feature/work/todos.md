@@ -242,6 +242,15 @@ erase the associated GitHub issue or its history. The withdrawing agent
 removes that slug's pending documentation markers in a doc commit; withdrawal
 does not remove them automatically.
 
+<!-- planned:complete-structural-holders -->
+The delivered listing and the retained record by identity include groups
+completed through their children under
+`project/instrukt/spec/feature/work/dependencies-and-holds`. Their evidence
+is the retained child membership and the children's deliveries. Each child
+keeps its own commit or task outcome. The group has no delivery commit of
+its own and its earlier workspace remains outside worktree reclamation.
+<!-- /planned:complete-structural-holders -->
+
 `instrukt todo deliver <slug> --commit <sha>` records the confirmed completion evidence.
 Repository-work delivery requires the actual delivered commit, supplied by the
 integrator after the integration gate succeeds. Delivery evidence belongs in

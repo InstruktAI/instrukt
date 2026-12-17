@@ -64,6 +64,26 @@ context in listings and in retained delivery history; dependencies do not
 move a child to another group. A holder with no visible children contributes
 no displayed group.
 
+<!-- planned:complete-structural-holders -->
+Work counts the children still in the group by identity. Withdrawal takes
+a child out of this count immediately, even while recovery is possible.
+An empty holder stays open and unsatisfied, including when every child
+has left or been withdrawn. A held or iceboxed child still counts.
+
+When at least one child remains and every remaining child is delivered,
+the holder becomes delivered in the same local transaction. The rule
+applies from the innermost group out, including when a move or withdrawal
+leaves only delivered children. The next ordinary runner pass applies the
+same rule to groups already in that position. A holder being withdrawn
+retains its withdrawal protection.
+
+A delivered holder satisfies prerequisites on its identity even if its
+name is reused. Its membership is final. Filing or moving work into that
+identity is refused without changing either record. A child restored
+after its group completed returns ungrouped so that recovery remains
+available without reopening delivered work.
+<!-- /planned:complete-structural-holders -->
+
 ### Session bindings, claims and holds
 
 The record retains each started session by todo and role, including its
@@ -224,6 +244,19 @@ Then the existing claim and binding remain unchanged
   But when the reason is blank, or the work is also parked in the icebox
   Then the filing is refused, names why, and records nothing
 ```
+
+<!-- planned:complete-structural-holders -->
+### UC-DH8: Finish a group through its last outstanding piece
+
+```gherkin
+Given a developer has a group within a larger group and only one piece in the inner group remains undelivered
+When the developer delivers that piece
+Then both groups leave active work and appear with their children in delivered history
+And work waiting on the outer group sees its prerequisite delivered
+But when the developer tries to add another piece to the completed group
+Then the addition is refused and the completed group stays intact
+```
+<!-- /planned:complete-structural-holders -->
 
 ## Known caveats
 
