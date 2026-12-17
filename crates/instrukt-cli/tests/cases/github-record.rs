@@ -5612,11 +5612,13 @@ fn sees_native_and_unavailable_prerequisites() {
 // spec: project/instrukt/spec/feature/work/github-record UC-GR22
 #[test]
 fn finds_existing_work_by_issue_type() {
-    let project = Project::new();
+    let mut project = Project::new();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
     // Reflect an existing change before native issue types exist, then add a
     // collaborator label and reset native_issue to stage the upgrade boundary.
     project.create("upgrade-change", "change", "Existing reflected change.");
-    project.tick();
+    tick_at(&mut project, t0);
     let change_issue = issue_by_title(&project, "upgrade-change")["number"]
         .as_u64()
         .unwrap();
@@ -5631,18 +5633,15 @@ fn finds_existing_work_by_issue_type() {
         .unwrap();
     clear_native_issue_bookkeeping(&project);
 
-    // Organization supports Change (and Feature) but lacks Bug.
+    // Organization supports Change (and Feature) but lacks Bug; default
+    // refuse_unsupported_issue_types=false exercises silent 200 omission.
     project
         .github
         .set_issue_types(REPOSITORY, &["Change", "Feature"])
         .unwrap();
-    project
-        .github
-        .set_refuse_unsupported_issue_types(REPOSITORY, true)
-        .unwrap();
 
     // Next reflection runs WITHOUT any local edit to upgrade-change.
-    project.tick();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
     assert_eq!(
         project
             .github
@@ -5666,9 +5665,10 @@ fn finds_existing_work_by_issue_type() {
         "stale kind label must be removed once native type is applied: {change_labels:?}"
     );
 
-    // Another todo whose kind is unsupported falls back to its kind label and completes.
+    // Another todo whose kind is unsupported (silently omitted on 200 PATCH)
+    // falls back to its kind label and completes.
     project.create("unsupported-bug", "bug", "Bug when org lacks Bug type.");
-    project.tick();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
     let bug_issue = issue_by_title(&project, "unsupported-bug")["number"]
         .as_u64()
         .unwrap();
@@ -5691,8 +5691,14 @@ fn finds_existing_work_by_issue_type() {
         @"reflection: reflected to GitHub"
     );
 
-    // Subsequent sweep read keeps the native type without restoring kind:change
-    // and keeps the fallback kind:bug without re-patching.
+    // Advance past the 30-minute sweep interval so reflection actually reads
+    // both issues from GitHub: it keeps the native type without restoring
+    // kind:change and keeps the fallback kind:bug without re-patching.
+    let change_gets_before = project
+        .github
+        .requests_to("GET", &format!("/repos/{REPOSITORY}/issues/{change_issue}"))
+        .unwrap()
+        .len();
     let change_patches = project
         .github
         .requests_to(
@@ -5706,7 +5712,16 @@ fn finds_existing_work_by_issue_type() {
         .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{bug_issue}"))
         .unwrap()
         .len();
-    project.tick();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(38));
+    assert_eq!(
+        project
+            .github
+            .requests_to("GET", &format!("/repos/{REPOSITORY}/issues/{change_issue}"))
+            .unwrap()
+            .len(),
+        change_gets_before + 1,
+        "sweep tick past the 30m interval must perform an actual issue GET"
+    );
     assert_eq!(
         project
             .github
@@ -5717,7 +5732,7 @@ fn finds_existing_work_by_issue_type() {
             .unwrap()
             .len(),
         change_patches,
-        "subsequent read must not restore stale kind:change label"
+        "subsequent sweep read must not restore stale kind:change label"
     );
     assert_eq!(
         project
@@ -5726,7 +5741,7 @@ fn finds_existing_work_by_issue_type() {
             .unwrap()
             .len(),
         bug_patches,
-        "subsequent read must not retry unsupported Bug type"
+        "subsequent sweep read must not retry unsupported Bug type"
     );
 }
 
@@ -5801,41 +5816,6 @@ fn native_issue_live_holder_at_upgrade_and_fresh_process_reuse() {
             .unwrap()
             .len(),
         patches_after
-    );
-}
-
-#[test]
-fn native_issue_silently_ignored_type_falls_back_to_kind_label() {
-    let project = Project::new();
-    // Default refuse_unsupported_issue_types=false returns 200 OK while silently
-    // omitting `type` on PATCH.
-    project
-        .github
-        .set_issue_types(REPOSITORY, &["Feature"])
-        .unwrap();
-    project.create("silent-task", "task", "Task with silently ignored type.");
-    project.tick();
-    let task_issue = issue_by_title(&project, "silent-task")["number"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(
-        project.github.issue_type(REPOSITORY, task_issue).unwrap(),
-        None
-    );
-    let labels = issue_label_set(
-        &project
-            .github
-            .issue(REPOSITORY, task_issue)
-            .unwrap()
-            .unwrap(),
-    );
-    assert!(
-        labels.contains("kind:task"),
-        "silently ignored type PATCH must fall back to kind:task label: {labels:?}"
-    );
-    insta::assert_snapshot!(
-        reflection_line(&project.ok(["show", "silent-task"])),
-        @"reflection: reflected to GitHub"
     );
 }
 
