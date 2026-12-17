@@ -67,6 +67,7 @@ write forms can map to different actions. New command paths declare their
 mapping; a missing mapping is a defect, never an unclassified bypass.
 
 
+<!-- planned-change:llm-endpoint-failover -->
 | Family | Actions | Objects and current instrukt surface |
 | --- | --- | --- |
 | Documentation | `docs-read`, `docs-write` | Snippets and documentation workspace: `docs index|get|schema|validate`; `docs fold` mutates the target workspace. |
@@ -84,6 +85,25 @@ mapping; a missing mapping is a defect, never an unclassified bypass.
 | Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check against the computer's configured global `llm.screening` endpoint (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
+<!-- change:llm-endpoint-failover -->
+| Family | Actions | Objects and current instrukt surface |
+| --- | --- | --- |
+| Documentation | `docs-read`, `docs-write` | Snippets and documentation workspace: `docs index|get|schema|validate`; `docs fold` mutates the target workspace. |
+| Work records | `todo-read`, `todo-write`, `bug-report` | Todos and bugs: `todo-read` is `todo list|show`, `bugs list` and `bugs suppressions`; `todo-write` is create, update, freeze, unfreeze, remove, reactivate and known-issue suppression writes, and creation addresses the containing project; `bug-report` is `bugs report`, with or without `--approved`, and addresses the project the report names (`project/instrukt/spec/feature/work/todos`); at `own` that is the assignment's project. |
+| Evidence | `artifact-read`, `artifact-write`, `stamp` | Todo artifacts and stamps: `todo artifacts list|read|diff`, `write`, and `todo stamp`; flag-specific phase/attempt checks remain with work. |
+| Orchestration | `todo-orchestration`, `assignment-write`, `integration` | `todo work`; `todo attempt|bind` and attempt failure/no-start resolution; confirmed delivery via `todo deliver`. Native delegation is outside this catalog. |
+| Session observation and binding | `session-observe`, `history-read`, `standing-bind` | `sessions list`, extracted history search/read, `events bind` reservation/binding/no-start resolution. These do not add a general session messaging API. |
+| Agent availability | `agents-read`, `agents-write` | Runtime/profile/model availability: `agents list|availability`, `agents status`. |
+| Configuration | `config-read`, `config-write`, `secrets-write` | `config get|show|validate|schema`, `config init|patch`, protected `secrets set|generate`; agents-file role/bundle edits are configuration writes. Secrets are never exposed by read grants. |
+| Repository | `repository-read`, `repository-write`, `code-commit` | `hooks status`; `init`, `hooks install|remove`; `repo commit` in the assigned authoring workspace. Raw git is outside this catalog. |
+| Publication | `publication` | `sync` and hook-triggered publication for the selected project and positions; position ownership remains mandatory. |
+| Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
+| Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
+| Tool servers | `mcp-access` | `mcp list|list-tools|call`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company and the machine-wide open servers that company's sessions see; a machine-wide server that carries a login is a machine-wide object. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
+| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, and `company targets`: send an explicit reply, set curated working status, send direct outreach, or list reachable targets for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, and reachable channels and full workspace members of that `(company, connector)` for `company targets` and `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check using global `llm.screening` (`project/instrukt/spec/domain/screening`). |
+| Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
+<!-- /planned-change:llm-endpoint-failover -->
 
 
 Review evidence and pull-request co-review belong to the Evidence family:
@@ -198,6 +218,7 @@ bundle carries `workspace-read` at `any`, the shipped `worker` bundle carries
 applies only to `focused` roles; standing and agent sessions are not refused by
 company binding (`project/instrukt/policy/standing-agent-freedom`).
 
+<!-- planned-change:llm-endpoint-failover -->
 `instrukt is-safe` belongs to the Screening family: it is `safety-check`,
 addressing the computer's configured global `llm.screening` endpoint as a
 stateless read-only check that requires no project or repository context. The
@@ -205,6 +226,15 @@ shipped `read` and `all` bundles carry `{action: safety-check, scope: any}`,
 so every shipped role that reads — focused roles and company conversations
 among them — can screen untrusted text before reading it
 (`project/instrukt/spec/domain/screening`).
+<!-- change:llm-endpoint-failover -->
+`instrukt is-safe` belongs to the Screening family: it is `safety-check`,
+using the computer's global `llm.screening` settings for a
+stateless read-only check that requires no project or repository context. The
+shipped `read` and `all` bundles carry `{action: safety-check, scope: any}`,
+so every shipped role that reads — focused roles and company conversations
+among them — can screen untrusted text before reading it
+(`project/instrukt/spec/domain/screening`).
+<!-- /planned-change:llm-endpoint-failover -->
 
 `instrukt todo reply <slug> --comment <comment-key>` belongs to the Work
 orchestration family as `todo-orchestration` (`Action::TodoOrchestration`),

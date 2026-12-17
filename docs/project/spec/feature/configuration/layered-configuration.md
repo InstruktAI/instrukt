@@ -42,6 +42,7 @@ for a project, blueprint is enabled automatically (no separate
 `modules.blueprint` toggle exists; repositories with `modules.todos: false`
 keep blueprint off).
 
+<!-- planned-change:llm-endpoint-failover -->
 Whenever `modules.todos` is active in an adopted project, valid global
 `llm.screening` is required (including resolution of an optional `${NAME}`
 `llm.screening.api_key` reference against `<selected
@@ -49,6 +50,14 @@ INSTRUKT_HOME>/secrets.env`): an absent, invalid, or secret-missing
 `llm.screening` produces a cross-setting validation finding at `modules.todos`
 (`TodosNeedScreening`) naming the configuration and secrets doors
 (`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- change:llm-endpoint-failover -->
+Whenever `modules.todos` is active in an adopted project, valid global
+`llm.screening` is required with every entry's `api_key` reference resolved
+from the machine's protected secrets. An absent, invalid, or secret-missing
+`llm.screening` produces a cross-setting validation finding at `modules.todos`
+(`TodosNeedScreening`) naming the configuration and secrets doors
+(`sdlc/principle/design-fundamentals`, Fail Fast).
+<!-- /planned-change:llm-endpoint-failover -->
 
 - `config validate` (project and global) and `instrukt install --check` report
   the finding without changing anything.

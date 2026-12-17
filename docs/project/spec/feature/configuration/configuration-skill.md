@@ -123,12 +123,22 @@ Selection and upgrade semantics belong to
 agents file belongs to
 `project/instrukt/spec/feature/configuration/configuration-editing`.
 
+<!-- planned-change:llm-endpoint-failover -->
 For untrusted-text screening (`llm.screening` in the global layer,
 `project/instrukt/spec/feature/configuration/layered-configuration`), record
 `url`, `model`, optional `${NAME}` `api_key` (omitted for local servers such as
 LM Studio that need no key), and optional `timeout`. Tell the operator to bring
 a plain model with no built-in search or browsing; instrukt performs no runtime
 check on which model is configured.
+<!-- change:llm-endpoint-failover -->
+For untrusted-text screening, the skill records the operator's chosen
+endpoints in priority order under global `llm.screening`
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+It explains who can receive the full prompt, the cost of additional attempts
+and how to keep processing local. It asks for plain models without built-in
+search or browsing because the client cannot enforce that property
+(`project/instrukt/spec/feature/screening/capability-free-calls`).
+<!-- /planned-change:llm-endpoint-failover -->
 
 For voice-message speech-to-text (`llm.transcription` in the global layer,
 `project/instrukt/spec/feature/configuration/layered-configuration`), macOS

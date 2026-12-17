@@ -21,6 +21,7 @@ domain spec owns its behavior. The map is not an additional bounded context.
 ### Bounded contexts
 
 
+<!-- planned-change:llm-endpoint-failover -->
 | Context | Owns | Domain spec |
 | --- | --- | --- |
 | docs | Snippet model, validation, index reading and retrieval | `project/instrukt/spec/domain/docs` |
@@ -37,10 +38,29 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, and knowledge proposals | `project/instrukt/spec/domain/company` |
 | screening | Internal capability-free calls to the configured OpenAI-compatible model endpoint (`llm.screening`) and stateless untrusted-text safety screening (`instrukt is-safe`) | `project/instrukt/spec/domain/screening` |
 | distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
+<!-- change:llm-endpoint-failover -->
+| Context | Owns | Domain spec |
+| --- | --- | --- |
+| docs | Snippet model, validation, index reading and retrieval | `project/instrukt/spec/domain/docs` |
+| configuration | Layered settings (including global-only machine release channel), company homes with their own settings and secrets, role classes/scoped bundles/model selection, App declarations, secrets, validation, migration and interpolation | `project/instrukt/spec/domain/configuration` |
+| publication | Committed-state publication, index patching, rendering of the global agent files, of committed `AGENTS.md` files and of a company's plugin with its catalog entry, agent settings, adoption claims, editor schemas and the `instrukt status` report | `project/instrukt/spec/domain/publication` |
+| repository | Repository initialization, git hooks and commit composition | `project/instrukt/spec/domain/repository` |
+| specs | Use-case inventory, test bindings and reservation | `project/instrukt/spec/domain/specs` |
+| runtime | Vendor-neutral runtime adapter boundary, universal live spine, structured turn correlation, progressive optional capabilities, runtime declarations, and concrete runtime adapters (starting with T3) | `project/instrukt/spec/domain/runtime` |
+| workspace | Living-workspace envelopes, scoped discovery and recoverable lifecycle | `project/instrukt/spec/domain/workspace` |
+| blueprint | Revision-keyed structural graphs, graph queries and use-case trace joins | `project/instrukt/spec/domain/blueprint` |
+| work | Local work record as its only copy, one-way GitHub reflection with people's controls read back once, App credential/actor boundary, artifacts and stamps; evaluation evidence in the activity store, its lenses and report | `project/instrukt/spec/domain/work` |
+| workflow | Configured state derivation, transitions and integration gate | `project/instrukt/spec/domain/workflow` |
+| runner | Runtime dispatch, standing agents (including checkout-free platform execution), event sources, scheduled ticks, agents' MCP access, per-computer searchable history, encrypted home backup with guarded restore, and channel-gated self-update with breaking-release hold | `project/instrukt/spec/domain/runner` |
+| company | Connectors, the conversations they carry bound to agent sessions, who is answered, explicit replies and curated working status posted back, the active speaker of each turn, and knowledge proposals | `project/instrukt/spec/domain/company` |
+| screening | Internal capability-free calls to configured OpenAI-compatible model endpoints (`llm.screening`) and stateless untrusted-text safety screening (`instrukt is-safe`) | `project/instrukt/spec/domain/screening` |
+| distribution | The release, the release installer and the instrukt cockpit skill | `project/instrukt/spec/domain/distribution` |
+<!-- /planned-change:llm-endpoint-failover -->
 
 
 ### Modules
 
+<!-- planned-change:llm-endpoint-failover -->
 | Module | Contexts | Availability and dependencies |
 | --- | --- | --- |
 | core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
@@ -50,6 +70,17 @@ domain spec owns its behavior. The map is not an additional bounded context.
 | events | runner's event sources, NATS spine, and standing-agent dispatch; runtime | Always active whenever `runner.runtime` is configured (and intake/publication on a receive-only ingress); no module switch; shares the single runner process |
 | conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
 | screening | screening | Given by global `llm.screening` settings; an OpenAI-compatible model endpoint required |
+<!-- change:llm-endpoint-failover -->
+| Module | Contexts | Availability and dependencies |
+| --- | --- | --- |
+| core | docs, configuration, publication, repository, specs, workspace | Always on; independent of optional modules; receives compiled runtime declarations and environment-only caller identity from `runtime` via CLI wiring |
+| blueprint | blueprint | Implicit whenever project-only `modules.todos` is active (no separate `modules.blueprint` toggle); uses core repository information and a graph engine |
+| todos | work, workflow, runner, runtime | Project-only switchable work record and workflow (`modules.todos`, default on for adopted repos; implicitly enables blueprint); GitHub and runtime adapter required; runner autostart or manual concerns todos only |
+| history | runner's extraction, retained conversations and merged search; runtime cold text source | Global-only (`modules.history`, default on); local operations need no NATS; uses runtime's non-live `ColdTextSource` for extraction; merged search travels over the cluster NATS endpoint, without requiring `runner.runtime` |
+| events | runner's event sources, NATS spine, and standing-agent dispatch; runtime | Always active whenever `runner.runtime` is configured (and intake/publication on a receive-only ingress); no module switch; shares the single runner process |
+| conversations | company, runtime | Given by a company home's declared connector; runtime adapter required; served by the long-lived `instrukt run` |
+| screening | screening | Given by global `llm.screening` settings; at least one OpenAI-compatible model endpoint required |
+<!-- /planned-change:llm-endpoint-failover -->
 
 Distribution is in no module: it is release tooling and the skill beside
 the binary, reaching it only through its command surface.
@@ -324,15 +355,29 @@ runtime entrypoint budget check add these crossings; their contracts are
 | docs → publication | Customer / Supplier | Compressed-unit body rendering and offline evaluation consumed by publication (`project/instrukt/spec/domain/docs`) |
 | configuration → publication | Customer / Supplier | Offline project-layer configuration view consumed by `instrukt docs budget` (`project/instrukt/spec/domain/configuration`) |
 
+<!-- planned-change:llm-endpoint-failover -->
 Screening adds one crossing; its contract is
 `project/instrukt/spec/domain/screening`. Its anti-corruption layer translates
 the configured OpenAI-compatible chat-completions endpoint (`llm.screening`)
 and brings every try through the host-supplied outside gate
 (`project/instrukt/design/architecture/outside-gate`).
+<!-- change:llm-endpoint-failover -->
+Screening adds one crossing; its contract is
+`project/instrukt/spec/domain/screening`. Its anti-corruption layer translates
+each configured OpenAI-compatible chat-completions endpoint (`llm.screening`)
+and brings every try through the host-supplied outside gate
+(`project/instrukt/design/architecture/outside-gate`).
+<!-- /planned-change:llm-endpoint-failover -->
 
+<!-- planned-change:llm-endpoint-failover -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → screening | Customer / Supplier | Admitted global `llm.screening` settings (withheld alone when invalid so other capabilities run unchanged) and optional `api_key` resolution from `~/.instrukt/secrets.env` (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
+<!-- change:llm-endpoint-failover -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → screening | Customer / Supplier | Ordered global `llm.screening` admission with resolved credentials (`project/instrukt/spec/feature/configuration/layered-configuration`, `project/instrukt/spec/feature/configuration/owned-files`) |
+<!-- /planned-change:llm-endpoint-failover -->
 
 Machine channel-gated self-update adds these crossings; their contracts are
 `project/instrukt/spec/feature/runner/self-update`,
@@ -362,6 +407,7 @@ their contracts are `project/instrukt/spec/feature/work/github-record`,
 `project/instrukt/spec/feature/runner/work-dispatch`, and
 `project/instrukt/spec/feature/runner/procedure-event-delivery`.
 
+<!-- planned-change:llm-endpoint-failover -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` (including resolved optional `api_key` secret) whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
@@ -369,6 +415,15 @@ their contracts are `project/instrukt/spec/feature/work/github-record`,
 | workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
 | runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
 | work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
+<!-- change:llm-endpoint-failover -->
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → work, runner | Customer / Supplier | Cross-setting validation requiring valid global `llm.screening` whenever `modules.todos` is effectively on, withholding `todos` admission while invalid or absent |
+| screening → work | Customer / Supplier | Internal stateless per-comment safety screening (`instrukt-screening::is_safe` with `CallerWait::Within(Duration::ZERO)` via the host-supplied outside gate, invoked outside every lock) for outside GitHub thread context comments |
+| workflow → runner, work | Customer / Supplier | Local mention-standing query (`WorkflowMentionStanding`: prerequisite readiness, `waiting_for_human_approval`, approved scheduled task execution, `finalize_handoff_pending`, and autostart phase/gate) consulted without network I/O when deciding whether a mention wakes the orchestrator or receives a fixed status reply |
+| runner → work | Customer / Supplier | Local `runner.autostart` and live-orchestrator standing supplied into reflection's mention routing; published conditional-request validator contract (`RequestValidators` over `request_validators`, `mentions:%` namespace isolated from `ci.rs`) for GitHub-mention surface ETags and lifecycle pruning; active-turn provenance query (`read_state_within` + `active_turn.input_id` against `runtime_inputs`) and lock-free handover-existence check (`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) consulted by `instrukt todo stamp` to admit owner-only `Human action on GitHub` decisions (including earlier-cited mentions without a separate receipt table) and block `Human statement in a session` / `--carry-from` during GitHub-mention turns |
+| work → runner | Customer / Supplier | Admitted, HTML-stripped and context-screened GitHub mentions handed over during the tick into the runner's `runtime_inputs` input log (and waking or rolling over a bound orchestrator waiting at `waiting_for_human_approval`), with work advancing its single compact cursor table (`github_mention_cursors`: per-surface monotonic high-water marks and per-thread context boundaries) and runner-owned ETag validators (`request_validators` via `RequestValidators`) atomically in `state/instrukt.db` |
+<!-- /planned-change:llm-endpoint-failover -->
 
 Pull-request co-review, owner gates and pre-delivery verdict revision add these
 crossings; their contracts are

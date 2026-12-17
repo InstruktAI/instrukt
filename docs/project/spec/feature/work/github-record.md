@@ -162,6 +162,7 @@ rules:
   or whitespace-only after HTML comment stripping carry no visible words, are
   omitted without calling `instrukt-screening::is_safe`, and produce no
   escalation.
+<!-- planned-change:llm-endpoint-failover -->
 - **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
   calls (`octocrab`) and per-comment safety screening calls
   (`instrukt_screening::is_safe`, one try per tick via
@@ -200,6 +201,46 @@ rules:
   `RequestValidators::delete_prefix_in_tx`) and its rows in
   `github_mention_cursors` (and `ON DELETE CASCADE` on purge) are pruned in the
   same `state/instrukt.db` transaction.
+<!-- change:llm-endpoint-failover -->
+- **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
+  calls (`octocrab`) and per-comment safety screening calls
+  (`instrukt_screening::is_safe` with no pause between attempts via
+  `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
+  run outside `state/writer.lock`; `reflection.lock` is also released before
+  invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
+  context window are screened before any escalation notice is posted: `Waiting`
+  holds the mention, escalation, and surface cursor for retry on the next tick
+  without delivering unscreened text or dropping the mention; non-transient
+  `CallDefect` logs visibly and holds the mention without failing open.
+  Project-App fixed mention replies, once-per-person-per-issue/PR
+  collaborators-only refusals (`UC-GR17`), and once-per-flagged-comment
+  safety-screening escalation notices (`UC-GR18`) post directly through
+  `octocrab` outside `state/writer.lock` without any pre-effect intent store,
+  local outbox, SQLite receipt/dedupe table, or embedded HTML reconciliation
+  markers (tolerating rare crash-window duplicates per
+  `sdlc/policy/state-storage`). Before posting a collaborators-only refusal or
+  safety-screening escalation notice on an issue or pull request, reflection
+  checks an in-memory per-pass set and the issue/PR's existing comments
+  (`/issues/{target_number}/comments`, reusing an already-fetched full list or
+  performing one pass-cached read strictly on the rare non-collaborator or
+  flagged-comment path) for an existing matching reply authored by the verified
+  project App (`GitHub::bot()` / `Bot::matches`), holding back cleanly on a
+  transient read error; thus ordinary non-crash runner handover deferrals never
+  repeat public escalation notices across ticks. Non-waking completions advance
+  only `surface:*` cursors in `github_mention_cursors` and `request_validators`
+  (via `RequestValidators::*_in_tx`) in a short local transaction under
+  `state/writer.lock`; per-thread `thread:*` cursors in
+  `github_mention_cursors` are never written by non-waking fixed replies,
+  collaborators-only refusals, escalation notices, or deduplicated typo edits
+  and advance exclusively inside the handover-confirmation transaction
+  (`confirm_handovers`) after a waking mention is retained in `runtime_inputs`,
+  alongside its contiguous `surface:*` cursor and `request_validators` update.
+  When a todo reaches `delivered`, completes withdrawal, or is purged, its
+  `mentions:<todo_id>:%` entries in `request_validators` (via
+  `RequestValidators::delete_prefix_in_tx`) and its rows in
+  `github_mention_cursors` (and `ON DELETE CASCADE` on purge) are pruned in the
+  same `state/instrukt.db` transaction.
+<!-- /planned-change:llm-endpoint-failover -->
 
 Work-record reflection remains tick-only under `reflection.lock`: ordinary
 `todo` commands never flush reflection and never acquire `reflection.lock`. The
@@ -520,6 +561,7 @@ over nothing new. Delivering it to the orchestrator's session is the runner's
 current text. Lines beginning with `/instrukt` are ordinary comment text: no
 line is applied as a command.
 
+<!-- planned-change:llm-endpoint-failover -->
 When admitted input is handed over for the todo's orchestrator, recent prior
 comments from that issue, pull request or pull-request review thread — since
 the previous mention handed over there, or a bounded recent window on a first
@@ -552,6 +594,39 @@ temporarily unavailable (`waiting` under
 retries rather than delivering unscreened outside text or dropping the mention.
 Unaddressed comments never wake any todo agent or change any todo record on
 their own.
+<!-- change:llm-endpoint-failover -->
+When admitted input is handed over for the todo's orchestrator, recent prior
+comments from that issue, pull request or pull-request review thread — since
+the previous mention handed over there, or a bounded recent window on a first
+mention — accompany it as clearly separated context-only data that informs the
+answer and instructs nothing. Each accompanying context comment carries its
+speaker identity and timestamp, marks instrukt's own prior replies as its own,
+and notes when earlier comments were omitted by the window bound; envelope
+framing and session delivery belong to `project/instrukt/spec/domain/runner`.
+Before passing GitHub comment text to any agent or screener — in both the
+addressed input and accompanying thread context — code strips HTML comments
+(`<!-- ... -->`) so hidden non-rendered Markdown comment text never reaches the
+model. Prior context comments whose writers (author and every editor) are all
+non-bot collaborators with write access to the repository or instrukt's own
+configured Apps pass directly into the separated context-only data without
+screening. Each other comment in the context window (any writer is a person
+without write access, including a repository Moderate role, or an external bot
+account) is screened individually by code through
+`project/instrukt/spec/domain/screening`
+(`project/instrukt/spec/feature/screening/untrusted-text-screening`) after HTML
+comment stripping: a comment judged `safe` enters the context-only data with
+its speaker identity and timestamp; a comment judged `unsafe` is withheld from
+context without aborting the collaborator's mention, replaced in context by a
+withheld marker carrying only its speaker identity and comment link (never raw
+text or raw model-authored reason as instructions), and code posts one
+deterministic, factual escalation notice as the project App on that issue or
+pull request naming the exact comment link and author so maintainers can review
+it (deduplicated to once per flagged comment). When screening returns
+`waiting`, handover retains the mention for retry without delivering
+unscreened text.
+Unaddressed comments never wake any todo agent or change any todo record on
+their own.
+<!-- /planned-change:llm-endpoint-failover -->
 
 The project's owners are the people who hold GitHub's admin role on the
 repository and the logins the project layer lists in `github.approvers`. Write

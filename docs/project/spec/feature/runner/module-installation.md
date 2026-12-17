@@ -237,6 +237,7 @@ owned resources are included even when all modules are off. `install` and
 retained infrastructure/failures after disable and creates no event workload.
 Commands' `-h` describes these boundaries and the repair door.
 
+<!-- planned-change:llm-endpoint-failover -->
 The configuration agent records enablement with revision-checked configuration
 commands, calls `instrukt install`, then `instrukt install --check` and relevant
 `ticks status`/`events status`. Repair uses the same `install` command after a
@@ -257,6 +258,27 @@ without a valid global `llm.screening` declaration (including resolved optional
 responses switched on without a `nats` declaration, and a company connector
 without its published procedure, its secret values or its provider permissions
 (`project/instrukt/spec/feature/configuration/company-homes`).
+<!-- change:llm-endpoint-failover -->
+The configuration agent records enablement with revision-checked configuration
+commands, calls `instrukt install`, then `instrukt install --check` and relevant
+`ticks status`/`events status`. Repair uses the same `install` command after a
+finding's named prerequisite is resolved. No separate repair installer exists.
+Successful configuration is distinct from successful installation. An interrupted
+or partially failed install reports its completed and remaining resources;
+rerunning reconciles observed state rather than assuming the prior run completed.
+An interrupted install is completed by the next one: every definition is written
+again whole under its name without checking proof of earlier writes.
+Reports name installed, reused, repaired, withdrawn, externally supplied or
+unmet resources, their paths/units and demanding project identities, without
+expanded credentials. A failed prerequisite never produces an overall success.
+Installation and `install --check` also report the configuration findings that
+withhold a responsibility on this computer: `modules.todos` effectively on
+without a valid global `llm.screening` declaration under
+`project/instrukt/spec/feature/configuration/layered-configuration`, event
+responses switched on without a `nats` declaration, and a company connector
+without its published procedure, its secret values or its provider permissions
+(`project/instrukt/spec/feature/configuration/company-homes`).
+<!-- /planned-change:llm-endpoint-failover -->
 
 They report in the same way a project whose declaration of regenerable output
 is not admitted: reclaiming that output from its idle worktrees is withheld

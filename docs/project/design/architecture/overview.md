@@ -38,6 +38,7 @@ runtime adapter and consumed as facts by publication.
 
 ### Modules and crates
 
+<!-- planned-change:llm-endpoint-failover -->
 | Module | Contexts | Switch | Needs |
 | --- | --- | --- | --- |
 | `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
@@ -47,6 +48,17 @@ runtime adapter and consumed as facts by publication.
 | `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | always active when `runner.runtime` is configured (or receive-only ingress) | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
 | `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
+<!-- change:llm-endpoint-failover -->
+| Module | Contexts | Switch | Needs |
+| --- | --- | --- | --- |
+| `core` | docs, configuration, publication, repository, specs, workspace | always on | files, git; compiled runtime declarations wired by CLI |
+| `blueprint` | blueprint | implicit under `modules.todos` (project-only) | a graph engine adapter (shipped `graphify` converged with todos demand, or configured `blueprint.engine`) |
+| `todos` | work, workflow; runner dispatching todos; runtime | `modules.todos` (project-only, default on for adopted repos); `runner.autostart` | GitHub, a runtime adapter, global `llm.screening` |
+| `history` | runner history extraction, retained search and merged queries; runtime cold text source | `modules.history` (global-only, default on) | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only |
+| `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | always active when `runner.runtime` is configured (or receive-only ingress) | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
+| `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
+| `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | one or more OpenAI-compatible model endpoints |
+<!-- /planned-change:llm-endpoint-failover -->
 
 Evaluation evidence has no module or switch. Every home records its governed
 actions whatever `modules.todos`, `modules.history` or `runner.runtime`; the
@@ -448,6 +460,7 @@ the command-line parser's own text and exit status 2.
 
 ### External surfaces
 
+<!-- planned-change:llm-endpoint-failover -->
 | Surface | Used by | How |
 | --- | --- | --- |
 | git | publication, repository, blueprint, work, workflow, runner, company | the `git` CLI; hooks; work publishes a todo's work branch to the remote the default branch tracks |
@@ -467,6 +480,27 @@ the command-line parser's own text and exit status 2.
 | GitHub Releases | distribution, runner | distribution publishes per-`stable`-tag releases and the rolling `edge` prerelease (never latest) with per-target archives, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`); runner self-update polls `{github.api_url}/repos/InstruktAI/instrukt/releases` (`?per_page=30` for `stable`, `/tags/edge` for `edge`) directly with conditional `ETag` requests, minimum poll cadence (`MIN_POLL_CADENCE`), and `instrukt-outside::Gate` cooldowns in `instrukt run`, downloading `SHA256SUMS` and target archives over `https` (or loopback `http` only when `github.api_url` targets loopback) (`project/instrukt/spec/domain/runner`) |
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
 | Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
+<!-- change:llm-endpoint-failover -->
+| Surface | Used by | How |
+| --- | --- | --- |
+| git | publication, repository, blueprint, work, workflow, runner, company | the `git` CLI; hooks; work publishes a todo's work branch to the remote the default branch tracks |
+| GitHub | work, workflow, runner; configuration and repository through work's GitHub boundary | its API (address configurable, `github.api_url`) through one writer per computer; for adding a company, whether a login names an organisation, and the company repository's creation, administrator and default branch under the project identity; for a company's knowledge proposals, the readiness of the proposal pull-request credential, whether any pull request has a commit as its head and opening the proposal's pull request as the identity the `company-agent` role selects (`project/instrukt/spec/feature/work/github-apps`) |
+| Configured agent runtimes | publication (via runtime) | rendered global files in each configured runtime's home, written whole on every sync and never removed, and the entrypoint-loading settings each requires; the configured runtimes are read through the selected runtime's adapter (`project/instrukt/spec/domain/runtime`) |
+| Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and guarded purge/reconciliation (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
+| Configured graph engine | blueprint | an adapter emitting the node-link contract |
+| Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
+| Configured model endpoints | screening | Each attempt sends one tool-free chat-completions request to one admitted destination through the host's outside gate (`project/instrukt/spec/domain/screening`). |
+| Configured transcription endpoint | company | one OpenAI-compatible `POST {url}/audio/transcriptions` `multipart/form-data` request per voice message (no redirects, code-owned upload and response body caps) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.transcription` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
+| OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
+| S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
+| OS service manager | runner | the ingress receiver's socket and service, with a company's connector declared the owned service that keeps `instrukt run` running, and on macOS with a company's connector declared the owned local speech-to-text server (`project/instrukt/spec/feature/runner/module-installation`) |
+| Homebrew | runner | on macOS, `brew install whisper-cpp ffmpeg` when the speech-to-text server program (`whisper-server`) or the audio converter (`ffmpeg`) is missing from `PATH`; a computer without `brew` has an unmet prerequisite naming it; the installed program keeps Homebrew's version and upgrades (`project/instrukt/spec/feature/runner/module-installation`) |
+| Hugging Face | runner | on macOS, one `https` download of the speech-to-text model at the revision installation pins, refused unless its sha256 matches the pinned checksum (`project/instrukt/spec/feature/runner/module-installation`) |
+| Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
+| GitHub Releases | distribution, runner | distribution publishes per-`stable`-tag releases and the rolling `edge` prerelease (never latest) with per-target archives, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`); runner self-update polls `{github.api_url}/repos/InstruktAI/instrukt/releases` (`?per_page=30` for `stable`, `/tags/edge` for `edge`) directly with conditional `ETag` requests, minimum poll cadence (`MIN_POLL_CADENCE`), and `instrukt-outside::Gate` cooldowns in `instrukt run`, downloading `SHA256SUMS` and target archives over `https` (or loopback `http` only when `github.api_url` targets loopback) (`project/instrukt/spec/domain/runner`) |
+| Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
+| Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
+<!-- /planned-change:llm-endpoint-failover -->
 
 
 ## Invariants
@@ -1306,6 +1340,7 @@ reading runner's files or contacting remote storage.
   `project/instrukt/spec/domain/configuration`. Runner consumes these contracts
   without interpreting workspace metadata.
 
+<!-- planned-change:llm-endpoint-failover -->
 - **The configured `llm.screening` endpoint is temporarily unavailable:** a
   capability-free call or `instrukt is-safe` waits and retries through the
   host-supplied outside gate without producing an `answered`, `safe` or
@@ -1316,3 +1351,10 @@ reading runner's files or contacting remote storage.
   (`project/instrukt/spec/domain/screening`,
   `project/instrukt/design/architecture/outside-gate`). Non-temporary endpoint
   defects fail at once without retrying.
+<!-- change:llm-endpoint-failover -->
+- **A screening endpoint cannot answer.** Screening tries the remaining
+  ready destinations before waiting. The host shares endpoint waits through
+  `project/instrukt/design/architecture/outside-gate`. Callers distinguish
+  an outstanding wait, a refusal and an operational failure under
+  `project/instrukt/spec/domain/screening`.
+<!-- /planned-change:llm-endpoint-failover -->
