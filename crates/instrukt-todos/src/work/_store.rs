@@ -503,6 +503,7 @@ impl Store {
             (std::collections::BTreeMap::new(), Vec::new()),
             |conn, path, project| {
                 let sql = StateDbError::sqlite(path);
+                let task_kind = text_of(&TodoKind::Task);
                 let mut statement = conn
                     .prepare_cached(
                         "SELECT b.session,0 FROM todos AS t
@@ -516,13 +517,30 @@ impl Store {
                          UNION
                          SELECT t.created_by,1 FROM todos AS t
                          WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                         UNION
+                         SELECT av.writer,1 FROM todos AS t
+                         JOIN artifact_versions AS av ON av.todo_id = t.id
+                         WHERE t.project = ?1 AND t.status NOT IN (?2, ?3)
+                           AND t.kind = ?4
+                           AND av.name = ?5
+                           AND av.sequence = (
+                               SELECT MAX(v2.sequence) FROM artifact_versions AS v2
+                               WHERE v2.todo_id = t.id AND v2.name = ?5
+                           )
                          ORDER BY 1,2",
                     )
                     .map_err(&sql)?;
                 let sessions = statement
-                    .query_map(params![project.as_str(), delivered, removed], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-                    })
+                    .query_map(
+                        params![
+                            project.as_str(),
+                            delivered,
+                            removed,
+                            task_kind,
+                            crate::evidence::artifact_names::TASK_PLAN,
+                        ],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+                    )
                     .map_err(&sql)?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(&sql)?;
@@ -2952,6 +2970,52 @@ mod tests {
         reflected.reflection.sign_off_reflected = true;
         let merged = merge_reflection(&base, &base, &reflected);
         assert!(merged.reflection.sign_off_reflected);
+    }
+
+    #[test]
+    fn v58_pre_change_task_binding_migrates_forward_to_prior_executor() {
+        use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+        // Open a migrated DB, then rewind user_version to 58 and insert a
+        // golden pre-change v58 `task-runner` session_bindings row lacking `task_run`.
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        let old_evidence = r#"{"role":"task-runner","session":"t3:legacy-task-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('44444444444444444444444444444444', 'demo', 'legacy-task', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 1);
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('44444444444444444444444444444444', 'task-runner', 1,
+                     'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
+                     't3', 't3:legacy-task-1', '{old_evidence}');
+             PRAGMA user_version = 58;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        let record = &items[0].record;
+        assert_eq!(record.bindings.len(), 1);
+        assert_eq!(record.bindings[0].attempt.assignment, AssignmentKind::Task);
+        assert_eq!(
+            record.bindings[0].attempt.task_run,
+            Some(TaskRunAuthorization::PriorExecutor)
+        );
+        let outstanding = super::super::_tasks::outstanding_task_run(record)
+            .expect("migrated prior-executor binding must surface as outstanding");
+        assert_eq!(
+            outstanding.authorization,
+            TaskRunAuthorization::PriorExecutor
+        );
     }
 
     #[test]

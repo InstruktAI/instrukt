@@ -487,8 +487,7 @@ decides the outcome directly from the todo's record. For an active, unheld
 todo, whether it is in its orchestrator's hands or in a non-waking state comes
 from the owning contexts over local state alone (no model, no outside lookup):
 `project/instrukt/spec/domain/workflow` supplies prerequisite readiness, human
-approval-gate wait, approved scheduled task execution without a todo
-orchestrator, dispatch eligibility and finalized-awaiting-integration standing;
+approval-gate wait, approved task execution outside orchestrator pickup, dispatch eligibility and finalized-awaiting-integration standing;
 `project/instrukt/spec/domain/runner` supplies `runner.autostart` withholding
 (`project/instrukt/spec/feature/runner/work-dispatch`) and live-orchestrator
 status and session delivery
@@ -502,7 +501,7 @@ status and session delivery
 | An iceboxed todo's issue or pull request (`work` record) | Mentions the author App's handle | No todo agent; the icebox reply |
 | An active, unheld todo's issue or pull request that `workflow` reports blocked on unsatisfied prerequisites | Mentions the author App's handle | No todo agent; the waiting-on-prerequisites reply |
 | An active, unheld todo's issue or pull request that `runner` reports withheld from pickup by `runner.autostart` | Mentions the author App's handle | No todo agent; the not-started-yet reply |
-| An active, unheld task's issue that `workflow` reports in approved scheduled task execution with no active todo orchestrator | Mentions the author App's handle | No todo agent; the scheduled-task reply |
+| An active, unheld task's issue that `workflow` reports in approved task execution | Mentions the author App's handle | No todo agent; the approved-task reply |
 | An active, unheld todo's issue or pull request that `workflow` reports finalized and awaiting integration | Mentions the author App's handle | No todo agent; the finalized reply |
 | A structural holder's issue (`work` record) | Mentions the author App's handle | No todo agent; the parent-group reply |
 | A todo's or a structural holder's issue or pull request | Anything else: the reviewer or project App's handle, or no handle | No todo agent |
@@ -518,8 +517,8 @@ says the todo is on hold, with its recorded reason, and that removing the
 parked in the icebox, outside active work; the waiting-on-prerequisites reply
 says the todo has not started yet and names the prerequisites it waits on; the
 not-started-yet reply says the task (or todo) has not started yet; the
-scheduled-task reply says the task is approved and running or waiting on its
-schedule with no active todo orchestrator; the finalized reply says the todo's
+approved-task reply says execution is approved and a mention does not
+start it; the finalized reply says the todo's
 agent is no longer active because work is finalized and waiting to merge; the
 parent-group reply says the issue is a parent group with no agent of its own
 and points to its child issues. A person without write access whose input

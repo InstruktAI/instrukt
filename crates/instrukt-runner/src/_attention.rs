@@ -113,7 +113,13 @@ pub fn deliver_approval_attention(
     };
     let adapter = runtimes.adapter(runtime.name(), env)?;
     approvals(&invocation, adapter.as_ref(), now)?;
-    inputs::pump_all(&invocation, adapter.as_ref(), work, None, now)?;
+    inputs::pump_all(
+        &invocation,
+        adapter.as_ref(),
+        work,
+        inputs::PumpGates::default(),
+        now,
+    )?;
     settle_approvals(&state)?;
     Ok(())
 }

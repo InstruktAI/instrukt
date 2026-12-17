@@ -445,6 +445,8 @@ pub struct Attempt {
     pub failure_workspace: Option<String>,
     pub failed_at: Option<Timestamp>,
     pub released_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_run: Option<instrukt_runner::interfaces::TaskRunAuthorization>,
 }
 
 /// A released dispatch hold.

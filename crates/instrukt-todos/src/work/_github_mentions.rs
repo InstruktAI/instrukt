@@ -1043,8 +1043,8 @@ fn classify_todo_standing(
         Some(MentionStanding::NotStartedYet { kind }) => {
             StandingDecision::FixedReply(NonWakingReason::AutostartWithheld { kind: *kind })
         }
-        Some(MentionStanding::ScheduledTask) => {
-            StandingDecision::FixedReply(NonWakingReason::ScheduledTask)
+        Some(MentionStanding::ApprovedTask) => {
+            StandingDecision::FixedReply(NonWakingReason::ApprovedTask)
         }
         Some(MentionStanding::Finalized) => {
             StandingDecision::FixedReply(NonWakingReason::Finalized)

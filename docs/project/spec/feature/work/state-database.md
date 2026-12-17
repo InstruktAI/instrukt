@@ -346,6 +346,11 @@ as waiting on a person, stated by the row's `set_by` at its `set_at`.
 **`session_bindings`** — retained sessions per todo, role and attempt. Key:
 `(todo_id, role, attempt)`; unique `(runtime, semantic_key)`.
 
+Task occurrence evidence links the approved plan version to its native
+writer and fixed occurrence. It reuses the assignment record independently
+of the retained preparation attempt. An occurrence needs no new native
+launch. A successful one-off task's delivery evidence is its outcome stamp.
+
 | Column | Meaning |
 | --- | --- |
 | `todo_id`, `role`, `attempt` | Assignment and monotonic positive attempt, reserved before native delegation and reused on retry. |
@@ -892,12 +897,14 @@ are distinct from instrukt-owned `runtime_starts`.
 
 **`runtime_inputs`** — durable inputs to a native target session, shared across
 procedure events (including NATS-delivered `runner.review_decision_needed`
-events), approvals, GitHub todo mentions (`kind = 'github_mention'`), and
-runner-owned recovery inputs. Key: `(runtime, session, input_id)`. Retains
+events), approvals, GitHub todo mentions (`kind = 'github_mention'`),
+task continuations and runner-owned recovery inputs. Key: `(runtime, session, input_id)`. Retains
 intent (`asap` or `entry`), entry kind (`event`, `approval`, `github_mention`,
-or `recovery`), source and arrival timestamps, ordered item references and
+`task` or `recovery`), source and arrival timestamps, ordered item references and
 immutable selected content, pending/selected/accepted/entered/failed outcome,
-`dispatch_command_id` (indexed nullable column added by schema migration v49
+`dispatch_command_id` (indexed nullable column added by schema migration v49,
+used for isolated task turns under
+`project/instrukt/spec/feature/runner/procedure-event-delivery`
 and populated for `github_mention` deliveries: reused across uncertain-send
 retries for runtime receipt deduplication, freshly minted and persisted
 alongside a rotated envelope boundary token in `selected_content` on
@@ -916,7 +923,7 @@ without any separate per-comment receipt table), native message identity when
 available, acceptance and entry evidence with its runtime source and
 observation time, and last failure. Each item retains its own source identity;
 event entries are always supplied as a bounded ordered batch (while each
-`github_mention` entry is delivered alone as a single-entry turn). One waiting
+`github_mention` or `task` entry is delivered alone as a single-entry turn). One waiting
 accepted message per target is permitted. A selected or uncertain send reserves
 that slot too, so concurrent senders cannot exceed it. New items stay pending;
 verified consumption normally clears the slot. Evidence retains the runtime

@@ -66,7 +66,11 @@ and compact runtime acts, kept in the activity store on every home whatever
   from the execution claim and reused by the runner.
 
 **Task schedule**
-: A task’s one-off `at` or recurring `cron` schedule and `catch_up` policy.
+: Optional timing constraint on a task, with a missed-run policy.
+
+**Task preparer**
+: The session recorded as the writer of the authorized task-plan version.
+  Work keeps this identity across release of preparation and run claims.
 
 **Dispatch hold**
 : An attributed pause on automatic pickup, carrying its cause and whether it waits on a

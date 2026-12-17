@@ -76,8 +76,8 @@ and stamps; workflow owns authorization and derived workflow state.
   admits one starter or deliverer at a time.
 
 **Due task**
-: A prepared, authorized task whose recorded schedule makes it eligible for
-  execution at the observed time.
+: An authorized task whose next occurrence is time-eligible. Without a
+  schedule its one occurrence is due immediately.
 
 **Catch-up**
 : A task's decision to execute once or skip occurrences missed while the
@@ -772,16 +772,16 @@ responsibility is distinct from its configured role class.
 #### Task timing
 
 - **Root entity:** The task's timing decision.
-- **Contains:** Its recorded schedule, missed-run policy and the occurrence
-  being considered. The task record itself belongs to work.
-- **Invariants:** Instrukt decides due times and catch-up; an outside scheduler
-  supplies a generic wake-up. Authorization and todo pickup remain separate
-  eligibility conditions.
-- **Identifier:** The task and its scheduled occurrence; last-fired accounting is a stamp on the task record. An in-flight task
-  is not fired again; failed dispatch counts as not fired.
-- **Lifecycle:** Preparation supplies the task schedule; wake-ups evaluate
-  due work. A recurring schedule supplies later occurrences without per-task
-  external scheduler registration.
+- **Contains:** The optional schedule, missed-run policy and occurrence under
+  consideration. Work supplies the record and retains firing evidence.
+- **Invariants:** The runner owns time eligibility and catch-up. It combines
+  them with workflow's authorization and dependency decision and the pickup
+  controls. The runtime wakes the recorded preparer in place.
+- **Identifier:** The task and occurrence identify a run. Every run of the
+  approved plan addresses the same native conversation.
+- **Lifecycle:** Pickup reserves a due occurrence once. An unresolved
+  delivery or firing blocks later occurrences. Only recurrence supplies
+  another occurrence after success. The OS supplies generic wake-ups.
 
 #### Worktree submission
 

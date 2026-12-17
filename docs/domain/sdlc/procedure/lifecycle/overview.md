@@ -48,7 +48,7 @@ table.
    handed-off SHA once its CI is green.
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
-   finalization), the task plan (required before `task-runner` executes a
+   finalization), the task plan (required before its preparer executes a
    `task` todo), and — when `workflow.irreversible_sign_off` is enabled for the
    project and a repository todo is classified irreversible — the todo's current
    preparation before build start and finalize hand-off (never carried). Each
@@ -145,14 +145,16 @@ and route to `planner`, your own intake, or doc updates cleanly in the same
      Step 4b substrate/prerequisite resolution on `BLOCKED` → `deferrer` →
      exact-SHA push + `--finalize-ready` + `--unclaim` → `integrate`.
 
-- **Task (`kind: task`):**
-  Tasks never create a git worktree. Draft `task-plan` directly, or delegate to
-  `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) as a
-  worktree-less child attempt (`instrukt todo attempt` / `bind` without
-  `--worktree`, `--branch`, or `--base`, completed via `--role-complete`), then
-  unclaim and wait for the human's approval. Once approved, the
-  runner dispatches `task-runner` (`sdlc/procedure/lifecycle/task/run-task`) on
-  schedule.
+- **Task (`kind: task`):** Use
+  `sdlc/procedure/lifecycle/task/prepare-task` directly or delegate to
+  `task-preparer` as a worktree-less child (`instrukt todo attempt` and
+  `bind` without `--worktree`, `--branch` or `--base`). Have the child
+  finish preparation with `--role-complete`. Keep its plan as written.
+  Present the plan and unclaim while awaiting human approval. The writer
+  can settle and remains responsible for execution. Never start an executor.
+  On a runner occurrence addressed to you as writer, read
+  `sdlc/procedure/lifecycle/task/run-task`
+  and follow it in this conversation. Do not start preparation again.
 
 ### Starting model and step-down
 
@@ -208,8 +210,9 @@ for exact flags; `general/policy/command-contract-read`):
   automatic build-entry hold after sign-off, stop cleanly — otherwise reclaim
   your claim with `instrukt todo work` from `<slug>/work` (or keep it if still
   held) and continue immediately — do not wait for the runner.
-- **Task (task-plan approval):** `kind: task` has no `<slug>/work`; leave the
-  claim released for scheduled `task-runner` dispatch.
+- **Task (task-plan approval):** Leave the task unclaimed for the runner
+  to wake its preparer when eligible. Approval requires no manual start,
+  schedule or renewed decision on the unchanged plan.
 
 ### Handling GitHub mentions
 
@@ -242,7 +245,7 @@ When a `[GitHub Mention]` turn arrives (optionally preceded by an
 - After answering a mention while a human approval gate remains open (or after
   recording task-plan approval on a `kind: task` todo), release the claim
   through `instrukt todo update` so the todo rests cleanly for the human or
-  scheduled `task-runner` dispatch; after recording PRD approval or
+  pickup by the runner; after recording PRD approval or
   irreversibility sign-off on repository work, inspect `instrukt todo show` —
   stop cleanly if `runner.autostart.work` placed an automatic build-entry hold,
   otherwise continue immediately.
@@ -605,8 +608,7 @@ When invoking a peer role or exchanging messages across sessions (for example
   disposition (`pass`, `tier_0_skip` or `hotfix_deferred`) bound to its
   `verification-findings`,
   `escape-assessment` for real-occurrence bugs, `--finalize-ready` handoff to
-  `integrate`, and released claim — or an approved `task-plan` ready for
-  `task-runner`.
+  `integrate`, and released claim — or an approved `task-plan` awaiting its preparer’s next eligible run.
 
 ## Recovery
 

@@ -174,8 +174,23 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
         Migration::Step(retire_task_preferences),
         Migration::Step(migrate_v58_hold_needs_human),
+        Migration::Step(migrate_v59_task_binding_authorization),
     ],
 };
+
+/// Version 59: bring pre-change `assignment = 'task'` `session_bindings`
+/// evidence forward to the current `task_run` authorization shape
+/// (`{"kind":"prior_executor"}`) so domain code knows only the current shape.
+fn migrate_v59_task_binding_authorization(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE session_bindings
+         SET evidence = json_set(evidence, '$.task_run', json('{\"kind\":\"prior_executor\"}'))
+         WHERE json_extract(evidence, '$.assignment') = 'task'
+           AND json_extract(evidence, '$.task_run') IS NULL",
+        [],
+    )?;
+    Ok(())
+}
 
 /// Keep historical selection inputs beside the exact generation they
 /// described. SQLite edits only the top-level array, preserving other fields.

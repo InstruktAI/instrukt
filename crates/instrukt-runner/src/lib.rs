@@ -71,7 +71,10 @@ pub mod worktree_submission;
 pub mod webhooks;
 
 mod _attention;
+mod _command_inputs;
 mod _mention_dispatch;
+mod _task_dispatch;
+mod _task_interfaces;
 pub mod inputs;
 
 pub use _attention::deliver_approval_attention;
