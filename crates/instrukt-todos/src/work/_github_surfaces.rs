@@ -629,83 +629,18 @@ impl GitHub {
         path: &str,
         etag: Option<&str>,
     ) -> Result<ConditionalList, GitHubError> {
-        let crab = self.octocrab()?;
-        let base_uri: http::Uri = self
-            .api()
-            .parse()
-            .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
-        let route = self.repo_route(path);
-        let headers = etag.and_then(if_none_match_header);
-        let meter = self.meter();
-        let call_key = self.call_key();
-        let started = Instant::now();
-        let first = self.call("GET", path, async move {
-            let response = super::_github::meter_raw_response(
-                &meter,
-                &call_key,
-                crab._get_with_headers(route, headers).await,
-            )?;
-            let status = response.status().as_u16();
-            if status == 304 {
-                return Ok((status, None, None, None));
-            }
-            let etag = extract_etag(&response);
-            let next = parse_next_link(response.headers());
-            let response = octocrab::map_github_error(response).await?;
-            let text = crab.body_to_string(response).await?;
-            Ok((status, etag, next, Some(text)))
-        })?;
-        let (status, page1_etag, mut next_link, text) = first;
-        log(status, "GET", path, started);
-        let Some(text) = text else {
+        let Some(page) = self.list_pages_conditional(path, 1, etag)? else {
             return Ok(ConditionalList::NotModified);
         };
-        let mut items = decode_array(path, &text)?;
-        let multi_page = next_link.is_some();
-        let mut pages = 1usize;
-        let mut incomplete = false;
-        while let Some(next) = next_link.take() {
-            if !link_admitted(&base_uri, &next) {
-                return Err(GitHubError::Decode {
-                    path: path.to_owned(),
-                    message: "GitHub pagination link changed scheme or origin".to_owned(),
-                });
-            }
-            if pages >= MAX_PAGES {
-                incomplete = true;
-                break;
-            }
-            pages += 1;
-            let crab = self.octocrab()?;
-            let next_route = next.to_string();
-            let meter = self.meter();
-            let call_key = self.call_key();
-            let started = Instant::now();
-            let (page_status, page_next, page_text) = self.call("GET", path, async move {
-                let response = super::_github::meter_raw_response(
-                    &meter,
-                    &call_key,
-                    crab._get(next_route).await,
-                )?;
-                let status = response.status().as_u16();
-                let next = parse_next_link(response.headers());
-                let response = octocrab::map_github_error(response).await?;
-                let text = crab.body_to_string(response).await?;
-                Ok((status, next, text))
-            })?;
-            log(page_status, "GET", path, started);
-            items.extend(decode_array(path, &page_text)?);
-            next_link = page_next;
-        }
         Ok(ConditionalList::Fresh {
-            items,
-            etag: if multi_page || incomplete {
+            items: page.items,
+            etag: if page.multi_page || page.incomplete {
                 None
             } else {
-                page1_etag
+                page.last_etag
             },
-            multi_page,
-            incomplete,
+            multi_page: page.multi_page,
+            incomplete: page.incomplete,
         })
     }
 
@@ -715,6 +650,28 @@ impl GitHub {
         start_page: u32,
         etag: Option<&str>,
     ) -> Result<TailConditionalList, GitHubError> {
+        let Some(page) = self.list_pages_conditional(path, start_page, etag)? else {
+            return Ok(TailConditionalList::NotModified);
+        };
+        Ok(TailConditionalList::Fresh {
+            items: page.items,
+            last_page: page.last_page,
+            last_page_len: page.last_page_len,
+            tail_etag: if page.incomplete || page.last_page_len >= ISSUE_COMMENTS_PAGE_SIZE {
+                None
+            } else {
+                page.last_etag
+            },
+            incomplete: page.incomplete,
+        })
+    }
+
+    fn list_pages_conditional(
+        &self,
+        path: &str,
+        start_page: u32,
+        etag: Option<&str>,
+    ) -> Result<Option<PaginatedList>, GitHubError> {
         let crab = self.octocrab()?;
         let base_uri: http::Uri = self
             .api()
@@ -745,9 +702,10 @@ impl GitHub {
         })?;
         log(status, "GET", path, started);
         let Some(text) = text else {
-            return Ok(TailConditionalList::NotModified);
+            return Ok(None);
         };
         let mut items = decode_array(path, &text)?;
+        let multi_page = next_link.is_some();
         let mut last_page = start_page;
         let mut last_page_len = items.len();
         let mut last_etag = first_etag;
@@ -792,18 +750,24 @@ impl GitHub {
             items.extend(page_items);
             next_link = page_next;
         }
-        Ok(TailConditionalList::Fresh {
+        Ok(Some(PaginatedList {
             items,
             last_page,
             last_page_len,
-            tail_etag: if incomplete || last_page_len >= ISSUE_COMMENTS_PAGE_SIZE {
-                None
-            } else {
-                last_etag
-            },
+            last_etag,
+            multi_page,
             incomplete,
-        })
+        }))
     }
+}
+
+struct PaginatedList {
+    items: Vec<Value>,
+    last_page: u32,
+    last_page_len: usize,
+    last_etag: Option<String>,
+    multi_page: bool,
+    incomplete: bool,
 }
 
 fn decode_fetched_comment(

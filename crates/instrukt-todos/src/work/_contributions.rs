@@ -766,7 +766,39 @@ fn process_source_pr(
                         None
                     }
                 }
-                _ => None,
+                Ok(TailConditionalList::Fresh {
+                    incomplete: true, ..
+                }) => {
+                    tracing::warn!(
+                        event = "contribution_action_tail_probe_incomplete",
+                        project = %project_slug,
+                        pull = pr_number,
+                        page = cursor.page,
+                        "skipping tail ETag priming after truncated probe; next sweep will re-poll unconditionally",
+                    );
+                    None
+                }
+                Ok(TailConditionalList::NotModified) => {
+                    tracing::warn!(
+                        event = "contribution_action_tail_probe_unexpected_not_modified",
+                        project = %project_slug,
+                        pull = pr_number,
+                        page = cursor.page,
+                        "skipping tail ETag priming after unexpected 304 on unconditional probe",
+                    );
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event = "contribution_action_tail_probe_failed",
+                        project = %project_slug,
+                        pull = pr_number,
+                        page = cursor.page,
+                        error = %err,
+                        "skipping tail ETag priming after probe error; next sweep will re-poll unconditionally",
+                    );
+                    None
+                }
             };
             (cursor, primed_etag)
         }
