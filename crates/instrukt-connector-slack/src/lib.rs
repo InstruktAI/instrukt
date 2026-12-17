@@ -14,8 +14,8 @@ use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
     DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
-    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, ResolvedTarget, Rule,
-    SecretResolver, Sender, TargetError, TargetSpec,
+    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
+    ResolvedTarget, Rule, SecretResolver, Sender, TargetError, TargetSpec, Transport,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -80,12 +80,15 @@ const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that acco
 /// The fields a `connectors.slack` entry takes.
 pub static SLACK_DECLARATION: Declaration = Declaration {
     key: SLACK,
+    transport: Transport::Connection,
     message_chars: SLACK_MESSAGE_LIMIT,
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
     setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
 A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
+The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
+After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, or `files:read`), reinstall the app to the workspace and enter the newly issued bot token through private entry (`instrukt secrets set <NAME> --company <name>`).
 The agent hears a channel only once it has been invited to it.",
     manifest: Some(MANIFEST),
     fields: &[
@@ -634,6 +637,7 @@ impl SlackKind {
         gate: Gate,
         meter: CallMeter,
         caller: &str,
+        _mode: instrukt_connector::CallMode,
     ) -> Result<Box<dyn Kind>, ConnectorError> {
         SlackEndpoint::from_lookup_metered(lookup, gate, meter, caller)
             .map(|endpoint| Box::new(Self::new(endpoint)) as Box<dyn Kind>)
@@ -641,6 +645,7 @@ impl SlackKind {
     }
 }
 
+#[async_trait::async_trait]
 impl Kind for SlackKind {
     fn declaration(&self) -> &'static Declaration {
         &SLACK_DECLARATION
@@ -809,6 +814,7 @@ impl Connector for Slack {
         _message: &str,
         attachment: &instrukt_connector::Attachment,
         max_bytes: usize,
+        _context: RequestContext<'_>,
     ) -> Result<instrukt_connector::FetchedAttachment, instrukt_connector::AttachmentFetchError>
     {
         _files::fetch_attachment(&self.api, attachment, max_bytes).await
@@ -868,6 +874,7 @@ impl Connector for Slack {
         conversation: &str,
         message: &str,
         text: &str,
+        _context: RequestContext<'_>,
         selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
         let limit = usize::try_from(self.context_messages).unwrap_or(usize::MAX);
@@ -920,6 +927,7 @@ impl Connector for Slack {
         conversation: &str,
         part: &str,
         origin: Option<&PostOrigin>,
+        _context: RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
         self.api
             .answer(conversation, part, origin)
@@ -929,7 +937,12 @@ impl Connector for Slack {
             })
     }
 
-    async fn turn_away(&self, conversation: &str, text: &str) -> Result<(), ConnectorError> {
+    async fn turn_away(
+        &self,
+        conversation: &str,
+        text: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         self.api
             .post(conversation, text)
             .await
@@ -941,6 +954,7 @@ impl Connector for Slack {
         conversation: &str,
         member: &str,
         text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         self.api
             .post(conversation, &format!("<@{member}> {text}"))
@@ -952,6 +966,7 @@ impl Connector for Slack {
         &self,
         recipient: &str,
         text: &str,
+        _context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
         self.api
             .post_private_dm(recipient, text)
@@ -970,7 +985,12 @@ impl Connector for Slack {
 
     /// Show `text` on Slack's thread status line, or clear it with an empty
     /// status when `None`.
-    async fn status(&self, place: &Place, text: Option<&str>) -> Result<(), ConnectorError> {
+    async fn status(
+        &self,
+        place: &Place,
+        text: Option<&str>,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         self.api
             .status(&place.0, &place.1, text.unwrap_or(""))
             .await
@@ -1209,6 +1229,7 @@ fn render_context(
         fallback_label: Some(FALLBACK_CONVERSATION_LABEL.to_owned()),
         text,
         selected_newest_first,
+        attachments: None,
     }
 }
 

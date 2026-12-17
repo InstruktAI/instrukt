@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_connector::{
-    AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember, SecretResolver,
-    TargetSpec,
+    AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember, RequestContext,
+    SecretResolver, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -36,6 +36,10 @@ use serde::{Deserialize, Serialize};
 use crate::RegisteredKind;
 use crate::connector_host::declared_values;
 
+use super::_binding::{
+    current_push_registration_from_home, provider_conversation, resolve_persisted_reply_reference,
+    verify_binding_registration,
+};
 use super::_delivery_identity::create_post_origin;
 use super::_speaker::{
     ConversationBinding, SpeakerError, conversation_binding, resolve_active_turn_within,
@@ -173,7 +177,13 @@ pub(super) fn open_company_connector(
                 declared.kind
             ))
         })?;
-    let kind = (entry.build)(env_lookup, gate, kinds.meter.clone(), meter_caller)?;
+    let kind = (entry.build)(
+        env_lookup,
+        gate,
+        kinds.meter.clone(),
+        meter_caller,
+        instrukt_connector::CallMode::OneShot,
+    )?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),
@@ -226,6 +236,9 @@ fn open_bound_connector(
             "this session is not bound to an active company conversation".into(),
         ));
     };
+    let current_reg =
+        current_push_registration_from_home(home, &binding.company, &binding.connector)?;
+    verify_binding_registration(&binding.conversation, current_reg.as_deref())?;
     let connector = open_connector_for_binding(
         home,
         &binding,
@@ -283,10 +296,32 @@ pub(super) fn post_direct_pieces(
     conversation: &str,
     parts: &[String],
     origin_scope: Option<PostOriginScope<'_>>,
+    context: RequestContext<'_>,
     now: Timestamp,
 ) -> Result<Vec<AnswerReceipt>, ConversationError> {
+    post_direct_pieces_with_check(
+        connector,
+        conversation,
+        parts,
+        origin_scope,
+        context,
+        now,
+        |_| Ok(()),
+    )
+}
+
+fn post_direct_pieces_with_check(
+    connector: &dyn Connector,
+    conversation: &str,
+    parts: &[String],
+    origin_scope: Option<PostOriginScope<'_>>,
+    context: RequestContext<'_>,
+    now: Timestamp,
+    mut before_piece: impl FnMut(usize) -> Result<(), ConversationError>,
+) -> Result<Vec<AnswerReceipt>, ConversationError> {
     let mut receipts = Vec::with_capacity(parts.len());
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
+        before_piece(index)?;
         let origin = origin_scope
             .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
             .transpose()?;
@@ -294,6 +329,7 @@ pub(super) fn post_direct_pieces(
             conversation,
             part,
             origin.as_ref(),
+            context,
         ))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.cause))?;
@@ -378,8 +414,26 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
             "reply text must not be empty".into(),
         ));
     }
+    let current_reg =
+        current_push_registration_from_home(home, &binding.company, &binding.connector)?;
+    verify_binding_registration(&binding.conversation, current_reg.as_deref())?;
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
+    let exact_message = match &origin {
+        ReplyOrigin::AddressedTurn { message } => Some(message.as_str()),
+        ReplyOrigin::DirectOrCrossConversation => None,
+    };
+    let reply_ref = match current_reg.as_deref() {
+        Some(reg) => Some(resolve_persisted_reply_reference(
+            home,
+            &binding.company,
+            &binding.connector,
+            &target,
+            exact_message,
+            reg,
+        )?),
+        None => None,
+    };
     let connector = open_connector_for_binding(
         home,
         &binding,
@@ -401,8 +455,30 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         connector: &binding.connector,
         session: caller,
     };
-    let receipts =
-        post_direct_pieces(connector.as_ref(), &target, &parts, Some(origin_scope), now)?;
+    let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
+    let receipts = post_direct_pieces_with_check(
+        connector.as_ref(),
+        provider_conversation(&target),
+        &parts,
+        Some(origin_scope),
+        context,
+        now,
+        |index| {
+            if index > 0 && current_reg.is_some() {
+                let live_reg = current_push_registration_from_home(
+                    home,
+                    &binding.company,
+                    &binding.connector,
+                )?;
+                if live_reg != current_reg {
+                    return Err(ConversationError::Refused(
+                        "provider registration changed while posting reply pieces".into(),
+                    ));
+                }
+            }
+            Ok(())
+        },
+    )?;
     record_posted_reply(PostedSettlement {
         home,
         binding: &binding,
@@ -414,7 +490,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     Ok(PostedReply {
         company: binding.company.to_string(),
         connector: binding.connector,
-        conversation: target,
+        conversation: provider_conversation(&target).to_owned(),
         turn: reply_id,
         pieces: parts.len(),
     })
@@ -523,6 +599,7 @@ pub fn send_outreach(
         &resolved.conversation,
         &parts,
         Some(origin_scope),
+        RequestContext::default(),
         now,
     )?;
     let is_direct = resolved.is_direct();

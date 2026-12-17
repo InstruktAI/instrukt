@@ -6,11 +6,13 @@
 use std::collections::HashSet;
 
 use instrukt_connector::{
-    Accompanying, Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector,
-    ConversationDisplay, EarlierFact, OriginEvidence, OriginMalformed,
+    Accompanying, Attachment, Connector, ConnectorError, ContextDecision, ContextScope,
+    ContextSelector, ConversationDisplay, EarlierFact, Incoming, OriginEvidence, OriginMalformed,
+    RequestContext,
 };
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 
+use super::_binding::provider_conversation;
 use super::_delivery_identity::{matches_post_origin, validate_post_origin};
 use super::LOG_TARGET;
 
@@ -23,6 +25,21 @@ pub(super) struct Captured {
     /// The addressed text, mentions written as names.
     pub text: String,
     pub accompanying: Accompanying,
+    /// Optional authoritative ordered attachment references from the addressed
+    /// record (`None` preserves `Incoming.attachments`; `Some(list)` replaces it).
+    pub attachments: Option<Vec<Attachment>>,
+}
+
+/// Effective ordered attachments for an addressed turn: `captured.attachments`
+/// when supplied authoritatively (`Some`), otherwise `incoming.attachments`.
+pub(super) fn effective_attachments<'a>(
+    captured: &'a Captured,
+    incoming: &'a Incoming,
+) -> &'a [Attachment] {
+    captured
+        .attachments
+        .as_deref()
+        .unwrap_or(&incoming.attachments)
 }
 
 /// Scope of one capture operation: company, named connector, actual provider
@@ -161,10 +178,17 @@ pub(super) async fn capture(
     connector: &dyn Connector,
     scope: CaptureScope<'_>,
     text: &str,
+    context: RequestContext<'_>,
 ) -> Result<Captured, ConnectorError> {
     let mut selector = CoreContextSelector::new(scope);
     let mut source = connector
-        .capture(scope.conversation, scope.message, text, &mut selector)
+        .capture(
+            provider_conversation(scope.conversation),
+            scope.message,
+            text,
+            context,
+            &mut selector,
+        )
         .await?;
     source.selected_newest_first.reverse();
     Ok(Captured {
@@ -176,6 +200,7 @@ pub(super) async fn capture(
             limit: selector.limit(),
             left_out: selector.left_out(),
         },
+        attachments: source.attachments,
     })
 }
 
@@ -188,7 +213,7 @@ mod tests {
     use instrukt_connector::{
         Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
         ContextScope, ContextSelector, Earlier, EarlierCandidate, Inbox, Limits, OriginEvidence,
-        OriginMalformed, Place, PostOrigin, select_from_candidates,
+        OriginMalformed, Place, PostOrigin, RequestContext, select_from_candidates,
     };
     use instrukt_core::ids::{ProjectSlug, SessionRef};
     use jiff::Timestamp;
@@ -238,6 +263,7 @@ mod tests {
             _: &str,
             _: &str,
             text: &str,
+            _: RequestContext<'_>,
             selector: &mut dyn ContextSelector,
         ) -> Result<CapturedSource, ConnectorError> {
             let candidates = self.candidates_newest_first.iter().cloned().inspect(|_| {
@@ -249,6 +275,7 @@ mod tests {
                 fallback_label: None,
                 text: text.to_owned(),
                 selected_newest_first,
+                attachments: None,
             })
         }
         async fn answer(
@@ -256,10 +283,16 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&PostOrigin>,
+            _: RequestContext<'_>,
         ) -> Result<AnswerReceipt, AnswerError> {
             Ok(AnswerReceipt::default())
         }
-        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: &str,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn unavailable_notice(
@@ -267,13 +300,19 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
+            _: RequestContext<'_>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
     }
@@ -382,6 +421,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -448,6 +488,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -512,6 +553,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -564,6 +606,7 @@ mod tests {
                 receiving_session: None,
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -657,6 +700,7 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "trigger",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -694,6 +738,7 @@ mod tests {
                 receiving_session: None,
             },
             "reply",
+            RequestContext::default(),
         )
         .await
         .unwrap();
@@ -775,10 +820,79 @@ mod tests {
                 receiving_session: Some(&receiver),
             },
             "new thread",
+            RequestContext::default(),
         )
         .await
         .unwrap();
         assert_eq!(ids(&captured), vec![Some("c2"), Some("c3"), Some("c5")]);
         assert!(captured.accompanying.left_out);
+    }
+
+    #[test]
+    fn effective_attachments_preserves_none_and_replaces_authoritatively_on_some() {
+        use super::{Captured, effective_attachments};
+        use instrukt_connector::{Attachment, Incoming};
+
+        let notif_att = Attachment {
+            id: "n1".into(),
+            name: "notif.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: Some(10),
+            locator: None,
+        };
+        let graph_att = Attachment {
+            id: "g1".into(),
+            name: "shared.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: None,
+            locator: None,
+        };
+        let mut incoming = Incoming {
+            connector: "teams".into(),
+            conversation: "c1".into(),
+            message: "m1".into(),
+            sender: "u1".into(),
+            written_at: t(1),
+            text: String::new(),
+            is_direct: false,
+            thread: None,
+            attachments: vec![],
+            registration: None,
+            reply_reference: None,
+        };
+        // Opening file-only message where notification omitted attachments: Some(vec![graph_att]) supplies it.
+        let captured_with_graph = Captured {
+            display: None,
+            fallback_label: None,
+            text: String::new(),
+            accompanying: Default::default(),
+            attachments: Some(vec![graph_att.clone()]),
+        };
+        assert_eq!(
+            effective_attachments(&captured_with_graph, &incoming),
+            std::slice::from_ref(&graph_att)
+        );
+        // None preserves notification attachments (Slack).
+        incoming.attachments = vec![notif_att.clone()];
+        let captured_none = Captured {
+            display: None,
+            fallback_label: None,
+            text: String::new(),
+            accompanying: Default::default(),
+            attachments: None,
+        };
+        assert_eq!(
+            effective_attachments(&captured_none, &incoming),
+            std::slice::from_ref(&notif_att)
+        );
+        // Complete empty capture Some(vec![]) replaces notification attachments authoritatively.
+        let captured_empty = Captured {
+            display: None,
+            fallback_label: None,
+            text: String::new(),
+            accompanying: Default::default(),
+            attachments: Some(vec![]),
+        };
+        assert!(effective_attachments(&captured_empty, &incoming).is_empty());
     }
 }

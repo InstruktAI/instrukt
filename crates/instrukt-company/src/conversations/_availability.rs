@@ -28,6 +28,10 @@ pub struct Unfinished {
     pub message: String,
     /// Its sender, the provider identity.
     pub sender: String,
+    /// Verified registration identity for push connectors (`None` for connection kinds).
+    pub registration: Option<String>,
+    /// Verified credential-free reply destination for push connectors (`None` for connection kinds).
+    pub reply_reference: Option<String>,
     /// When its outage interval opened, while it is open.
     pub since: Option<Timestamp>,
     pub status: Status,
@@ -54,6 +58,8 @@ pub const INTAKE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 pub struct Notice {
     pub conversation: String,
     pub sender: String,
+    pub registration: Option<String>,
+    pub reply_reference: Option<String>,
 }
 
 /// The in-memory one-attempt decision for an unavailable notice.

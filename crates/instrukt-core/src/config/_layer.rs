@@ -805,6 +805,14 @@ fn refused_findings(
         if super::_llm::global_todos_need_screening(&read_home, before)? {
             findings.retain(|f| f.kind != FindingKind::TodosNeedScreening);
         }
+        let unchanged_routes = super::_conversation_routes::unchanged_routes(before, next);
+        if !unchanged_routes.is_empty() {
+            findings.retain(|f| {
+                !(f.kind == FindingKind::ConversationRouteWithheld
+                    && super::_conversation_routes::route_token_from_key(&f.key)
+                        .is_some_and(|token| unchanged_routes.contains(token)))
+            });
+        }
     }
     Ok(findings)
 }

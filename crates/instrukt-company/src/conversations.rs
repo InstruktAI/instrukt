@@ -10,6 +10,7 @@
 
 mod _attachments;
 mod _availability;
+mod _binding;
 mod _cold_history;
 mod _context;
 mod _delivery;
@@ -40,15 +41,19 @@ pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
+pub(crate) use _binding::{
+    current_push_registration, provider_conversation, resolve_personal_reply_reference,
+};
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
+pub(crate) use _intake::retain_incoming;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
 pub use _migration::company_migration;
 pub use _outbound::{
     ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_channels, list_members,
     send_explicit_reply, send_outreach, split,
 };
-pub use _ports::Ports;
+pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,

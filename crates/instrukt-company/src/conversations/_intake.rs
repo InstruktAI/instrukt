@@ -1,14 +1,16 @@
 //! Wire payload for inbound company conversation messages, deterministic
 //! JetStream message identity, connector demand discovery, and display titles.
-use instrukt_connector::{Attachment, ConversationDisplay, Incoming};
+use instrukt_connector::{Attachment, ConnectorError, ConversationDisplay, Incoming};
 use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
+use instrukt_runner::interfaces::ConversationPublisher;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::_attachments::is_audio_media_type;
 use super::_envelopes::control_field;
+use super::read_back::blocking;
 use super::{ConversationError, LOG_TARGET};
 
 /// Wire message published by thin protocol connectors onto `INSTRUKT_CONVERSATIONS`.
@@ -30,6 +32,34 @@ pub fn message_id(company: &str, incoming: &Incoming) -> String {
     hasher.update(b"\0");
     hasher.update(incoming.message.as_bytes());
     format!("conv:{}", hex::encode(hasher.finalize()))
+}
+
+/// Encode one verified [`Incoming`] message into its deterministic
+/// `Nats-Msg-Id` and serialized [`InboundConversationMessage`] payload.
+pub(crate) fn encode_incoming(
+    company: &str,
+    incoming: Incoming,
+) -> Result<(String, Vec<u8>), ConnectorError> {
+    let msg_id = message_id(company, &incoming);
+    let payload = serde_json::to_vec(&InboundConversationMessage {
+        company: company.to_owned(),
+        incoming,
+    })
+    .map_err(|error| ConnectorError::new(error.to_string()))?;
+    Ok((msg_id, payload))
+}
+
+/// Encode and durably publish one addressed company message onto
+/// `INSTRUKT_CONVERSATIONS` with its deterministic `Nats-Msg-Id`, returning
+/// only after the publisher confirms persistence.
+pub(crate) fn retain_incoming(
+    publisher: &dyn ConversationPublisher,
+    company: &ProjectSlug,
+    incoming: Incoming,
+) -> Result<(), ConnectorError> {
+    let (msg_id, payload) = encode_incoming(company.as_str(), incoming)?;
+    blocking(|| publisher.publish(&msg_id, payload))
+        .map_err(|error| ConnectorError::new(error.to_string()))
 }
 
 /// Provider-neutral fallback label used only when neither display enrichment

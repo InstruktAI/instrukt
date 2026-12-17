@@ -59,6 +59,7 @@ static RUNTIMES: [&RuntimeDeclaration; 1] = [&RUNTIME];
 
 static SLACK_DECLARATION: Declaration = Declaration {
     key: "slack",
+    transport: instrukt_connector::Transport::Connection,
     message_chars: 12_000,
     fields: &[],
     setup: "",
@@ -96,6 +97,7 @@ impl Connector for StubConnector {
         _conversation: &str,
         _message: &str,
         _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
         _selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
         Err(ConnectorError::new("unused in reattached retry test"))
@@ -106,13 +108,19 @@ impl Connector for StubConnector {
         _conversation: &str,
         _part: &str,
         _origin: Option<&instrukt_connector::PostOrigin>,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
         Err(AnswerError {
             cause: "unused in reattached retry test".into(),
         })
     }
 
-    async fn turn_away(&self, _conversation: &str, _text: &str) -> Result<(), ConnectorError> {
+    async fn turn_away(
+        &self,
+        _conversation: &str,
+        _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -121,6 +129,7 @@ impl Connector for StubConnector {
         _conversation: &str,
         _member: &str,
         _text: &str,
+        _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -129,13 +138,19 @@ impl Connector for StubConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _text: Option<&str>) -> Result<(), ConnectorError> {
+    async fn status(
+        &self,
+        _place: &Place,
+        _text: Option<&str>,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
         Ok(())
     }
 }
 
 struct StubKind;
 
+#[async_trait::async_trait]
 impl Kind for StubKind {
     fn declaration(&self) -> &'static Declaration {
         &SLACK_DECLARATION
@@ -157,6 +172,7 @@ fn build_stub_kind(
     _gate: instrukt_outside::Gate,
     _meter: instrukt_outside::CallMeter,
     _caller: &str,
+    _mode: instrukt_connector::CallMode,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(StubKind))
 }
@@ -485,6 +501,8 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             is_direct: true,
             thread: None,
             attachments: Vec::new(),
+            registration: None,
+            reply_reference: None,
         },
     };
     let delivery = KeyedDelivery {

@@ -31,6 +31,13 @@ reading past it. Which provider records count as files, and how a file is
 fetched from the provider, is each connector's own contract
 (`project/instrukt/spec/feature/company/slack-connector`).
 
+When the notification omits files, the connector can supply the complete
+ordered references at capture after admission
+(`project/instrukt/spec/feature/company/teams-conversations`). That list
+replaces the notification list even when empty. An unavailable required
+record holds the turn. Opening messages and follow-ups use the same list
+for preparation, including messages whose only content is a file.
+
 The reference travels with the message; a file's content does not. A file
 stays with its provider: instrukt fetches it only while preparing the turn
 that delivers its message, holds it in memory for that turn only, and writes

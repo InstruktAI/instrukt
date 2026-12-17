@@ -553,6 +553,11 @@ installs no receiver and needs no signing values; procedures for external facts
 need the homes they run in and the chosen runtime there, and the ingress needs
 neither (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
 
+Conversation routes use the receiver demanded by the public ingress
+address. A remote route also needs the destination's running service to
+answer the handoff (`project/instrukt/spec/domain/runner`). The destination
+installs no extra listener.
+
 On Linux use a systemd socket/service pair; on macOS use a launchd job with its
 named listening socket. Both retain the loopback socket across receiver process
 restarts and pass it to `instrukt webhooks serve`. Units execute the installed

@@ -82,7 +82,7 @@ Each line links to the section that explains it.
 | Reactions to outside systems | A signed webhook or an observed change wakes a continuing agent that follows a procedure you wrote. |
 | Prepared tasks | Prepared work runs once when eligible, at a set time, or on a recurring schedule, waking the conversation that prepared it. |
 | **[A company on its own computer](#a-company-on-its-own-computer)** | |
-| Agents in the team chat | Team members write or speak to the company's agents in Slack. |
+| Agents in the team chat | Team members write or speak to the company's agents in Slack or Microsoft Teams. |
 | Each person's own login | The agent calls the company's software as the person who asked, with that person's permissions. |
 | Separation between companies | Each company has its own repository, settings, secrets, sessions and, on a shared host, its own Linux guest. |
 | **[It keeps itself running](#it-keeps-itself-running)** | |
@@ -481,7 +481,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 | What | Available today | Where it is chosen |
 |---|---|---|
 | Agent runtime | [T3 Code](https://github.com/pingdotgg/t3code), the application that hosts the agent sessions | `runner.runtime` |
-| Team chat | Slack, over a connection instrukt opens outward | `connectors` in `company.yaml` |
+| Team chat | Slack (over a connection instrukt opens outward) and Microsoft Teams (over a public HTTPS endpoint routed to instrukt) | `connectors` in `company.yaml` |
 | Webhook verification | instrukt's own scheme, GitHub's, and generic HMAC-SHA256 | `webhooks` in `company.yaml` or `instrukt.yaml` |
 | Models | Any provider the runtime offers, including inexpensive and open models | `~/.instrukt/agents.yaml` |
 | Code-graph engine | One shipped adapter, or a command of your own | `blueprint.engine` |

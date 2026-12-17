@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: "serde_json::to_string_pretty(&normalized_record)?"
+---
+{
+  "attachment": "99999999-9999-4999-8999-999999999992",
+  "cause": "fetch_not_permitted",
+  "company": "acme",
+  "connector": "teams",
+  "event": "conversation_attachment_not_delivered",
+  "msg": "1700000205000"
+}

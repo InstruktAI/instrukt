@@ -30,6 +30,12 @@
 //! runner implements [`crate::events::EventLog`] and the CLI hands it to
 //! work.
 
+mod _conversation_intake;
+pub use _conversation_intake::{
+    AcceptedConversationSubmission, ConversationIngressRequest, ConversationIntake,
+    ConversationIntakeError, ConversationVerifyOutcome,
+};
+
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1530,6 +1536,15 @@ pub trait CompanyPorts: Send + Sync {
         Err(CompanyError(
             "company connector alert delivery is unavailable".into(),
         ))
+    }
+    /// Provider-neutral conversation ingress verifier and local acceptance
+    /// validator, independent of whether `Ports::start` has been called.
+    fn conversation_intake(
+        &self,
+        _env: &instrukt_core::config::Env,
+        _clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    ) -> Option<Arc<dyn ConversationIntake>> {
+        None
     }
 }
 

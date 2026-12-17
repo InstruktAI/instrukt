@@ -74,6 +74,13 @@ is on there; it adds no module, switch or connection.
 
 ### Context relationships
 
+For incoming conversation requests, runner supplies the receiver, transport
+to the declaring computer and local acceptance result. Company supplies
+provider verification, translation and the receiving connector lookup through
+runner's interface. Configuration supplies the route and the separate home
+declaration. These extend the existing customer / supplier relationships
+(`project/instrukt/design/architecture/homes`).
+
 Cold dialogue and retention extend the existing relationships. Runtime supplies
 neutral cold-source evidence and guarded purge/reconciliation to runner;
 company supplies dialogue membership and a hosted-home catalog through

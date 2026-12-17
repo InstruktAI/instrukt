@@ -18,8 +18,9 @@ use instrukt_runner::state::{self, RunnerState};
 use jiff::{SignedDuration, Timestamp};
 
 use super::_attachments::PreparedAttachment;
+use super::_binding::provider_conversation;
 use super::_cold_history::packet_for;
-use super::_context::Captured;
+use super::_context::{Captured, effective_attachments};
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
 use super::_intake::conversation_title;
@@ -100,7 +101,9 @@ pub(super) fn assignment(
     let role = c.role.as_str();
     let capabilities = admitted.agents().capabilities(role)?.describe();
     let scope_line = match c.session_scope {
-        SessionScope::Conversation => format!("Conversation: {}", c.conversation),
+        SessionScope::Conversation => {
+            format!("Conversation: {}", provider_conversation(&c.conversation))
+        }
         SessionScope::Company => {
             "Session scope: company (shared across admitted conversations on this connector)"
                 .to_owned()
@@ -153,9 +156,10 @@ pub(super) fn frame_delivery(
     captured: &Captured,
     attachments: &[PreparedAttachment],
 ) -> Result<FramedDelivery, ConversationError> {
+    let display_conversation = provider_conversation(&incoming.conversation);
     let (boundary, base_content) = framed(&FramedInput {
         connector: &c.connector,
-        conversation: &incoming.conversation,
+        conversation: display_conversation,
         sender: &sender.name,
         sender_email: sender.email.as_deref(),
         is_admin: sender.is_admin,
@@ -170,12 +174,13 @@ pub(super) fn frame_delivery(
         ConversationDisplay::Direct(name) => format!("DM with {name}"),
     });
     let fallback = captured.fallback_label.as_deref();
+    let effective = effective_attachments(captured, incoming);
     let title = conversation_title(
         c.company.as_str(),
         captured.display.as_ref(),
         fallback,
         &captured.text,
-        &incoming.attachments,
+        effective,
     );
     let default_title = conversation_title(c.company.as_str(), None, fallback, "", &[]);
     let company_title = format!("{} · {}", c.company, c.connector);
@@ -191,7 +196,7 @@ pub(super) fn frame_delivery(
     let content = match c.session_scope {
         SessionScope::Conversation => base_content,
         SessionScope::Company => {
-            let safe_conversation = envelopes::control_field(&incoming.conversation);
+            let safe_conversation = envelopes::control_field(display_conversation);
             let mut body = format!(
                 "Company conversation turn\nConnector: {}\nConversation: {safe_conversation}\nDirect: {}\n",
                 envelopes::control_field(&c.connector),
@@ -444,6 +449,7 @@ pub(super) fn start_conversation_session(
             dispatch_command_id: None,
             boundary: &framed.boundary,
             packet_ref: packet_ref.as_deref(),
+            reply_reference: incoming.reply_reference.as_deref(),
             now,
         },
     )?;
@@ -542,6 +548,7 @@ pub(super) fn send_to_bound_session(
                     dispatch_command_id: Some(&framed.command_id),
                     boundary: &framed.boundary,
                     packet_ref: framed.packet_ref.as_deref(),
+                    reply_reference: incoming.reply_reference.as_deref(),
                     now,
                 },
             )

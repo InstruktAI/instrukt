@@ -79,6 +79,10 @@ pub enum FindingKind {
     /// A company repository whose project layer declares no company
     /// identity (`project: company-<key>` and `company_name`).
     NoCompanyIdentity,
+    /// A global `ingress.conversations.<route>` entry is withheld because its
+    /// local committed company declaration or local pairing secret is missing
+    /// or conflicts with the route.
+    ConversationRouteWithheld,
 }
 
 impl FindingKind {
@@ -103,6 +107,7 @@ impl FindingKind {
             Self::CompanyDocumentNotTracked => "company_document_not_tracked",
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",
             Self::NoCompanyIdentity => "no_company_identity",
+            Self::ConversationRouteWithheld => "conversation_route_withheld",
         }
     }
 }

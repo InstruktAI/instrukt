@@ -19,6 +19,7 @@ mod _channel;
 mod _company;
 mod _company_document;
 mod _connectors;
+mod _conversation_routes;
 mod _edit;
 mod _effective;
 mod _error;
@@ -77,6 +78,12 @@ pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
+};
+pub use _conversation_routes::{
+    AdmittedConversationRoute, AdmittedRouteDelivery, AdmittedRoutePairing,
+    CONVERSATION_ROUTES_KEY, ConversationRoute, ConversationRouteDelivery,
+    ConversationRouteIdentity, ResolvedRouteKey, RoutePairing, https_ingress_url_admitted,
+    is_valid_route_token, is_valid_xkey_public, withholds_conversation_route,
 };
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
@@ -144,6 +151,10 @@ pub use _validate::{
 pub use _webhooks::{
     Ingress, SigningSecrets, WebhookProtocol, WebhookSource, WebhookSources, ingress_url_admitted,
     webhook_domain, webhook_name,
+};
+pub use instrukt_connector::{
+    CONVERSATION_INGRESS_DEADLINE, CONVERSATION_INGRESS_MAX_BODY_BYTES,
+    CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES, CONVERSATION_INGRESS_MAX_HEADERS,
 };
 
 use crate::home::Home;

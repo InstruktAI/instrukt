@@ -4,7 +4,7 @@
 //!
 //! All state here is intentionally ephemeral (`sdlc/policy/state-storage`) and
 //! resets on runner restart.
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use instrukt_connector::{RefusalReason, Status};
@@ -26,6 +26,8 @@ type RefusalKey = (ProjectSlug, String, String, String, &'static str);
 #[derive(Debug, Clone)]
 struct ActiveMessage {
     sender: String,
+    registration: Option<String>,
+    reply_reference: Option<String>,
     admitted_at: Timestamp,
     unavailable_since: Option<Timestamp>,
     binding_conversation: Option<String>,
@@ -132,21 +134,52 @@ impl EphemeralTracker {
         sender: &str,
         admitted_at: Timestamp,
     ) {
+        self.register_admitted_with_context(
+            &super::_store::TurnKey {
+                company,
+                connector,
+                conversation,
+                message,
+            },
+            sender,
+            instrukt_connector::RequestContext::default(),
+            admitted_at,
+        );
+    }
+
+    /// Register an admitted message with optional verified push registration
+    /// and reply reference so status and notice workers preserve the verified
+    /// audience before dispatch.
+    pub(super) fn register_admitted_with_context(
+        &self,
+        key: &super::_store::TurnKey<'_>,
+        sender: &str,
+        context: instrukt_connector::RequestContext<'_>,
+        admitted_at: Timestamp,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (
-            company.clone(),
-            connector.to_owned(),
-            conversation.to_owned(),
-            message.to_owned(),
+            key.company.clone(),
+            key.connector.to_owned(),
+            key.conversation.to_owned(),
+            key.message.to_owned(),
         );
-        state.unfinished.entry(key).or_insert(ActiveMessage {
+        let entry = state.unfinished.entry(key).or_insert(ActiveMessage {
             sender: sender.to_owned(),
+            registration: context.registration.map(str::to_owned),
+            reply_reference: context.reply_reference.map(str::to_owned),
             admitted_at,
             unavailable_since: None,
             binding_conversation: None,
             session: None,
             input_id: None,
         });
+        if entry.registration.is_none() && context.registration.is_some() {
+            entry.registration = context.registration.map(str::to_owned);
+        }
+        if entry.reply_reference.is_none() && context.reply_reference.is_some() {
+            entry.reply_reference = context.reply_reference.map(str::to_owned);
+        }
         drop(state);
         self.status_notify.notify_waiters();
     }
@@ -322,6 +355,8 @@ impl EphemeralTracker {
                     conversation,
                     message,
                     sender: entry.sender,
+                    registration: entry.registration,
+                    reply_reference: entry.reply_reference,
                     since: entry.unavailable_since,
                     status,
                 })
@@ -350,7 +385,7 @@ impl EphemeralTracker {
     ) -> Vec<Notice> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.retire_recovered_notices(company, connector);
-        let mut due = BTreeSet::new();
+        let mut due: BTreeMap<(String, String), (Option<String>, Option<String>)> = BTreeMap::new();
         for ((c, k, conv, _), entry) in &state.unfinished {
             if c == company
                 && k == connector
@@ -358,11 +393,12 @@ impl EphemeralTracker {
                     .unavailable_since
                     .is_some_and(|since| since + NOTICE_AFTER <= now)
             {
-                due.insert((conv.clone(), entry.sender.clone()));
+                due.entry((conv.clone(), entry.sender.clone()))
+                    .or_insert_with(|| (entry.registration.clone(), entry.reply_reference.clone()));
             }
         }
         due.into_iter()
-            .filter(|(conv, sender)| {
+            .filter(|((conv, sender), _)| {
                 !state.outage_notices.contains(&(
                     company.clone(),
                     connector.to_owned(),
@@ -370,10 +406,14 @@ impl EphemeralTracker {
                     sender.clone(),
                 ))
             })
-            .map(|(conversation, sender)| Notice {
-                conversation,
-                sender,
-            })
+            .map(
+                |((conversation, sender), (registration, reply_reference))| Notice {
+                    conversation,
+                    sender,
+                    registration,
+                    reply_reference,
+                },
+            )
             .collect()
     }
 

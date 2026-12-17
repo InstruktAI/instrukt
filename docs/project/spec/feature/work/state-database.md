@@ -1333,6 +1333,11 @@ bounded batches of up to 100 rows per periodic runner maintenance pass oldest
 and pruned when a connector or company is removed). Key: `(company, connector,
 conversation, message)`.
 
+The nullable `reply_reference` holds the verified dispatch destination
+owned by `project/instrukt/spec/domain/company`. The forward migration
+leaves existing turns without a reference. It contains no credentials
+or content and shares the turn's retention (`sdlc/policy/state-storage`).
+
 | Column | Meaning |
 | --- | --- |
 | `dispatch_command_id` | Deterministic runtime input command identity persisted immediately before runtime dispatch (reused on `attempt_status = 'dispatched'` crash/restart redelivery; rotated to a fresh identity on `attempt_status = 'retry_pending'` confirmed failed-turn retry). Matched lock-free by `instrukt mcp`, `post-commit` proposals, `instrukt company reply`, and `instrukt company status` against `RuntimeAdapter::read_state`'s `active_turn.input_id`. |

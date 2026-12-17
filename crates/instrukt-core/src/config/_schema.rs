@@ -164,6 +164,7 @@ enum Shape {
     Mcp,
     McpClients,
     IngressUrl,
+    ConversationRoutes,
     Runtimes,
     MachineId,
     Port,
@@ -294,6 +295,7 @@ fn schema() -> Node {
                 ("port", Leaf(GlobalOnly, Shape::Port)),
                 ("reactions", Leaf(GlobalOnly, Shape::MachineId)),
                 ("url", Leaf(GlobalOnly, Shape::IngressUrl)),
+                ("conversations", Leaf(GlobalOnly, Shape::ConversationRoutes)),
             ]),
         ),
         (
@@ -528,6 +530,9 @@ fn check_shape(
                     "expected an absolute https address (or loopback http address) without credentials, query or fragment",
                 ));
             }
+        }
+        Shape::ConversationRoutes => {
+            super::_conversation_routes::check_structure(value, path, out);
         }
         Shape::MachineId => {
             if value

@@ -10,8 +10,10 @@ use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_runner::runtime::{OpeningInput, Presence, RuntimeAdapter, SessionState};
 use instrukt_runner::state::{self, StateError};
 
+use super::_binding::{
+    company_owned_turns_sql, provider_conversation, target_conversation_for_company_binding,
+};
 use super::_cold_history::packet_for;
-use super::_store::COMPANY_OWNED_TURNS;
 use super::ConversationError;
 use super::envelopes::{self, Span};
 
@@ -178,7 +180,8 @@ pub fn conversation_binding(
     }))
 }
 
-/// Validate and resolve the target provider conversation for `binding`.
+/// Validate and resolve the target storage conversation for `binding`,
+/// enforcing registration partitioning for push bindings.
 pub(super) fn validate_target_conversation(
     home: &Home,
     binding: &ConversationBinding,
@@ -186,13 +189,15 @@ pub(super) fn validate_target_conversation(
 ) -> Result<String, ConversationError> {
     match binding.session_scope {
         SessionScope::Conversation => {
-            if let Some(requested) = requested_conversation
-                && requested != binding.conversation
-            {
-                return Err(ConversationError::Refused(format!(
-                    "conversation `{requested}` is outside this session's bound conversation `{}`",
-                    binding.conversation
-                )));
+            if let Some(requested) = requested_conversation {
+                let matches_storage = requested == binding.conversation;
+                let matches_provider = requested == provider_conversation(&binding.conversation);
+                if !matches_storage && !matches_provider {
+                    return Err(ConversationError::Refused(format!(
+                        "conversation `{requested}` is outside this session's bound conversation `{}`",
+                        provider_conversation(&binding.conversation)
+                    )));
+                }
             }
             Ok(binding.conversation.clone())
         }
@@ -206,21 +211,26 @@ pub(super) fn validate_target_conversation(
                             .into(),
                     )
                 })?;
+            let target = target_conversation_for_company_binding(&binding.conversation, requested)?;
+            let owned_sql = company_owned_turns_sql("t", "?4");
             let admitted = match StateRead::open(home).map_err(StateError::from)? {
                 Some(db) => db
                     .conn()
                     .query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM conversation_turns t
-                            WHERE t.company=?1 AND t.connector=?2 AND t.conversation=?3
-                              AND t.sender_name IS NOT NULL
-                              AND NOT EXISTS (
-                                  SELECT 1 FROM connected_conversations cc
-                                  WHERE cc.company=t.company AND cc.connector=t.connector
-                                    AND cc.conversation=t.conversation AND cc.session_scope='conversation'
-                              )
-                        )",
-                        params![binding.company.as_str(), binding.connector, requested],
+                        &format!(
+                            "SELECT EXISTS(
+                                SELECT 1 FROM conversation_turns t
+                                WHERE t.company=?1 AND t.connector=?2 AND t.conversation=?3
+                                  AND t.sender_name IS NOT NULL
+                                  AND {owned_sql}
+                            )"
+                        ),
+                        params![
+                            binding.company.as_str(),
+                            binding.connector,
+                            target,
+                            binding.conversation
+                        ],
                         |row| row.get::<_, bool>(0),
                     )
                     .map_err(state::sql(db.path()))?,
@@ -232,7 +242,7 @@ pub(super) fn validate_target_conversation(
                     binding.connector, binding.company
                 )));
             }
-            Ok(requested.to_owned())
+            Ok(target)
         }
     }
 }
@@ -339,16 +349,17 @@ pub(super) fn resolve_active_turn_within(
     };
     let is_company_scope = session_scope == SessionScope::Company.as_str();
     let row = if is_company_scope {
+        let owned_sql = company_owned_turns_sql("conversation_turns", "?4");
         db.conn()
             .query_row(
                 &format!(
                     "SELECT conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct
                      FROM conversation_turns
                      WHERE company=?1 AND connector=?2 AND dispatch_command_id=?3
-                       AND {COMPANY_OWNED_TURNS}
+                       AND {owned_sql}
                      LIMIT 1"
                 ),
-                params![company, connector, input_id.as_str()],
+                params![company, connector, input_id.as_str(), binding_conversation],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -406,16 +417,23 @@ pub(super) fn resolve_active_turn_within(
                     return Err(SpeakerError::MismatchedTurn);
                 };
                 let matched_row = if is_company_scope {
+                    let owned_sql = company_owned_turns_sql("conversation_turns", "?5");
                     db.conn()
                         .query_row(
                             &format!(
                                 "SELECT conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct
                                  FROM conversation_turns
                                  WHERE company=?1 AND connector=?2 AND boundary=?3 AND packet_ref=?4
-                                   AND {COMPANY_OWNED_TURNS}
+                                   AND {owned_sql}
                                  LIMIT 1"
                             ),
-                            params![company, connector, boundary, packet_ref],
+                            params![
+                                company,
+                                connector,
+                                boundary,
+                                packet_ref,
+                                binding_conversation
+                            ],
                             |r| {
                                 Ok((
                                     r.get::<_, String>(0)?,

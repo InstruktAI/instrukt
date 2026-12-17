@@ -120,7 +120,11 @@ async fn slack_connect_refusal_records_zero_calls() -> TestResult {
     let place = Place("C1".into(), "1.0".into());
     assert!(
         connector
-            .status(&place, Some("is working on your request"))
+            .status(
+                &place,
+                Some("is working on your request"),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
@@ -150,7 +154,11 @@ async fn slack_connect_timeout_records_zero_calls() -> TestResult {
     let place = Place("C1".into(), "1.0".into());
     assert!(
         connector
-            .status(&place, Some("is working on your request"))
+            .status(
+                &place,
+                Some("is working on your request"),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
@@ -181,7 +189,11 @@ async fn slack_post_send_eof_records_one_call() -> TestResult {
     let place = Place("C1".into(), "1.0".into());
     assert!(
         connector
-            .status(&place, Some("is working on your request"))
+            .status(
+                &place,
+                Some("is working on your request"),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
@@ -215,7 +227,11 @@ async fn slack_wire_response_records_one_call() -> TestResult {
     let (connector, meter) = open_metered(format!("http://{addr}"))?;
     let place = Place("C1".into(), "1.0".into());
     connector
-        .status(&place, Some("is working on your request"))
+        .status(
+            &place,
+            Some("is working on your request"),
+            instrukt_connector::RequestContext::default(),
+        )
         .await?;
     server.await?;
     assert_eq!(
@@ -245,7 +261,11 @@ async fn slack_outer_read_timeout_records_one_call() -> TestResult {
     let place = Place("C1".into(), "1.0".into());
     assert!(
         connector
-            .status(&place, Some("is working on your request"))
+            .status(
+                &place,
+                Some("is working on your request"),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
@@ -281,7 +301,11 @@ async fn slack_api_error_response_records_one_call() -> TestResult {
     let place = Place("C1".into(), "1.0".into());
     assert!(
         connector
-            .status(&place, Some("is working on your request"))
+            .status(
+                &place,
+                Some("is working on your request"),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
