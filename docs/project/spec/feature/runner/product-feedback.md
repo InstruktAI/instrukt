@@ -56,6 +56,10 @@ capability-free model calls live in
 - **Command surface:** `instrukt feedback --text <text>` accepts a non-empty,
   tightly size-bounded plain-text observation and sends it as one direct HTTPS
   POST to the global configured feedback destination.
+- **Anonymity envelope:** An outbound submission carries only the submitted
+  plain-text observation and discloses no company, installation, computer,
+  user, or session identity to the collector
+  (`system/policy/public-surface-privacy`).
 - **Destination pinning:** The destination is read exclusively from global
   machine configuration (never from committed `company.yaml`, rendered skills,
   or command-line URL overrides) so tenant repositories and untrusted prompts
@@ -84,11 +88,10 @@ capability-free model calls live in
   supplies receiver demand on that computer alongside existing inbound routes
   (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
 - **Validation and admission:** Accepts `POST` only, enforces a tight payload
-  size ceiling (4–8 KB), validates a minimal JSON payload shape (plain text and
-  optional kind/source cue distinguishing agent-observed friction from
-  human-approved donation), and verifies an optional configured shared secret
-  for private or managed collectors. Edge TLS termination, rate limiting, and
-  abuse filtering remain with the operator's edge proxy under `/hooks/inbound`.
+  size ceiling, validates a minimal JSON payload shape carrying the plain-text
+  observation, and verifies an optional configured shared secret for private or
+  managed collectors. Edge TLS termination, rate limiting, and abuse filtering
+  remain with the operator's edge proxy under `/hooks/inbound`.
 - **Stream isolation:** Accepted submissions are published immediately to a
   dedicated bounded cluster NATS JetStream stream (`INSTRUKT_FEEDBACK` with
   `max_messages` and `max_age` bounds) structurally separate from domain event
@@ -106,8 +109,7 @@ capability-free model calls live in
   the reacting computer (`ingress.reactions`, or the ingress computer when
   unset) with zero public listener, pulling pending submissions from
   `INSTRUKT_FEEDBACK` through a durable JetStream consumer. When no pending
-  submissions exist, the run finishes silently without invoking a model or
-  sending an empty digest (`sdlc/policy/outside-call-cost`).
+  submissions exist, no model call is made (`sdlc/policy/outside-call-cost`).
 - **Capability-free synthesis:** Invokes the configured capability-free model
   client (`project/instrukt/spec/feature/screening/capability-free-calls`) with
   zero tools and no `instrukt is-safe` pre-pass (because output goes directly
@@ -158,14 +160,12 @@ Then the receiver rejects it without publishing
 
 ```gherkin
 Given pending feedback submissions are queued in the cluster feedback stream
-And the reacting computer is configured with a capability-free model endpoint and a platform administrator delivery target
+And the reacting computer is configured with a capability-free model endpoint and operator notification delivery
 When the nightly feedback curation run executes
 Then it pulls the pending submissions, synthesizes them through a capability-free model call into one plain Markdown digest grouped by owning domain, distinguishing structural friction from human-approved donations, preserving original observations alongside synthesis, and including a short filtered-out tail
 And it delivers the digest to the platform administrator and acknowledges the consumed submissions only after delivery succeeds
 But when digest delivery fails
 Then the consumed submissions remain unacknowledged for the next run
-And when no submissions are pending
-Then the run finishes without invoking a model or sending a digest
 ```
 
 ## Known caveats
