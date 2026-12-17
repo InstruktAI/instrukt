@@ -6039,20 +6039,36 @@ fn native_issue_idle_pass_and_refusal_cost_discipline() {
 }
 
 #[test]
-fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating() {
+fn group_target_bound_to_pull_request_in_moved_repo_is_refused_without_mutating() {
+    const MOVED_REPO: &str = "acme/moved";
     let project = Project::new();
     project
         .github
         .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
         .unwrap();
+    project.create(
+        "pr-bound-parent",
+        "feature",
+        "Parent reflected in old repo.",
+    );
+    project.tick();
+    let old_parent_num = issue_by_title(&project, "pr-bound-parent")["number"]
+        .as_u64()
+        .unwrap();
 
-    // 1. Target pointing to a pull request is rejected before any sub-issue POST.
+    // Move the project's configured repository to acme/moved where the same
+    // issue number (#1) is a pull request, not an issue.
+    project.github.add_repo(MOVED_REPO).unwrap();
+    project
+        .github
+        .set_issue_types(MOVED_REPO, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
     let pr_number = project
         .github
         .seed_pull_request(
-            REPOSITORY,
+            MOVED_REPO,
             crate::common::github::IssueSeed {
-                title: "Existing PR".into(),
+                title: "Existing PR in moved repo".into(),
                 body: String::new(),
                 labels: Vec::new(),
                 closed: false,
@@ -6060,35 +6076,19 @@ fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating()
             },
         )
         .unwrap();
-    let pr_id = project
-        .github
-        .issue(REPOSITORY, pr_number)
+    assert_eq!(pr_number, old_parent_num);
+    let layer = project.repo.path().join("instrukt.yaml");
+    let moved_config = std::fs::read_to_string(&layer)
         .unwrap()
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    project.create("pr-bound-parent", "feature", "Parent bound to a PR.");
-    project.tick();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        project.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let pr_todo_id: String = db
-        .query_row(
-            "SELECT id FROM todos WHERE slug = 'pr-bound-parent'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    db.execute(
-        "UPDATE reflections SET issue_number = ?1, issue_id = ?2, native_issue = NULL WHERE todo_id = ?3",
-        instrukt_core::state_db::rusqlite::params![pr_number, pr_id, pr_todo_id],
-    )
-    .unwrap();
+        .replace(REPOSITORY, MOVED_REPO);
+    std::fs::write(&layer, moved_config).unwrap();
+    project.repo.commit("config: move reflection repository");
+    project.env.run(project.repo.path(), ["sync"]).success();
+
     project.ok([
         "create",
         "child-of-pr",
-        "Child grouped under a PR-bound parent.",
+        "Child grouped under a parent whose number is a PR in the moved repo.",
         "--kind",
         "change",
         "--approved",
@@ -6101,7 +6101,7 @@ fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating()
             .github
             .requests_to(
                 "POST",
-                &format!("/repos/{REPOSITORY}/issues/{pr_number}/sub_issues"),
+                &format!("/repos/{MOVED_REPO}/issues/{pr_number}/sub_issues"),
             )
             .unwrap()
             .is_empty(),
@@ -6112,15 +6112,21 @@ fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating()
         reflection_line(&pr_child_show),
         @"reflection: pending: GitHub refused group link to `pr-bound-parent`: issue #1 is a pull request, not an issue"
     );
+}
 
-    // 2. Old parent number whose numeric id no longer matches the confirmed binding
-    //    must not receive DELETE /sub_issue and keeps the failed cleanup visible.
+#[test]
+fn stale_parent_identity_mismatch_refuses_detach_without_mutating() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
     project.create("old-parent", "feature", "Original parent.");
     project.tick();
     project.ok([
         "create",
         "detached-child",
-        "Child whose old parent identity changes.",
+        "Child whose old parent identity changes on GitHub.",
         "--kind",
         "change",
         "--approved",
@@ -6128,39 +6134,31 @@ fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating()
         "old-parent",
     ]);
     project.tick();
-    let old_parent_num = issue_by_title(&project, "old-parent")["number"]
-        .as_u64()
-        .unwrap();
-    let child_todo_id: String = db
-        .query_row(
-            "SELECT id FROM todos WHERE slug = 'detached-child'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let raw_native: String = db
-        .query_row(
-            "SELECT native_issue FROM reflections WHERE todo_id = ?1",
-            [&child_todo_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let mut parsed: Value = serde_json::from_str(&raw_native).unwrap();
-    let recorded_id = parsed["parent"]["issue"]["id"].as_u64().unwrap();
-    parsed["parent"]["issue"]["id"] = serde_json::json!(recorded_id + 999);
-    db.execute(
-        "UPDATE reflections SET native_issue = ?1 WHERE todo_id = ?2",
-        instrukt_core::state_db::rusqlite::params![parsed.to_string(), child_todo_id],
-    )
-    .unwrap();
-    // Clear old-parent's native_issue so its endpoint is unverified and must be revalidated.
-    db.execute(
-        "UPDATE reflections SET native_issue = NULL WHERE todo_id = (SELECT id FROM todos WHERE slug = 'old-parent')",
-        [],
-    )
-    .unwrap();
+    let old_parent = issue_by_title(&project, "old-parent");
+    let old_parent_num = old_parent["number"].as_u64().unwrap();
+    let old_parent_id = old_parent["id"].as_u64().unwrap();
 
+    // Ungroup locally while GitHub's GET /issues/{old_parent_num} reports a
+    // different numeric REST id for that issue number.
     project.ok(["update", "detached-child", "--group", ""]);
+    project
+        .github
+        .respond_once(
+            "GET",
+            &format!("/issues/{old_parent_num}"),
+            CannedResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "number": old_parent_num,
+                    "id": old_parent_id + 999,
+                    "title": "Different remote issue",
+                    "state": "open",
+                    "labels": []
+                }),
+            },
+        )
+        .unwrap();
     project.tick();
     assert!(
         project
@@ -6176,7 +6174,7 @@ fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating()
     let detached_show = project.ok(["show", "detached-child"]);
     insta::assert_snapshot!(
         reflection_line(&detached_show),
-        @"reflection: pending: GitHub refused removing group link from `old-parent`: issue #4 does not match recorded issue identity in this repository"
+        @"reflection: pending: GitHub refused removing group link from `old-parent`: issue #1 does not match recorded issue identity in this repository"
     );
 }
 
