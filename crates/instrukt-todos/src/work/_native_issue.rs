@@ -389,10 +389,18 @@ pub(crate) fn settled_kind_label_choice(state: &NativeIssueState, kind: TodoKind
 }
 
 /// Updates `state.kind` from a fresh inbound issue snapshot:
-/// - An observed matching type confirms `Applied` (superseding cached `Unavailable`).
-/// - A confirmed `Applied` type that changed or cleared on GitHub reopens
-///   `state.kind = None` so `native_sync_owed` re-applies it on flush without
-///   forcing a body/labels PATCH when presentation is unchanged.
+/// - When GitHub reports the expected type and `state` is empty or bound to
+///   `(repository, issue)`, binds `state.source` and confirms `Applied`
+///   (superseding cached `Unavailable`).
+/// - When `state` is bound to `(repository, issue)` and GitHub does not report
+///   the expected type:
+///   - A confirmed `Applied` type that changed or cleared on GitHub reopens
+///     `state.kind = None` so `native_sync_owed` re-applies it on flush without
+///     forcing a body/labels PATCH when presentation is unchanged.
+///   - A settled `Unavailable` state reopens `state.kind = None` whenever
+///     GitHub reports any non-matching remote Issue Type so `reconcile_kind`
+///     clears the contradicting type on flush; an absent remote type leaves
+///     `Unavailable` settled.
 pub(crate) fn observe_remote_type(
     state: &mut NativeIssueState,
     repository: &str,
