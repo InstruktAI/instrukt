@@ -4,12 +4,141 @@
 //! command's check of the graph it read and its transaction's check of the
 //! graph it commits to apply the same ones.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use instrukt_core::ids::TodoSlug;
 
 use super::_model::{TodoId, TodoRecord};
 use crate::evidence::TodoStatus;
+
+/// Whether a record in `status` counts as a current member of its group
+/// (`dependencies-and-holds`): withdrawal takes a child out immediately, even
+/// while recovery is possible; active, iceboxed, structural-holder and
+/// delivered children all count.
+pub(crate) fn counts_as_member(status: TodoStatus) -> bool {
+    match status {
+        TodoStatus::Active
+        | TodoStatus::Iceboxed
+        | TodoStatus::StructuralHolder
+        | TodoStatus::Delivered => true,
+        TodoStatus::Removed => false,
+    }
+}
+
+/// Compact project membership node for structural-holder completion
+/// (`dependencies-and-holds`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupNode {
+    pub id: TodoId,
+    pub status: TodoStatus,
+    pub group: Option<TodoId>,
+}
+
+impl GroupNode {
+    pub(crate) fn of(record: &TodoRecord) -> Self {
+        Self {
+            id: record.id.clone(),
+            status: record.status,
+            group: record.group.as_ref().map(|g| g.id.clone()),
+        }
+    }
+}
+
+/// The holder identities in the upward group chains starting at `seeds` (each
+/// seed itself plus every ancestor reachable through `group`).
+pub(crate) fn ancestor_chains(nodes: &[GroupNode], seeds: &[TodoId]) -> BTreeSet<TodoId> {
+    let by_id: BTreeMap<&TodoId, &GroupNode> = nodes.iter().map(|n| (&n.id, n)).collect();
+    let mut allowed = BTreeSet::new();
+    for seed in seeds {
+        let mut current = Some(seed);
+        while let Some(id) = current {
+            if !allowed.insert(id.clone()) {
+                break;
+            }
+            current = by_id.get(id).and_then(|node| node.group.as_ref());
+        }
+    }
+    allowed
+}
+
+/// The structural holders in `nodes` that qualify to transition to `Delivered`
+/// through their counted children, innermost first and independent of slice
+/// order (`dependencies-and-holds`).
+///
+/// Only `StructuralHolder` rows with at least one counted member (`!Removed`)
+/// and zero blocking members (`Active`, `Iceboxed`, or unresolved
+/// `StructuralHolder`) transition, each at most once. Holders in `protected`
+/// (open withdrawal intent) stay open and keep their ancestors waiting. When
+/// `scope` is `Some`, only holders in `scope` may transition.
+pub(crate) fn completable_holders(
+    nodes: &[GroupNode],
+    protected: &BTreeSet<TodoId>,
+    scope: Option<&BTreeSet<TodoId>>,
+) -> Vec<TodoId> {
+    let index_by_id: BTreeMap<&TodoId, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, node)| (&node.id, idx))
+        .collect();
+    let mut total_members = vec![0usize; nodes.len()];
+    let mut blocking_members = vec![0usize; nodes.len()];
+    for node in nodes {
+        if !counts_as_member(node.status) {
+            continue;
+        }
+        let Some(parent_id) = &node.group else {
+            continue;
+        };
+        let Some(&parent_idx) = index_by_id.get(parent_id) else {
+            continue;
+        };
+        // Non-empty membership is tracked separately from blocking count so an
+        // empty or all-removed holder never completes vacuously.
+        total_members[parent_idx] += 1;
+        match node.status {
+            TodoStatus::Delivered => {}
+            TodoStatus::Active | TodoStatus::Iceboxed | TodoStatus::StructuralHolder => {
+                blocking_members[parent_idx] += 1;
+            }
+            TodoStatus::Removed => {}
+        }
+    }
+
+    let is_eligible = |idx: usize, blocking: &[usize]| -> bool {
+        let node = &nodes[idx];
+        node.status == TodoStatus::StructuralHolder
+            && !protected.contains(&node.id)
+            && scope.is_none_or(|allowed| allowed.contains(&node.id))
+            && total_members[idx] > 0
+            && blocking[idx] == 0
+    };
+
+    let mut queued = vec![false; nodes.len()];
+    let mut queue = VecDeque::new();
+    for &idx in index_by_id.values() {
+        if is_eligible(idx, &blocking_members) {
+            queued[idx] = true;
+            queue.push_back(idx);
+        }
+    }
+
+    let mut completed = Vec::new();
+    while let Some(idx) = queue.pop_front() {
+        completed.push(nodes[idx].id.clone());
+        let Some(parent_id) = &nodes[idx].group else {
+            continue;
+        };
+        let Some(&parent_idx) = index_by_id.get(parent_id) else {
+            continue;
+        };
+        blocking_members[parent_idx] = blocking_members[parent_idx].saturating_sub(1);
+        if !queued[parent_idx] && is_eligible(parent_idx, &blocking_members) {
+            queued[parent_idx] = true;
+            queue.push_back(parent_idx);
+        }
+    }
+    completed
+}
 
 /// A todo as the waiting graph sees it (`dependencies-and-holds`): its
 /// prerequisites, its group, and whether it is a structural holder, which
@@ -152,5 +281,153 @@ mod tests {
             holder(node("hold", &[], None)),
         ];
         assert_eq!(first_cycle(&graph, &[graph[0].id.clone()]), None);
+    }
+
+    fn gid(tag: &str) -> TodoId {
+        let byte = tag.as_bytes()[0];
+        let second = tag.as_bytes().get(1).copied().unwrap_or(byte);
+        TodoId::parse(&format!("{byte:02x}{second:02x}").repeat(8)).unwrap()
+    }
+
+    fn gnode(tag: &str, status: TodoStatus, group: Option<&str>) -> GroupNode {
+        GroupNode {
+            id: gid(tag),
+            status,
+            group: group.map(gid),
+        }
+    }
+
+    #[test]
+    fn nested_holders_complete_bottom_up_regardless_of_input_order_and_idempotently() {
+        let mut forward = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
+            gnode("in", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("c1", TodoStatus::Delivered, Some("in")),
+            gnode("c2", TodoStatus::Delivered, Some("ou")),
+        ];
+        let reversed: Vec<GroupNode> = forward.iter().rev().cloned().collect();
+        let none = BTreeSet::new();
+
+        let first = completable_holders(&forward, &none, None);
+        assert_eq!(first, vec![gid("in"), gid("ou")]);
+        assert_eq!(completable_holders(&reversed, &none, None), first);
+
+        // Applying Delivered to returned holders yields an empty second pass.
+        for node in &mut forward {
+            if first.contains(&node.id) {
+                node.status = TodoStatus::Delivered;
+            }
+        }
+        assert!(completable_holders(&forward, &none, None).is_empty());
+    }
+
+    #[test]
+    fn empty_and_all_removed_subtrees_stay_open_and_block_ancestors() {
+        let none = BTreeSet::new();
+        let nodes = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
+            gnode("em", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("rm", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("r1", TodoStatus::Removed, Some("rm")),
+            gnode("d1", TodoStatus::Delivered, Some("ou")),
+        ];
+        assert!(completable_holders(&nodes, &none, None).is_empty());
+        assert!(!counts_as_member(TodoStatus::Removed));
+        assert!(counts_as_member(TodoStatus::Delivered));
+        assert!(counts_as_member(TodoStatus::Active));
+        assert!(counts_as_member(TodoStatus::Iceboxed));
+        assert!(counts_as_member(TodoStatus::StructuralHolder));
+    }
+
+    #[test]
+    fn mixed_siblings_and_blocked_inner_groups_require_all_counted_members_delivered() {
+        let none = BTreeSet::new();
+        // Delivered + Removed completes; Active or Iceboxed blocks.
+        let mixed_with_removed = vec![
+            gnode("h1", TodoStatus::StructuralHolder, None),
+            gnode("d1", TodoStatus::Delivered, Some("h1")),
+            gnode("r1", TodoStatus::Removed, Some("h1")),
+        ];
+        assert_eq!(
+            completable_holders(&mixed_with_removed, &none, None),
+            vec![gid("h1")]
+        );
+
+        for blocking in [TodoStatus::Active, TodoStatus::Iceboxed] {
+            let blocked_inner = vec![
+                gnode("ou", TodoStatus::StructuralHolder, None),
+                gnode("in", TodoStatus::StructuralHolder, Some("ou")),
+                gnode("d1", TodoStatus::Delivered, Some("in")),
+                gnode("b1", blocking, Some("in")),
+                gnode("d2", TodoStatus::Delivered, Some("ou")),
+            ];
+            assert!(completable_holders(&blocked_inner, &none, None).is_empty());
+        }
+    }
+
+    #[test]
+    fn moved_members_complete_source_group_and_block_destination_group() {
+        let none = BTreeSet::new();
+        // Moving active child `m1` from `h1` to `h2` leaves `h1` with only delivered `d1`
+        // while `h2` gains an active blocker.
+        let nodes = vec![
+            gnode("h1", TodoStatus::StructuralHolder, None),
+            gnode("h2", TodoStatus::StructuralHolder, None),
+            gnode("d1", TodoStatus::Delivered, Some("h1")),
+            gnode("d2", TodoStatus::Delivered, Some("h2")),
+            gnode("m1", TodoStatus::Active, Some("h2")),
+        ];
+        let scope = ancestor_chains(&nodes, &[gid("h1"), gid("h2")]);
+        assert_eq!(
+            completable_holders(&nodes, &none, Some(&scope)),
+            vec![gid("h1")]
+        );
+    }
+
+    #[test]
+    fn scoped_chains_ignore_unrelated_qualifying_holders_and_unknown_parents() {
+        let none = BTreeSet::new();
+        let nodes = vec![
+            gnode("u1", TodoStatus::StructuralHolder, None),
+            gnode("ud", TodoStatus::Delivered, Some("u1")),
+            gnode("t1", TodoStatus::StructuralHolder, None),
+            gnode("td", TodoStatus::Delivered, Some("t1")),
+            gnode("or", TodoStatus::Delivered, Some("zz")),
+        ];
+        let scope = ancestor_chains(&nodes, &[gid("t1")]);
+        assert_eq!(
+            completable_holders(&nodes, &none, Some(&scope)),
+            vec![gid("t1")]
+        );
+        // Unscoped catches both qualifying holders and ignores unknown parent `zz`.
+        assert_eq!(
+            completable_holders(&nodes, &none, None),
+            vec![gid("t1"), gid("u1")]
+        );
+    }
+
+    #[test]
+    fn protected_holders_stay_open_and_keep_ancestors_waiting_and_cycles_never_complete() {
+        let nested = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
+            gnode("in", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("d1", TodoStatus::Delivered, Some("in")),
+        ];
+        let inner_protected = BTreeSet::from([gid("in")]);
+        assert!(completable_holders(&nested, &inner_protected, None).is_empty());
+
+        let outer_protected = BTreeSet::from([gid("ou")]);
+        assert_eq!(
+            completable_holders(&nested, &outer_protected, None),
+            vec![gid("in")]
+        );
+
+        // Two holders grouped under each other (or self-grouped) never complete.
+        let cyclic = vec![
+            gnode("a1", TodoStatus::StructuralHolder, Some("b1")),
+            gnode("b1", TodoStatus::StructuralHolder, Some("a1")),
+            gnode("s1", TodoStatus::StructuralHolder, Some("s1")),
+        ];
+        assert!(completable_holders(&cyclic, &BTreeSet::new(), None).is_empty());
     }
 }

@@ -602,6 +602,27 @@ impl Work {
             )));
         }
         let id = s.items[index].record.id.clone();
+        // A child restored after its group completed (or already qualifies for
+        // completion) returns ungrouped without reopening delivered work. The
+        // transaction rechecks this against live rows under the writer lock.
+        let detach_group = if let Some(parent) = s.items[index].record.group.clone() {
+            match s.record_by_id(&parent.id).map(|record| record.status) {
+                Some(TodoStatus::Delivered) => true,
+                Some(TodoStatus::StructuralHolder) => {
+                    let group_nodes: Vec<super::_graph::GroupNode> = s
+                        .items
+                        .iter()
+                        .map(|it| super::_graph::GroupNode::of(&it.record))
+                        .collect();
+                    super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None)
+                        .contains(&parent.id)
+                        && s.store.withdrawal_intent(&parent.id)?.is_none()
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
         s.commit_with(
             "reactivated",
             |s| {
@@ -611,6 +632,9 @@ impl Work {
                     .take()
                     .map_or(TodoStatus::Active, |removal| removal.from);
                 record.status = from;
+                if detach_group {
+                    record.group = None;
+                }
                 s.items[index].reflection.etag = None;
                 Ok(())
             },
@@ -1745,13 +1769,31 @@ fn join_group(
             parent.slug
         )));
     }
-    let holder = &mut s.items[p].record;
-    match holder.status {
-        TodoStatus::StructuralHolder => {}
+    let holder_status = s.items[p].record.status;
+    match holder_status {
+        TodoStatus::StructuralHolder => {
+            s.refuse_withdrawing(p)?;
+            // Refuse attaching to a still-open holder that already qualifies
+            // for completion so a filing cannot defeat catch-up before the
+            // next runner pass.
+            let group_nodes: Vec<super::_graph::GroupNode> = s
+                .items
+                .iter()
+                .map(|it| super::_graph::GroupNode::of(&it.record))
+                .collect();
+            if super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None)
+                .contains(&parent.id)
+            {
+                return Err(WorkError::refused(format!(
+                    "`{}` has already completed through its delivered children; a completed group admits no new members",
+                    s.items[p].record.slug
+                )));
+            }
+        }
         TodoStatus::Active | TodoStatus::Iceboxed => {
             // Its pending documentation moves to its first child once the
             // whole change is checked and saved (see `Session::commit`).
-            s.pending_transfer = Some((holder.slug.clone(), child.slug.clone()));
+            s.pending_transfer = Some((s.items[p].record.slug.clone(), child.slug.clone()));
             let holder = &mut s.items[p].record;
             holder.status = TodoStatus::StructuralHolder;
             holder.claim = None;
@@ -1766,7 +1808,7 @@ fn join_group(
         _ => {
             return Err(WorkError::refused(format!(
                 "`{}` cannot become a group: only work still before prepared, or an existing holder, holds children",
-                holder.slug
+                s.items[p].record.slug
             )));
         }
     }

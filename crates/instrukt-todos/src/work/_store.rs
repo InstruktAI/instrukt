@@ -1002,13 +1002,30 @@ impl Store {
             live.reflection.pending = true;
             save_in(tx, path, &live)?;
             super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, id.as_str())?;
+            let completed_holders = if let Some(parent) = &before.group {
+                let nodes = load_project_nodes(tx, path, project)?;
+                complete_holders_in_tx(
+                    tx,
+                    path,
+                    project,
+                    &nodes,
+                    Some(std::slice::from_ref(&parent.id)),
+                    &[],
+                )?
+            } else {
+                Vec::new()
+            };
             fleet_record(
                 tx,
                 path,
                 project,
                 &self.home,
                 at,
-                [(Some(&before), &live.record)],
+                std::iter::once((Some(&before), &live.record)).chain(
+                    completed_holders
+                        .iter()
+                        .map(|(prior, after)| (Some(prior), &after.record)),
+                ),
             )?;
             Ok(Completed::Withdrawn(Box::new(written(tx, path, id)?)))
         })
@@ -1082,51 +1099,165 @@ pub(crate) fn admit(
     })
 }
 
+/// Compact project row for waiting-graph and group-completion checks inside a
+/// transaction.
+pub(crate) struct ProjectNode {
+    pub id: TodoId,
+    pub slug: TodoSlug,
+    pub status: TodoStatus,
+    pub group: Option<TodoId>,
+}
+
+impl ProjectNode {
+    pub(crate) fn as_group_node(&self) -> super::_graph::GroupNode {
+        super::_graph::GroupNode {
+            id: self.id.clone(),
+            status: self.status,
+            group: self.group.clone(),
+        }
+    }
+}
+
+/// Compact project rows (`id`, `slug`, `status`, `group_id`) as `tx` holds
+/// them, in identity order.
+pub(crate) fn load_project_nodes(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<Vec<ProjectNode>, WorkError> {
+    let sql = StateDbError::sqlite(path);
+    let mut rows = tx
+        .prepare("SELECT id, slug, status, group_id FROM todos WHERE project = ?1 ORDER BY id")
+        .map_err(&sql)?;
+    let found = rows
+        .query_map(params![project.as_str()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(&sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(&sql)?;
+    let mut nodes = Vec::with_capacity(found.len());
+    for (id, slug, status, group) in found {
+        nodes.push(ProjectNode {
+            id: TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity"))?,
+            slug: TodoSlug::parse(&slug).map_err(|e| invalid(path, e.to_string()))?,
+            status: value_of::<TodoStatus>(path, &status)?,
+            group: group
+                .map(|g| TodoId::parse(&g).ok_or_else(|| invalid(path, "a todo identity")))
+                .transpose()?,
+        });
+    }
+    Ok(nodes)
+}
+
+/// Every todo identity of `project` with an open withdrawal intent in `tx`.
+pub(crate) fn load_withdrawing_ids(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<std::collections::BTreeSet<TodoId>, WorkError> {
+    let sql = StateDbError::sqlite(path);
+    let mut stmt = tx
+        .prepare(
+            "SELECT w.todo_id FROM withdrawal_intents w
+             JOIN todos t ON t.id = w.todo_id
+             WHERE t.project = ?1",
+        )
+        .map_err(&sql)?;
+    let ids = stmt
+        .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
+        .map_err(&sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(&sql)?;
+    ids.into_iter()
+        .map(|id| TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity")))
+        .collect()
+}
+
+/// Completes qualifying structural holders of `project` inside `tx` using the
+/// already-loaded compact `nodes`: when `seeds` is `Some`, only holders on the
+/// upward group chains of `seeds` are considered; when `None`, every open
+/// holder in the project is evaluated.
+///
+/// Holders in `already_advanced` had their revision bumped by the enclosing
+/// command and transition to `Delivered` without a second revision bump.
+/// Returns `(before, written)` for each transitioned holder.
+pub(crate) fn complete_holders_in_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+    nodes: &[ProjectNode],
+    seeds: Option<&[TodoId]>,
+    already_advanced: &[TodoId],
+) -> Result<Vec<(TodoRecord, LocalItem)>, WorkError> {
+    let group_nodes: Vec<super::_graph::GroupNode> =
+        nodes.iter().map(ProjectNode::as_group_node).collect();
+    let scope = seeds.map(|s| super::_graph::ancestor_chains(&group_nodes, s));
+    if scope
+        .as_ref()
+        .is_some_and(std::collections::BTreeSet::is_empty)
+    {
+        return Ok(Vec::new());
+    }
+    let protected = load_withdrawing_ids(tx, path, project)?;
+    let to_complete = super::_graph::completable_holders(&group_nodes, &protected, scope.as_ref());
+    if to_complete.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut completed = Vec::with_capacity(to_complete.len());
+    for holder_id in to_complete {
+        let Some(mut live) = load_own(tx, path, project, &holder_id)? else {
+            continue;
+        };
+        if live.record.status != TodoStatus::StructuralHolder {
+            continue;
+        }
+        let before = live.record.clone();
+        live.record.status = TodoStatus::Delivered;
+        if !already_advanced.contains(&holder_id) {
+            live.record.revision += 1;
+        }
+        live.reflection.pending = true;
+        save_in(tx, path, &live)?;
+        super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, holder_id.as_str())?;
+        let row = written(tx, path, &holder_id)?;
+        completed.push((before, row));
+    }
+    Ok(completed)
+}
+
 /// A cycle of waiting through one of `through` in `project`'s graph as
-/// `tx` holds it: every local row and every listing copy of a todo that is
-/// not one. The slugs from the todo back to itself; `None` when the graph
-/// is acyclic through each of them.
+/// `tx` holds it, reusing compact `project_nodes`. The slugs from the todo
+/// back to itself; `None` when the graph is acyclic through each of them.
 pub(crate) fn cycle_in(
     tx: &Transaction<'_>,
     path: &Path,
     project: &ProjectSlug,
+    project_nodes: &[ProjectNode],
     through: &[TodoId],
 ) -> Result<Option<Vec<TodoSlug>>, WorkError> {
     let sql = StateDbError::sqlite(path);
-    let mut nodes: Vec<WaitNode> = Vec::new();
+    let mut nodes: Vec<WaitNode> = project_nodes
+        .iter()
+        .map(|node| WaitNode {
+            id: node.id.clone(),
+            slug: node.slug.clone(),
+            after: Vec::new(),
+            group: node.group.clone(),
+            holder: node.status == TodoStatus::StructuralHolder,
+            live: matches!(
+                node.status,
+                TodoStatus::Active | TodoStatus::Iceboxed | TodoStatus::StructuralHolder
+            ),
+            local: true,
+        })
+        .collect();
     {
-        let mut rows = tx
-            .prepare("SELECT id, slug, status, group_id FROM todos WHERE project = ?1 ORDER BY id")
-            .map_err(&sql)?;
-        let found = rows
-            .query_map(params![project.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            })
-            .map_err(&sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(&sql)?;
-        for (id, slug, status, group) in found {
-            let status = value_of::<TodoStatus>(path, &status)?;
-            nodes.push(WaitNode {
-                id: TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity"))?,
-                slug: TodoSlug::parse(&slug).map_err(|e| invalid(path, e.to_string()))?,
-                after: Vec::new(),
-                group: group
-                    .map(|g| TodoId::parse(&g).ok_or_else(|| invalid(path, "a todo identity")))
-                    .transpose()?,
-                holder: status == TodoStatus::StructuralHolder,
-                live: matches!(
-                    status,
-                    TodoStatus::Active | TodoStatus::Iceboxed | TodoStatus::StructuralHolder
-                ),
-                local: true,
-            });
-        }
         let mut edges = tx
             .prepare(
                 "SELECT p.todo_id, p.prerequisite_id FROM prerequisites p
