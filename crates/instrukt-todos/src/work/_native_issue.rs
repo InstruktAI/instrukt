@@ -404,7 +404,8 @@ pub(crate) fn observe_remote_type(
             state.kind = Some(NativeKindOutcome::Applied { kind });
         }
     } else if state.is_bound_to(repository, issue)
-        && state.kind == Some(NativeKindOutcome::Applied { kind })
+        && (state.kind == Some(NativeKindOutcome::Applied { kind })
+            || (observed.is_some() && state.kind == Some(NativeKindOutcome::Unavailable { kind })))
     {
         state.kind = None;
     }
@@ -909,8 +910,8 @@ fn reconcile_kind(
                     ),
                 });
             }
-            state.kind = Some(if resp["type"]["name"].as_str() == Some(wanted) {
-                NativeKindOutcome::Applied { kind }
+            if resp["type"]["name"].as_str() == Some(wanted) {
+                state.kind = Some(NativeKindOutcome::Applied { kind });
             } else {
                 // GitHub silently omitted the unsupported type on a valid issue.
                 tracing::warn!(
@@ -921,8 +922,11 @@ fn reconcile_kind(
                     reason = "silent_omission",
                     "GitHub omitted unsupported native Issue Type; falling back to kind label"
                 );
-                NativeKindOutcome::Unavailable { kind }
-            });
+                if resp["type"]["name"].is_string() {
+                    clear_contradicting_type(gh, source, &path)?;
+                }
+                state.kind = Some(NativeKindOutcome::Unavailable { kind });
+            }
             Ok(())
         }
         Err(GitHubError::Invalid { .. }) => {
@@ -935,7 +939,42 @@ fn reconcile_kind(
                 reason = "refused",
                 "GitHub refused native Issue Type; falling back to kind label"
             );
+            if source_snapshot["type"]["name"].is_string() {
+                clear_contradicting_type(gh, source, &path)?;
+            }
             state.kind = Some(NativeKindOutcome::Unavailable { kind });
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn clear_contradicting_type(
+    gh: &GitHub,
+    source: SourceRef<'_>,
+    path: &str,
+) -> Result<(), GitHubError> {
+    match gh.patch(path, &json!({ "type": Value::Null })) {
+        Ok(resp) => {
+            let returned = _reflect::validated_issue_ref(&resp, path)?;
+            if returned != source.issue {
+                return Err(GitHubError::Decode {
+                    path: path.to_owned(),
+                    message: format!(
+                        "type clear answer for issue #{} had mismatched id {}",
+                        source.issue.number, returned.id
+                    ),
+                });
+            }
+            Ok(())
+        }
+        Err(GitHubError::Invalid { .. }) => {
+            tracing::warn!(
+                event = "work_native_type_clear_refused",
+                todo = %source.todo,
+                issue = source.issue.number,
+                "GitHub refused clearing stale native Issue Type"
+            );
             Ok(())
         }
         Err(err) => Err(err),

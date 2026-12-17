@@ -7065,3 +7065,50 @@ fn refused_group_move_detaches_old_parent_without_retrying_refused_target() {
         "unchanged group-move refusal must send 0 repeat requests: {repeat_reqs:?}"
     );
 }
+
+#[test]
+fn changing_kind_to_unsupported_type_clears_stale_remote_issue_type() {
+    let project = Project::new();
+    // Default GitHub organization types (Feature, Bug, Task) lack Change.
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Bug", "Task"])
+        .unwrap();
+
+    project.create("retyped-work", "feature", "Initially a feature.");
+    project.tick();
+    let issue_num = issue_by_title(&project, "retyped-work")["number"]
+        .as_u64()
+        .unwrap();
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        @r#"
+    Some(
+        "Feature",
+    )
+    "#
+    );
+
+    project.ok(["update", "retyped-work", "--kind", "change"]);
+    project.tick();
+
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        None,
+        "falling back to kind:change must clear the stale Feature Issue Type"
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(&project.github.issue(REPOSITORY, issue_num).unwrap().unwrap()),
+        @r#"
+    {
+        "instrukt",
+        "kind:change",
+        "status:active",
+    }
+    "#
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "retyped-work"])),
+        @"reflection: reflected to GitHub"
+    );
+}
