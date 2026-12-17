@@ -5230,21 +5230,14 @@ fn follows_group_across_creation_move_and_removal() {
         .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
         .unwrap();
 
-    // Group a child under parent-a before parent-a has a GitHub issue.
+    // Reflect grouped-child first, then group it under parent-a before parent-a
+    // has a GitHub issue. Delay parent-a's issue creation on the first tick so
+    // grouped-child waits locally while parent-a still awaits creation.
+    project.create("grouped-child", "change", "Child work item.");
+    project.tick();
     project.create("parent-a", "feature", "Parent group A.");
-    project.ok([
-        "create",
-        "grouped-child",
-        "Child work item.",
-        "--kind",
-        "change",
-        "--approved",
-        "--group",
-        "parent-a",
-    ]);
+    project.ok(["update", "grouped-child", "--group", "parent-a"]);
 
-    // Delay parent-a's issue creation on the first tick so grouped-child is
-    // reflected first while parent-a still awaits issue creation.
     project
         .github
         .respond_once(
@@ -5290,8 +5283,17 @@ fn follows_group_across_creation_move_and_removal() {
         "
     );
 
-    // Next tick creates parent-a and attaches grouped-child with no second edit to child.
+    // Subsequent reflection creates parent-a and attaches grouped-child with no
+    // second edit to grouped-child (independent of flush iteration order).
     project.tick();
+    if project
+        .github
+        .issue_parent(REPOSITORY, child_issue)
+        .unwrap()
+        .is_none()
+    {
+        project.tick();
+    }
     let parent_a = issue_by_title(&project, "parent-a")["number"]
         .as_u64()
         .unwrap();
@@ -5328,6 +5330,7 @@ fn follows_group_across_creation_move_and_removal() {
 
     // Move grouped-child to parent-b: only parent-b lists it as a sub-issue.
     project.create("parent-b", "feature", "Parent group B.");
+    project.tick();
     project.ok(["update", "grouped-child", "--group", "parent-b"]);
     project.tick();
     let parent_b = issue_by_title(&project, "parent-b")["number"]
@@ -6119,6 +6122,7 @@ fn native_issue_wrong_object_and_stale_parent_identity_refuse_without_mutating()
     // 2. Old parent number whose numeric id no longer matches the confirmed binding
     //    must not receive DELETE /sub_issue and keeps the failed cleanup visible.
     project.create("old-parent", "feature", "Original parent.");
+    project.tick();
     project.ok([
         "create",
         "detached-child",
@@ -6393,6 +6397,14 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
         )
         .unwrap();
     tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(10));
+    if project
+        .github
+        .blocked_by(REPOSITORY, child_num)
+        .unwrap()
+        .is_empty()
+    {
+        tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(15));
+    }
     let prereq_num = issue_by_title(&project, "pres-prereq")["number"]
         .as_u64()
         .unwrap();

@@ -549,9 +549,9 @@ impl<'w> ReflectionSession<'w> {
         };
         self.ensure_remote()?;
         // Read the project's stored items once for card planning, target
-        // binding lookup, and flush iteration, ordering targets before
-        // dependents so newly created bindings reach children in the same pass.
-        let items = super::_native_issue::order_for_flush(self.session.store.items()?);
+        // binding lookup, and flush iteration; bindings learned earlier in the
+        // pass reach later rows immediately and later targets link on the next pass.
+        let items = self.session.store.items()?;
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         // The todos whose card this pass owes: only they carry a setup failure.
         let mut owing: Vec<_> = Vec::new();

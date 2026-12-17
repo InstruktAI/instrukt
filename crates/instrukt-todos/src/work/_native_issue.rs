@@ -308,65 +308,6 @@ impl TargetCatalog {
     }
 }
 
-/// Orders `items` so targets (`group` parents and `after` prerequisites) are
-/// flushed before their dependents when acyclic, breaking ties by `TodoId`.
-/// Bindings learned earlier in the pass become immediately available to later
-/// rows without depending on random UUID ordering.
-pub(crate) fn order_for_flush(items: Vec<LocalItem>) -> Vec<LocalItem> {
-    let index_by_id: HashMap<TodoId, usize> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| (item.record.id.clone(), idx))
-        .collect();
-    let mut visited = vec![false; items.len()];
-    let mut visiting = vec![false; items.len()];
-    let mut order = Vec::with_capacity(items.len());
-
-    fn visit(
-        idx: usize,
-        items: &[LocalItem],
-        index_by_id: &HashMap<TodoId, usize>,
-        visited: &mut [bool],
-        visiting: &mut [bool],
-        order: &mut Vec<usize>,
-    ) {
-        if visited[idx] || visiting[idx] {
-            return;
-        }
-        visiting[idx] = true;
-        let record = &items[idx].record;
-        if let Some(group) = &record.group
-            && let Some(&target_idx) = index_by_id.get(&group.id)
-        {
-            visit(target_idx, items, index_by_id, visited, visiting, order);
-        }
-        for prereq in &record.after {
-            if let Some(&target_idx) = index_by_id.get(&prereq.id) {
-                visit(target_idx, items, index_by_id, visited, visiting, order);
-            }
-        }
-        visiting[idx] = false;
-        visited[idx] = true;
-        order.push(idx);
-    }
-
-    for idx in 0..items.len() {
-        visit(
-            idx,
-            &items,
-            &index_by_id,
-            &mut visited,
-            &mut visiting,
-            &mut order,
-        );
-    }
-    let mut slots: Vec<Option<LocalItem>> = items.into_iter().map(Some).collect();
-    order
-        .into_iter()
-        .filter_map(|idx| slots[idx].take())
-        .collect()
-}
-
 /// Derives the native-first issue presentation from the reconciled `state` and
 /// current `catalog`:
 /// - `kind:<kind>` is emitted only when `state.kind` settled to `Unavailable`.
