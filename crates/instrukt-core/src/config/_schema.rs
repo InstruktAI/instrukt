@@ -1076,6 +1076,21 @@ runner: {{purge_finished_after: {window}}}
     }
 
     #[test]
+    fn validation_and_the_global_schema_admit_a_fourteen_day_window() {
+        assert_eq!(window_admitted("14d"), (true, true));
+    }
+
+    #[test]
+    fn validation_and_the_global_schema_admit_the_minimum_window() {
+        assert_eq!(window_admitted("1s"), (true, true));
+    }
+
+    #[test]
+    fn validation_refuses_an_unrepresentable_window_that_matches_the_schema_grammar() {
+        assert_eq!(window_admitted("99999999w"), (false, true));
+    }
+
+    #[test]
     fn validation_and_the_global_schema_admit_an_off_window() {
         assert_eq!(window_admitted("off"), (true, true));
     }

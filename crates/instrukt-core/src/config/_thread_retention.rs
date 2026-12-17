@@ -15,49 +15,15 @@ pub const PURGE_FINISHED_AFTER_KEY: &str = "runner.purge_finished_after";
 /// The value that switches thread retention off, and the key's default.
 pub(super) const OFF: &str = "off";
 
-/// The single configuration-owned retention policy, shared by every category.
-struct RetentionPolicy {
-    days: i64,
-}
-const POLICY: RetentionPolicy = RetentionPolicy { days: 90 };
-impl RetentionPolicy {
-    fn window(&self) -> SignedDuration {
-        SignedDuration::from_secs(self.days * 24 * 60 * 60)
-    }
-    fn allowed_values(&self) -> Vec<String> {
-        let seconds = self.window().as_secs();
-        std::iter::once(OFF.to_owned())
-            .chain(
-                [
-                    ('s', 1),
-                    ('m', 60),
-                    ('h', 3600),
-                    ('d', 86400),
-                    ('w', 604800),
-                ]
-                .into_iter()
-                .filter(|(_, scale)| seconds % scale == 0)
-                .map(|(unit, scale)| format!("{}{unit}", seconds / scale)),
-            )
-            .collect()
-    }
-}
-pub(super) fn allowed_values() -> Vec<String> {
-    POLICY.allowed_values()
-}
 pub(super) fn window_contract() -> String {
     format!(
-        "Destructive retention of finished and quiet work uses one shared {}-day window for every dialogue category; set {days}d (or an equivalent whole-unit span), or off to disable purge. Native purge also requires exact current capture, extraction completion and runtime admission.",
-        POLICY.days,
-        days = POLICY.days
+        "Destructive retention of finished and quiet work uses one shared window for every dialogue category; set {WHOLE_UNIT_SPAN_GRAMMAR} within the representable time range, or off to disable purge. Native purge also requires exact current capture, extraction completion and runtime admission."
     )
 }
 
 pub(super) fn upgrade_notice() -> String {
-    format!(
-        "archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: {}d only when capture and extraction are available",
-        POLICY.days
-    )
+    "archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
+        .to_owned()
 }
 
 /// The published grammar of the key, as a JSON Schema pattern; [`parse`]
@@ -80,7 +46,6 @@ pub enum WindowRefusal {
     Grammar,
     /// A span longer than any two instants instrukt can tell apart.
     Unrepresentable,
-    Policy,
 }
 
 /// Shared prose description of the whole-unit duration grammar.
@@ -95,10 +60,6 @@ impl WindowRefusal {
         match self {
             Self::Grammar => format!("expected `off` or {WHOLE_UNIT_SPAN_GRAMMAR}"),
             Self::Unrepresentable => UNREPRESENTABLE_SPAN_REASON.into(),
-            Self::Policy => format!(
-                "destructive retention requires the shared {days}-day policy; explicitly set {days}d or off",
-                days = POLICY.days
-            ),
         }
     }
 }
@@ -150,9 +111,6 @@ pub fn parse(text: &str) -> Result<RetentionWindow, WindowRefusal> {
         SpanRefusal::Grammar => WindowRefusal::Grammar,
         SpanRefusal::Unrepresentable => WindowRefusal::Unrepresentable,
     })?;
-    if span != POLICY.window() {
-        return Err(WindowRefusal::Policy);
-    }
     Ok(RetentionWindow::After(span))
 }
 
@@ -201,18 +159,38 @@ mod tests {
         assert_eq!(parse("off"), Ok(RetentionWindow::Off));
     }
 
-    #[test]
-    fn the_shared_policy_accepts_ninety_days_and_equivalent_units() {
-        for text in ["90d", "2160h", "129600m", "7776000s"] {
-            assert_eq!(parse(text), Ok(RetentionWindow::After(POLICY.window())));
-        }
+    fn after_secs(seconds: i64) -> Result<RetentionWindow, WindowRefusal> {
+        Ok(RetentionWindow::After(SignedDuration::from_secs(seconds)))
     }
 
     #[test]
-    fn shorter_and_longer_windows_cannot_split_the_shared_policy() {
-        for text in ["7d", "2w", "89d", "91d", "13w"] {
-            assert_eq!(parse(text), Err(WindowRefusal::Policy));
-        }
+    fn one_second_is_the_minimum_retention_window() {
+        assert_eq!(parse("1s"), after_secs(1));
+    }
+
+    #[test]
+    fn minutes_scale_to_sixty_seconds_each() {
+        assert_eq!(parse("15m"), after_secs(15 * 60));
+    }
+
+    #[test]
+    fn hours_scale_to_three_thousand_six_hundred_seconds_each() {
+        assert_eq!(parse("12h"), after_secs(12 * 3600));
+    }
+
+    #[test]
+    fn shorter_day_window_is_accepted() {
+        assert_eq!(parse("30d"), after_secs(30 * 24 * 60 * 60));
+    }
+
+    #[test]
+    fn previously_admitted_ninety_day_equivalent_stays_accepted() {
+        assert_eq!(parse("2160h"), after_secs(90 * 24 * 60 * 60));
+    }
+
+    #[test]
+    fn weeks_longer_than_ninety_days_are_accepted() {
+        assert_eq!(parse("14w"), after_secs(14 * 7 * 24 * 60 * 60));
     }
 
     #[test]
