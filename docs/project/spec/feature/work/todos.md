@@ -89,7 +89,7 @@ The questions, each with the sources it names:
 
 | Question | What the filer faces |
 | --- | --- |
-| Fix in context or file | Is the repair documentation-only, or a bounded code change of about five minutes: the approach known, the edit bounded, needing neither a plan, a builder nor a handoff (`sdlc/policy/todo-creation-discipline`)? Then the filer makes it at once in a short-lived one-off worktree and nothing is filed; finding it supplies the authority. A change whose correctness is contested belongs in the lifecycle. A company's agent never holds repair authority: for it the answer is always to report. |
+| Fix in context or file | Is the repair documentation-only, or a bounded code change of about five minutes: the approach known, the edit bounded, needing neither a plan, a builder nor a handoff (`general/policy/commits`)? Then the filer makes it at once in a short-lived one-off worktree and nothing is filed; finding it supplies the authority. A change whose correctness is contested belongs in the lifecycle. A company's agent never holds repair authority: for it the answer is always to report. |
 | Bug or change | Which current contract does the behaviour break? A failure shows that something happened, not that it is wrong. Where no current contract states otherwise it is not a bug: file a change with `instrukt todo create <slug> <content> --kind change --approved` only when the behaviour is wanted, and otherwise file nothing. A report whose premise is that nothing followed up first establishes whether the sanctioned recovery was attempted. |
 | Validity | Has the intended outcome converged? A todo enters the lifecycle once its outcome has converged (`sdlc/policy/todo-creation-discipline`); contracts still to be written or reviewed are preparation work and never delay filing. An outcome still forming is not filed through this door yet. |
 | Evidence | An occurrence or a dangerous path in hand (`sdlc/concept/defect-evidence`). The report puts the observations and their addresses first, and keeps any causal account apart from them: each transition with its evidence, the alternatives checked and what remains unknown, or that the cause is not established. |
@@ -250,6 +250,13 @@ slug; a live same-slug entry prevents ambiguous restoration. Removal does not
 erase the associated GitHub issue or its history. The withdrawing agent
 removes that slug's pending documentation markers in a doc commit; withdrawal
 does not remove them automatically.
+
+The delivered listing and the retained record by identity include groups
+completed through their children under
+`project/instrukt/spec/feature/work/dependencies-and-holds`. Their evidence
+is the retained child membership and the children's deliveries. Each child
+keeps its own commit or task outcome. The group has no delivery commit of
+its own and its earlier workspace remains outside worktree reclamation.
 
 `instrukt todo deliver <slug> --commit <sha>` records the confirmed completion evidence.
 Repository-work delivery requires the actual delivered commit, supplied by the

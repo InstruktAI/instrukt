@@ -23,6 +23,23 @@ pub(crate) enum Fetched {
     Fresh { body: Value, etag: Option<String> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestMethod {
+    Post,
+    Patch,
+    Delete,
+}
+
+impl RestMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Post => "POST",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
 /// A client for one repository backed by [`octocrab::Octocrab`].
 pub(crate) struct GitHub {
     client: std::cell::RefCell<Option<(String, octocrab::Octocrab)>>,
@@ -363,21 +380,25 @@ impl GitHub {
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, GitHubError> {
-        self.send_to("POST", path, self.repo_route(path), Some(body))
+        self.send_to(RestMethod::Post, path, self.repo_route(path), Some(body))
     }
 
     pub fn patch(&self, path: &str, body: &Value) -> Result<Value, GitHubError> {
-        self.send_to("PATCH", path, self.repo_route(path), Some(body))
+        self.send_to(RestMethod::Patch, path, self.repo_route(path), Some(body))
+    }
+
+    pub fn delete(&self, path: &str, body: Option<&Value>) -> Result<Value, GitHubError> {
+        self.send_to(RestMethod::Delete, path, self.repo_route(path), body)
     }
 
     /// Account-scoped REST operation on the configured API origin.
     pub fn post_api(&self, path: &str, body: &Value) -> Result<Value, GitHubError> {
-        self.send_to("POST", path, path.to_owned(), Some(body))
+        self.send_to(RestMethod::Post, path, path.to_owned(), Some(body))
     }
 
     fn send_to(
         &self,
-        method: &'static str,
+        method: RestMethod,
         path: &str,
         route: String,
         body: Option<&Value>,
@@ -387,17 +408,19 @@ impl GitHub {
         let meter = self.meter();
         let call_key = self.call_key();
         let started = Instant::now();
-        let (status, answer) = self.call(method, path, async move {
+        let verb = method.as_str();
+        let (status, answer) = self.call(verb, path, async move {
             let raw = match method {
-                "POST" => crab._post(route, payload.as_ref()).await,
-                _ => crab._patch(route, payload.as_ref()).await,
+                RestMethod::Post => crab._post(route, payload.as_ref()).await,
+                RestMethod::Patch => crab._patch(route, payload.as_ref()).await,
+                RestMethod::Delete => crab._delete(route, payload.as_ref()).await,
             };
             let response = meter_raw_response(&meter, &call_key, raw)?;
             let status = response.status().as_u16();
             let response = octocrab::map_github_error(response).await?;
             Ok((status, crab.body_to_string(response).await?))
         })?;
-        log(status, method, path, started);
+        log(status, verb, path, started);
         if answer.trim().is_empty() {
             return Ok(Value::Null);
         }

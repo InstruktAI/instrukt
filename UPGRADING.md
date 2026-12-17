@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-### Outside contribution intake and adoption (global config v17, project config v10, state v61)
+### Outside contribution intake and adoption (global config v19, project config v10, state v63)
 
 Opted-in projects can now evaluate outside pull requests with model-free checks
 (`instrukt/contribution-bar`), untrusted-text screening, and a tool-less
@@ -13,9 +13,9 @@ Intake stays disabled on every project until explicitly declared.
    Run `instrukt install --check` first to inspect pending conversions, then
    `instrukt install`. Installation backs up the existing configuration and
    database under `~/.instrukt/backups/pre-migrate-<time>/` before advancing:
-   - global configuration `~/.instrukt/instrukt.yaml` from `schema_version: 16`
-     to `schema_version: 17` (admitting optional `runner.contribution_hosts`);
-   - state database `~/.instrukt/state/instrukt.db` from schema `v60` to `v61`
+   - global configuration `~/.instrukt/instrukt.yaml` from `schema_version: 18`
+     to `schema_version: 19` (admitting optional `runner.contribution_hosts`);
+   - state database `~/.instrukt/state/instrukt.db` from schema `v62` to `v63`
      (adding `contribution_settlements`, the `'contribution'` read-head channel
      with `contribution_coordinates`, `WorktreeResolution`, and
      `AdoptedContribution`).
@@ -67,9 +67,35 @@ Intake stays disabled on every project until explicitly declared.
    todos, and outstanding disposition reflections intact under a compatible
    reader, and reconcile remote receipts before resuming. Use the
    `backups/pre-migrate-*` backup and forward repair without overwriting newer
-   records, and never run a pre-v61 reader against a v61 database. Reversion
+   records, and never run a pre-v63 reader against a v63 database. Reversion
    cannot recall data, notices, or reliance already sent externally.
 
+### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
+
+Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
+same effort, in the same place in its order, except `architect`, which keeps
+Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
+the candidates it sets. To keep Fable 5.2 in a role, name it in your own
+`roles.<role>.candidates` with `instrukt config patch --agents`.
+
+### Review the thread retention window before upgrading
+
+Check `runner.purge_finished_after` in the global configuration before the
+upgraded runner starts. A duration left in the file after an earlier release
+rejected it can now enable deletion. Set it to `off` if you are unsure.
+An omitted setting stays off. An earlier archive preference still converts
+to off.
+
+Use `instrukt config schema --global runner.purge_finished_after` to check
+the units and `instrukt config validate --global` to check the chosen value.
+The same window applies to dialogue and background work. A short window
+can allow deletion of existing threads on the next maintenance pass.
+Keep an independent runtime backup if you need to resume those threads.
+
+To stop further selection or before returning to an older release, set
+the window to `off` and validate the global configuration. Changing the
+setting or reverting the binary cannot restore deleted runtime threads.
+Captured dialogue preserves text only.
 ### Feature intake by the todo-orchestrator
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
@@ -88,6 +114,27 @@ under `default` once intake is over.
    starting model for the whole todo.
 3. Remove a `roles.intaker` entry of your own. It stays valid, and no
    procedure uses it.
+
+### Disk headroom for unattended work
+
+1. After completing the pre-upgrade checks for this release, install the
+   published binary through the installer and run `instrukt install` on
+   each computer. It backs up the home before
+   converting the global configuration from version 16 to 17. Existing
+   settings survive. No project or company document needs editing.
+2. Check `instrukt config get --global runner.disk_headroom_floor` for the
+   effective floor in GiB. To override it, use `instrukt config patch` on
+   the global layer. The runner can defer new unattended work immediately
+   after upgrade, including on computers without remote backup.
+3. For push alerts, check event transport and the notification route in
+   `instrukt events status`. Match a disk alert's occurrence to the latest
+   stall on the emitting computer before using its directory references.
+   Pickup resumes automatically when all monitored volumes reach the
+   recovery mark.
+
+For a downgrade, preserve subsequent changes and restore a global document
+compatible with the older binary from the pre-migration backup. Reconcile
+later edits before resuming the service. Keep the local event history.
 
 ### MCP requests use the speaker's own access
 

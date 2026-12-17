@@ -1,5 +1,5 @@
 ---
-source_sha256: 1294486d7112197cc26db6610dfb809cf7cb7feea222762b06913e4b099a2e47
+source_sha256: 9830a16e4575a05486fcddf3b231905187be17326dffaed352f38cb7504ba1eb
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -11,6 +11,9 @@ model: gpt-6.3-astra
 ### Outside contributions
 - local daemon = disposable Git repository with pull refs, loopback GitHub and screening APIs, disposable runtime in same isolated slot; synthetic submitter, owner and App; MUST use existing signed ingress + NATS for change notices. Pinned local placement boundary = `project/instrukt/spec/feature/runtime/t3-contract`.
 - first-time fork visibility, protection source enforcement, hosted rendering and notifications require sandbox repository with GitHub App test installation. Loopback model proves sent data and reply effects only, never provider isolation or retention (`sdlc/policy/security-awareness`).
+### GitHub issue types and relationships
+- isolated tick + loopback GitHub API, one local work record across invocations -> types, labels, descriptions, parent membership, blockers. Request count distinguishes idle pass from sweep or write. Synthetic repositories cover missing targets and refused or silently ignored changes.
+- hosted organization settings, permission enforcement and GitHub presentation require disposable repository under sandbox installation.
 ### Conversation links in GitHub reflection
 - MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
 - blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.

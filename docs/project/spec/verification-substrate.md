@@ -46,6 +46,15 @@ a reply. It cannot establish the remote provider's isolation or retention
 (`sdlc/policy/security-awareness`).
 <!-- /planned:outside-pr-intake -->
 
+### GitHub issue types and relationships
+
+The isolated tick and loopback GitHub API expose issue types, labels,
+descriptions, parent membership and blockers across invocations sharing
+one local work record. The API's request count distinguishes an idle
+pass from a sweep or a write. Synthetic repositories can exercise missing
+targets and refused or silently ignored changes. Hosted organization
+settings, permission enforcement and GitHub's presentation require a
+disposable repository under the sandbox installation.
 ### Conversation links in GitHub reflection
 
 In an isolated local slot, run the candidate tick with a disposable runtime

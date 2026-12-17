@@ -1,4 +1,4 @@
-//! Schema version 61 migration: outside-contribution settlement table,
+//! Schema version 63 migration: outside-contribution settlement table,
 //! `read_heads` constraint rebuild for `contribution`, `session_bindings`
 //! placement resolution backfill, and `RuntimeStart` `worktree.resolution`
 //! conversion across all six persisted request tables
@@ -27,7 +27,7 @@ fn valid_resolution(value: &str) -> bool {
     matches!(value, "unspecified" | "local_commit")
 }
 
-/// Applies schema version 61 inside the migration transaction:
+/// Applies schema version 63 inside the migration transaction:
 /// 1. Work-owned `contribution_settlements`.
 /// 2. Runner-owned `read_heads` rebuild (`contribution` subject kind + `contribution_coordinates`).
 /// 3. Work `session_bindings` evidence conversion for `placement_resolution`.
@@ -72,7 +72,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
          CREATE INDEX contribution_settlements_outstanding
              ON contribution_settlements (project, disposition_state)
              WHERE disposition_state NOT IN ('closed', 'delivered');
-         CREATE TABLE read_heads_v61 (
+         CREATE TABLE read_heads_v63 (
              project                  TEXT NOT NULL,
              subject_kind             TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal', 'contribution')),
              subject_key              TEXT NOT NULL,
@@ -82,11 +82,11 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
              PRIMARY KEY (project, subject_kind, subject_key),
              CHECK (contribution_coordinates IS NULL OR subject_kind = 'contribution')
          );
-         INSERT INTO read_heads_v61 (project, subject_kind, subject_key, head, observed_at, contribution_coordinates)
+         INSERT INTO read_heads_v63 (project, subject_kind, subject_key, head, observed_at, contribution_coordinates)
          SELECT project, subject_kind, subject_key, head, observed_at, NULL
          FROM read_heads;
          DROP TABLE read_heads;
-         ALTER TABLE read_heads_v61 RENAME TO read_heads;",
+         ALTER TABLE read_heads_v63 RENAME TO read_heads;",
     )?;
     migrate_session_bindings(tx)?;
     migrate_runtime_requests(tx)?;
@@ -103,12 +103,12 @@ fn migrate_session_bindings(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
     for (rowid, raw) in rows {
         let mut value: Value = serde_json::from_str(&raw).map_err(|err| {
             abort(format!(
-                "v61 migration: session_bindings rowid {rowid} holds invalid JSON: {err}"
+                "v63 migration: session_bindings rowid {rowid} holds invalid JSON: {err}"
             ))
         })?;
         let Some(obj) = value.as_object_mut() else {
             return Err(abort(format!(
-                "v61 migration: session_bindings rowid {rowid} evidence is not a JSON object"
+                "v63 migration: session_bindings rowid {rowid} evidence is not a JSON object"
             )));
         };
         if let Some(existing) = obj.get("placement_resolution") {
@@ -117,7 +117,7 @@ fn migrate_session_bindings(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
                 Value::String(text) if valid_resolution(text) => {}
                 _ => {
                     return Err(abort(format!(
-                        "v61 migration: session_bindings rowid {rowid} holds invalid placement_resolution"
+                        "v63 migration: session_bindings rowid {rowid} holds invalid placement_resolution"
                     )));
                 }
             }
@@ -133,7 +133,7 @@ fn migrate_session_bindings(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
         obj.insert("placement_resolution".into(), resolution_value);
         let encoded = serde_json::to_string(&value).map_err(|err| {
             abort(format!(
-                "v61 migration: cannot serialize session_bindings rowid {rowid}: {err}"
+                "v63 migration: cannot serialize session_bindings rowid {rowid}: {err}"
             ))
         })?;
         update.execute(params![encoded, rowid])?;
@@ -155,12 +155,12 @@ fn migrate_runtime_requests(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
         for (rowid, raw) in rows {
             let mut value: Value = serde_json::from_str(&raw).map_err(|err| {
                 abort(format!(
-                    "v61 migration: {table} rowid {rowid} holds invalid request JSON: {err}"
+                    "v63 migration: {table} rowid {rowid} holds invalid request JSON: {err}"
                 ))
             })?;
             let Some(obj) = value.as_object_mut() else {
                 return Err(abort(format!(
-                    "v61 migration: {table} rowid {rowid} request is not a JSON object"
+                    "v63 migration: {table} rowid {rowid} request is not a JSON object"
                 )));
             };
             let Some(worktree) = obj.get_mut("worktree") else {
@@ -171,25 +171,25 @@ fn migrate_runtime_requests(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
             }
             let Some(wt_obj) = worktree.as_object_mut() else {
                 return Err(abort(format!(
-                    "v61 migration: {table} rowid {rowid} request.worktree is neither null nor an object"
+                    "v63 migration: {table} rowid {rowid} request.worktree is neither null nor an object"
                 )));
             };
             for required in ["from", "base", "branch"] {
                 if !wt_obj.get(required).is_some_and(Value::is_string) {
                     return Err(abort(format!(
-                        "v61 migration: {table} rowid {rowid} request.worktree.{required} is missing or not a string"
+                        "v63 migration: {table} rowid {rowid} request.worktree.{required} is missing or not a string"
                     )));
                 }
             }
             if wt_obj.contains_key("resolution") {
                 return Err(abort(format!(
-                    "v61 migration: {table} rowid {rowid} already carries unexpected request.worktree.resolution"
+                    "v63 migration: {table} rowid {rowid} already carries unexpected request.worktree.resolution"
                 )));
             }
             wt_obj.insert("resolution".into(), Value::String("unspecified".into()));
             let encoded = serde_json::to_string(&value).map_err(|err| {
                 abort(format!(
-                    "v61 migration: cannot serialize {table} rowid {rowid} request: {err}"
+                    "v63 migration: cannot serialize {table} rowid {rowid} request: {err}"
                 ))
             })?;
             update.execute(params![encoded, rowid])?;

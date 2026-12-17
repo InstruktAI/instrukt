@@ -246,15 +246,19 @@ provider instances and model-provider credentials. Report an unavailable
 discovery or readiness surface, or unfinished setup, as an unmet prerequisite
 for that computer.
 
-For untrusted-text screening (`llm.screening` in the global layer of
-`~/.instrukt/instrukt.yaml`), record `url` (`https://...` or loopback
-`http://...` with no embedded credentials, query, or fragment), `model`,
-optional `${NAME}` `api_key` stored in `~/.instrukt/secrets.env` via `instrukt
-secrets set <NAME>` (omitted for local servers such as LM Studio that need no
-key), and optional `timeout` (see `instrukt config schema --global
-llm.screening` for its bounds and default). Tell the operator to bring a plain
-model with no built-in search or browsing; instrukt performs no runtime check
-on which model is configured.
+For untrusted-text screening, set global `llm.screening` to a non-empty list
+in the operator's preferred order, even for one endpoint. Replace the whole
+list on edits. Every listed endpoint can receive the complete prompt, even
+when a local model rejects it for size. Use only local endpoints for local-only
+processing. Explain that each attempt can incur a charge and that independent
+checks can each repeat the same fallback.
+
+For each entry, record `url` (HTTPS or loopback HTTP, without credentials,
+query or fragment) and `model`. Use plain models without built-in search or
+browsing. Instrukt cannot verify this. If the endpoint needs a key, store it
+with `instrukt secrets set <NAME>` and record only `${NAME}` in `api_key`.
+See `instrukt config schema --global llm.screening` for the optional `timeout`
+per attempt. Resolve every referenced key before enabling todos.
 
 For voice-message transcription (`llm.transcription` in the global layer of
 `~/.instrukt/instrukt.yaml`), macOS needs no manual recording: `instrukt

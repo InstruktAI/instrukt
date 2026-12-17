@@ -55,7 +55,7 @@ impl Fixture {
         fsx::write(
             home.root().join("instrukt.yaml"),
             format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n"
             ),
         )?;
         let github = github::FakeGitHub::start(|error| {
@@ -1152,6 +1152,179 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
 }
 
 #[test]
+fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inputs_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_outside::{Gate, Report};
+    use instrukt_todos::work::review::{ReviewProject, read_review_inputs};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    let fixture = Fixture::new()?;
+    let now: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
+    github::sync_auth_clock(fixture.home.user_home(), Some(&now.to_string()))?;
+    fixture
+        .github
+        .set_collaborator_permission("fixture/project", "alice", "admin")?
+        .set_collaborator_permission("fixture/project", "outsider", "none")?;
+    let head = git::run(&fixture.project.root, ["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    fixture
+        .github
+        .set_branch("fixture/project", "main", &head)?
+        .set_branch("fixture/project", "feature", &head)?;
+    let pull = fixture.github.seed_pull(
+        "fixture/project",
+        github::PullSeed {
+            title: "Review target".into(),
+            head: "feature".into(),
+            base: "main".into(),
+            ..Default::default()
+        },
+    )?;
+    fixture.github.seed_comment(
+        "fixture/project",
+        pull,
+        "outsider",
+        "NONE",
+        "Please check this harmless outside comment for review clarity.",
+    )?;
+    fixture.github.seed_comment(
+        "fixture/project",
+        pull,
+        "alice",
+        "OWNER",
+        "@instruktai-reviewer Please evaluate the outside comment above.",
+    )?;
+
+    // Scripted loopback server for 2 screening endpoints:
+    // Call 1: /primary -> 503 with Retry-After: 60, /fallback -> benign (check 1),
+    //         /fallback -> benign (check 2, skipping cooled /primary).
+    // Call 2 (on same Gate, even with a fresh GitHubAccess):
+    //         /fallback -> benign (check 1), /fallback -> benign (check 2).
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_c = Arc::clone(&seen);
+    let handle = std::thread::spawn(move || -> Result<(), String> {
+        let benign = serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": r#"{"verdict":"benign"}"# }
+            }]
+        })
+        .to_string();
+        for i in 0..5 {
+            let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+            let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+            let mut request_line = String::new();
+            reader
+                .read_line(&mut request_line)
+                .map_err(|e| e.to_string())?;
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_owned();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                if line == "\r\n" || line == "\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((name, val)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = val.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_len > 0 {
+                let mut sink = vec![0u8; content_len];
+                reader.read_exact(&mut sink).map_err(|e| e.to_string())?;
+            }
+            seen_c.lock().map_err(|e| e.to_string())?.push(path);
+            let response = if i == 0 {
+                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 60\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable"
+                    .to_owned()
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{benign}",
+                    benign.len()
+                )
+            };
+            stream
+                .write_all(response.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
+
+    // Configure global ordered screening list pointing at the loopback server.
+    let global_path = fixture.home.root().join("instrukt.yaml");
+    let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&std::fs::read(&global_path)?)?;
+    cfg["llm"] = serde_yaml_ng::from_str(&format!(
+        "screening:\n  - url: http://127.0.0.1:{port}/primary\n    model: m0\n  - url: http://127.0.0.1:{port}/fallback\n    model: m1\n"
+    ))?;
+    fsx::write(&global_path, serde_yaml_ng::to_string(&cfg)?)?;
+
+    let mono = Instant::now();
+    let screening_gate = Gate::new(
+        Arc::new(move || now),
+        Arc::new(move || mono),
+        Report::to(|_| {}),
+    );
+    let review_project = ReviewProject {
+        slug: fixture.project.slug.clone(),
+        root: fixture.project.root.clone(),
+    };
+
+    // Call 1 cools down /primary and falls back to /fallback.
+    let access1 = instrukt_todos::work::GitHubAccess::new(fixture.home.clone());
+    let first = read_review_inputs(
+        &fixture.home,
+        &review_project,
+        &access1,
+        &screening_gate,
+        pull,
+        None,
+        &|| now,
+    )?;
+    assert_eq!(first.items.len(), 1);
+
+    // Call 2 uses a brand-new GitHubAccess (simulating Apps reload/replacement) while sharing
+    // the host-lifetime screening_gate: /primary remains skipped!
+    let access2 = instrukt_todos::work::GitHubAccess::new(fixture.home.clone());
+    let second = read_review_inputs(
+        &fixture.home,
+        &review_project,
+        &access2,
+        &screening_gate,
+        pull,
+        None,
+        &|| now,
+    )?;
+    assert_eq!(second.items.len(), 1);
+
+    handle.join().map_err(|_| "server panicked")??;
+    let paths = seen.lock().map_err(|e| e.to_string())?.clone();
+    assert_eq!(
+        paths,
+        vec![
+            "/primary/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+        ],
+        "shared screening_gate must preserve /primary cooldown across read_review_inputs calls and GitHubAccess replacement"
+    );
+    Ok(())
+}
+
+#[test]
 fn missing_remote_artifact_is_recreated_and_delivery_closes_issue()
 -> Result<(), Box<dyn std::error::Error>> {
     const REPO: &str = "fixture/project";
@@ -1536,5 +1709,61 @@ fn mismatched_artifact_name_at_recorded_address_is_reconciled_instead_of_collidi
         .find(|a| a["artifact"]["number"].as_u64() == Some(prd_addr))
         .ok_or("missing reconciled prd on GitHub")?;
     assert_eq!(prd_remote["artifact"]["name"].as_str(), Some("prd"));
+    Ok(())
+}
+
+#[test]
+fn recreated_issue_without_todo_marker_is_rejected_without_mutating()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    const UNRELATED_BODY: &str = "Unrelated human issue with no instrukt marker.";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("wrong-issue-id")?;
+    fixture.create(&work, &slug)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let issue_num = fixture.show_issue(&work, &slug)?;
+
+    // Recreate the repository so the same issue number now belongs to an
+    // unrelated issue (different REST id and no matching todo marker).
+    github.add_repo(REPO)?;
+    let seeded_issue = github.seed_issue(
+        REPO,
+        github::IssueSeed {
+            title: "Unrelated issue".into(),
+            body: UNRELATED_BODY.into(),
+            labels: Vec::new(),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(seeded_issue, issue_num);
+
+    work.update(
+        &fixture.project,
+        &slug,
+        UpdateRequest {
+            hold: Some(ManualHold {
+                reason: "waiting".into(),
+                needs_human: false,
+            }),
+            ..Default::default()
+        },
+        None,
+    )?;
+    let patches_before = github
+        .requests_to("PATCH", &format!("/repos/{REPO}/issues/{issue_num}"))?
+        .len();
+    let report = fixture.reflect(&work)?;
+    assert_eq!(report.pending, vec![slug]);
+    let patches_after = github
+        .requests_to("PATCH", &format!("/repos/{REPO}/issues/{issue_num}"))?
+        .len();
+    assert_eq!(
+        patches_after, patches_before,
+        "identity mismatch without matching todo marker must not PATCH the unrelated issue"
+    );
+    let remote = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    assert_eq!(remote["body"].as_str(), Some(UNRELATED_BODY));
     Ok(())
 }

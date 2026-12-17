@@ -1,10 +1,8 @@
 ---
-source_sha256: d179a8e986bff8d006e393d2d2fd852dd5b4d5ed0f9c193bb433a94e751a33f4
-model: gemini-4-neon
+source_sha256: 2c43bd01923ede7433926b40534a717fb240147d960dfd691d47efeaf15b0cc0
+model: claude-opus-5-5
 ---
 - MUST apply configured action values to identified assignment and session.
-
-<!-- @config: runtime.look_around -->
 
 <!-- @config: runtime.read_thread -->
 
@@ -44,12 +42,12 @@ model: gemini-4-neon
 - MUST file once outcome converged; unwritten/unreviewed contracts are preparation, not filing delay; forming outcome never enters lifecycle.
 - MUST choose starting kind for agreed feature/change requests from conversation + bounded creation check: settled bounded outcome -> `change` | capability needs product decisions with human -> `feature`, name open decisions in `input`; preserve outcome/constraints/origin (`general/policy/human-contract`); NEVER research technical unknowns solely for kind -- guide pickup without duplicating preparation.
 - MUST place converged work waiting on another todo with `--after <slugs>` (auto-unwait on delivery); concrete external condition including written-ahead contract branch merge -> create held via `instrukt todo create` naming condition and stating whether hold waits on person per hold rule, held from first revision.
-- MUST before every `instrukt todo create` and ad-hoc start run bounded creation check: read `instrukt todo list` live work, each plausible match's `input`, inspect state if build start affects choice; read `git worktree list` for active non-todo worktrees/branches and project open PRs; if runtime lists/reads threads use `runtime.look_around` to find unsettled non-todo top-level threads in project/home, inspect plausible overlaps via `runtime.inspect_thread` and `runtime.read_thread`, opening/latest messages; read-only, NEVER message/interrupt merely to ask what doing; use `runtime.message_peer` only if inspection confirms real overlap needing boundary/sequencing coordination -- cheap obvious-home check, not deep premise reconciliation.
+- MUST before every `instrukt todo create` run bounded creation check = live-work check of `general/procedure/repository-authoring` (todos with each plausible match's `input`, non-todo worktrees/branches, open PRs, unsettled threads, read-only); filing runs it as ad hoc work does.
 - NEVER create plainly covered work; small addition to existing `change`, `bug` or `feature` not started build -> live claimant amends | dormant unclaimed -> finding session amends directly; check/amend live work, parked intent re-grounded on pickup; no sibling to bypass artifact authority; separate todo warranted if independently shippable, substantial, or related todo building/finalizing.
 - MUST before inferring platform gap from absent automatic actor establish observing agent, existing recovery procedure, attempts, changes before retry, exact sanctioned step failed; if deliberate agent-owned recovery unattempted execute/route it and file nothing; distinguish failed action observation vs recipient cannot progress diagnosis vs evidence of missing capability.
 - MUST route cross-project work to changed files' owning project; reading for evidence/ownership grants no execution ownership; doc-only -> no todo, cross-project handoff in Documentation Discipline; code/mixed -> todo against owner (`--project-root <project-path>` from elsewhere), owner's lifecycle; NEVER edit another project's files merely filesystem permits; resolve unknown owner before dispatch/filing, not cwd.
 - NEVER create todo for documentation-only work; execute in context per `general/policy/documentation-discipline`, snippet consideration -> authoring gate `general/procedure/doc-snippet-authoring`.
-- doc-only change | bounded code change of about five minutes = made at once by finding agent, files nothing (`general/policy/commits`); `change` todo created despite meeting those criteria MAY take in-context path at prepare entry (`sdlc/procedure/lifecycle/overview`).
+- `change` todo whose work meets bounded-finding criteria of `general/policy/commits` MAY take in-context path at prepare entry (`sdlc/procedure/lifecycle/overview`).
 - MUST use todo `log` for minimal FYI changing no scope/decision, no new todo or rewrite of `input`, `prd`, `implementation-plan`.
 - MAY file process-layer change (lifecycle state, gate composition, review lanes, todo semantics) from authorized intent | applicable principles on verified substrate; MUST author doc-first during preparation and independently review; escalate only underlying human-owned consequence per `general/policy/human-contract`, never process mechanism for approval.
 - MUST human-directed filing run `instrukt todo create` directly in eligible session holding conversation, confirm can create and amend own filing in owning project; NEVER separate cold filing thread; ineligible -> `general/policy/human-contract` response; no-human-lineage work filed directly by owning agent session.

@@ -972,6 +972,12 @@ pub enum Prerequisite {
     /// A structural holder with no children: never satisfied by having
     /// none.
     EmptyHolder(TodoSlug),
+    /// A structural holder that completed through its delivered children:
+    /// satisfied on its durable identity even if its slug is reused.
+    DeliveredHolder {
+        id: crate::work::TodoId,
+        slug: TodoSlug,
+    },
 }
 
 #[cfg(test)]

@@ -178,7 +178,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
             "--revision",
             global_rev.trim(),
             "--yaml",
-            "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "llm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
         ],
     )
     .success();
@@ -278,7 +278,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
     let refused = env.run(&outside, ["config", "init", "--global"]).failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 17; migrate it with `instrukt install`");
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 19; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 
@@ -705,4 +705,23 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         std::fs::read(company_home.join("company.yaml")).unwrap(),
         primary_before
     );
+}
+
+#[test]
+fn global_schema_text_shows_screening_array_item_fields_and_timeout() {
+    let env = TestEnv::new();
+    let readable = env.normalized_stdout(
+        &env.run(
+            env.home(),
+            ["config", "schema", "--global", "llm.screening"],
+        )
+        .success(),
+    );
+    insta::assert_snapshot!(readable, @"
+    llm.screening (list of object, optional) — Non-empty ordered failover list of OpenAI-compatible chat-completions endpoints used by capability-free calls and `instrukt is-safe` (a single endpoint is a one-entry list; every configured entry may receive complete prompts).
+    llm.screening.<index>.api_key (${NAME} secret reference, optional) — Optional API key for this screening endpoint (omit for local servers that need no key); an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`
+    llm.screening.<index>.model (string, required) — Non-empty model identifier served by the endpoint. Bring a plain model with no built-in search or browsing; instrukt performs no runtime check on which model is configured.
+    llm.screening.<index>.timeout (integer, optional, default 45) — Per-request HTTP timeout in whole seconds.
+    llm.screening.<index>.url (string, required) — Base URL of an OpenAI-compatible chat-completions service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment.
+    ");
 }

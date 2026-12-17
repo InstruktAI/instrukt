@@ -118,7 +118,10 @@ pub(crate) fn consumer(
         },
         scopes: vec![EventScope::Local, EventScope::Cluster],
         reaction: Arc::new(move |event, now| {
-            if event.home == EventHome::Unknown {
+            if event.home == EventHome::Unknown
+                || event.event_type == crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type()
+                || event.event_type == crate::maintenance::UpkeepArea::DiskHeadroom.recovered_type()
+            {
                 return Ok(json!({"activations": 0}));
             }
             let subscriptions = subscriptions(&home)?.selected;
@@ -714,8 +717,8 @@ mod tests {
                     "    url: 'nats://127.0.0.1:4222'\n",
                     "llm:\n",
                     "  screening:\n",
-                    "    url: 'http://127.0.0.1:1/v1'\n",
-                    "    model: 'test-model'\n",
+                    "    - url: 'http://127.0.0.1:1/v1'\n",
+                    "      model: 'test-model'\n",
                 ),
                 v = GLOBAL_SCHEMA_VERSION,
                 machine = machine
@@ -926,5 +929,61 @@ mod tests {
         assert_eq!(other_out["activations"], json!(1));
         let unrelated_out = (activation.reaction)(&unrelated, now).unwrap();
         assert_eq!(unrelated_out["activations"], json!(1));
+    }
+
+    fn assert_excluded_before_index_read(
+        event_type: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        // Corrupt the subscription index so any attempt to read subscriptions fails;
+        // excluded disk-headroom transitions must return 0 before reading the index.
+        let index = home.index_file();
+        if let Some(parent) = index.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&index, "invalid: [")?;
+        let state = RunnerState::new(&home);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let consumer = consumer(&home, &state, tx)?;
+        let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse()?;
+
+        let envelope = EventEnvelope::decode(
+            &json!({
+                "id": format!("occ-{event_type}"),
+                "type": event_type,
+                "source": "computer-1",
+                "subject": "install:computer-1/instrukt",
+                "time": "2026-12-06T12:00:00Z",
+                "data": {},
+                "home": "none",
+                "home_owner": "none",
+                "related": []
+            })
+            .to_string(),
+        )?;
+        let result = (consumer.reaction)(&envelope, now)?;
+        assert_eq!(result["activations"], json!(0));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_stalled_is_excluded_before_reading_subscriptions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_excluded_before_index_read(
+            crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type(),
+        )
+    }
+
+    #[test]
+    fn disk_headroom_recovered_is_excluded_before_reading_subscriptions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_excluded_before_index_read(
+            crate::maintenance::UpkeepArea::DiskHeadroom.recovered_type(),
+        )
     }
 }

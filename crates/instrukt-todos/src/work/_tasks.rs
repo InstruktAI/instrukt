@@ -992,4 +992,86 @@ mod tests {
             TaskPreparerStatus::Missing { .. }
         ));
     }
+
+    fn prior_executor_binding(
+        occ: jiff::Timestamp,
+        number: u64,
+        released_at: Option<jiff::Timestamp>,
+    ) -> Binding {
+        Binding {
+            role: RoleName::parse("task-runner").unwrap(),
+            session: Some(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            worktree: None,
+            attempt: Attempt {
+                runtime: Some(RuntimeName::parse("t3").unwrap()),
+                assignment: AssignmentKind::Task,
+                occurrence: Some(occ),
+                number,
+                semantic_key: format!(
+                    "instrukt:task:demo/0123456789abcdef0123456789abcdef:{}",
+                    occ.to_string().replace(':', "%3A")
+                ),
+                lane: Some(instrukt_runner::interfaces::Lane::TaskRun),
+                task_run: Some(instrukt_runner::interfaces::TaskRunAuthorization::PriorExecutor),
+                released_at,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn unresolved_prior_executor_binding_remains_outstanding() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T09:15:00Z".parse().unwrap();
+        let mut record = task_record(
+            Actor::Session(prep_sess),
+            vec![
+                prior_executor_binding(occ1, 1, Some(ts())),
+                prior_executor_binding(occ2, 2, None),
+            ],
+        );
+        // occ1 was released on outcome; occ2 started without a terminal outcome.
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: crate::evidence::StampFact::TaskOutcome {
+                occurrence: occ1,
+                result: crate::evidence::TaskResult::Success,
+                reason: None,
+            },
+            at: ts(),
+            actor: Actor::Session(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("task-runner").unwrap()),
+            human_involved: None,
+            sequence: 3,
+            model_provenance: crate::evidence::ModelProvenance::Reported,
+        });
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: crate::evidence::StampFact::TaskFiringStarted { occurrence: occ2 },
+            at: ts(),
+            actor: Actor::Session(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("task-runner").unwrap()),
+            human_involved: None,
+            sequence: 4,
+            model_provenance: crate::evidence::ModelProvenance::Reported,
+        });
+
+        let outstanding = super::outstanding_task_run(&record)
+            .expect("unresolved prior-executor binding must remain outstanding");
+        assert_eq!(outstanding.occurrence, occ2);
+        assert_eq!(
+            outstanding.authorization,
+            instrukt_runner::interfaces::TaskRunAuthorization::PriorExecutor
+        );
+        assert_eq!(
+            timing(&record, Some(&t3)).unwrap().outstanding,
+            Some(outstanding)
+        );
+    }
 }

@@ -114,7 +114,7 @@ fn recorded_build_it(env: &TestEnv, demo: &Repo) -> (t3::FakeT3, common::github:
     env.configure_github(&github);
     let file = env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&file).unwrap();
-    global.push_str("runner: {runtime: t3}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n");
+    global.push_str("runner: {runtime: t3}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n");
     std::fs::write(file, global).unwrap();
     demo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: true}}\ngithub: {{repository: acme/demo}}\nworkflow: {{domain: acme}}\n"));
     env.instrukt(demo.path())

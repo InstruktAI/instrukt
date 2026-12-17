@@ -11,10 +11,10 @@ visibility: internal
 
 - A snippet belongs to exactly one of three positions:
   - **System** (`docs/system/`): minimal always-on bootstrap principles and policies that every agent session on every computer that adopts it must hold before loading any domain. Examples: context retrieval, message framing, per-runtime `agents` corrections.
-  - **Domain** (`docs/domain/<x>/`): it belongs to one body of knowledge a single publisher is the authority on, read on demand when a task enters that domain. Examples: shared cross-project operating doctrine in `docs/domain/general/`, software-development policies and procedures in `docs/domain/sdlc/`.
+  - **Domain** (`docs/domain/<x>/`): it belongs to one body of knowledge a single publisher is the authority on, read on demand when a task enters that domain. Example: shared cross-project operating doctrine in `docs/domain/general/`.
   - **Project** (`docs/project/`): it belongs to this project; its committed main is published to `~/.instrukt/docs/project/<slug>/…` and served from there. Examples: project architecture, repo-specific workflows.
 
-- The position decides where a snippet is served from and how its identity reads: a project snippet's identity begins with `project/<slug>/`, a system one's with `system/`, a domain one's with the domain name (such as `general/` or `sdlc/`). A project snippet stays reachable from any location by that identity.
+- The position decides where a snippet is served from and how its identity reads: a project snippet's identity begins with `project/<slug>/`, a system one's with `system/`, a domain one's with the domain name (such as `general/`). A project snippet stays reachable from any location by that identity.
 - The position never decides who may read a snippet; `visibility` does. The ordered audience levels (`local` < `internal` (default) < `public`), cross-position reading rules, and mechanical visibility closure are defined in `general/spec/snippet-authoring-schema` and enforced by construction across publication targets and retrieval rather than by asking an agent to hide text; where a snippet should not reach some agents on the computer, change where it is filed.
 - Classify `visibility` by these heuristics (semantic author and reviewer judgment — never a type validator, `general/principle/intelligence-boundaries`):
   1. **Voice decides `public`.** A snippet is `public` when it is written to be read by an outsider, not because of its taxonomy type.

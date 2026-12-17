@@ -254,6 +254,18 @@ pub fn tick(
         cx.wiring.company.as_deref(),
         now,
     );
+    let considered = considered(&admitted);
+    let host_admission =
+        crate::host_resources::evaluate_wake(crate::host_resources::WakeAdmissionContext {
+            home: cx.home,
+            state: &state,
+            env: cx.env,
+            admitted: &admitted,
+            considered: &considered,
+            wiring: cx.wiring,
+            now,
+            deferred_reclamation_busy: false,
+        });
     let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)?
         .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
     else {
@@ -272,7 +284,6 @@ pub fn tick(
     if let Some(readiness) = readiness.as_mut() {
         _readiness::refresh(cx.home, readiness.as_mut(), clock, &mut true);
     }
-    let considered = considered(&admitted);
     let git_gate = instrukt_outside::Gate::new(
         Arc::new(move || now),
         Arc::new(std::time::Instant::now),
@@ -293,6 +304,7 @@ pub fn tick(
                 drain: true,
                 service_start: false,
                 owed: &owed,
+                host_admission,
             },
             &invocation,
         )
@@ -602,6 +614,23 @@ fn run(
         history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         let considered = considered(&admitted);
+        let (deferred_reclamation_busy, next_deferred) =
+            match deferred.settled("worktree_reclamation_thread_ended") {
+                Ok(reported) => (false, DeferredPass::Idle(reported)),
+                Err(running) => (true, running),
+            };
+        deferred = next_deferred;
+        let host_admission =
+            crate::host_resources::evaluate_wake(crate::host_resources::WakeAdmissionContext {
+                home: cx.home,
+                state: &state,
+                env: cx.env,
+                admitted: &admitted,
+                considered: &considered,
+                wiring: cx.wiring,
+                now: woke_at,
+                deferred_reclamation_busy,
+            });
         let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
             match event_platform(cx, &state, &admitted) {
@@ -644,6 +673,7 @@ fn run(
                         drain: false,
                         service_start,
                         owed: &owed,
+                        host_admission,
                     },
                     &invocation,
                 ) {
@@ -1208,6 +1238,7 @@ struct WakeMode<'a> {
     drain: bool,
     service_start: bool,
     owed: &'a OwedSources,
+    host_admission: crate::host_resources::HostResourceAdmission,
 }
 
 /// One wake at `now`, the moment it began; `clock` is read again only by
@@ -1233,6 +1264,7 @@ fn wake(
         drain,
         service_start,
         owed,
+        host_admission,
     } = mode;
     let previous = ticks::last_wakeup(state)?;
     let cadence = admitted.global().runner_sweep()?;
@@ -1248,6 +1280,7 @@ fn wake(
         tz: cx.tz,
         previous_wake: previous,
         state,
+        host_admission,
     };
     let maintenance_cx = crate::maintenance::EvalContext::new(
         cx.home,

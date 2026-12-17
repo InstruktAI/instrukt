@@ -20,13 +20,16 @@ owned by `project/instrukt/spec/feature/runner/history`.
 
 ### Shared retention window
 
-One finished-and-quiet retention window applies equally to human–agent dialogue
-and background-only work. Dialogue classification changes the cold-capture
-requirement, not the window. Configuration owns
-the admitted setting, off state and conversion of earlier retention
-settings (`project/instrukt/spec/feature/configuration/layered-configuration`).
-An off window deletes no thread. An enabled window requires
-the selected runtime's purge capability; unsupported capability is distinct
+The runner applies the operator's chosen window to both human dialogue and
+background-only work. Each pass measures elapsed time from the thread's
+finish and latest activity, even when those predate a change to the window.
+Shortening the window can make existing threads eligible on the next pass.
+All capture, extraction and protection requirements still apply.
+
+Configuration supplies the admitted window or disables retention
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+With retention off, the runner deletes no thread. An enabled window requires
+the selected runtime's purge capability. Unsupported capability is distinct
 from an unavailable runtime.
 
 ### Eligibility for every thread category

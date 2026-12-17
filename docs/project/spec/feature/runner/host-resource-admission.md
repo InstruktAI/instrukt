@@ -1,0 +1,137 @@
+---
+description: Synchronous, zero-LLM host-resource admission in the runner that reclaims owned disk, throttles unattended work-phase pickup, alerts the operator directly, and auto-resumes on recovery.
+---
+
+# Host Resource Admission — Spec
+
+## What it is
+
+Host resource admission protects the computer's shared resources from silent
+exhaustion during unattended background work without spending agent turns on
+the critical path (`general/policy/shared-machine-resources`). It provides one
+synchronous host-resource ceiling seam in the runner alongside existing
+model and quota admission so future host ceilings (such as RAM pressure) plug
+into the same home without introducing a second mechanism
+(`project/instrukt/principle/one-home-per-concern`).
+
+Disk headroom is the concrete ceiling active under this contract. CPU and RAM
+throttling are not performed.
+
+## Canonical fields
+
+### Host-resource admission seam
+
+- The runner evaluates host-resource ceilings synchronously before admitting
+  new unattended `work`-phase autostart dispatches, alongside model and quota
+  admission (`project/instrukt/spec/feature/runner/work-dispatch`).
+- The decision, cleanup, maintenance transitions and operator delivery run
+  without an agent turn, including when provider quota is exhausted.
+
+### Disk headroom measurement and threshold
+
+- The runner takes the floor and higher recovery mark from
+  `project/instrukt/spec/feature/configuration/layered-configuration`.
+- Each wake samples unprivileged available bytes on the home and every
+  registered checkout present as a directory, once per device per sample.
+  A confirmed missing checkout or non-directory is reported locally and
+  skipped until it returns, regardless of project enablement.
+- Incomplete measurements defer fresh unattended work-phase pickup.
+  A confirmed low device still warrants reclamation. Uncertainty alone
+  cannot open or clear an episode
+  (`project/instrukt/spec/domain/runner`).
+
+### Mechanical self-reclamation before escalation
+
+- When any monitored volume is below the configured floor, the runner runs
+  owned mechanical reclamation first — idle todo worktrees, waiting submitted
+  ad-hoc worktrees, and any admitted owned cleanup — and re-measures
+  synchronously (`project/instrukt/spec/feature/runner/worktree-reclamation`,
+  `general/policy/shared-machine-resources`).
+- With no episode open, a complete second sample at or above the floor
+  on every device permits pickup without a disk transition or alert.
+  During an episode the recovery mark applies even after cleanup.
+
+### Admission backpressure and auto-resume
+
+- When any monitored volume remains below the configured floor after owned
+  self-reclamation, the runner pauses picking up new unattended `work`-phase
+  autostart dispatches (`project/instrukt/spec/feature/runner/work-dispatch`).
+- In-flight builds and running sessions are never killed or frozen.
+- Standing agents, runner maintenance upkeep, and preparation (`prep`)
+  continue unaffected while unattended `work`-phase pickup is paused.
+- Once every monitored volume reaches or exceeds the recovery mark, the runner
+  automatically resumes unattended `work`-phase autostart pickup. While
+  throttled and between the floor and the recovery mark, unattended
+  `work`-phase pickup stays paused to prevent flapping.
+
+### Lifecycle transitions and direct operator alerting
+
+- On a persistent breach after self-reclamation, the runner records one
+  deduplicated stalled maintenance transition
+  (`project/instrukt/spec/feature/runner/maintenance-attention`) and routes a
+  direct pure-code operator alert
+  (`project/instrukt/spec/feature/runner/anomaly-notification`) whose opaque
+  references resolve locally through `instrukt events status`
+  (`project/instrukt/spec/feature/runner/module-installation`).
+- Repeated ticks while the breach persists publish no duplicate stalled
+  transitions or duplicate alerts.
+- When all devices reach or exceed the recovery mark, the runner records
+  one recovered transition. A later breach starts a new episode.
+
+## Use cases
+
+### UC-HRA1: Recover disk headroom silently through owned reclamation
+
+```gherkin
+Given a computer's runner has disk headroom admission active with a configured floor
+And no disk pressure episode is open
+And a monitored volume's available space is below that floor
+And owned mechanical reclamation can free enough space to restore available space to at least the floor
+When the runner evaluates host-resource admission before unattended work-phase pickup
+Then the runner reclaims owned regenerable storage and re-measures synchronously
+And unattended work-phase pickup proceeds without pausing, emitting a maintenance obstruction, or alerting the operator
+```
+
+### UC-HRA2: Throttle unattended work pickup and alert the operator on persistent disk shortage
+
+```gherkin
+Given a computer's runner has disk headroom admission active with a configured floor
+And a monitored volume's available space remains below that floor after owned mechanical reclamation
+When the runner evaluates host-resource admission
+Then in-flight builds and sessions continue undisturbed
+And new unattended work-phase autostart dispatches pause while standing agents, maintenance, and preparation continue
+And the runner records one deduplicated stalled maintenance transition for the breach episode
+And the runner routes a direct pure-code operator alert naming the affected volume, available GiB, floor GiB, and a bounded summary of the largest owned and project directories without spawning an LLM
+```
+
+### UC-HRA3: Resume unattended work pickup automatically once disk headroom recovers
+
+```gherkin
+Given unattended work-phase autostart pickup is paused for a disk headroom breach
+When the affected volume's available space stays between the floor and the recovery mark
+Then unattended work-phase pickup remains paused and no duplicate breach event or alert is emitted
+When every monitored volume's available space reaches or exceeds the recovery mark
+Then unattended work-phase autostart pickup resumes automatically
+And the runner records one deduplicated recovered maintenance transition for the episode
+```
+
+## Known caveats
+
+- Only disk headroom is enforced under this contract; future host ceilings
+  (such as RAM pressure) plug into the same admission seam when warranted.
+- Because in-flight builds are neither killed nor frozen, an already-running
+  build can continue consuming disk until it finishes.
+- A failed local write defers fresh unattended work-phase pickup until a
+  later wake can establish standing. Publication needs event transport.
+  Notification also needs a working route. A full store can delay the alert
+  (`project/instrukt/spec/feature/runner/event-transport`).
+
+## See Also
+
+- [project/instrukt/spec/domain/runner](../../domain/runner.md)
+- [project/instrukt/spec/feature/runner/work-dispatch](work-dispatch.md)
+- [project/instrukt/spec/feature/runner/worktree-reclamation](worktree-reclamation.md)
+- [project/instrukt/spec/feature/runner/maintenance-attention](maintenance-attention.md)
+- [project/instrukt/spec/feature/runner/anomaly-notification](anomaly-notification.md)
+- [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
+- [project/instrukt/design/architecture/homes](../../../design/architecture/homes.md)

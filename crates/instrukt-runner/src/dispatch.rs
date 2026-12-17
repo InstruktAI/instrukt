@@ -50,6 +50,7 @@ pub struct DispatchContext<'a> {
     pub previous_wake: Option<Timestamp>,
     pub state: &'a RunnerState,
     pub invocation: &'a crate::keyed::RuntimeInvocation,
+    pub host_admission: crate::host_resources::HostResourceAdmission,
 }
 
 /// What dispatch did with one todo.
@@ -316,6 +317,14 @@ fn dispatch_one(
     }
     if assignment.lane == Lane::TaskRun {
         return crate::_task_dispatch::dispatch_task(cx, env, candidate, &assignment);
+    }
+    if assignment.autostart_phase == AutostartPhase::Work
+        && !candidate.claimed_here
+        && !cx
+            .host_admission
+            .admit_new_work(&project.slug, todo, assignment.autostart_phase)
+    {
+        return None;
     }
     let role = assignment.orchestrator?;
     let Some(procedure) = procedure_for_role(index, config, &role) else {

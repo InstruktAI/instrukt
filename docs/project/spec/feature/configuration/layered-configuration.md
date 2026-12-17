@@ -43,9 +43,8 @@ for a project, blueprint is enabled automatically (no separate
 keep blueprint off).
 
 Whenever `modules.todos` is active in an adopted project, valid global
-`llm.screening` is required (including resolution of an optional `${NAME}`
-`llm.screening.api_key` reference against `<selected
-INSTRUKT_HOME>/secrets.env`): an absent, invalid, or secret-missing
+`llm.screening` is required with every entry's `api_key` reference resolved
+from the machine's protected secrets. An absent, invalid, or secret-missing
 `llm.screening` produces a cross-setting validation finding at `modules.todos`
 (`TodosNeedScreening`) naming the configuration and secrets doors
 (`sdlc/principle/design-fundamentals`, Fail Fast).
@@ -65,15 +64,18 @@ INSTRUKT_HOME>/secrets.env`): an absent, invalid, or secret-missing
 
 ### Destructive runtime retention
 
-`runner.purge_finished_after` is global-only and off until explicitly enabled.
-It supplies one shared finished-and-quiet window for human-dialogue and
-background-only threads. Configuration admits its value under its own
-retention-policy declaration; runtime declarations supply native capability
-facts. Category-specific windows are not admitted. The policy's ownership,
-permitted-window validation and the setting's one-way conversion are
-`project/instrukt/spec/domain/configuration`, Destructive-retention
-configuration. Retention eligibility and capture/extraction decisions belong
-to `project/instrukt/spec/feature/runner/thread-retention`.
+`runner.purge_finished_after` is global-only. Purging stays off until the
+operator explicitly sets a duration. The retention policy admits every
+representable positive whole-unit duration in the published global schema
+grammar, down to a single second. The schema describes the grammar with a
+pattern and declares the disabled default. Validation also checks that the
+span fits the supported time range.
+
+One setting covers both human dialogue and background-only work. There are
+no category-specific overrides. Configuration owns conversion of earlier
+settings (`project/instrukt/spec/domain/configuration`). The runner applies
+the window and determines eligibility under
+`project/instrukt/spec/feature/runner/thread-retention`.
 
 An enabled setting requires compiled guarded-purge support, distinct from
 archive support. Configuration admission does not certify an installed server;
@@ -266,7 +268,11 @@ LLM callers can add their own `llm.<purpose>` entries beside it while sharing
 provider secrets in `~/.instrukt/secrets.env`. A project layer or company home
 never configures `llm`. When absent, `llm.screening` is unconfigured.
 
-When present, `llm.screening` declares:
+When present, a capability-free purpose under `llm` (such as `llm.screening`
+and future capability-free callers under
+`project/instrukt/spec/feature/screening/capability-free-calls`) declares a
+non-empty ordered list of endpoint mappings tried in declared failover order
+(a single endpoint is a one-entry list). Each endpoint mapping declares:
 
 - **Required:**
   - `url` — base address of an OpenAI-compatible chat-completions service: an
@@ -283,49 +289,54 @@ When present, `llm.screening` declares:
   - `api_key` — exact `${NAME}` secret reference resolved exclusively from
     `~/.instrukt/secrets.env`
     (`project/instrukt/spec/feature/configuration/owned-files`), shareable
-    across `llm.*` entries; omitted for local endpoints needing no key; literal
-    credentials are findings and expanded values are never disclosed in reads
-    or diagnostics;
+    across entries and `llm.*` purposes; omitted for local endpoints needing no
+    key; literal credentials on any entry are findings and expanded values are
+    never disclosed in reads or diagnostics;
   - `timeout` — positive whole seconds within the `llm.screening.timeout`
     bounds and default declared by the global configuration schema
     (`instrukt config schema --global llm.screening`), bounding one HTTP
-    request try against the endpoint.
+    request try against that endpoint.
 
 An `llm` declaration in a project layer or company home, an unknown purpose key
-under `llm`, an unknown subkey under `llm.screening`, a missing `url` or
-`model`, an invalid `url`, a literal `api_key` instead of a `${NAME}`
-reference, or an out-of-range `timeout` is a validation finding at `llm` naming
-the offending key (never disclosing embedded credentials or secret values).
-`config patch` refuses a write introducing such a finding; `config validate
---global`, `config validate` and `config validate --company <name>` report it
-without changing anything.
+under `llm`, a non-list value (such as a bare endpoint mapping), an empty
+endpoint list (`[]`), a non-mapping list element, an unknown subkey, a missing
+`url` or `model`, an invalid `url`, a literal `api_key` instead of a `${NAME}`
+reference, or an out-of-range `timeout` on any entry is a validation finding at
+`llm` naming the offending key or entry (never disclosing embedded credentials
+or secret values; literal `api_key` values and embedded URL credentials,
+queries or fragments are redacted across every entry before display or
+diagnostics). `config patch` refuses a write introducing such a finding;
+`config validate --global`, `config validate` and `config validate --company
+<name>` report it without changing anything.
 
-An invalid `llm.screening` declaration in a loaded global layer (including an
-unresolved or blank optional `llm.screening.api_key` secret in
-`~/.instrukt/secrets.env`) withholds screening admission and — where
-`modules.todos` is effectively on — produces the `modules.todos` cross-setting
-finding withholding `todos` admission as well: capability-free calls,
-`instrukt is-safe`, and `modules.todos` refuse naming the cause and
-configuration/secrets door without disclosing secret or embedded credential
-material, while every other capability the global layer admits runs unchanged.
+An invalid `llm.screening` declaration in a loaded global layer (including a
+non-list value, an empty list, or any entry with an invalid field or an
+unresolved or blank optional `api_key` secret in `~/.instrukt/secrets.env`)
+withholds screening admission as a whole and — where `modules.todos` is
+effectively on — produces the `modules.todos` cross-setting finding withholding
+`todos` admission as well: capability-free calls, `instrukt is-safe`, and
+`modules.todos` refuse naming the cause and configuration/secrets door without
+disclosing secret or embedded credential material, while every other capability
+the global layer admits runs unchanged.
 
 `llm.transcription` (`project/instrukt/spec/feature/company/message-attachments`)
-declares the same fields under the same rules as `llm.screening`, with `url`
-the base address of an OpenAI-compatible audio transcription service, `model`
-a speech-to-text model that service serves, and `timeout` within the bounds and
-default the global configuration schema declares for it
+declares a single endpoint mapping with the same endpoint fields and validation
+rules as an entry of `llm.screening`, with `url` the base address of an
+OpenAI-compatible audio transcription service, `model` a speech-to-text model
+that service serves, and `timeout` within the bounds and default the global
+configuration schema declares for it
 (`instrukt config schema --global llm.transcription`). On macOS, while a
 company home on the computer declares a connector, installation owns and writes
 `llm.transcription` pointing at the local speech-to-text server
 (`project/instrukt/spec/feature/runner/module-installation`, Local
 speech-to-text server); elsewhere people declare it when they bring an
-endpoint. An unknown subkey under `llm.transcription`, a missing or invalid
-field, a literal `api_key` or an out-of-range `timeout` is the same finding at
-`llm`. When absent, transcription is unconfigured and voice messages reach
-agents as ones that could not be transcribed. An invalid `llm.transcription` in
-a loaded global layer (including an unresolved or blank `api_key` secret)
-withholds transcription alone, with the same effect as absence; screening,
-`modules.todos` and company conversations run unchanged.
+endpoint. A non-mapping value, an unknown subkey under `llm.transcription`, a
+missing or invalid field, a literal `api_key` or an out-of-range `timeout` is
+the same finding at `llm`. When absent, transcription is unconfigured and voice
+messages reach agents as ones that could not be transcribed. An invalid
+`llm.transcription` in a loaded global layer (including an unresolved or blank
+`api_key` secret) withholds transcription alone, with the same effect as
+absence; screening, `modules.todos` and company conversations run unchanged.
 
 Inside an isolated company guest
 (`project/instrukt/design/architecture/company-hosting`) loopback is the
@@ -386,8 +397,8 @@ unrelated settings, and the generated editor schema declares the key.
 | `mcp.<name>` | Global or company. A global server can omit authentication, reference a static `login` or declare `sign_in` with a required host `client_ref` and optional `mode`, `scopes` and `accept_return_without_issuer`. Only a company can set `speaker_login`, `credential`, `sign_in.client` or `sign_in.identity`. A company declaration replaces the machine declaration of the same name in that home. | `project/instrukt/spec/feature/runner/mcp-access` |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
 | `nats` (optional `local.url`, a `nats://` address on the loopback address with a port, and `seed`, a `${NAME}` reference into `~/.instrukt/secrets.env`, both written by installation on first install, the address with `local.owned: true`, which marks the server as installation's own; a `local.url` without that mark names an operator-supplied server installation reuses unchanged; optional `cluster.url`, a `nats://` address with a host and port naming the cluster endpoint, the local endpoint when left out) | global only; written by installation wherever a module needs messaging; a `local.url` or `cluster.url` an operator sets ahead of it is kept | runner installation (`project/instrukt/spec/feature/runner/module-installation`, Local NATS server) |
-| `llm.screening` (under top-level `llm` map; required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`; optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`; optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
-| `llm.transcription` (under top-level `llm` map; the same fields and rules as `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
+| `llm.screening` (under top-level `llm` map; non-empty ordered failover list of endpoint mappings, each with required `url` — `https` or loopback `http`, never with embedded credentials, query or fragment — and `model`, optional `${NAME}` `api_key` into `~/.instrukt/secrets.env`, and optional `timeout` bounded and defaulted by the global configuration schema; bring a plain model with no built-in search or browsing) | global only | screening (`project/instrukt/spec/domain/screening`) |
+| `llm.transcription` (under top-level `llm` map; single endpoint mapping with the same endpoint fields and rules as an entry of `llm.screening`, naming an OpenAI-compatible audio transcription service and a speech-to-text model; optional `timeout` bounded and defaulted by the global configuration schema) | global only | company conversations (`project/instrukt/spec/feature/company/message-attachments`) |
 | `ticks` | global only | the runner |
 | `blueprint.engine` | both; the project overrides, but may only name a shipped adapter; the command form is global only | the `blueprint` module |
 | `runner.notify` | global only | the runner |
@@ -407,6 +418,13 @@ unrelated settings, and the generated editor schema declares the key.
 | `review.owner_approval` (boolean, default `false`; independent of `review.automatic` and `modules.todos`) | project only | work review conversation and workflow integration gate (`project/instrukt/spec/feature/work/review-conversation`) |
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
+
+`runner.disk_headroom_floor` is global only. Set it in positive whole GiB.
+Omission selects the global schema's default. The recovery margin is fixed.
+Configuration rejects a value if either threshold exceeds the byte range
+in `project/instrukt/spec/domain/configuration`. The admitted thresholds
+apply to `project/instrukt/spec/feature/runner/host-resource-admission`
+independently of backup settings.
 
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
@@ -715,8 +733,8 @@ with `--global` answers from the global layer alone. Writes address one layer
   capability (`project/instrukt/spec/domain/runtime`). A write enabling that
   setting, or selecting such a runtime while enabled, is refused with the same
   finding;
-- a purge window outside configuration's permitted-window policy, naming the
-  setting and policy; or
+- a malformed purge window, naming the setting and expected grammar, or a
+  span outside the representable range, naming the setting and range failure; or
 - the retired `runner.archive_finished_after` key in a current-shape document,
   directing the operator to the explicit destructive-retention setting.
 
@@ -724,7 +742,7 @@ The compiled-capability finding withholds only thread retention: wherever the
 machine layer is admitted, a layer whose only findings are that capability
 finding is admitted with purge off, the finding is reported, and everything
 else runs unchanged. Other findings at `runner.purge_finished_after`, including
-an invalid duration or disallowed window, remain ordinary machine-layer
+malformed or unrepresentable durations, remain ordinary machine-layer
 findings. An unavailable or incompatible installed realization is a runtime
 operation result, not a claim that configuration validation proved purge safe.
 
@@ -794,6 +812,20 @@ The global and project schemas' forward conversion (version constants owned by
   keys (`requires` entries naming them fail as invalid values), global
   `modules.todos` fails as not permitted in the global layer, and project
   `modules.history` fails as not permitted in the project layer.
+
+The global schema's forward conversion (advancing `GLOBAL_SCHEMA_VERSION` in
+`crates/instrukt-core/src/config/_schema.rs`, with the conversion step in
+`crates/instrukt-core/src/config/_migrate.rs`; project and company schema
+versions are unchanged) wraps any legacy single-endpoint mapping under a
+capability-free `llm.<purpose>` (such as `llm.screening`) into a one-entry
+ordered list in one lossless step, preserving every field and every unrelated
+setting (`sdlc/policy/backward-compatibility-hygiene`). Conversion persists on
+disk only at the upgrade boundary (`instrukt install` and live `instrukt backup
+restore`, `project/instrukt/spec/feature/configuration/owned-files`) and runs
+in memory on diagnostic reads (`instrukt config validate`). On the current
+global schema, a bare single-endpoint mapping for a capability-free
+`llm.<purpose>` fails validation and atomic configuration writes as an invalid
+value.
 
 ### Environment
 
@@ -1020,6 +1052,16 @@ When the operator declares an explicit TLS-first cluster endpoint and validates 
 Then configuration accepts the declaration while continuing to accept existing plain cluster declarations and single-computer setups without a cluster endpoint
 But when a project layer or company home declares messaging settings, or the global cluster endpoint declaration is malformed, carries embedded credentials, or requests an unsupported transport
 Then validation reports the offending setting and configuration writes refuse it
+```
+
+### UC-CL18: Configure an ordered failover list of capability-free model endpoints globally
+
+```gherkin
+Given an operator manages a computer's global configuration for capability-free model calls
+When the operator declares a non-empty ordered list of valid OpenAI-compatible endpoints and validates or writes the global configuration
+Then configuration accepts and admits the endpoints in their declared order
+But when the declaration is not a list, is an empty list, contains an invalid endpoint entry or unresolved secret reference, or is placed in a project layer or company home
+Then validation reports the offending declaration without disclosing credentials, configuration writes refuse it, and admission for that purpose is withheld
 ```
 
 ## Known caveats

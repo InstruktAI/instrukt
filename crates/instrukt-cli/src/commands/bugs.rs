@@ -89,7 +89,7 @@ Nothing was filed. Face each question before filing this defect:
 - Fix in context or file: is the repair documentation-only, or a bounded
   code change of about five minutes: the approach known, the edit bounded,
   needing neither a plan, a builder nor a handoff
-  (sdlc/policy/todo-creation-discipline, Fix bounded findings in context)?
+  (general/policy/commits)?
   Then make it yourself now in a short-lived one-off worktree and file
   nothing; finding it supplies the authority. A change whose correctness is
   contested belongs in the lifecycle. A company's agent never holds repair

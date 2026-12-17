@@ -89,6 +89,22 @@ impl ReflectionSession<'_> {
         if defer_bidirectional_labels {
             self.defer_bidirectional_labels.insert(id.clone());
         }
+        if let Some(issue) = self.session.items[index].reflection.issue {
+            let kind = self.session.items[index].record.kind;
+            let mut native = self.session.items[index].reflection.native_issue.clone();
+            super::_native_issue::observe_remote_type(
+                &mut native,
+                &self.repository,
+                issue,
+                kind,
+                &fresh.issue,
+            );
+            if native != self.session.items[index].reflection.native_issue {
+                self.session.amend(index, |r| {
+                    r.native_issue = native.clone();
+                })?;
+            }
+        }
         self.restore_output_labels(index, &fresh.issue, defer_bidirectional_labels)?;
         let etag = (!events_outstanding).then_some(fresh_etag).flatten();
         tracing::debug!(
@@ -121,10 +137,22 @@ impl ReflectionSession<'_> {
         defer_bidirectional_labels: bool,
     ) -> Result<(), WorkError> {
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
-        let expected =
-            super::_envelope::issue(&self.session.items[index].record, irreversible_sign_off)
-                .labels;
-        if output_labels_drifted(&expected, snapshot, defer_bidirectional_labels) {
+        let item = &self.session.items[index];
+        let kind_choice = super::_native_issue::settled_kind_label_choice(
+            &item.reflection.native_issue,
+            item.record.kind,
+        );
+        let expected = super::_envelope::expected_output_labels(
+            &item.record,
+            irreversible_sign_off,
+            kind_choice.unwrap_or(false),
+        );
+        if output_labels_drifted(
+            &expected,
+            snapshot,
+            defer_bidirectional_labels,
+            kind_choice.is_none(),
+        ) {
             self.session
                 .amend(index, |reflection| reflection.pending = true)?;
         }
@@ -510,10 +538,12 @@ fn output_labels_drifted(
     expected_labels: &[String],
     snapshot: &serde_json::Value,
     defer_bidirectional_labels: bool,
+    defer_kind_label: bool,
 ) -> bool {
     let include = |label: &str| {
-        !defer_bidirectional_labels
-            || (label != "on-hold" && label != _reflect::NEEDS_SIGN_OFF_LABEL)
+        (!defer_bidirectional_labels
+            || (label != "on-hold" && label != _reflect::NEEDS_SIGN_OFF_LABEL))
+            && (!defer_kind_label || !super::_envelope::is_kind_output_label(label))
     };
     let expected: std::collections::BTreeSet<&str> = expected_labels
         .iter()
@@ -739,11 +769,13 @@ mod tests {
         assert!(!output_labels_drifted(
             &expected,
             &snapshot_with_unverified_bidirectional,
-            true
+            true,
+            false
         ));
         assert!(output_labels_drifted(
             &expected,
             &snapshot_with_unverified_bidirectional,
+            false,
             false
         ));
 
@@ -758,7 +790,8 @@ mod tests {
         assert!(output_labels_drifted(
             &expected,
             &snapshot_with_other_output_drift,
-            true
+            true,
+            false
         ));
     }
 
@@ -811,7 +844,7 @@ mod tests {
     fn matching_structural_holder_labels_do_not_report_drift() {
         let mut holder = sample_record();
         holder.status = TodoStatus::StructuralHolder;
-        let expected_holder = super::super::_envelope::issue(&holder, false).labels;
+        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false, true);
         let matching_holder_snapshot = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -823,6 +856,7 @@ mod tests {
         assert!(!output_labels_drifted(
             &expected_holder,
             &matching_holder_snapshot,
+            false,
             false
         ));
     }
@@ -831,7 +865,7 @@ mod tests {
     fn missing_structural_holder_status_label_reports_drift() {
         let mut holder = sample_record();
         holder.status = TodoStatus::StructuralHolder;
-        let expected_holder = super::super::_envelope::issue(&holder, false).labels;
+        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false, true);
         let holder_missing_status = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -842,6 +876,7 @@ mod tests {
         assert!(output_labels_drifted(
             &expected_holder,
             &holder_missing_status,
+            false,
             false
         ));
     }
@@ -849,7 +884,7 @@ mod tests {
     #[test]
     fn stray_structural_holder_status_label_on_active_todo_reports_drift() {
         let active = sample_record();
-        let expected_active = super::super::_envelope::issue(&active, false).labels;
+        let expected_active = super::super::_envelope::expected_output_labels(&active, false, true);
         let active_with_stray_holder = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -861,6 +896,7 @@ mod tests {
         assert!(output_labels_drifted(
             &expected_active,
             &active_with_stray_holder,
+            false,
             false
         ));
     }

@@ -15,6 +15,16 @@ const COMMENT_CLOSE: &str = " -->";
 /// The label every reflected todo carries.
 pub(crate) const TODO_LABEL: &str = "instrukt";
 
+/// Prefix for fallback kind output labels (`kind:<kind>`).
+const KIND_LABEL_PREFIX: &str = "kind:";
+
+/// Whether `label` is a reserved fallback kind output label (`kind:<kind>`).
+pub(crate) fn is_kind_output_label(label: &str) -> bool {
+    label
+        .strip_prefix(KIND_LABEL_PREFIX)
+        .is_some_and(|k| TodoKind::ALL.iter().any(|kind| kind.as_str() == k))
+}
+
 /// The issue as the record shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IssueFields {
@@ -131,17 +141,63 @@ pub(crate) fn adopted_input_projection(adopted: &crate::evidence::AdoptedContrib
     )
 }
 
-/// The issue of `record`, without a runtime conversation link (label callers).
-pub(crate) fn issue(record: &TodoRecord, irreversible_sign_off: bool) -> IssueFields {
-    issue_with_orchestrator_link(record, irreversible_sign_off, None)
+/// How native GitHub Issue Types and relationship links shape the rendered
+/// issue labels and fallback description lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NativePresentation {
+    /// Emit the fallback `kind:<kind>` label when true; omit when a native
+    /// Issue Type is applied or on initial creation before type confirmation.
+    pub emit_kind_label: bool,
+    /// Fallback `**Group:**` slug shown only when native sub-issue linking is
+    /// unavailable or refused.
+    pub fallback_group: Option<String>,
+    /// Fallback `**Prerequisites:**` slugs (in record order) shown only for
+    /// prerequisites whose native `blocked_by` link is unavailable or refused.
+    pub fallback_prerequisites: Vec<String>,
+}
+
+/// The output labels `record` carries on GitHub when `waiting_sign_off` is
+/// already known (one sign-off computation per issue rendering).
+pub(crate) fn output_labels(
+    record: &TodoRecord,
+    waiting_sign_off: bool,
+    emit_kind_label: bool,
+) -> Vec<String> {
+    let mut labels = vec![TODO_LABEL.to_owned()];
+    if emit_kind_label {
+        labels.push(format!("{KIND_LABEL_PREFIX}{}", record.kind));
+    }
+    labels.push(format!("status:{}", status_name(record.status)));
+    if record.hold.is_some() {
+        labels.push("on-hold".to_owned());
+    }
+    if waiting_sign_off {
+        labels.push(super::_reflect::NEEDS_SIGN_OFF_LABEL.to_owned());
+    }
+    labels
+}
+
+/// The output labels `record` carries on GitHub, computing the
+/// irreversibility sign-off wait once without rendering the issue body.
+pub(crate) fn expected_output_labels(
+    record: &TodoRecord,
+    irreversible_sign_off: bool,
+    emit_kind_label: bool,
+) -> Vec<String> {
+    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+    let waiting_sign_off =
+        crate::workflow::waiting_for_irreversibility_sign_off(&evidence, irreversible_sign_off);
+    output_labels(record, waiting_sign_off, emit_kind_label)
 }
 
 /// The issue of `record`, optionally carrying the publishable Markdown link
-/// to the claiming orchestrator's conversation (`github-record`, UC-GR19).
+/// to the claiming orchestrator's conversation (`github-record`, UC-GR19) and
+/// native-first fallback presentation (`UC-GR20`..`UC-GR22`).
 pub(crate) fn issue_with_orchestrator_link(
     record: &TodoRecord,
     irreversible_sign_off: bool,
     orchestrator_link: Option<&str>,
+    native: &NativePresentation,
 ) -> IssueFields {
     let mut lines = vec![format!("{ISSUE_MARKER}{}{COMMENT_CLOSE}", record.id)];
     // The record's status, never a workflow phase.
@@ -160,12 +216,14 @@ pub(crate) fn issue_with_orchestrator_link(
         let shown = shown_digest(&digest);
         lines.push(format!("**Awaiting approval:** {gate} `{shown}`"));
     }
-    if let Some(group) = &record.group {
-        lines.push(format!("**Group:** {}", group.slug));
+    if let Some(group) = &native.fallback_group {
+        lines.push(format!("**Group:** {group}"));
     }
-    if !record.after.is_empty() {
-        let after: Vec<&str> = record.after.iter().map(|r| r.slug.as_str()).collect();
-        lines.push(format!("**Prerequisites:** {}", after.join(", ")));
+    if !native.fallback_prerequisites.is_empty() {
+        lines.push(format!(
+            "**Prerequisites:** {}",
+            native.fallback_prerequisites.join(", ")
+        ));
     }
     if let Some(delivery) = &record.delivery {
         lines.push(format!("**Delivered in:** {}", delivery.commit));
@@ -187,17 +245,7 @@ pub(crate) fn issue_with_orchestrator_link(
             lines.push(intent.trim_end().to_owned());
         }
     }
-    let mut labels = vec![
-        TODO_LABEL.to_owned(),
-        format!("kind:{}", record.kind),
-        format!("status:{}", status_name(record.status)),
-    ];
-    if record.hold.is_some() {
-        labels.push("on-hold".to_owned());
-    }
-    if waiting_sign_off {
-        labels.push(super::_reflect::NEEDS_SIGN_OFF_LABEL.to_owned());
-    }
+    let labels = output_labels(record, waiting_sign_off, native.emit_kind_label);
     let (closed, state_reason) = match record.status {
         TodoStatus::Delivered => (true, "completed"),
         TodoStatus::Removed => (true, "not_planned"),
@@ -268,7 +316,7 @@ fn open_gates(
 }
 
 /// Every `TodoStatus` variant, paired with [`status_name`] so output-label
-/// classification derives from the same names [`issue`] emits.
+/// classification derives from the same names [`output_labels`] emits.
 pub(crate) const ALL_STATUSES: [TodoStatus; 5] = [
     TodoStatus::Active,
     TodoStatus::Iceboxed,
@@ -336,21 +384,35 @@ mod tests {
     #[test]
     fn an_issue_body_names_the_identity_it_reflects() {
         let record = record();
-        assert_eq!(issue_identity(&issue(&record, false).body), Some(record.id));
+        let fallback = NativePresentation {
+            emit_kind_label: true,
+            ..NativePresentation::default()
+        };
+        assert_eq!(
+            issue_identity(&issue_with_orchestrator_link(&record, false, None, &fallback).body),
+            Some(record.id)
+        );
         assert_eq!(issue_identity("no marker"), None);
     }
 
     #[test]
     fn withdrawn_and_delivered_work_closes_its_issue_with_its_reason() {
         let mut record = record();
+        let fallback = NativePresentation {
+            emit_kind_label: true,
+            ..NativePresentation::default()
+        };
         record.status = TodoStatus::Removed;
-        let removed = issue(&record, false);
+        let removed = issue_with_orchestrator_link(&record, false, None, &fallback);
         assert!(removed.closed);
         assert_eq!(removed.state_reason, "not_planned");
         record.status = TodoStatus::Delivered;
-        assert_eq!(issue(&record, false).state_reason, "completed");
+        assert_eq!(
+            issue_with_orchestrator_link(&record, false, None, &fallback).state_reason,
+            "completed"
+        );
         record.status = TodoStatus::Active;
-        assert!(!issue(&record, false).closed);
+        assert!(!issue_with_orchestrator_link(&record, false, None, &fallback).closed);
     }
 
     #[test]
@@ -426,14 +488,19 @@ mod tests {
         });
         record.sequence = 4;
 
-        let off = issue(&record, false);
+        let fallback = NativePresentation {
+            emit_kind_label: true,
+            ..NativePresentation::default()
+        };
+        let off = issue_with_orchestrator_link(&record, false, None, &fallback);
         assert!(!off.labels.contains(&"needs-sign-off".to_owned()));
+        assert_eq!(off.labels, expected_output_labels(&record, false, true));
         insta::assert_snapshot!(off.body, @"
         <!-- instrukt:todo:abababababababababababababababab -->
         **Kind:** bug · **Status:** active
         ");
 
-        let on = issue(&record, true);
+        let on = issue_with_orchestrator_link(&record, true, None, &fallback);
         let evidence = super::super::_ports::to_evidence(record.clone(), Vec::new());
         let expected_digest = crate::evidence::preparation_digest(&evidence.artifacts).unwrap();
         assert_eq!(
@@ -441,6 +508,7 @@ mod tests {
             vec![("irreversibility", expected_digest)]
         );
         assert!(on.labels.contains(&"needs-sign-off".to_owned()));
+        assert_eq!(on.labels, expected_output_labels(&record, true, true));
         insta::assert_snapshot!(on.body, @"
         <!-- instrukt:todo:abababababababababababababababab -->
         **Kind:** bug · **Status:** active

@@ -80,6 +80,8 @@ mod history;
 mod home_backup;
 #[path = "cases/hook-sections.rs"]
 mod hook_sections;
+#[path = "cases/host-resource-admission.rs"]
+mod host_resource_admission;
 #[path = "cases/inbound-webhook-endpoint-framework.rs"]
 mod inbound_webhook_endpoint_framework;
 #[path = "cases/inspection-status.rs"]

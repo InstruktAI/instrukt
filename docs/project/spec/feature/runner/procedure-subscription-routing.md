@@ -63,10 +63,16 @@ are listed as configured responsibilities with the patterns they answer, not
 as self-service triggered procedures. Publication does not activate them while
 events are off.
 
-Before each event the consumer checks publication-index identity and reloads on
-change. Additions, edits and removals take effect at the next event without a
-restart. An unreadable or invalid index clears the cached set, surfaces a read
-failure and never keeps stale subscriptions. An unchanged unreadable generation
+The consumer excludes both disk pressure transitions before consulting
+published subscriptions. Neither an exact pattern nor a wildcard activates
+a procedure for them. The retained operator alert consumer handles the
+stall under `project/instrukt/spec/feature/runner/anomaly-notification`.
+
+For each event admitted to matching, the consumer checks publication-index
+identity and reloads on change. Additions, edits and removals take effect
+at the next eligible event without a restart. An unreadable or invalid
+index clears the cached set and surfaces a read failure. The consumer
+drops stale subscriptions. An unchanged unreadable generation
 need not emit repeated error reports; a repaired generation is read afresh.
 Clearing the set is not proof that a formerly matching responsibility executed.
 The contract supplies no historical replay of events matched against an empty set.

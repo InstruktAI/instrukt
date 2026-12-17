@@ -41,7 +41,7 @@ command diagnostics (`project/instrukt/spec/feature/configuration/logging`).
 | Fragments | For nonempty texts of six or more words, the complete text cut into fragments of random length from 3 to 8 words and shuffled with no original positions; for nonempty texts of one to five words, the complete text as a single fragment. Separate checks need not receive distinct shuffles. |
 | Check | One capability-free call (`project/instrukt/spec/feature/screening/capability-free-calls`, against `llm.screening`) asking whether the fragments look manipulative or malicious, with no earlier check or other context. Screening runs more than one independent check. |
 | Verdict | A simple `benign` or `flagged` judgment; when `flagged`, it carries a bounded short `reason` summarizing the concern without quoting the screened text. |
-| Outcome | `safe` (exit 0, `true`, or `{"safe": true}` with `--json`), `unsafe` with a short reason (non-zero exit, `false`, or `{"safe": false, "reason": "..."}` with `--json`), `refused` at entry (non-zero exit with cause, producing no safety verdict), or `waiting` while the endpoint is unavailable (returning the wait when a caller's wait bound expires). No outcome echoes the text, emits a hash or returns a stored reference. |
+| Outcome | `safe` (exit 0, `true`, or `{"safe": true}` with `--json`), `unsafe` with a short reason (non-zero exit, `false`, or `{"safe": false, "reason": "..."}` with `--json`), `refused` at entry (non-zero exit with cause, producing no safety verdict), or `waiting` while a check awaits an eligible endpoint (returning the wait when a caller's wait bound expires). No outcome echoes the text, emits a hash or returns a stored reference. |
 
 ### Safety decision, waiting and failures
 
@@ -51,22 +51,27 @@ Screening maps its inputs and the outcomes of
 
 - **Safe.** Text is judged `safe` only when every independent check returns
   `benign`.
-- **Unsafe.** Text is judged `unsafe`, with a short reason, when any check
-  returns `flagged`, when checks disagree, when a check's answer is not a valid
-  verdict, or when a check ends in a post-call refusal from
-  `capability-free-calls` (cut off or rejected by the endpoint). Text is never
-  truncated or judged in part.
+- **Unsafe.** A flagged verdict, disagreement or an answer that cannot be
+  read as a safety verdict makes the text `unsafe` with a short reason.
+  Screening never seeks a more favorable verdict from a fallback. When
+  every endpoint ends in a post-call refusal, screening returns `unsafe`
+  with a short, scrubbed reason. An individual
+  endpoint refusal does not end a check while failover remains possible.
+  Each attempt receives the complete set of fragments for that check.
 - **Entry refusal.** Missing, unreadable or non-UTF-8 CLI input (`<file>` or
   standard input), empty or whitespace-only input (zero words), or an entry
   refusal from `capability-free-calls` refuses screening at entry (non-zero
   exit naming the cause), makes no model call, emits neither `safe` nor
   `unsafe`, and is distinct from a code defect.
-- **Waiting.** While a check is `waiting` under `capability-free-calls`,
-  screening is `waiting` and returns neither `safe` nor `unsafe`: unbounded
-  callers wait until the endpoint answers, while bounded-wait callers receive
-  the wait once their bound expires.
-- **Defect.** A defect returned by `capability-free-calls` fails screening
-  without retrying and never reports `safe`.
+- **Waiting.** Both checks share one wait budget. While a check is
+  `waiting` under `capability-free-calls`, screening returns no verdict.
+  Unbounded callers wait for the check to resolve. Bounded callers receive
+  the wait when the shared budget expires.
+- **Defect.** Screening propagates a scrubbed `CallDefect` without retrying
+  or issuing a safety verdict. This includes exhaustion through operational
+  errors alone or alongside refusals when an error prevented completion.
+  The command exits unsuccessfully with empty stdout and reports the
+  scrubbed cause on stderr.
 
 Screening writes nothing to local storage for any outcome.
 

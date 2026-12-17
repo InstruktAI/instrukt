@@ -53,8 +53,11 @@ and compact runtime acts, kept in the activity store on every home whatever
 : Another project todo whose evidence or delivery gates a dependent's pickup.
 
 **Structural holder**
-: A group parent outside the todo lifecycle, retaining split evidence and
-  grouping its children by durable identity.
+: A group parent outside the independent todo lifecycle, retaining split
+  evidence and grouping its children by durable identity. Work records its
+  delivery from the project work graph under
+  `project/instrukt/spec/feature/work/dependencies-and-holds`. It remains a
+  structural holder for workspace ownership even in delivered history.
 
 **Execution claim**
 : The item-level claim recorded in this computer's work record before work
@@ -351,6 +354,11 @@ installation credentials under
   preparation and execution; delivered read-only, withdrawn with recovery, or
   converted into a structural holder before preparation completes.
 
+The Todo keeps the results of showing its kind and outgoing relationships
+on its issue. A change to another todo's issue address can leave a link
+owing even when the source revision is current. The project work graph
+remains the authority for membership and prerequisites.
+
 <!-- planned:outside-pr-intake -->
 #### Contribution decision
 
@@ -391,7 +399,6 @@ follows the todo's retention. A decline needs only its current source
 identity and attribution until reflected closure. Publication receipts
 follow the corresponding subject. GitHub owns the source discussion.
 <!-- /planned:outside-pr-intake -->
-
 #### Project work graph
 
 - **Root entity:** a project's set of dependency and group relationships.

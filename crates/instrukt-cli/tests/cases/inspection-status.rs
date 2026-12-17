@@ -704,3 +704,53 @@ fn status_reports_local_outside_calls_standing_and_degrades_on_corrupt_state_db(
     assert!(broken_json["machine"].is_object());
     assert!(broken_json["runtime"].is_object());
 }
+
+#[test]
+fn status_reports_a_refused_work_tree_at_the_recorded_checkout() {
+    let env = TestEnv::new();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/domain/ideas/concept/idea.md",
+            documented::snippet("concept", "Idea", "An idea.", "", &[], "A fact."),
+        )],
+    );
+    documented::sync(&env, &repo);
+    let subdir = repo.path().join("docs/domain/ideas");
+    // Standing inside a healthy repository's .git directory stays outside a working tree.
+    let in_git_dir = status(&env, &repo.path().join(".git"));
+    assert!(in_git_dir["repository"].is_null());
+
+    repo.git(["config", "core.bare", "true"]);
+
+    for dir in [repo.path(), subdir.as_path()] {
+        let failed = env.run(dir, ["status", "--json"]).failure();
+        let report: serde_json::Value =
+            serde_json::from_slice(&failed.get_output().stdout).unwrap();
+        let errors = report["repository"]["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["path"], repo.path().display().to_string());
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(
+                errors[0]["reason"].as_str().unwrap(),
+                @"git found a repository here but refused working-tree discovery"
+            );
+        }
+        assert!(report["repository"].get("path").is_none());
+        assert!(report["repository"].get("main_ahead").is_none());
+        assert!(report["modules"]["todos"]["enabled"].is_null());
+        assert_eq!(report["instrukt"]["version"], env!("CARGO_PKG_VERSION"));
+        assert!(report["machine"].is_object());
+        assert!(report["runtime"].is_object());
+        assert_eq!(report["published"][0]["owner"], "demo");
+        env.run(dir, ["status"]).failure();
+    }
+
+    // A stale record for a directory that is no longer a Git repository stays outside Git.
+    std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
+    for dir in [repo.path(), subdir.as_path()] {
+        let outside = status(&env, dir);
+        assert!(outside["repository"].is_null());
+    }
+}

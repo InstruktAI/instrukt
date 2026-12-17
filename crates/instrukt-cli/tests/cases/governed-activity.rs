@@ -27,7 +27,7 @@ fn write_free_commands_and_wrapped_version_refusals_do_not_create_activity_store
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -483,14 +483,7 @@ fn producing_commands_record_result_ref_and_non_producing_leave_it_none() {
         wt_path.to_str().unwrap(),
     ]);
     std::fs::write(wt_path.join("hello.txt"), "hi\n").unwrap();
-    assert!(
-        std::process::Command::new("git")
-            .current_dir(&wt_path)
-            .args(["add", "hello.txt"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    instrukt_test_support::repo::git(&wt_path, ["add", "hello.txt"]).unwrap();
     let commit_out = project
         .env
         .run(

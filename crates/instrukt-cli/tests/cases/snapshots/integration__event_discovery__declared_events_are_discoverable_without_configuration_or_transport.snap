@@ -18,6 +18,10 @@ instrukt.upkeep.checkout.recovered v1 — A project's canonical checkout upkeep 
   instrukt events schema instrukt.upkeep.checkout.recovered
 instrukt.upkeep.checkout.stalled v1 — A project's canonical checkout could not be brought to observed remote main. (subject: project, delivery: state)
   instrukt events schema instrukt.upkeep.checkout.stalled
+instrukt.upkeep.disk_headroom.recovered v1 — This computer's monitored volumes recovered above the disk headroom recovery mark. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.disk_headroom.recovered
+instrukt.upkeep.disk_headroom.stalled v1 — A monitored volume remained below the configured disk headroom floor after owned reclamation. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.disk_headroom.stalled
 instrukt.upkeep.graph_handoff.recovered v1 — A project's revision handoff to blueprint graph generation succeeded again. (subject: project, delivery: state)
   instrukt events schema instrukt.upkeep.graph_handoff.recovered
 instrukt.upkeep.graph_handoff.stalled v1 — Handing a project's canonical revision to blueprint graph generation failed. (subject: project, delivery: state)

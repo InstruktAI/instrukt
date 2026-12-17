@@ -200,6 +200,53 @@ impl FakeGitHub {
         Ok(self)
     }
 
+    /// Configures the native issue types accepted by `repo`. Unconfigured
+    /// repositories support none so existing label-fallback coverage stays live.
+    pub fn set_issue_types(&self, repo: &str, types: &[&str]) -> Result<&Self> {
+        self.lock()?.repo(repo)?.supported_issue_types =
+            types.iter().map(|name| (*name).to_owned()).collect();
+        Ok(self)
+    }
+
+    /// Controls whether an unsupported `type` PATCH returns `422` (`true`) or
+    /// is silently ignored with `200` (`false`, default).
+    pub fn set_refuse_unsupported_issue_types(&self, repo: &str, refuse: bool) -> Result<&Self> {
+        self.lock()?.repo(repo)?.refuse_unsupported_issue_types = refuse;
+        Ok(self)
+    }
+
+    /// Sets or clears an issue's native type out of band, moving `updated_at`
+    /// and its `ETag`.
+    pub fn set_issue_type(&self, repo: &str, number: u64, issue_type: Option<&str>) -> Result<()> {
+        let mut state = self.lock()?;
+        let now = state.now();
+        let issue = state
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid("set_issue_type: missing issue"))?;
+        issue.issue_type = issue_type.map(str::to_owned);
+        issue.updated_at = now;
+        Ok(())
+    }
+
+    /// Seeds a `blocked_by` relationship out of band (e.g. an unowned manual blocker).
+    pub fn seed_blocked_by(&self, repo: &str, dependent: u64, blocker: u64) -> Result<()> {
+        let mut state = self.lock()?;
+        let r = state.repo(repo)?;
+        if !r.issues.contains_key(&blocker) {
+            return Err(FixtureError::Invalid("seed_blocked_by: missing blocker"));
+        }
+        let issue = r
+            .issues
+            .get_mut(&dependent)
+            .ok_or(FixtureError::Invalid("seed_blocked_by: missing dependent"))?;
+        if !issue.blocked_by.contains(&blocker) {
+            issue.blocked_by.push(blocker);
+        }
+        Ok(())
+    }
+
     /// The login the client's own writes are attributed to.
     pub fn set_login(&self, login: &str) -> Result<&Self> {
         self.lock()?.login = login.to_owned();
@@ -968,6 +1015,48 @@ impl FakeGitHub {
             .into_iter()
             .filter_map(|n| r.issue_json(&base, repo, n))
             .collect())
+    }
+
+    /// The parent issue number recorded for `number`, if any.
+    pub fn issue_parent(&self, repo: &str, number: u64) -> Result<Option<u64>> {
+        Ok(self
+            .lock()?
+            .repo(repo)?
+            .issues
+            .get(&number)
+            .and_then(|issue| issue.parent))
+    }
+
+    /// The child sub-issue numbers recorded under parent `number`.
+    pub fn sub_issues(&self, repo: &str, number: u64) -> Result<Vec<u64>> {
+        Ok(self
+            .lock()?
+            .repo(repo)?
+            .issues
+            .get(&number)
+            .map(|issue| issue.sub_issues.clone())
+            .unwrap_or_default())
+    }
+
+    /// The blocker issue numbers recorded on `number` (`blocked_by`).
+    pub fn blocked_by(&self, repo: &str, number: u64) -> Result<Vec<u64>> {
+        Ok(self
+            .lock()?
+            .repo(repo)?
+            .issues
+            .get(&number)
+            .map(|issue| issue.blocked_by.clone())
+            .unwrap_or_default())
+    }
+
+    /// The native issue type name recorded on `number`, if any.
+    pub fn issue_type(&self, repo: &str, number: u64) -> Result<Option<String>> {
+        Ok(self
+            .lock()?
+            .repo(repo)?
+            .issues
+            .get(&number)
+            .and_then(|issue| issue.issue_type.clone()))
     }
 
     /// Every pull request of `repo` as `GET /pulls/{n}` shows it, oldest

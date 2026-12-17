@@ -27,7 +27,31 @@ main.
 
 ## Steps
 
-1. **Place the work.** When `modules.todos` is `true` in an adopted project,
+1. **Check the live work first.** Before starting, look for an existing home
+   for the change. Read `instrukt todo list`, which lists the todos the change
+   could overlap with; for each plausible match read its `input`, and inspect
+   its current state when whether it has started build affects the choice.
+   Live work also runs outside todos: read `git worktree list` for active
+   non-todo worktrees and branches, and the project's open pull requests.
+   Where the active runtime lists and reads threads, find unsettled top-level
+   threads in the project or home and read the opening and latest messages of
+   each plausible overlap:
+
+   <!-- @config: runtime.look_around -->
+
+   <!-- @config: runtime.inspect_thread -->
+
+   <!-- @config: runtime.read_thread -->
+
+   The check is read-only. Message another thread only when it confirms a real
+   overlap whose boundary or sequencing needs coordination:
+
+   <!-- @config: runtime.message_peer -->
+
+   It is a cheap check for an obvious existing home, not the judgment whether
+   one premise yields to, supersedes or depends on another. Work another
+   session or todo already holds goes there.
+2. **Place the work.** When `modules.todos` is `true` in an adopted project,
    work on a todo belongs to its orchestrator and the workers it dispatches in
    the todo's worktree; you hold neither role without an assignment saying so,
    so your work is ad hoc. That includes pending documentation you write ahead
@@ -43,15 +67,15 @@ main.
 
    <!-- @config: runtime.prepare_workspace -->
 
-2. **Author and verify.** Make the change there and run the checks the
+3. **Author and verify.** Make the change there and run the checks the
    repository's own instructions name, `instrukt docs validate` for snippets
    included.
-3. **Commit through instrukt.** Verify that staged files, the commit subject
+4. **Commit through instrukt.** Verify that staged files, the commit subject
    and body, and both effective git identities (author and committer) satisfy
    `system/policy/public-surface-privacy`, then commit with
    `instrukt repo commit`, declaring human involvement, and with
    `--todo <slug>` when the change carries pending documentation for that todo.
-4. **Route review.** Decide by the routing rule of `general/policy/commits`
+5. **Route review.** Decide by the routing rule of `general/policy/commits`
    whether independent review is owed. When it is, pick the `commit-reviewer`
    role's provider/model order and options from `instrukt agents list` (honoring
    local availability under `instrukt agents availability`) and delegate an
@@ -80,7 +104,7 @@ main.
 
    Wait for the reviewer's recorded verdict (`instrukt review record`, visible
    in `instrukt review show <head>`) before handoff.
-5. **Hand off for integration.** In an ordinary adopted project where
+6. **Hand off for integration.** In an ordinary adopted project where
    `modules.todos` is `true`, submit the clean committed worktree head to the
    integrator with `instrukt repo submit` (`general/policy/commits`). Do not
    delete the submitted worktree or its branch with shell commands: the runner

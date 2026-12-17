@@ -73,9 +73,26 @@ pub(super) struct ReflectionSession<'w> {
 
 impl<'w> ReflectionSession<'w> {
     /// Opens a reflection pass for `project`, deferring client construction
-    /// until the first GitHub need. Takes no lock and performs no GitHub I/O.
+    /// until the first GitHub need and performing no GitHub I/O. Takes no
+    /// writer lock unless the loaded snapshot contains a structural holder
+    /// that already qualifies for completion, in which case all eligible open
+    /// groups are converged in one short local transaction before inbound
+    /// selection, pickup, or flush (`dependencies-and-holds`, `github-record`).
     pub(super) fn begin(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
-        let (session, api_url, repository) = Session::open_parts(work, project, false)?;
+        let (mut session, api_url, repository) = Session::open_parts(work, project, false)?;
+        let group_nodes: Vec<super::_graph::GroupNode> = session
+            .items
+            .iter()
+            .map(|it| super::_graph::GroupNode::of(&it.record))
+            .collect();
+        if !super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None).is_empty()
+            && !session
+                .store
+                .complete_qualifying_holders(session.now)?
+                .is_empty()
+        {
+            session.reload()?;
+        }
         // Anchored here, before any capability lock wait, so a wait for it
         // is part of every GitHub answer's elapsed time.
         let clock = Clock::starting(session.now);
@@ -556,6 +573,11 @@ impl<'w> ReflectionSession<'w> {
             Err(error) => return Err(error),
         };
         self.ensure_remote()?;
+        // Read the project's stored items once for card planning, target
+        // binding lookup, and flush iteration; bindings learned earlier in the
+        // pass reach later rows immediately and later targets link on the next pass.
+        let items = self.session.store.items()?;
+        let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         // The todos whose card this pass owes: only they carry a setup failure.
         let mut owing: Vec<_> = Vec::new();
         // Whether setup created or repaired an owned field, which owes every
@@ -564,7 +586,7 @@ impl<'w> ReflectionSession<'w> {
         let (board, board_error) = if self.down_reason().is_some() {
             (None, None)
         } else {
-            let wanted = self.wanted_cards()?;
+            let wanted = self.wanted_cards(&items, irreversible_sign_off);
             let every: Vec<_> = wanted
                 .iter()
                 .map(|(item, _)| item.record.id.clone())
@@ -646,14 +668,12 @@ impl<'w> ReflectionSession<'w> {
             }
         };
         self.board_setup_failure = board_error.clone();
-        let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         let mut link_cache: HashMap<SessionRef, Option<String>> = HashMap::new();
-        for loaded in self.session.store.items()? {
+        let mut catalog = super::_native_issue::TargetCatalog::from_items(&items, &self.repository);
+        let mut validated: HashMap<u64, super::_native_issue::EndpointCheck> = HashMap::new();
+        for loaded in items {
             let id = loaded.record.id.clone();
             let mut reflected = loaded.clone();
-            if !reflected.reflection.pending {
-                reflected.reflection.failure = None;
-            }
             if let Some(error) = &board_error
                 && owing.contains(&id)
             {
@@ -677,10 +697,28 @@ impl<'w> ReflectionSession<'w> {
             );
             let preserve_remote_bidirectional_labels =
                 self.defer_bidirectional_labels.contains(&id);
-            let issue_sync_owed = reflected.reflection.issue.is_some()
+            let sign_off_sync_owed = reflected.reflection.issue.is_some()
                 && reflected.reflection.sign_off_reflected != waiting_sign_off
                 && !preserve_remote_bidirectional_labels;
-            let issue_write_owed = reflected.reflection.pending || issue_sync_owed;
+            let native_sync_owed = reflected
+                .reflection
+                .issue
+                .filter(|_| reflected.record.is_live())
+                .is_some_and(|issue| {
+                    super::_native_issue::plan_native(
+                        &reflected.record,
+                        &reflected.reflection.native_issue,
+                        &self.repository,
+                        issue,
+                        &catalog,
+                    )
+                    .has_work()
+                });
+            if !reflected.reflection.pending && !native_sync_owed {
+                reflected.reflection.failure = None;
+            }
+            let issue_write_owed =
+                reflected.reflection.pending || sign_off_sync_owed || native_sync_owed;
             let owed =
                 issue_write_owed || _reflect::pull_request_owed(&reflected) || card.is_some();
             if owed {
@@ -694,14 +732,19 @@ impl<'w> ReflectionSession<'w> {
                     } else {
                         None
                     };
-                    let flush_opts = _reflect::FlushOptions {
+                    let mut flush_opts = _reflect::FlushOptions {
                         board: card.map(|(board, _)| board),
                         needs_you: card.is_some_and(|(_, needs_you)| needs_you),
                         irreversible_sign_off,
                         waiting_sign_off,
                         preserve_remote_bidirectional_labels,
-                        issue_sync_owed,
+                        sign_off_sync_owed,
+                        native_sync_owed,
                         orchestrator_link,
+                        native: super::_native_issue::NativeFlushContext {
+                            catalog: &catalog,
+                            validated: &mut validated,
+                        },
                     };
                     let result = match self.remote.as_ref() {
                         Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
@@ -709,7 +752,7 @@ impl<'w> ReflectionSession<'w> {
                             &mut reflected,
                             &self.session.project.root,
                             &self.session.base,
-                            &flush_opts,
+                            &mut flush_opts,
                         )),
                         _ => None,
                     };
@@ -743,6 +786,9 @@ impl<'w> ReflectionSession<'w> {
             } else {
                 Some(loaded)
             };
+            if let Some(updated) = row.as_ref() {
+                catalog.update_from_item(updated, &self.repository);
+            }
             self.session.learned(row);
         }
         if let Err(err) = super::_contribution_reflect::reflect_dispositions(self) {
@@ -803,16 +849,19 @@ impl<'w> ReflectionSession<'w> {
 
     /// Each stored todo that has a card, or is about to get one with its
     /// issue, with whether that card shows `Needs you`.
-    fn wanted_cards(&self) -> Result<Vec<(super::_store::LocalItem, bool)>, WorkError> {
-        let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
+    fn wanted_cards(
+        &self,
+        items: &[super::_store::LocalItem],
+        irreversible_sign_off: bool,
+    ) -> Vec<(super::_store::LocalItem, bool)> {
         let mut wanted = Vec::new();
-        for item in self.session.store.items()? {
+        for item in items {
             if item.reflection.issue.is_some() || item.reflection.pending {
-                let needs_you = self.needs_you(&item, irreversible_sign_off);
-                wanted.push((item, needs_you));
+                let needs_you = self.needs_you(item, irreversible_sign_off);
+                wanted.push((item.clone(), needs_you));
             }
         }
-        Ok(wanted)
+        wanted
     }
 
     /// Publishes the work branch of each repository todo still owed it

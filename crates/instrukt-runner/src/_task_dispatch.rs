@@ -865,7 +865,22 @@ pub(crate) fn dispatch_task(
         );
     }
 
-    // Verify unambiguous preparing session identity.
+    if !cx
+        .host_admission
+        .admit_new_work(&project.slug, todo, assignment.autostart_phase)
+    {
+        return None;
+    }
+
+    let (occurrence, catch_up) = match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
+        Decision::Fire {
+            occurrence,
+            catch_up,
+        } => (occurrence, catch_up),
+        Decision::NotDue | Decision::InFlight => return None,
+    };
+
+    // Verify unambiguous preparing session identity only once an occurrence is due.
     let (writer, writer_role) = match &timing.preparer {
         TaskPreparerStatus::Resolved { session, role } => (session.clone(), role.clone()),
         TaskPreparerStatus::StillOpen { .. } => return None,
@@ -888,22 +903,13 @@ pub(crate) fn dispatch_task(
         }
     };
 
-    let occurrence = match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
-        Decision::Fire {
-            occurrence,
-            catch_up,
-        } => {
-            tracing::info!(
-                event = "task_due",
-                project = %project.slug,
-                todo = %todo,
-                occurrence = %occurrence,
-                catch_up,
-            );
-            occurrence
-        }
-        Decision::NotDue | Decision::InFlight => return None,
-    };
+    tracing::info!(
+        event = "task_due",
+        project = %project.slug,
+        todo = %todo,
+        occurrence = %occurrence,
+        catch_up,
+    );
 
     let prep_role = RoleName::parse(TASK_PREPARER_ROLE).ok()?;
     let Some(procedure) = procedure_for_role(index, config, &prep_role) else {

@@ -1,6 +1,5 @@
 //! Focused checks for the Git source and persistent CI event log.
-use std::path::Path;
-use std::process::Command;
+use std::ffi::OsStr;
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
@@ -11,56 +10,33 @@ use instrukt_runner::sources::{
     synchronize_main,
 };
 use instrukt_runner::state::RunnerState;
-
-fn git(root: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!("{args:?}: {output:?}").into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
+use instrukt_test_support::{TestRepo, repo};
 
 #[test]
 fn ci_observation_uses_the_remote_head_not_a_stale_tracking_ref()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let root = dir.path();
-    git(
+    repo::git(
         root,
-        &["init", "--bare", "--initial-branch=main", "origin.git"],
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
     )?;
-    git(root, &["clone", "origin.git", "caller"])?;
+    repo::git(root, ["clone", "origin.git", "caller"])?;
     let caller = root.join("caller");
-    git(&caller, &["config", "init.defaultBranch", "main"])?;
-    git(
-        &caller,
-        &["commit", "--allow-empty", "-m", "first delivery"],
-    )?;
-    git(&caller, &["push", "origin", "main"])?;
-    let previous = git(&caller, &["rev-parse", "origin/main"])?;
-    git(root, &["clone", "origin.git", "integrator"])?;
+    repo::git(&caller, ["config", "init.defaultBranch", "main"])?;
+    repo::git(&caller, ["commit", "--allow-empty", "-m", "first delivery"])?;
+    repo::git(&caller, ["push", "origin", "main"])?;
+    let previous = repo::git(&caller, ["rev-parse", "origin/main"])?;
+    repo::git(root, ["clone", "origin.git", "integrator"])?;
     let integrator = root.join("integrator");
-    git(
+    repo::git(
         &integrator,
-        &["commit", "--allow-empty", "-m", "next delivery"],
+        ["commit", "--allow-empty", "-m", "next delivery"],
     )?;
-    let current = git(&integrator, &["rev-parse", "HEAD"])?;
-    git(&integrator, &["push", "origin", "main"])?;
+    let current = repo::git(&integrator, ["rev-parse", "HEAD"])?;
+    repo::git(&integrator, ["push", "origin", "main"])?;
 
-    assert_eq!(git(&caller, &["rev-parse", "origin/main"])?, previous);
+    assert_eq!(repo::git(&caller, ["rev-parse", "origin/main"])?, previous);
     let observed = observe_main(&caller).unwrap();
     assert_eq!(
         observed.remote_main,
@@ -165,25 +141,19 @@ fn ci_completed_re_emits_once_after_each_intervening_candidate_hold() {
 #[test]
 fn observe_main_gated_waits_on_unreachable_remote_and_defects_on_missing_repo()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
-    let repo = dir.path().join("repo");
-    instrukt_core::fsx::create_dir_all(&repo)?;
-    git(&repo, &["init", "--initial-branch=main"])?;
-    git(&repo, &["commit", "--allow-empty", "-m", "init"])?;
+    let repo = TestRepo::new()?;
+    repo.commit("init")?;
 
     // Grab an unused localhost port so HTTP connection is immediately refused.
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     drop(listener);
-    git(
-        &repo,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("http://127.0.0.1:{port}/repo.git"),
-        ],
-    )?;
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        &format!("http://127.0.0.1:{port}/repo.git"),
+    ])?;
 
     let now: jiff::Timestamp = "2026-12-08T10:00:00Z".parse()?;
     let gate = instrukt_outside::Gate::new(
@@ -193,30 +163,28 @@ fn observe_main_gated_waits_on_unreachable_remote_and_defects_on_missing_repo()
     );
 
     // First attempt fails with connection refused -> Waiting with error.
-    let first = observe_main_gated(&repo, &gate);
+    let first = observe_main_gated(repo.path(), &gate);
     assert!(
         matches!(first, MainObserveOutcome::Waiting { error: Some(_) }),
         "expected Waiting with error on connection refused, got: {first:?}"
     );
     // Second immediate attempt inside backoff window waits without calling git.
-    let second = observe_main_gated(&repo, &gate);
+    let second = observe_main_gated(repo.path(), &gate);
     assert!(
         matches!(second, MainObserveOutcome::Waiting { error: None }),
         "expected gate-held Waiting without error, got: {second:?}"
     );
 
     // Missing local repo path is a defect, not temporary unavailability.
-    let missing = dir.path().join("does-not-exist.git");
-    git(
-        &repo,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &missing.display().to_string(),
-        ],
-    )?;
-    let defect = observe_main_gated(&repo, &gate);
+    let missing_parent = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let missing = missing_parent.path().join("does-not-exist.git");
+    repo.git([
+        OsStr::new("remote"),
+        OsStr::new("set-url"),
+        OsStr::new("origin"),
+        missing.as_os_str(),
+    ])?;
+    let defect = observe_main_gated(repo.path(), &gate);
     assert!(
         matches!(defect, MainObserveOutcome::Defect(_)),
         "expected Defect on nonexistent remote repo, got: {defect:?}"
@@ -229,25 +197,25 @@ fn synchronize_main_maps_fast_forward_failure_into_structured_refusal()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
     let root = dir.path();
-    git(
+    repo::git(
         root,
-        &["init", "--bare", "--initial-branch=main", "origin.git"],
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
     )?;
-    git(root, &["clone", "origin.git", "local"])?;
+    repo::git(root, ["clone", "origin.git", "local"])?;
     let local = root.join("local");
-    git(&local, &["config", "init.defaultBranch", "main"])?;
+    repo::git(&local, ["config", "init.defaultBranch", "main"])?;
     instrukt_core::fsx::write(local.join(".gitignore"), "generated.txt\n")?;
-    git(&local, &["add", ".gitignore"])?;
-    git(&local, &["commit", "-m", "ignore generated.txt"])?;
-    git(&local, &["push", "origin", "main"])?;
+    repo::git(&local, ["add", ".gitignore"])?;
+    repo::git(&local, ["commit", "-m", "ignore generated.txt"])?;
+    repo::git(&local, ["push", "origin", "main"])?;
 
     // Advance origin/main by force-tracking generated.txt.
-    git(root, &["clone", "origin.git", "upstream"])?;
+    repo::git(root, ["clone", "origin.git", "upstream"])?;
     let upstream = root.join("upstream");
     instrukt_core::fsx::write(upstream.join("generated.txt"), "from upstream\n")?;
-    git(&upstream, &["add", "-f", "generated.txt"])?;
-    git(&upstream, &["commit", "-m", "track generated.txt"])?;
-    git(&upstream, &["push", "origin", "main"])?;
+    repo::git(&upstream, ["add", "-f", "generated.txt"])?;
+    repo::git(&upstream, ["commit", "-m", "track generated.txt"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
 
     // Place an ignored generated.txt locally: git status stays clean, but
     // `git merge --ff-only --no-overwrite-ignore` refuses to overwrite it.
@@ -274,18 +242,18 @@ fn synchronize_main_reports_advanced_on_fast_forward_and_up_to_date_when_current
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
     let root = dir.path();
-    git(
+    repo::git(
         root,
-        &["init", "--bare", "--initial-branch=main", "origin.git"],
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
     )?;
-    git(root, &["clone", "origin.git", "local"])?;
+    repo::git(root, ["clone", "origin.git", "local"])?;
     let local = root.join("local");
-    git(&local, &["config", "init.defaultBranch", "main"])?;
+    repo::git(&local, ["config", "init.defaultBranch", "main"])?;
     instrukt_core::fsx::write(local.join("README.md"), "v1\n")?;
-    git(&local, &["add", "README.md"])?;
-    git(&local, &["commit", "-m", "v1"])?;
-    git(&local, &["push", "origin", "main"])?;
-    let first = CommitSha::parse(&git(&local, &["rev-parse", "HEAD"])?)?;
+    repo::git(&local, ["add", "README.md"])?;
+    repo::git(&local, ["commit", "-m", "v1"])?;
+    repo::git(&local, ["push", "origin", "main"])?;
+    let first = CommitSha::parse(&repo::git(&local, ["rev-parse", "HEAD"])?)?;
 
     let observed = observe_main(&local)?;
     assert_eq!(
@@ -293,13 +261,13 @@ fn synchronize_main_reports_advanced_on_fast_forward_and_up_to_date_when_current
         instrukt_runner::sources::MainSyncOutcome::UpToDate
     );
 
-    git(root, &["clone", "origin.git", "upstream"])?;
+    repo::git(root, ["clone", "origin.git", "upstream"])?;
     let upstream = root.join("upstream");
     instrukt_core::fsx::write(upstream.join("README.md"), "v2\n")?;
-    git(&upstream, &["add", "README.md"])?;
-    git(&upstream, &["commit", "-m", "v2"])?;
-    git(&upstream, &["push", "origin", "main"])?;
-    let second = CommitSha::parse(&git(&upstream, &["rev-parse", "HEAD"])?)?;
+    repo::git(&upstream, ["add", "README.md"])?;
+    repo::git(&upstream, ["commit", "-m", "v2"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+    let second = CommitSha::parse(&repo::git(&upstream, ["rev-parse", "HEAD"])?)?;
 
     let observed = observe_main(&local)?;
     assert_eq!(
@@ -319,12 +287,8 @@ fn synchronize_main_reports_advanced_on_fast_forward_and_up_to_date_when_current
 #[test]
 fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_remote()
 -> Result<(), Box<dyn std::error::Error>> {
-    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
-    let root = dir.path();
-    let local = root.join("local");
-    instrukt_core::fsx::create_dir_all(&local)?;
-    git(&local, &["init", "--initial-branch=main"])?;
-    git(&local, &["commit", "--allow-empty", "-m", "init"])?;
+    let local = TestRepo::new()?;
+    local.commit("init")?;
 
     let now: jiff::Timestamp = "2026-12-08T10:00:00Z".parse()?;
     let gate = instrukt_outside::Gate::new(
@@ -334,7 +298,7 @@ fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_r
     );
 
     // Without a configured origin remote, observation succeeds with no remote main.
-    let no_remote = observe_main_gated(&local, &gate);
+    let no_remote = observe_main_gated(local.path(), &gate);
     assert!(
         matches!(
             no_remote,
@@ -344,21 +308,19 @@ fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_r
     );
 
     // With a configured origin remote whose canonical branch is absent, observation defects.
-    git(
-        root,
-        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    let origin_parent = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    repo::git(
+        origin_parent.path(),
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
     )?;
-    let origin = root.join("origin.git");
-    git(
-        &local,
-        &[
-            "remote",
-            "add",
-            "origin",
-            origin.to_str().ok_or("utf8 origin path")?,
-        ],
-    )?;
-    let missing_branch = observe_main_gated(&local, &gate);
+    let origin = origin_parent.path().join("origin.git");
+    local.git([
+        OsStr::new("remote"),
+        OsStr::new("add"),
+        OsStr::new("origin"),
+        origin.as_os_str(),
+    ])?;
+    let missing_branch = observe_main_gated(local.path(), &gate);
     assert!(
         matches!(missing_branch, MainObserveOutcome::Defect(_)),
         "expected Defect when configured origin lacks canonical branch, got: {missing_branch:?}"

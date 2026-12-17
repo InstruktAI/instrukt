@@ -176,7 +176,9 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Step(migrate_v58_hold_needs_human),
         Migration::Step(migrate_v59_task_binding_authorization),
         Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;"),
-        Migration::Step(super::_v61::migrate),
+        Migration::Step(migrate_v61_release_completed_prior_executor_task_bindings),
+        Migration::Sql("ALTER TABLE reflections ADD COLUMN native_issue TEXT;"),
+        Migration::Step(super::_v63::migrate),
     ],
 };
 
@@ -191,6 +193,75 @@ fn migrate_v59_task_binding_authorization(tx: &rusqlite::Transaction<'_>) -> rus
            AND json_extract(evidence, '$.task_run') IS NULL",
         [],
     )?;
+    Ok(())
+}
+
+/// Version 61: release pre-change `prior_executor` task bindings whose
+/// occurrence already carries a matching terminal `task_outcome` stamp.
+/// Pre-v59 executions recorded `task_outcome` without setting `released_at` or
+/// `completion_sequence` on the `session_bindings` row, so hosts upgraded to
+/// v59 retain unreleased `prior_executor` bindings for already-completed
+/// occurrences. Genuinely unresolved `prior_executor` bindings (with no
+/// matching `task_outcome` stamp) stay untouched.
+fn migrate_v61_release_completed_prior_executor_task_bindings(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    let mut select_bindings = tx.prepare(
+        "SELECT rowid, todo_id, json_extract(evidence, '$.occurrence')
+         FROM session_bindings
+         WHERE json_extract(evidence, '$.assignment') = 'task'
+           AND json_extract(evidence, '$.task_run.kind') = 'prior_executor'
+           AND (released_at IS NULL OR json_extract(evidence, '$.released_at') IS NULL)
+           AND json_extract(evidence, '$.occurrence') IS NOT NULL",
+    )?;
+    let candidates: Vec<(i64, String, String)> = select_bindings
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(select_bindings);
+
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    let mut select_outcomes = tx.prepare(
+        "SELECT sequence, at, json_extract(evidence, '$.occurrence')
+         FROM stamps
+         WHERE todo_id = ?1
+           AND fact = 'task_outcome'
+           AND json_extract(evidence, '$.occurrence') IS NOT NULL
+         ORDER BY sequence DESC",
+    )?;
+    let mut update_binding = tx.prepare(
+        "UPDATE session_bindings
+         SET completion_sequence = COALESCE(completion_sequence, ?1),
+             released_at = COALESCE(released_at, ?2),
+             evidence = json_set(
+                 evidence,
+                 '$.completion_sequence', COALESCE(json_extract(evidence, '$.completion_sequence'), ?1),
+                 '$.released_at', COALESCE(json_extract(evidence, '$.released_at'), ?2)
+             )
+         WHERE rowid = ?3",
+    )?;
+
+    for (rowid, todo_id, occ_text) in candidates {
+        let Ok(binding_occ) = occ_text.parse::<jiff::Timestamp>() else {
+            continue;
+        };
+        let outcomes: Vec<(i64, String, String)> = select_outcomes
+            .query_map([&todo_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let matching = outcomes.into_iter().find(|(_, at, stamp_occ)| {
+            stamp_occ
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|ts| ts == binding_occ)
+                && at.parse::<jiff::Timestamp>().is_ok()
+        });
+        if let Some((sequence, at, _)) = matching {
+            update_binding.execute(params![sequence, at, rowid])?;
+        }
+    }
     Ok(())
 }
 

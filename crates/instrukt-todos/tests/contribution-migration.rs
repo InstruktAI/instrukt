@@ -1,4 +1,4 @@
-//! Unbound golden v60 -> v61 state-database migration test
+//! Unbound golden v62 -> v63 state-database migration test
 //! (`project/instrukt/spec/feature/work/state-database`).
 //!
 //! Exercises the real upgrade path (`StoreDb::open_migrating`) and current typed
@@ -26,7 +26,7 @@ use jiff::Timestamp;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn rewind_to_v60(conn: &Connection) -> TestResult {
+fn rewind_to_v62(conn: &Connection) -> TestResult {
     conn.execute_batch(
         "DROP TABLE IF EXISTS contribution_settlements;
          DROP TABLE IF EXISTS read_heads;
@@ -38,7 +38,7 @@ fn rewind_to_v60(conn: &Connection) -> TestResult {
              observed_at  TEXT NOT NULL,
              PRIMARY KEY (project, subject_kind, subject_key)
          );
-         PRAGMA user_version = 60;",
+         PRAGMA user_version = 62;",
     )?;
     Ok(())
 }
@@ -70,9 +70,9 @@ fn legacy_request_without_worktree(key: &str) -> String {
 }
 
 #[test]
-fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_settlement_uniqueness()
+fn golden_v62_database_migrates_to_v63_preserving_prior_records_and_enforcing_settlement_uniqueness()
 -> TestResult {
-    let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-v60-v61-"))?;
+    let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-v62-v63-"))?;
     let home = Home::at_user_home(dir.path().join("home"));
     let db_store = Store::state(&home);
     let parent = db_store
@@ -81,10 +81,10 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
         .ok_or("state db path has no parent")?;
     fsx::create_dir_all(parent)?;
 
-    // Create a clean store, rewind to genuine v60 shape, and populate golden v60 rows.
-    let v60_db = StoreDb::open_migrating(&db_store)?;
-    let conn = v60_db.conn();
-    rewind_to_v60(conn)?;
+    // Create a clean store, rewind to genuine v62 shape, and populate golden v62 rows.
+    let v62_db = StoreDb::open_migrating(&db_store)?;
+    let conn = v62_db.conn();
+    rewind_to_v62(conn)?;
 
     let sha_a = "a".repeat(40);
     let sha_b = "b".repeat(40);
@@ -212,7 +212,7 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
          VALUES ('acme', 'slack', 'C2', 'k-conv-null', NULL)",
         [],
     )?;
-    drop(v60_db);
+    drop(v62_db);
 
     // 3. Run the production upgrade and reopen through StateDb.
     drop(StoreDb::open_migrating(&db_store)?);
@@ -220,7 +220,7 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
     let version: u32 = db
         .conn()
         .pragma_query_value(None, "user_version", |row| row.get(0))?;
-    assert_eq!(version, 61);
+    assert_eq!(version, 63);
 
     // 4. Verify v60 reply_reference survived untouched.
     let reply_ref: Option<String> = db.conn().query_row(
@@ -533,8 +533,8 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
 }
 
 #[test]
-fn v61_migration_refuses_malformed_worktree_shape_without_masking_it() -> TestResult {
-    let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-v61-invalid-"))?;
+fn v63_migration_refuses_malformed_worktree_shape_without_masking_it() -> TestResult {
+    let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-v63-invalid-"))?;
     let home = Home::at_user_home(dir.path().join("home"));
     let db_store = Store::state(&home);
     let parent = db_store
@@ -543,20 +543,20 @@ fn v61_migration_refuses_malformed_worktree_shape_without_masking_it() -> TestRe
         .ok_or("state db path has no parent")?;
     fsx::create_dir_all(parent)?;
 
-    let v60_db = StoreDb::open_migrating(&db_store)?;
-    let conn = v60_db.conn();
-    rewind_to_v60(conn)?;
+    let v62_db = StoreDb::open_migrating(&db_store)?;
+    let conn = v62_db.conn();
+    rewind_to_v62(conn)?;
     conn.execute(
         "INSERT INTO runtime_bindings (runtime, semantic_key, kind, project, subject, session, checkout, accepted, request)
          VALUES ('t3', 'k-bad', 'todo', 'demo', 'broken', 't3:s1', '/repo/demo', 1, '{\"worktree\":\"not-an-object\"}')",
         [],
     )?;
-    drop(v60_db);
+    drop(v62_db);
 
     let err = StoreDb::open_migrating(&db_store);
     assert!(
         err.is_err(),
-        "v61 migration must fail rather than mask an invalid prior worktree shape"
+        "v63 migration must fail rather than mask an invalid prior worktree shape"
     );
     Ok(())
 }

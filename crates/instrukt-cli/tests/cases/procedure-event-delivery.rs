@@ -2472,6 +2472,8 @@ fn migrated_manual_reservation_reselects_only_on_an_admitted_retry() {
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         UPDATE manual_standing_reservations SET request=json_set(request,'$.preferences',json('[{"agent":"claude","tier":"strong"}]'));
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        ALTER TABLE reflections DROP COLUMN native_issue;
+        DROP TABLE IF EXISTS contribution_settlements;
         PRAGMA user_version=56;"#).unwrap();
     drop(db);
     env.upgrade().success();

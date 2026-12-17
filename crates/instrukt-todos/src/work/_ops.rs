@@ -577,6 +577,27 @@ impl Work {
             )));
         }
         let id = s.items[index].record.id.clone();
+        // A child restored after its group completed (or already qualifies for
+        // completion) returns ungrouped without reopening delivered work. The
+        // transaction rechecks this against live rows under the writer lock.
+        let detach_group = if let Some(parent) = s.items[index].record.group.clone() {
+            match s.record_by_id(&parent.id).map(|record| record.status) {
+                Some(TodoStatus::Delivered) => true,
+                Some(TodoStatus::StructuralHolder) => {
+                    let group_nodes: Vec<super::_graph::GroupNode> = s
+                        .items
+                        .iter()
+                        .map(|it| super::_graph::GroupNode::of(&it.record))
+                        .collect();
+                    super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None)
+                        .contains(&parent.id)
+                        && s.store.withdrawal_intent(&parent.id)?.is_none()
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
         s.commit_with(
             "reactivated",
             |s| {
@@ -586,6 +607,9 @@ impl Work {
                     .take()
                     .map_or(TodoStatus::Active, |removal| removal.from);
                 record.status = from;
+                if detach_group {
+                    record.group = None;
+                }
                 s.items[index].reflection.etag = None;
                 Ok(())
             },
@@ -1736,13 +1760,31 @@ fn join_group(
             parent.slug
         )));
     }
-    let holder = &mut s.items[p].record;
-    match holder.status {
-        TodoStatus::StructuralHolder => {}
+    let holder_status = s.items[p].record.status;
+    match holder_status {
+        TodoStatus::StructuralHolder => {
+            s.refuse_withdrawing(p)?;
+            // Refuse attaching to a still-open holder that already qualifies
+            // for completion so a filing cannot defeat catch-up before the
+            // next runner pass.
+            let group_nodes: Vec<super::_graph::GroupNode> = s
+                .items
+                .iter()
+                .map(|it| super::_graph::GroupNode::of(&it.record))
+                .collect();
+            if super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None)
+                .contains(&parent.id)
+            {
+                return Err(WorkError::refused(format!(
+                    "`{}` has already completed through its delivered children; a completed group admits no new members",
+                    s.items[p].record.slug
+                )));
+            }
+        }
         TodoStatus::Active | TodoStatus::Iceboxed => {
             // Its pending documentation moves to its first child once the
             // whole change is checked and saved (see `Session::commit`).
-            s.pending_transfer = Some((holder.slug.clone(), child.slug.clone()));
+            s.pending_transfer = Some((s.items[p].record.slug.clone(), child.slug.clone()));
             let holder = &mut s.items[p].record;
             holder.status = TodoStatus::StructuralHolder;
             holder.claim = None;
@@ -1757,7 +1799,7 @@ fn join_group(
         _ => {
             return Err(WorkError::refused(format!(
                 "`{}` cannot become a group: only work still before prepared, or an existing holder, holds children",
-                holder.slug
+                s.items[p].record.slug
             )));
         }
     }
@@ -2277,13 +2319,17 @@ fn view(s: &Session<'_>, index: usize) -> TodoView {
         })
         .collect();
     let expanded_prerequisites = super::_ports::expand(s, &record);
-    let children: Vec<TodoRef> = s
+    let mut children: Vec<TodoRef> = s
         .items
         .iter()
         .map(|it| &it.record)
-        .filter(|r| r.group.as_ref().is_some_and(|g| g.id == record.id) && r.is_live())
+        .filter(|r| {
+            r.group.as_ref().is_some_and(|g| g.id == record.id)
+                && super::_graph::counts_as_member(r.status)
+        })
         .map(TodoRecord::reference)
         .collect();
+    children.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
     TodoView {
         record_status: super::_envelope::record_status(&record).as_str(),
         reflection: s.status(index),
@@ -3098,7 +3144,7 @@ mod tests {
         std::fs::write(
             home_dir.join(".instrukt/instrukt.yaml"),
             format!(
-                "schema_version: {}\nmodules:\n  todos: true\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nrunner:\n  runtime: t3\n  autostart:\n{autostart_yaml}",
+                "schema_version: {}\nmodules:\n  todos: true\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\nrunner:\n  runtime: t3\n  autostart:\n{autostart_yaml}",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
         )
@@ -4423,6 +4469,84 @@ mod tests {
                     },
                     None,
                 )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unresolved_prior_executor_binding_blocks_task_reservation_and_start() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (dir, work, project, _repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-prior-open",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T10:00:00Z".parse().unwrap();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            dir.path().join("home/.instrukt/state/instrukt.db"),
+        )
+        .unwrap();
+        let todo_id: String = db
+            .query_row("SELECT id FROM todos WHERE slug=?1", [slug.as_str()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let key1 = instrukt_runner::keyed::task_key(project.slug.as_str(), &todo_id, occ1);
+        let legacy_evidence = serde_json::json!({
+            "role": "task-runner",
+            "session": "t3:legacy-exec-1",
+            "worktree": null,
+            "runtime": "t3",
+            "native_placement": null,
+            "assignment": "task",
+            "occurrence": occ1.to_string(),
+            "attempt": 1,
+            "semantic_key": key1,
+            "native_assignment": null,
+            "lane": "task_run",
+            "start_from": null,
+            "no_start_reason": null,
+            "branch": null,
+            "base_head": null,
+            "completion_sequence": null,
+            "completed_head": null,
+            "failure_reason": null,
+            "failure_head": null,
+            "failure_workspace": null,
+            "failed_at": null,
+            "released_at": null,
+            "task_run": {"kind": "prior_executor"}
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
+            [&todo_id, &key1, &legacy_evidence],
+        )
+        .unwrap();
+        drop(db);
+
+        assert!(
+            work.reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ2,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            work.record_firing_started(&project, &slug, occ2, &writer)
                 .is_err()
         );
     }

@@ -28,7 +28,7 @@ mod _crypto;
 mod _schema;
 mod _snapshot;
 mod _upgrade;
-mod _v61;
+mod _v63;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -2541,7 +2541,8 @@ mod tests {
         );
         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
-        ALTER TABLE conversation_turns DROP COLUMN reply_reference;",
+        ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        ALTER TABLE reflections DROP COLUMN native_issue;",
             )
             .unwrap();
         plain.pragma_update(None, "user_version", 55).unwrap();
