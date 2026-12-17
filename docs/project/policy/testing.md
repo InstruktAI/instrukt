@@ -133,6 +133,20 @@ integration goals.
 
 ### Inherited home and isolated application roots
 
+<!-- planned:isolate-precommit-rust-tests-and-git-fixture -->
+`scripts/check-rust.sh` runs both library and binary unit tests through
+`scripts/with-runtime-homes.py`. Before starting a check, the launcher
+clears the child’s repository variables named by
+`git rev-parse --local-env-vars`. If it cannot obtain that list, the check
+fails before the child starts.
+
+Workspace tests use `TestRepo` from `instrukt-test-support` for disposable
+Git repositories. It supplies an isolated Git configuration and a synthetic
+commit identity. For an existing fixture such as a bare remote or linked
+worktree, use the shared fixture’s Git operations or `instrukt_core::git`
+against the fixture path.
+<!-- /planned:isolate-precommit-rust-tests-and-git-fixture -->
+
 Checks inherit `HOME`, broad XDG bases and `TMPDIR` unchanged for signing,
 SSH and caches. `INSTRUKT_LOG_DIR` selects the isolated app log directory
 under `project/instrukt/spec/feature/configuration/logging`. They isolate
@@ -153,6 +167,13 @@ checking pending-slug form, marker structure, workflow roles and all other
 structural rules without services.
 
 ## Rationale
+
+<!-- planned:isolate-precommit-rust-tests-and-git-fixture -->
+Git can follow the committing repository’s hook environment even when a
+test runs in a temporary directory. Clearing it at the check boundary
+protects the checkout on the first run of a new test. The shared fixture
+also protects tests run directly, outside the hook.
+<!-- /planned:isolate-precommit-rust-tests-and-git-fixture -->
 
 The live T3 boundary supplies independent evidence for the adapter and its fake;
 a fake agreeing with itself cannot detect upstream drift. Isolating the release
