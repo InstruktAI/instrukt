@@ -5542,7 +5542,7 @@ fn sees_native_and_unavailable_prerequisites() {
     let mixed_show = project.ok(["show", "dependent"]);
     insta::assert_snapshot!(
         reflection_line(&mixed_show),
-        @"reflection: pending: GitHub refused prerequisite link to `prereq-missing`: target has no GitHub issue in this repository"
+        @"reflection: pending: cannot reflect prerequisite link to `prereq-missing`: target has no GitHub issue in this repository"
     );
 
     // Replace both prerequisites with another reflected todo: only the replacement

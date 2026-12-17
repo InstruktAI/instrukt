@@ -156,10 +156,17 @@ impl NativeIssueState {
                         ("removing ", "prerequisite link", "from")
                     }
                 };
-                format!(
-                    "GitHub refused {verb}{noun} {prep} `{}`: {}",
-                    r.target_slug, r.detail
-                )
+                if r.target_issue.is_none() {
+                    format!(
+                        "cannot reflect {verb}{noun} {prep} `{}`: {}",
+                        r.target_slug, r.detail
+                    )
+                } else {
+                    format!(
+                        "GitHub refused {verb}{noun} {prep} `{}`: {}",
+                        r.target_slug, r.detail
+                    )
+                }
             })
             .collect()
     }
@@ -840,16 +847,30 @@ fn record_link_refusal(
     source: SourceRef<'_>,
     refusal: NativeLinkRefusal,
 ) {
-    tracing::warn!(
-        event = "work_native_link_refused",
-        todo = %source.todo,
-        issue = source.issue.number,
-        relation = ?refusal.relation,
-        op = ?refusal.op,
-        target_todo = %refusal.target_id,
-        target_issue = refusal.target_issue.map(|i| i.number),
-        "GitHub refused native relationship operation; retaining per-link refusal"
-    );
+    if refusal.target_issue.is_none() {
+        tracing::warn!(
+            event = "work_native_target_missing",
+            todo = %source.todo,
+            issue = source.issue.number,
+            relation = ?refusal.relation,
+            op = ?refusal.op,
+            target_todo = %refusal.target_id,
+            reason = %refusal.detail,
+            "native relationship target has no GitHub issue in this repository; retaining per-link refusal"
+        );
+    } else {
+        tracing::warn!(
+            event = "work_native_link_refused",
+            todo = %source.todo,
+            issue = source.issue.number,
+            relation = ?refusal.relation,
+            op = ?refusal.op,
+            target_todo = %refusal.target_id,
+            target_issue = refusal.target_issue.map(|i| i.number),
+            reason = %refusal.detail,
+            "GitHub refused native relationship operation; retaining per-link refusal"
+        );
+    }
     state.set_refusal(refusal);
 }
 
@@ -1649,7 +1670,7 @@ mod tests {
             @r#"
         Pending(
             Failed(
-                "GitHub refused prerequisite link to `missing-prereq`: target has no GitHub issue in this repository",
+                "cannot reflect prerequisite link to `missing-prereq`: target has no GitHub issue in this repository",
             ),
         )
         "#
