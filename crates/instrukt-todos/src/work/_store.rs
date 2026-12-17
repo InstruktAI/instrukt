@@ -94,6 +94,9 @@ pub(crate) struct ReflectionState {
     /// Whether the last accepted issue update reflected an active
     /// irreversibility sign-off wait (`state-database`, `reflections.sign_off_reflected`).
     pub sign_off_reflected: bool,
+    /// Post-effect native GitHub Issue Type, parent/blocker links, and per-link
+    /// outcomes for the bound issue (`state-database`, `reflections.native_issue`).
+    pub native_issue: super::_native_issue::NativeIssueState,
 }
 
 /// A request GitHub refused as invalid, kept for its reflected target
@@ -122,7 +125,7 @@ pub(crate) enum RefusedTarget {
     Artifact { name: ArtifactName, sequence: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct IssueRef {
     pub number: u64,
     pub id: u64,
@@ -1417,7 +1420,8 @@ pub(crate) fn merge_reflection(
         refusals,
         pull_closed,
         failure,
-        sign_off_reflected
+        sign_off_reflected,
+        native_issue
     );
     if !live.record.same_as(&loaded.record) {
         to.pending = true;
@@ -1743,13 +1747,16 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         ).map_err(&sql)?;
     }
     let f = &item.reflection;
+    let native_issue = (!f.native_issue.is_empty())
+        .then(|| json_of(&f.native_issue))
+        .transpose()?;
     tx.execute(
         "INSERT OR REPLACE INTO reflections (todo_id, issue_number, remote_revision, pending,
             failure, pull_number, issue_id, etag, pull_outstanding, reviews, pull_closed, board,
             board_item, board_status, board_failure, events_page, events_last,
-            published_head, publication_outstanding, refusals, sign_off_reflected)
+            published_head, publication_outstanding, refusals, sign_off_reflected, native_issue)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21)",
+            ?18, ?19, ?20, ?21, ?22)",
         params![
             id,
             f.issue.map(|i| i.number),
@@ -1772,6 +1779,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
             f.publication_outstanding,
             json_of(&f.refusals)?,
             f.sign_off_reflected,
+            native_issue,
         ],
     )
     .map_err(&sql)?;
@@ -2297,13 +2305,19 @@ fn load_bindings(conn: &Connection, path: &Path, id: &str) -> Result<Vec<Binding
 
 fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<ReflectionState, WorkError> {
     let sql = StateDbError::sqlite(path);
-    type Row = (ReflectionState, String, String, Option<String>);
+    type Row = (
+        ReflectionState,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
     let row: Option<Row> = conn
         .query_row(
             "SELECT issue_number, remote_revision, pending, failure, pull_number, issue_id, etag,
                 pull_outstanding, reviews, pull_closed, board, board_item, board_status,
                 board_failure, events_page, events_last, published_head,
-                publication_outstanding, refusals, sign_off_reflected
+                publication_outstanding, refusals, sign_off_reflected, native_issue
              FROM reflections WHERE todo_id = ?1",
             params![id],
             |row| {
@@ -2333,22 +2347,28 @@ fn load_reflection(conn: &Connection, path: &Path, id: &str) -> Result<Reflectio
                         publication_outstanding: row.get(17)?,
                         refusals: Vec::new(),
                         sign_off_reflected: row.get(19)?,
+                        native_issue: super::_native_issue::NativeIssueState::default(),
                     },
                     row.get(8)?,
                     row.get(18)?,
                     row.get(16)?,
+                    row.get(20)?,
                 ))
             },
         )
         .optional()
         .map_err(&sql)?;
     let reflection = match row {
-        Some((mut reflection, reviews, refusals, published)) => {
+        Some((mut reflection, reviews, refusals, published, native_issue)) => {
             reflection.reviews = parse_json(path, &reviews)?;
             reflection.refusals = parse_json(path, &refusals)?;
             reflection.published_head = published
                 .map(|head| CommitSha::parse(&head).map_err(|e| invalid(path, e)))
                 .transpose()?;
+            reflection.native_issue = match native_issue {
+                Some(text) => parse_json(path, &text)?,
+                None => super::_native_issue::NativeIssueState::default(),
+            };
             reflection
         }
         None => ReflectionState::default(),
@@ -2995,6 +3015,7 @@ mod tests {
                      'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
                      't3', 't3:legacy-task-1', '{old_evidence}');
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+             ALTER TABLE reflections DROP COLUMN native_issue;
              PRAGMA user_version = 58;"
         ))
         .unwrap();
@@ -3060,6 +3081,7 @@ mod tests {
                      'instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z',
                      't3', 't3:legacy-open-1', '{open_evidence}');
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+             ALTER TABLE reflections DROP COLUMN native_issue;
              PRAGMA user_version = 58;"
         ))
         .unwrap();
@@ -3137,6 +3159,7 @@ mod tests {
                      'instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z',
                      't3', 't3:legacy-v59-open', '{v59_open}');
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+             ALTER TABLE reflections DROP COLUMN native_issue;
              PRAGMA user_version = 59;"
         ))
         .unwrap();
@@ -3239,5 +3262,123 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].record.hold, item.record.hold);
         assert_eq!(loaded[0].record.hold_history, item.record.hold_history);
+    }
+
+    #[test]
+    fn v61_reflection_migrates_preserving_receipts_and_unknown_native_outcome() {
+        use super::super::_native_issue::{
+            BoundSource, ConfirmedLink, NativeIssueState, NativeKindOutcome, NativeLinkOp,
+            NativeLinkRefusal, NativeRelation,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+
+        // Build a migrated DB, rewind to the exact v61 schema (without
+        // `reflections.native_issue`), and seed a golden pre-v62 reflection row.
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = rusqlite::Connection::open(&db_store.file).unwrap();
+        let prior_refusal = json_of(&vec![KeptRefusal {
+            target: RefusedTarget::Issue,
+            identity: "sha256:prior".into(),
+            detail: "body rejected".into(),
+        }])
+        .unwrap();
+        conn.execute_batch(&format!(
+            "ALTER TABLE reflections DROP COLUMN native_issue;
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('66666666666666666666666666666666', 'demo', 'golden-v61', 'change', 'active',
+                     '2026-12-01T10:00:00Z', '{{\"person\":\"dev\"}}', 4, 'once', 1);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, remote_revision, pending,
+                 reviews, pull_closed, refusals, sign_off_reflected)
+             VALUES ('66666666666666666666666666666666', 42, 420001, 4, 0, '[]', 0, '{prior_refusal}', 0);
+             PRAGMA user_version = 61;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        assert_eq!(items.len(), 1);
+        let loaded = &items[0];
+        assert_eq!(
+            loaded.reflection.issue,
+            Some(IssueRef {
+                number: 42,
+                id: 420_001
+            })
+        );
+        assert_eq!(loaded.reflection.remote_revision, Some(4));
+        assert!(!loaded.reflection.pending);
+        assert_eq!(loaded.reflection.refusals.len(), 1);
+        insta::assert_snapshot!(loaded.reflection.refusals[0].detail, @"body rejected");
+        assert!(loaded.reflection.native_issue.is_empty());
+
+        // Persist a populated NativeIssueState and verify round-trip + concurrent merge.
+        let mut reflected = loaded.clone();
+        let parent_id = TodoId::parse(&"77".repeat(16)).unwrap();
+        let blocker_id = TodoId::parse(&"88".repeat(16)).unwrap();
+        reflected.reflection.native_issue = NativeIssueState {
+            source: Some(BoundSource {
+                repository: "acme/demo".into(),
+                issue: IssueRef {
+                    number: 42,
+                    id: 420_001,
+                },
+            }),
+            kind: Some(NativeKindOutcome::Applied {
+                kind: TodoKind::Change,
+            }),
+            parent: Some(ConfirmedLink {
+                target_id: parent_id.clone(),
+                issue: IssueRef {
+                    number: 7,
+                    id: 70_007,
+                },
+            }),
+            blockers: vec![ConfirmedLink {
+                target_id: blocker_id.clone(),
+                issue: IssueRef {
+                    number: 8,
+                    id: 80_008,
+                },
+            }],
+            refusals: vec![NativeLinkRefusal {
+                relation: NativeRelation::Prerequisite,
+                op: NativeLinkOp::Attach,
+                target_id: TodoId::parse(&"99".repeat(16)).unwrap(),
+                target_slug: TodoSlug::parse("missing-dep").unwrap(),
+                target_issue: None,
+                identity: "sha256:missing".into(),
+                detail: "target has no GitHub issue in this repository".into(),
+            }],
+            uncertain_parent: false,
+            uncertain_blockers: true,
+        };
+        let committed = store
+            .commit_reflection(loaded, &reflected)
+            .unwrap()
+            .expect("row must exist");
+        assert_eq!(
+            committed.reflection.native_issue,
+            reflected.reflection.native_issue
+        );
+
+        // A concurrent local edit during a flush keeps pending=true while
+        // retaining the newly recorded native_issue receipt.
+        let mut live = loaded.clone();
+        live.record.revision = 5;
+        live.reflection.pending = true;
+        let merged = merge_reflection(&live, loaded, &reflected);
+        assert!(merged.reflection.pending);
+        assert_eq!(merged.record.revision, 5);
+        assert_eq!(
+            merged.reflection.native_issue,
+            reflected.reflection.native_issue
+        );
     }
 }

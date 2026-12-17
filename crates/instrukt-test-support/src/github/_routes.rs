@@ -754,38 +754,76 @@ fn issue_route(state: &mut State, resource: Resource<'_>) -> Result<Reply> {
     Ok(match (method, tail) {
         ("GET", []) => issue_reply(state)?,
         ("PATCH", []) => {
-            let now = state.now();
-            let id_seed = state.next_id();
             let r = state.repo(full)?;
-            if let Some(labels) = input.get("labels") {
-                let labels = string_list(labels);
-                r.ensure_labels(&labels, id_seed);
-                if let Some(issue) = r.issues.get_mut(&n) {
-                    issue.labels = labels;
-                }
-            }
-            let Some(issue) = r.issues.get_mut(&n) else {
+            if !r.issues.contains_key(&n) {
                 return Ok(Reply::not_found());
-            };
-            if let Some(title) = input["title"].as_str() {
-                issue.title = title.to_owned();
             }
-            if let Some(body) = input["body"].as_str() {
-                issue.body = body.to_owned();
-            }
-            if let Some(new_state) = input["state"].as_str() {
-                if new_state != issue.state {
-                    issue.closed_at = (new_state == "closed").then(|| now.clone());
+            let next_type = if let Some(type_val) = input.get("type") {
+                if type_val.is_null() {
+                    Some(None)
+                } else if let Some(type_name) = type_val.as_str() {
+                    if r.supported_issue_types.contains(type_name) {
+                        Some(Some(type_name.to_owned()))
+                    } else if r.refuse_unsupported_issue_types {
+                        return Ok(Reply::invalid(&format!(
+                            "Issue type `{type_name}` is not available for this repository"
+                        )));
+                    } else {
+                        // GitHub can silently omit an unsupported `type` on PATCH.
+                        None
+                    }
+                } else {
+                    return Ok(Reply::invalid("type must be a string or null"));
                 }
-                issue.state = new_state.to_owned();
-                issue.state_reason = match (new_state, input["state_reason"].as_str()) {
-                    (_, Some(reason)) => Some(reason.to_owned()),
-                    ("closed", None) => Some("completed".into()),
-                    ("open", None) => Some("reopened".into()),
-                    _ => None,
+            } else {
+                None
+            };
+            let labels_update = input.get("labels").map(string_list);
+            let title_update = input["title"].as_str().map(str::to_owned);
+            let body_update = input["body"].as_str().map(str::to_owned);
+            let state_update = input["state"].as_str().map(str::to_owned);
+            let mutated = next_type.is_some()
+                || labels_update.is_some()
+                || title_update.is_some()
+                || body_update.is_some()
+                || state_update.is_some();
+            if mutated {
+                let now = state.now();
+                let id_seed = labels_update.as_ref().map(|_| state.next_id());
+                let r = state.repo(full)?;
+                if let (Some(labels), Some(seed)) = (labels_update, id_seed) {
+                    r.ensure_labels(&labels, seed);
+                    if let Some(issue) = r.issues.get_mut(&n) {
+                        issue.labels = labels;
+                    }
+                }
+                let Some(issue) = r.issues.get_mut(&n) else {
+                    return Ok(Reply::not_found());
                 };
+                if let Some(issue_type) = next_type {
+                    issue.issue_type = issue_type;
+                }
+                if let Some(title) = title_update {
+                    issue.title = title;
+                }
+                if let Some(body) = body_update {
+                    issue.body = body;
+                }
+                if let Some(new_state) = state_update {
+                    if new_state != issue.state {
+                        issue.closed_at = (new_state == "closed").then(|| now.clone());
+                    }
+                    issue.state = new_state;
+                    issue.state_reason =
+                        match (issue.state.as_str(), input["state_reason"].as_str()) {
+                            (_, Some(reason)) => Some(reason.to_owned()),
+                            ("closed", None) => Some("completed".into()),
+                            ("open", None) => Some("reopened".into()),
+                            _ => None,
+                        };
+                }
+                issue.updated_at = now;
             }
-            issue.updated_at = now;
             issue_reply(state)?
         }
         ("GET", ["comments"]) => {
@@ -903,6 +941,9 @@ fn issue_route(state: &mut State, resource: Resource<'_>) -> Result<Reply> {
                 ));
             };
             let r = state.repo(full)?;
+            if child == n || r.issues[&n].pull.is_some() || r.issues[&child].pull.is_some() {
+                return Ok(Reply::invalid("invalid sub-issue relationship"));
+            }
             if r.issues[&child].parent.is_some() && input["replace_parent"] != json!(true) {
                 return Ok(Reply::invalid("the issue already has a parent"));
             }
@@ -929,10 +970,19 @@ fn issue_route(state: &mut State, resource: Resource<'_>) -> Result<Reply> {
                 return Ok(Reply::not_found());
             };
             let r = state.repo(full)?;
+            if !r
+                .issues
+                .get(&n)
+                .is_some_and(|parent| parent.sub_issues.contains(&child))
+            {
+                return Ok(Reply::not_found());
+            }
             if let Some(issue) = r.issues.get_mut(&n) {
                 issue.sub_issues.retain(|c| *c != child);
             }
-            if let Some(issue) = r.issues.get_mut(&child) {
+            if let Some(issue) = r.issues.get_mut(&child)
+                && issue.parent == Some(n)
+            {
                 issue.parent = None;
             }
             issue_reply(state)?
@@ -963,7 +1013,11 @@ fn issue_route(state: &mut State, resource: Resource<'_>) -> Result<Reply> {
             else {
                 return Ok(Reply::invalid("issue_id names no issue of this repository"));
             };
-            if let Some(issue) = state.repo(full)?.issues.get_mut(&n)
+            let r = state.repo(full)?;
+            if blocker == n || r.issues[&n].pull.is_some() || r.issues[&blocker].pull.is_some() {
+                return Ok(Reply::invalid("invalid issue dependency"));
+            }
+            if let Some(issue) = r.issues.get_mut(&n)
                 && !issue.blocked_by.contains(&blocker)
             {
                 issue.blocked_by.push(blocker);
@@ -983,7 +1037,15 @@ fn issue_route(state: &mut State, resource: Resource<'_>) -> Result<Reply> {
             else {
                 return Ok(Reply::not_found());
             };
-            if let Some(issue) = state.repo(full)?.issues.get_mut(&n) {
+            let r = state.repo(full)?;
+            if !r
+                .issues
+                .get(&n)
+                .is_some_and(|issue| issue.blocked_by.contains(&blocker))
+            {
+                return Ok(Reply::not_found());
+            }
+            if let Some(issue) = r.issues.get_mut(&n) {
                 issue.blocked_by.retain(|b| *b != blocker);
             }
             issue_reply(state)?

@@ -1141,7 +1141,7 @@ fn insert_prior_executor_rows(
 
 /// Seeds a golden schema-v59 completed `prior_executor` binding (unreleased
 /// binding + matching `task_outcome` stamp), then upgrades the database through
-/// the real `instrukt install` v59 → v61 migration chain before any current-
+/// the real `instrukt install` v59 → v62 migration chain before any current-
 /// schema runtime reads occur.
 fn seed_v59_completed_prior_executor_and_upgrade(project: &Tracked, slug: &str, occ: &str) {
     let db = instrukt_core::state_db::rusqlite::Connection::open(
@@ -1149,8 +1149,11 @@ fn seed_v59_completed_prior_executor_and_upgrade(project: &Tracked, slug: &str, 
     )
     .unwrap();
     insert_prior_executor_rows(&db, slug, occ, Some("success"));
-    db.execute_batch("ALTER TABLE conversation_turns DROP COLUMN reply_reference;")
-        .unwrap();
+    db.execute_batch(
+        "ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+         ALTER TABLE reflections DROP COLUMN native_issue;",
+    )
+    .unwrap();
     db.pragma_update(None, "user_version", 59).unwrap();
     drop(db);
     project.env.upgrade().success();

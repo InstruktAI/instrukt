@@ -850,22 +850,20 @@ pub(crate) fn status_of(item: &LocalItem) -> ReflectionStatus {
     // Content GitHub refused stays outstanding, with GitHub's reason, until
     // it changes: for an artifact version, until a later version of that
     // artifact is on GitHub (`github-record`, Writer and convergence).
-    let outstanding: Vec<&_store::KeptRefusal> = reflection
+    let mut refused: Vec<String> = reflection
         .refusals
         .iter()
         .filter(|kept| !superseded(&item.record, &kept.target))
+        .map(|kept| {
+            format!(
+                "GitHub refused {}: {}",
+                refused_target(&kept.target),
+                kept.detail
+            )
+        })
         .collect();
-    if !outstanding.is_empty() {
-        let refused: Vec<String> = outstanding
-            .iter()
-            .map(|kept| {
-                format!(
-                    "GitHub refused {}: {}",
-                    refused_target(&kept.target),
-                    kept.detail
-                )
-            })
-            .collect();
+    refused.extend(reflection.native_issue.active_refusal_reasons(&item.record));
+    if !refused.is_empty() {
         return ReflectionStatus::Pending(PendingReason::Failed(refused.join("; ")));
     }
     if let Some(error) = &reflection.failure {
