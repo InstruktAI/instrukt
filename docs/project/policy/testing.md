@@ -140,10 +140,15 @@ clears the child’s repository variables named by
 `git rev-parse --local-env-vars`. If it cannot obtain that list, the check
 fails before the child starts.
 
-Workspace tests use `TestRepo` from `instrukt-test-support` for disposable
-Git repositories. It supplies an isolated Git configuration and a synthetic
-commit identity. For an existing fixture such as a bare remote or linked
-worktree, use the shared fixture’s Git operations or `instrukt_core::git`
+In workspace integration tests that use `instrukt-test-support`, choose
+`TestRepo` for new standalone disposable repositories. It isolates Git
+configuration and supplies a synthetic commit identity. For a CLI test project, use
+`TestEnv::git_repo` so the checkout has the harness’s Git environment and
+its T3 runtime project. Existing `instrukt-core` unit tests use `crate::git`
+directly and keep core independent of the test-support crate.
+
+For an existing fixture such as a bare remote or linked worktree, use the
+owning harness’s Git operations, the shared fixture or `instrukt_core::git`
 against the fixture path.
 <!-- /planned:isolate-precommit-rust-tests-and-git-fixture -->
 
@@ -171,8 +176,8 @@ structural rules without services.
 <!-- planned:isolate-precommit-rust-tests-and-git-fixture -->
 Git can follow the committing repository’s hook environment even when a
 test runs in a temporary directory. Clearing it at the check boundary
-protects the checkout on the first run of a new test. The shared fixture
-also protects tests run directly, outside the hook.
+protects the checkout on the first run of a new test. Tests using
+`TestRepo` retain its isolation when run outside the hook.
 <!-- /planned:isolate-precommit-rust-tests-and-git-fixture -->
 
 The live T3 boundary supplies independent evidence for the adapter and its fake;
