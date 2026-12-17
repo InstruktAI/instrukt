@@ -442,7 +442,6 @@ pub struct Attempt {
     pub no_start_reason: Option<String>,
     pub branch: Option<String>,
     pub base_head: Option<CommitSha>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_resolution: Option<instrukt_runner::runtime::WorktreeResolution>,
     pub completion_sequence: Option<u64>,
     pub completed_head: Option<CommitSha>,

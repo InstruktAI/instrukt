@@ -1888,12 +1888,10 @@ pub fn native_launch_contract(root: &Path, project: &str) -> Result<Value> {
         key: "contract-local-key".into(),
         title: "Local commit contract thread".into(),
         brief: String::new(),
-        worktree: Some(instrukt_runtime::WorktreeRequest {
-            from: local_sha.clone(),
-            base: local_sha.clone(),
-            branch: "contract-local/work".into(),
-            resolution: instrukt_runtime::WorktreeResolution::LocalCommit,
-        }),
+        worktree: Some(instrukt_runtime::WorktreeRequest::local_commit(
+            instrukt_core::ids::CommitSha::parse(&local_sha)?,
+            "contract-local/work",
+        )),
         candidates: None,
     };
     adapter.verify_start(&local_req, &local_thread)?;

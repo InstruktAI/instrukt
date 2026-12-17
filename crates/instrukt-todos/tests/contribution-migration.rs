@@ -261,10 +261,10 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
         let parsed: RuntimeStart = serde_json::from_str(&raw)?;
         if expect_wt {
             let wt = parsed.worktree.ok_or("expected migrated worktree")?;
-            assert_eq!(wt.from, "origin/main");
+            assert_eq!(wt.from(), "origin/main");
             assert_eq!(wt.branch, "ordinary/work");
-            assert_eq!(wt.base, sha_a);
-            assert_eq!(wt.resolution, WorktreeResolution::Unspecified);
+            assert_eq!(wt.base(), sha_a);
+            assert_eq!(wt.resolution(), WorktreeResolution::Unspecified);
         } else {
             assert!(parsed.worktree.is_none());
         }

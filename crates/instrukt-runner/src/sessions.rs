@@ -371,12 +371,17 @@ impl<'c> Sessions<'c> {
                     ],
                 )
                 .map_err(|e| SessionsError::Refused(e.to_string()))?;
-                Ok::<_, SessionsError>(WorktreeRequest {
-                    from,
-                    base,
-                    branch: branch.to_owned(),
-                    resolution: request.resolution,
-                })
+                let wt = match request.resolution {
+                    crate::runtime::WorktreeResolution::Unspecified => {
+                        WorktreeRequest::unspecified(from, base, branch)
+                    }
+                    crate::runtime::WorktreeResolution::LocalCommit => {
+                        let sha = instrukt_core::ids::CommitSha::parse(base.trim())
+                            .map_err(|e| SessionsError::Refused(e.to_string()))?;
+                        WorktreeRequest::local_commit(sha, branch)
+                    }
+                };
+                Ok::<_, SessionsError>(wt)
             })
             .transpose()?;
         let input = RuntimeStart {

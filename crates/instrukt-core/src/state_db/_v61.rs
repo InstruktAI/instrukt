@@ -24,7 +24,7 @@ fn abort(message: impl Into<String>) -> rusqlite::Error {
 }
 
 fn valid_resolution(value: &str) -> bool {
-    matches!(value, "unspecified" | "remote" | "local_commit")
+    matches!(value, "unspecified" | "local_commit")
 }
 
 /// Applies schema version 61 inside the migration transaction:
@@ -153,18 +153,18 @@ fn migrate_session_bindings(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
         }
         let has_placement = obj.get("start_from").is_some_and(|v| !v.is_null())
             || obj.get("branch").is_some_and(|v| !v.is_null());
-        if has_placement {
-            obj.insert(
-                "placement_resolution".into(),
-                Value::String("unspecified".into()),
-            );
-            let encoded = serde_json::to_string(&value).map_err(|err| {
-                abort(format!(
-                    "v61 migration: cannot serialize session_bindings rowid {rowid}: {err}"
-                ))
-            })?;
-            update.execute(params![encoded, rowid])?;
-        }
+        let resolution_value = if has_placement {
+            Value::String("unspecified".into())
+        } else {
+            Value::Null
+        };
+        obj.insert("placement_resolution".into(), resolution_value);
+        let encoded = serde_json::to_string(&value).map_err(|err| {
+            abort(format!(
+                "v61 migration: cannot serialize session_bindings rowid {rowid}: {err}"
+            ))
+        })?;
+        update.execute(params![encoded, rowid])?;
     }
     Ok(())
 }
@@ -214,7 +214,18 @@ fn migrate_runtime_requests(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
                     wt_obj.insert("resolution".into(), Value::String("unspecified".into()));
                     true
                 }
-                Some(Value::String(text)) if valid_resolution(text) => false,
+                Some(Value::String(text)) if valid_resolution(text) => {
+                    if text == "local_commit" {
+                        let base = wt_obj.get("base").and_then(Value::as_str).unwrap_or("");
+                        let from = wt_obj.get("from").and_then(Value::as_str).unwrap_or("");
+                        if crate::ids::CommitSha::parse(base).is_err() || from != base {
+                            return Err(abort(format!(
+                                "v61 migration: {table} rowid {rowid} local_commit worktree requires full commit SHA in from and base"
+                            )));
+                        }
+                    }
+                    false
+                }
                 Some(_) => {
                     return Err(abort(format!(
                         "v61 migration: {table} rowid {rowid} request.worktree.resolution is invalid"

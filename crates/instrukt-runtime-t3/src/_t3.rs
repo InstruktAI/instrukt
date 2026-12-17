@@ -180,16 +180,9 @@ impl T3 {
             (Some(worktree), Some(path)) => {
                 serde_json::json!({"type":"existing_worktree", "worktreePath":path, "branch":worktree.branch})
             }
-            (Some(worktree), None) => match worktree.resolution {
-                instrukt_runtime::WorktreeResolution::LocalCommit => {
-                    let sha =
-                        instrukt_core::ids::CommitSha::parse(&worktree.base).map_err(|e| {
-                            failure(
-                                "launch",
-                                format!("local commit placement requires full commit SHA: {e}"),
-                            )
-                        })?;
-                    preflight_local_commit(&request.checkout, &sha)?;
+            (Some(worktree), None) => match &worktree.start {
+                instrukt_runtime::WorktreeStart::LocalCommit(sha) => {
+                    preflight_local_commit(&request.checkout, sha)?;
                     serde_json::json!({
                         "type": "worktree",
                         "baseRef": sha.as_str(),
@@ -197,15 +190,9 @@ impl T3 {
                         "startFromOrigin": false
                     })
                 }
-                instrukt_runtime::WorktreeResolution::Remote => serde_json::json!({
+                instrukt_runtime::WorktreeStart::Unspecified { from, .. } => serde_json::json!({
                     "type": "worktree",
-                    "baseRef": worktree.from,
-                    "branch": worktree.branch,
-                    "startFromOrigin": true
-                }),
-                instrukt_runtime::WorktreeResolution::Unspecified => serde_json::json!({
-                    "type": "worktree",
-                    "baseRef": worktree.from,
+                    "baseRef": from,
                     "branch": worktree.branch
                 }),
             },
@@ -851,23 +838,27 @@ fn verify_placement_inner(
                 "returned path is not the requested branch's registered worktree",
             ));
         }
-        let is_new_local_commit = exact_clean_start
-            && worktree.resolution == instrukt_runtime::WorktreeResolution::LocalCommit
+        let local_commit_sha = if exact_clean_start
             && request
                 .native_launch
                 .as_ref()
-                .is_none_or(|launch| launch.existing_worktree.is_none());
-        if is_new_local_commit {
-            let wt_head =
+                .is_none_or(|launch| launch.existing_worktree.is_none())
+        {
+            worktree.local_commit_sha()
+        } else {
+            None
+        };
+        if let Some(expected_sha) = local_commit_sha {
+            let wt_head_raw =
                 instrukt_core::git::run(expected_path, ["rev-parse", "--verify", "HEAD^{commit}"])
                     .map_err(|e| failure("start recovery", e.to_string()))?;
-            if wt_head.trim() != worktree.base {
+            let wt_head = instrukt_core::ids::CommitSha::parse(wt_head_raw.trim())
+                .map_err(|e| failure("start recovery", e.to_string()))?;
+            if &wt_head != expected_sha {
                 return Err(failure(
                     "start recovery",
                     format!(
-                        "local-commit worktree started at `{}` instead of exact requested base `{}`",
-                        wt_head.trim(),
-                        worktree.base
+                        "local-commit worktree started at `{wt_head}` instead of exact requested base `{expected_sha}`"
                     ),
                 ));
             }
@@ -884,7 +875,7 @@ fn verify_placement_inner(
                 .map_err(|e| failure("start recovery", e.to_string()))?;
             instrukt_core::git::run(
                 &request.checkout,
-                ["merge-base", "--is-ancestor", &worktree.base, head.trim()],
+                ["merge-base", "--is-ancestor", worktree.base(), head.trim()],
             )
             .map_err(|e| {
                 failure(
@@ -1135,7 +1126,7 @@ fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_runtime::{NativeLaunch, WorktreeRequest, WorktreeResolution};
+    use instrukt_runtime::{NativeLaunch, WorktreeRequest};
 
     fn new_worktree_request() -> RuntimeStart {
         RuntimeStart {
@@ -1152,12 +1143,11 @@ mod tests {
             key: "instrukt:todo:demo/parser:todo-orchestrator:1".into(),
             title: "parser".into(),
             brief: "Assignment.".into(),
-            worktree: Some(WorktreeRequest {
-                from: "origin/main".into(),
-                base: "base".into(),
-                branch: "parser/work".into(),
-                resolution: WorktreeResolution::Unspecified,
-            }),
+            worktree: Some(WorktreeRequest::unspecified(
+                "origin/main",
+                "base",
+                "parser/work",
+            )),
             candidates: None,
         }
     }
@@ -1468,12 +1458,10 @@ mod tests {
             key: "k1".into(),
             title: "t".into(),
             brief: "b".into(),
-            worktree: Some(instrukt_runtime::WorktreeRequest {
-                from: local_only_sha.clone(),
-                base: local_only_sha.clone(),
-                branch: "adopted/work".into(),
-                resolution: instrukt_runtime::WorktreeResolution::LocalCommit,
-            }),
+            worktree: Some(instrukt_runtime::WorktreeRequest::local_commit(
+                instrukt_core::ids::CommitSha::parse(&local_only_sha)?,
+                "adopted/work",
+            )),
             candidates: None,
         };
         let thread = Thread {

@@ -166,22 +166,127 @@ pub struct ObservedTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorktreeResolution {
-    /// Preserves the runtime's own default origin-resolution policy (used by
-    /// ordinary starts and migrated pre-v61 requests).
+    /// Preserves the runtime's own default origin-resolution policy.
     Unspecified,
-    /// Explicitly resolve the starting ref from its remote tracking ref.
-    Remote,
     /// Resolve from an exact full commit object ID already present locally in
     /// the registered checkout, without fetching or substituting from origin.
     LocalCommit,
 }
 
+/// Validated starting point for a new worktree request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeStart {
+    Unspecified { from: String, base: String },
+    LocalCommit(instrukt_core::ids::CommitSha),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawWorktreeRequest", into = "RawWorktreeRequest")]
 pub struct WorktreeRequest {
-    pub from: String,
-    pub base: String,
     pub branch: String,
-    pub resolution: WorktreeResolution,
+    pub start: WorktreeStart,
+}
+
+impl WorktreeRequest {
+    pub fn unspecified(
+        from: impl Into<String>,
+        base: impl Into<String>,
+        branch: impl Into<String>,
+    ) -> Self {
+        Self {
+            branch: branch.into(),
+            start: WorktreeStart::Unspecified {
+                from: from.into(),
+                base: base.into(),
+            },
+        }
+    }
+
+    pub fn local_commit(commit: instrukt_core::ids::CommitSha, branch: impl Into<String>) -> Self {
+        Self {
+            branch: branch.into(),
+            start: WorktreeStart::LocalCommit(commit),
+        }
+    }
+
+    pub fn resolution(&self) -> WorktreeResolution {
+        match &self.start {
+            WorktreeStart::Unspecified { .. } => WorktreeResolution::Unspecified,
+            WorktreeStart::LocalCommit(_) => WorktreeResolution::LocalCommit,
+        }
+    }
+
+    pub fn from(&self) -> &str {
+        match &self.start {
+            WorktreeStart::Unspecified { from, .. } => from.as_str(),
+            WorktreeStart::LocalCommit(sha) => sha.as_str(),
+        }
+    }
+
+    pub fn base(&self) -> &str {
+        match &self.start {
+            WorktreeStart::Unspecified { base, .. } => base.as_str(),
+            WorktreeStart::LocalCommit(sha) => sha.as_str(),
+        }
+    }
+
+    pub fn local_commit_sha(&self) -> Option<&instrukt_core::ids::CommitSha> {
+        match &self.start {
+            WorktreeStart::LocalCommit(sha) => Some(sha),
+            WorktreeStart::Unspecified { .. } => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawWorktreeRequest {
+    from: String,
+    base: String,
+    branch: String,
+    resolution: WorktreeResolution,
+}
+
+impl TryFrom<RawWorktreeRequest> for WorktreeRequest {
+    type Error = String;
+
+    fn try_from(raw: RawWorktreeRequest) -> Result<Self, Self::Error> {
+        match raw.resolution {
+            WorktreeResolution::Unspecified => {
+                Ok(Self::unspecified(raw.from, raw.base, raw.branch))
+            }
+            WorktreeResolution::LocalCommit => {
+                let sha = instrukt_core::ids::CommitSha::parse(&raw.base)
+                    .map_err(|e| format!("local_commit worktree requires full commit SHA: {e}"))?;
+                if raw.from != sha.as_str() {
+                    return Err(format!(
+                        "local_commit worktree `from` (`{}`) must equal full commit SHA `{}`",
+                        raw.from,
+                        sha.as_str()
+                    ));
+                }
+                Ok(Self::local_commit(sha, raw.branch))
+            }
+        }
+    }
+}
+
+impl From<WorktreeRequest> for RawWorktreeRequest {
+    fn from(value: WorktreeRequest) -> Self {
+        let resolution = value.resolution();
+        let (from, base) = match value.start {
+            WorktreeStart::Unspecified { from, base } => (from, base),
+            WorktreeStart::LocalCommit(sha) => {
+                let s = sha.as_str().to_owned();
+                (s.clone(), s)
+            }
+        };
+        Self {
+            from,
+            base,
+            branch: value.branch,
+            resolution,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -563,6 +668,28 @@ mod tests {
         for state in states {
             let json = serde_json::to_string(&state).unwrap();
             assert_eq!(serde_json::from_str::<TurnState>(&json).unwrap(), state);
+        }
+    }
+
+    #[test]
+    fn local_commit_worktree_request_rejects_abbreviated_base_at_deserialize() {
+        let json =
+            r#"{"from":"abc1234","base":"abc1234","branch":"s/work","resolution":"local_commit"}"#;
+        assert!(serde_json::from_str::<WorktreeRequest>(json).is_err());
+    }
+
+    #[test]
+    fn local_commit_worktree_request_round_trips_full_commit_sha() {
+        let sha = instrukt_core::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567");
+        assert!(sha.is_ok());
+        if let Ok(sha) = sha {
+            let req = WorktreeRequest::local_commit(sha.clone(), "s/work");
+            let json = serde_json::to_string(&req);
+            assert!(json.is_ok());
+            if let Ok(json) = json {
+                let decoded = serde_json::from_str::<WorktreeRequest>(&json);
+                assert_eq!(decoded.ok(), Some(req));
+            }
         }
     }
 }
