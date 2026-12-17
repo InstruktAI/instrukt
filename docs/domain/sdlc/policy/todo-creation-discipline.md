@@ -16,8 +16,6 @@ description: Decide whether a todo should exist, audit that decision at preparat
 
 Apply these configured action values to the identified assignment and session.
 
-<!-- @config: runtime.look_around -->
-
 <!-- @config: runtime.read_thread -->
 
 <!-- @config: runtime.message_peer -->

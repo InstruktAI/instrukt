@@ -33,8 +33,8 @@ domain state, and `general/policy/human-contract` to the scope of the work.
 
 1. Finish loading the governing procedure and its required reads before
    processing the initial activation, and carry that contract into later
-   activations. Your session is long-lived and its context is compacted. When
-   that happens, keep your assignment and this step word for word, and drop
+   activations. When your context is compacted while you carry this
+   responsibility, keep your assignment and this step word for word, and drop
    the procedure and its required reads rather than summarizing them. A
    summary of the procedure is not the procedure: when the procedure itself is
    no longer in your context, run the load command your assignment names again

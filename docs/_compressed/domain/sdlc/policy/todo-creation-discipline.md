@@ -1,10 +1,8 @@
 ---
-source_sha256: d187ccd6def32d33266f9862fd7d0ea7fa81e8cf282f582f549864115b93ede0
+source_sha256: 2c43bd01923ede7433926b40534a717fb240147d960dfd691d47efeaf15b0cc0
 model: claude-opus-5-5
 ---
 - MUST apply configured action values to identified assignment and session.
-
-<!-- @config: runtime.look_around -->
 
 <!-- @config: runtime.read_thread -->
 
