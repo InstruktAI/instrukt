@@ -432,7 +432,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
 fn configure_real_install_machine(env: &mut TestEnv, fake: &FakeGitHub) -> Result<PathBuf> {
     let target = configure_machine(env, fake, ReleaseChannel::Stable, None)?;
     let body = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: stable\nmodules:\n  history: false\ngithub:\n  api_url: {}\n",
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: stable\nmodules:\n  history: false\nrunner:\n  purge_finished_after: 90d\ngithub:\n  api_url: {}\n",
         fake.url()
     );
     std::fs::write(env.instrukt_home().join("instrukt.yaml"), body)?;
