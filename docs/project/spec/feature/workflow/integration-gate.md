@@ -54,9 +54,10 @@ the candidate commit and check outcome. Promotion applies to
 exactly the verified commit; a different commit does not inherit that result.
 
 <!-- planned:outside-pr-intake -->
-On an opted-in project first separate the contribution check for the
-verified project App from CI, including on canonical and dependency
-heads. Other sources with the same name retain their ordinary treatment.
+On an opted-in project separate `instrukt/contribution-bar` from CI only
+when the verified project App published it. This includes canonical and
+dependency heads. Other sources with the same name retain their ordinary
+treatment.
 An active candidate needs its own successful or inapplicable neutral
 result. Missing, unresolved or failing bar evidence holds promotion
 independently of CI. A genuine CI failure still reports red. The bar

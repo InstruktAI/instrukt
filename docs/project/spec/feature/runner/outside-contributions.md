@@ -85,9 +85,11 @@ check covers introduced text, names and supplied prose, allowing ordinary
 formatting whitespace. The assessment receives nontext, mode, link and
 gitlink changes as inventory. An incomplete comparison remains outstanding.
 
-A check run belongs to the project App and the head commit. Each failed
-requirement names the affected pull request. Any failure blocks that
-commit, even if another proposal at the same head passes independently.
+The project App publishes the required check run `instrukt/contribution-bar`
+on the head commit. Branch protection selects that name and the project
+App as its source. Each failed requirement names the affected pull request.
+Any failure blocks that commit, even if another proposal at the same
+head passes independently.
 Outstanding comparisons prevent success. With no applicable comparison
 a project head receives a neutral result. The host being down leaves
 the result expected or unfinished.
