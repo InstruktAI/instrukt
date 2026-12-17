@@ -47,6 +47,13 @@ this feature adds no second grammar or authored schema table
   Project editor schemas reject global-only NATS and ingress keys; source
   domains, verification/name-source constraints and reference shapes match configuration validation. Runtime ingress
   secret resolution remains a validation operation, not secret data in a schema.
+<!-- planned:upstream-feedback-loop -->
+- The project editor schema rejects the entire global `feedback` mapping.
+  Discover sender and collector settings through the global configuration
+  schema. No machine destination or credential value enters a generated
+  repository schema (`project/instrukt/spec/feature/configuration/layered-configuration`,
+  `system/policy/information-boundaries`).
+<!-- /planned:upstream-feedback-loop -->
 - The schemas are a pure function of the installed binary: the same instrukt
   version writes the same bytes on every computer.
 - `.instrukt/` is ignored through the line `instrukt init` adds to

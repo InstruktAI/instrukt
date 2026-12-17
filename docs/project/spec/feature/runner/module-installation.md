@@ -70,6 +70,8 @@ unused; withdrawal waits for a complete demand read.
 | `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with `runner.runtime` configured (or receive-only ingress) and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+| Feedback receiver enabled on ingress | Events dependencies, the shared loopback receiver even without sources or sign-in, and the bounded cluster stream and durable reader described under Ingress receiver and coverage. |
+| Feedback curation enabled on the distinct reacting computer | Shared wake-up and cluster reader, with the screening, runtime and notification prerequisites of `project/instrukt/spec/feature/configuration/layered-configuration`. No receiver for curation. |
 <!-- /planned-change:upstream-feedback-loop -->
 
 A brand-new local database is created on commands that need it under its own
