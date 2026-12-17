@@ -27,6 +27,24 @@ thread, where the runtime shows that input is needed.
 | A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The runner records a local occurrence. Delivery to the configured route requires admitted event transport and a retained operator notification reader processing that occurrence. |
 | An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
 
+<!-- planned:disk-headroom-guard -->
+### Disk pressure
+
+The emitting computer's retained operator alert consumer checks that the
+stall is still the open occurrence before sending it through `runner.notify`.
+It skips closed and superseded occurrences. A failed standing read or failed
+delivery follows `project/instrukt/spec/feature/runner/event-consumers`.
+Recovery is silent. Neither transition requires an agent turn.
+
+Both command and connector receive the same bounded reference without a
+session link. It gives the occurrence, affected device and root reference,
+available space, floor and ranked estimates in GiB, and flags incomplete
+estimates. It directs the operator to match the occurrence in local
+`instrukt events status` (`project/instrukt/spec/feature/runner/module-installation`).
+Project names, paths, raw errors and file contents stay out of the alert
+(`system/policy/information-boundaries`).
+<!-- /planned:disk-headroom-guard -->
+
 ### Explicit operator attention
 
 `instrukt events alert --episode <key> --summary <text>` records a request

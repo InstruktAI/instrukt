@@ -390,6 +390,15 @@ unrelated settings, and the generated editor schema declares the key.
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
 
+<!-- planned:disk-headroom-guard -->
+`runner.disk_headroom_floor` is global only. Set it in positive whole GiB.
+Omission selects the global schema's default. The recovery margin is fixed.
+Configuration rejects a value if either threshold exceeds the byte range
+in `project/instrukt/spec/domain/configuration`. The admitted thresholds
+apply to `project/instrukt/spec/feature/runner/host-resource-admission`
+independently of backup settings.
+<!-- /planned:disk-headroom-guard -->
+
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
 what it may hold is stated with company home generation

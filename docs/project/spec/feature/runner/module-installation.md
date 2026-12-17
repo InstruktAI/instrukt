@@ -225,6 +225,19 @@ one rule whatever the root is:
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither a valid declared source nor `ingress.url` set on a runner-enabled or receive-only ingress computer. |
 
+<!-- planned:disk-headroom-guard -->
+In both output formats of `instrukt events status`, `disk_headroom`
+identifies the latest local stall by occurrence, even after recovery.
+For a matching alert it resolves the volume and ranked references against
+this computer's home and registered checkouts, including the current
+repository. A changed, missing, ambiguous or unreadable match remains
+unresolved. Only local registrations and home information supply paths
+(`system/policy/information-boundaries`). This read needs no running
+service or transport, remains available on configuration failure and
+reports its own errors separately. It performs no sizing or reclamation
+(`project/instrukt/spec/domain/runner`).
+<!-- /planned:disk-headroom-guard -->
+
 The optional module filter limits which dependency set is converged or checked;
 it never overrides disabled configuration, ingress placement or other projects'
 demand. Home backup is not a project module switch: unfiltered `install` and

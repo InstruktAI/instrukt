@@ -5,6 +5,7 @@ description: The conditions under which a computer's mechanical upkeep of its re
 
 ## What it is
 
+<!-- planned-change:disk-headroom-guard -->
 A computer keeps its repositories and its installation current without an
 agent: the runner fast-forwards each canonical checkout, the hooks publish
 documentation and hand the revision to blueprint, the runner reclaims worktree
@@ -16,6 +17,13 @@ the origin of the thing obstructed, so the standing procedure subscribed to it
 is started or woken for it. A developer has stuck upkeep attended to without
 reading logs, and is not woken for upkeep that is healthy or waiting out an
 outside system's unavailability.
+<!-- change:disk-headroom-guard -->
+The runner keeps repositories and the installation current mechanically.
+Maintenance attention records an obstruction where it occurs and reports
+its resolution. Subscribed procedures handle obstructions that need an
+agent. Disk pressure reaches the operator directly. Healthy upkeep and
+temporary outside outages require no turn.
+<!-- /planned-change:disk-headroom-guard -->
 
 ## Canonical fields
 
@@ -35,6 +43,16 @@ decides none of it again (`sdlc/policy/domain-ownership`).
 | On a project opted in to automatic review, review readiness is unmet. | Work's readiness answer (`project/instrukt/spec/feature/work/github-apps`). | The project. |
 | A home backup fails or becomes stale. | The runner's home backup standing (`project/instrukt/spec/feature/runner/home-backup`). | None: this computer's installation. |
 | An automatic self-update stage fails. | The runner's self-update standing (`project/instrukt/spec/feature/runner/self-update`). | None: this computer's installation. |
+
+<!-- planned:disk-headroom-guard -->
+Disk pressure is an installation obstruction when
+`project/instrukt/spec/feature/runner/host-resource-admission` confirms a
+shortage after reclamation. One episode spans all affected devices. Changes
+in readings or the limiting device leave the open obstruction unchanged.
+Recovery closes it once. These events go to no standing procedure. Only the
+open stall calls for operator notification
+(`project/instrukt/spec/feature/runner/anomaly-notification`).
+<!-- /planned:disk-headroom-guard -->
 
 An outside system's temporary unavailability (a Git remote, a release channel
 or GitHub that cannot be reached) is waited out under the outside gate
@@ -62,7 +80,12 @@ payloads and occurrence identities are declared in
 
 ### What a maintenance event carries
 
+<!-- planned-change:disk-headroom-guard -->
 - Its subject is the thing obstructed and its origin is as the table states.
+<!-- change:disk-headroom-guard -->
+- Its subject is the thing obstructed. Installation obstructions have no
+  project or company origin (`project/instrukt/spec/domain/runner`).
+<!-- /planned-change:disk-headroom-guard -->
 - It carries the observed facts the owner needs to judge the obstruction (the
   heads involved, the kind of refusal, the redacted failure) and never file
   contents, secrets or credentials (`sdlc/policy/security-awareness`).
@@ -89,8 +112,15 @@ payloads and occurrence identities are declared in
   `project/instrukt/spec/feature/runner/procedure-standing-agent`.
 - Telling the operator of an anomaly follows
   `project/instrukt/spec/feature/runner/anomaly-notification`.
+<!-- planned-change:disk-headroom-guard -->
 - Maintenance attention is active whenever `runner.runtime` is configured on
   the computer, as event activation is.
+<!-- change:disk-headroom-guard -->
+- The runner records disk transitions locally on each change of standing,
+  even without event transport. Other areas require configured
+  `runner.runtime`. Publication follows
+  `project/instrukt/spec/feature/runner/event-transport`.
+<!-- /planned-change:disk-headroom-guard -->
 
 ## Use cases
 

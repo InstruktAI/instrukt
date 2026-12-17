@@ -181,6 +181,17 @@ any phase, and releasing a hold (including an automatic build-entry hold, via
 CLI `--release` or removing the GitHub `on-hold` label) lets the next eligible
 phase proceed on pickup while `runner.autostart.enabled` is true.
 
+<!-- planned:disk-headroom-guard -->
+For fresh automatic work-phase pickup, including a released build gate,
+the runner also requires the wake's host-resource decision
+(`project/instrukt/spec/feature/runner/host-resource-admission`). It defers
+before claiming repository work or reserving a new task occurrence, leaving
+holds and autostart settings unchanged. Preparation, deliberate starts,
+mention handover, outstanding reservations and running sessions keep their
+usual rules. Task timing still decides which occurrences are due
+(`project/instrukt/spec/feature/runner/task-timing`).
+<!-- /planned:disk-headroom-guard -->
+
 In automatic mode the runner dispatches eligible work: for an orchestrator lane it
 starts the procedure that declares the flavor's `orchestrator` role (`todo-orchestrator`,
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that

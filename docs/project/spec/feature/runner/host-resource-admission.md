@@ -25,28 +25,21 @@ throttling are not performed.
 - The runner evaluates host-resource ceilings synchronously before admitting
   new unattended `work`-phase autostart dispatches, alongside model and quota
   admission (`project/instrukt/spec/feature/runner/work-dispatch`).
-- The critical path — measuring headroom, running owned mechanical
-  reclamation, pausing or resuming unattended `work`-phase pickup, recording
-  maintenance transitions, and sending direct operator alerts — runs entirely
-  in deterministic code with zero LLM sessions spawned, so protection and
-  alerting remain operational under provider quota exhaustion or tight disk
-  (`general/policy/shared-machine-resources`).
-- Future host ceilings attach to this same admission seam rather than adding
-  separate guards (`project/instrukt/principle/one-home-per-concern`).
+- The decision, cleanup, maintenance transitions and operator delivery run
+  without an agent turn, including when provider quota is exhausted.
 
 ### Disk headroom measurement and threshold
 
-- The disk headroom floor is configured globally through
-  `runner.disk_headroom_floor`, never hard-coded to a single value, and
-  defaults to 30 GiB with a +5 GiB recovery hysteresis band (recovery mark
-  equal to floor + 5 GiB) to prevent flapping
-  (`project/instrukt/spec/feature/configuration/layered-configuration`).
-- The runner measures unprivileged available space synchronously across the
-  instrukt home and every registered project volume, deduplicated by
-  filesystem device so shared volumes are checked once per round.
-- A monitored volume breaches the floor when its available space is strictly
-  below the configured floor; it recovers once its available space reaches or
-  exceeds the recovery mark.
+- The runner takes the floor and higher recovery mark from
+  `project/instrukt/spec/feature/configuration/layered-configuration`.
+- Each wake samples unprivileged available bytes on the home and every
+  registered checkout present as a directory, once per device per sample.
+  A confirmed missing checkout or non-directory is reported locally and
+  skipped until it returns, regardless of project enablement.
+- Incomplete measurements defer fresh unattended work-phase pickup.
+  A confirmed low device still warrants reclamation. Uncertainty alone
+  cannot open or clear an episode
+  (`project/instrukt/spec/domain/runner`).
 
 ### Mechanical self-reclamation before escalation
 
@@ -55,9 +48,9 @@ throttling are not performed.
   ad-hoc worktrees, and any admitted owned cleanup — and re-measures
   synchronously (`project/instrukt/spec/feature/runner/worktree-reclamation`,
   `general/policy/shared-machine-resources`).
-- If self-reclamation brings every monitored volume to at least the configured
-  floor, admission proceeds silently with no throttling, no maintenance
-  obstruction event, and no operator alert.
+- With no episode open, a complete second sample at or above the floor
+  on every device permits pickup without a disk transition or alert.
+  During an episode the recovery mark applies even after cleanup.
 
 ### Admission backpressure and auto-resume
 
@@ -81,29 +74,32 @@ throttling are not performed.
   (`project/instrukt/spec/feature/runner/maintenance-attention`) and routes a
   direct operator alert through the pure-code operator-alert consumer
   (`project/instrukt/spec/feature/runner/anomaly-notification`).
-- The alert reports the affected volume, available GiB, configured floor GiB,
-  and a bounded summary of the largest owned and project directories, carrying
-  no secrets, credentials, or raw file contents
-  (`sdlc/policy/security-awareness`).
+- The alert identifies the least available confirmed low volume and gives
+  available space, floor and a bounded ranking of owned and project
+  directories in GiB. The operator can match references locally through
+  `instrukt events status` (`project/instrukt/spec/feature/runner/module-installation`).
 - Repeated ticks while the breach persists publish no duplicate stalled
   transitions or duplicate alerts.
-- When headroom crosses the recovery mark, the runner emits a deduplicated
-  maintenance recovered transition once and clears the active breach state so
-  a later breach is reported as a new episode.
+- When all devices reach or exceed the recovery mark, the runner records
+  one recovered transition. A later breach starts a new episode.
 
 ## Use cases
 
+<!-- planned:disk-headroom-guard -->
 ### UC-HRA1: Recover disk headroom silently through owned reclamation
 
 ```gherkin
 Given a computer's runner has disk headroom admission active with a configured floor
+And no disk pressure episode is open
 And a monitored volume's available space is below that floor
 And owned mechanical reclamation can free enough space to restore available space to at least the floor
 When the runner evaluates host-resource admission before unattended work-phase pickup
 Then the runner reclaims owned regenerable storage and re-measures synchronously
 And unattended work-phase pickup proceeds without pausing, emitting a maintenance obstruction, or alerting the operator
 ```
+<!-- /planned:disk-headroom-guard -->
 
+<!-- planned:disk-headroom-guard -->
 ### UC-HRA2: Throttle unattended work pickup and alert the operator on persistent disk shortage
 
 ```gherkin
@@ -115,7 +111,9 @@ And new unattended work-phase autostart dispatches pause while standing agents, 
 And the runner records one deduplicated stalled maintenance transition for the breach episode
 And the runner routes a direct pure-code operator alert naming the affected volume, available GiB, floor GiB, and a bounded summary of the largest owned and project directories without spawning an LLM
 ```
+<!-- /planned:disk-headroom-guard -->
 
+<!-- planned:disk-headroom-guard -->
 ### UC-HRA3: Resume unattended work pickup automatically once disk headroom recovers
 
 ```gherkin
@@ -126,6 +124,7 @@ When every monitored volume's available space reaches or exceeds the recovery ma
 Then unattended work-phase autostart pickup resumes automatically
 And the runner records one deduplicated recovered maintenance transition for the episode
 ```
+<!-- /planned:disk-headroom-guard -->
 
 ## Known caveats
 
@@ -133,6 +132,10 @@ And the runner records one deduplicated recovered maintenance transition for the
   (such as RAM pressure) plug into the same admission seam when warranted.
 - Because in-flight builds are neither killed nor frozen, an already-running
   build can continue consuming disk until it finishes.
+- A failed local write defers fresh unattended work-phase pickup until a
+  later wake can establish standing. Publication needs event transport.
+  Notification also needs a working route. A full store can delay the alert
+  (`project/instrukt/spec/feature/runner/event-transport`).
 
 ## See Also
 
