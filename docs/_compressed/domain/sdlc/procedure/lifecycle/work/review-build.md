@@ -1,8 +1,9 @@
 ---
-source_sha256: 16a397cfbe5eeff5546183afb3b55117160b33fee18e33ae6ecf07cdebfafe91
+source_sha256: c0f0f420961b50e356e46d47ed280432373173b85d2e25f484b72b4c57edd708
 model: gpt-6.3-astra
 ---
-- scope = independent static white-box review of completed build for one slug supplied by dispatching `todo-orchestrator`, before live behavioral verification (`sdlc/procedure/lifecycle/overview`); judgment/boundary from `sdlc/procedure/lifecycle/review`.
+- scope = independent static white-box review of committed work for one slug supplied by dispatching `todo-orchestrator`, before live behavioral verification (`sdlc/procedure/lifecycle/overview`); judgment/boundary from `sdlc/procedure/lifecycle/review`.
+- entry = completed build | ledger shows current adopted contribution entry with clean worktree at recorded adopted head (`sdlc/procedure/lifecycle/overview`).
 - preconditions = resolvable `input` every kind, approved `prd` for feature, `diagnosis` for bug if diagnosis dispatched; readable `implementation-plan` and `plan-review-findings` if planning dispatched, `architecture` if present/unskipped, `quality-checklist` if present. Unresolved slug/required artifact -> report blocker, stop; NEVER substitute another todo.
 - configured conversation read for identified assignment/session when needed = <!-- @config: runtime.read_thread -->
 - configured peer messaging for relaying accepted owner intent decisions = <!-- @config: runtime.message_peer -->

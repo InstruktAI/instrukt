@@ -30,6 +30,7 @@ review judgment and static review boundary (`sdlc/procedure/lifecycle/review`).
 
 ## Preconditions
 
+<!-- planned-change:outside-pr-intake -->
 - The slug was supplied by the dispatching `todo-orchestrator`.
 - The `input` artifact resolves for every kind; a feature also has its approved
   `prd`, and a bug has its `diagnosis` when diagnosis was dispatched.
@@ -39,6 +40,19 @@ review judgment and static review boundary (`sdlc/procedure/lifecycle/review`).
 - `architecture` is readable when present and not skipped.
 - `quality-checklist` is readable when present.
 - The build phase completed for the slug.
+<!-- change:outside-pr-intake -->
+- The slug was supplied by the dispatching `todo-orchestrator`.
+- The `input` artifact resolves for every kind; a feature also has its approved
+  `prd`, and a bug has its `diagnosis` when diagnosis was dispatched.
+- `implementation-plan` and `plan-review-findings` are readable when planning
+  was dispatched (fast-track bounded bugs and small localized changes review
+  directly against `input` and any settled `diagnosis`).
+- `architecture` is readable when present and not skipped.
+- `quality-checklist` is readable when present.
+- The build phase completed for the slug, or the ledger shows current
+  entry from an adopted contribution and the clean worktree is at the
+  recorded adopted head (`sdlc/procedure/lifecycle/overview`).
+<!-- /planned-change:outside-pr-intake -->
 
 ## Steps
 
