@@ -5,19 +5,11 @@ description: Tagged release assets, version validation and publication, with ver
 
 ## What it is
 
-<!-- planned-change:self-update-from-checkout -->
-Instrukt distributes binaries through two release channels — `stable` (SemVer
-releases, the default) and `edge` (a rolling CI-built binary set refreshed
-whenever `main` passes CI) — with no third `nightly` channel. Each publication
-builds and packages every supported target, then publishes the complete
-verified asset set as a GitHub release.
-<!-- change:self-update-from-checkout -->
-Instrukt distributes binaries through two release channels — `stable` (SemVer
-releases, the default) and `edge` (a rolling CI-built binary set refreshed
-nightly from the latest green `main` commit) — with no third `nightly`
-channel. Each publication builds and packages every supported target, then
-publishes the complete verified asset set as a GitHub release.
-<!-- /planned-change:self-update-from-checkout -->
+Instrukt distributes binaries through two release channels. The default,
+`stable`, carries SemVer releases. The rolling `edge` channel follows the
+verified builds selected by `project/instrukt/spec/domain/distribution`.
+Each publication supplies the complete verified set of assets for every
+supported target as a GitHub release.
 
 A developer, an operator, or an agent acting for one gets the `instrukt` binary
 onto a computer with one command, and updates it the same way, from `stable`
@@ -53,26 +45,11 @@ all three supported targets (`aarch64-apple-darwin`,
   tagged commit. A published `stable` release is never changed; a fix is a new
   version, and the latest `stable` release is always the repository's default
   (`latest`) release.
-<!-- planned-change:self-update-from-checkout -->
-- **`edge` channel (rolling):** whenever `main` passes CI, the pipeline builds
-  all three supported targets and publishes or refreshes the rolling `edge`
-  release as one complete verified asset set carrying a verifiable build
-  identity that distinguishes consecutive green `main` revisions even when the
-  workspace SemVer version has not changed. If CI checks fail or any target
-  archive is missing, nothing is published and the previous rolling `edge` set
-  stays intact. Refreshing `edge` never displaces `stable` as the default
-  (`latest`) release.
-<!-- change:self-update-from-checkout -->
-- **`edge` channel (rolling, nightly):** on a nightly schedule (and manual
-  dispatch), when `main` has passed Linux CI and the nightly macOS suite passes
-  on that commit, the pipeline builds all three supported targets and publishes
-  or refreshes the rolling `edge` release as one complete verified asset set
-  carrying a verifiable build identity that distinguishes consecutive green
-  `main` revisions even when the workspace SemVer version has not changed. If
-  CI checks or the macOS suite fail, or any target archive is missing, nothing
-  is published and the previous rolling `edge` set stays intact. Refreshing
-  `edge` never displaces `stable` as the default (`latest`) release.
-<!-- /planned-change:self-update-from-checkout -->
+- **Rolling `edge` channel.** The current build remains available across
+  changes that need no release. Each refresh supplies a distinct verifiable
+  identity even when the workspace version stays the same. A failed check
+  or a missing target archive leaves the previous build current. The
+  default release stays on `stable`.
 
 ### Where it gets binaries
 

@@ -110,6 +110,7 @@ pub(crate) struct FlushOptions<'a> {
     pub waiting_sign_off: bool,
     pub preserve_remote_bidirectional_labels: bool,
     pub issue_sync_owed: bool,
+    pub orchestrator_link: Option<&'a str>,
 }
 
 /// Writes the item's pending changes to GitHub: its issue, any artifact
@@ -124,8 +125,13 @@ pub(crate) fn flush(
     opts: &FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending || opts.issue_sync_owed {
+        let mut fields = _envelope::issue_with_orchestrator_link(
+            &item.record,
+            opts.irreversible_sign_off,
+            opts.orchestrator_link,
+        );
         let issue_newly_bound = item.reflection.issue.is_none();
-        let Some(issue) = ensure_issue(gh, item, opts.irreversible_sign_off)? else {
+        let Some(issue) = ensure_issue(gh, item, &fields)? else {
             // GitHub refused the issue itself: kept with its reason, and
             // not sent again until the record changes it.
             item.reflection.pending = false;
@@ -134,7 +140,6 @@ pub(crate) fn flush(
         if item.reflection.pending && !opts.preserve_remote_bidirectional_labels {
             upload_artifacts(gh, item, issue, issue_newly_bound)?;
         }
-        let mut fields = _envelope::issue(&item.record, opts.irreversible_sign_off);
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
         fields.labels = merge_issue_labels(
             fields.labels,
@@ -291,7 +296,7 @@ pub(crate) fn pull_request_owed(item: &LocalItem) -> bool {
 fn ensure_issue(
     gh: &GitHub,
     item: &mut LocalItem,
-    irreversible_sign_off: bool,
+    fields: &_envelope::IssueFields,
 ) -> Result<Option<IssueRef>, GitHubError> {
     if let Some(issue) = item.reflection.issue {
         return Ok(Some(issue));
@@ -299,7 +304,7 @@ fn ensure_issue(
     let issue = match find_issue(gh, &item.record)? {
         Some(issue) => issue,
         None => {
-            let body = _envelope::issue(&item.record, irreversible_sign_off).create_json();
+            let body = fields.create_json();
             let sent = send(
                 &mut item.reflection,
                 RefusedTarget::Issue,

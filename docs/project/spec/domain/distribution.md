@@ -31,12 +31,9 @@ command installs.
 <!-- /planned-change:self-update-from-checkout -->
 
 **Green `main` commit**
-: A commit of this repository's `main` on which every check that
-  `project/instrukt/policy/testing` runs for the supported targets has passed.
-  Testing decides which checks those are, when each runs, and which of them
-  `main` requires before accepting a commit. The latest run of each check on
-  that commit decides. A commit that one of those checks never ran on is not
-  green, even if `main` accepted it.
+: A commit whose latest Linux verification and all applicable macOS checks
+  have succeeded under `project/instrukt/policy/testing`. A required check
+  without evidence leaves the commit unverified.
 
 **Release**
 : The published GitHub release of one channel: an immutable `stable` release
@@ -158,22 +155,26 @@ command installs.
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
 <!-- planned-change:self-update-from-checkout -->
-  - The `edge` release is a prerelease and never GitHub's latest release. Only a
-    green `main` commit refreshes it. The refresh starts when the commit's
-    Linux checks, the `ci` run of its push, complete successfully, and
-    confirms that the latest such run on that commit succeeded. It then runs
-    the macOS suite on that commit through the `macos` workflow and builds
-    only after the suite passes. The refresh stops, running nothing, when the
-    commit is no longer the head of `main` at its start: the newer head's own
-    refresh carries `edge` forward. Once the suite has passed, the refresh
-    builds the commit while it is still on `main` and ahead of the `edge`
-    tag, even if newer commits have landed meanwhile, so a sustained burst of
-    merges never holds `edge` back. Distribution adds no schedule and runs no
-    check of its own: `edge` is refreshed as often as `main` gets a green head
-    commit. Refreshes
-    run one at a time in the order they arrive and never displace one another.
-    A completed run that did not succeed, or did not come from this repository's
-    `main`, never waits among them.
+  - The `edge` release is a prerelease and never GitHub's latest release.
+    Only a successful `ci` push run for this repository's `main` starts a
+    refresh. Eligible refreshes run serially in arrival order. Other
+    completions stay outside that queue. At entry the commit must still be
+    the head of `main` and its latest push verification must have passed.
+  - A refresh checks the inputs selected by `project/instrukt/policy/testing`.
+    A test-only change can require macOS without producing a build. When
+    neither checks nor a build are due, the refresh leaves the published
+    release and its tag in place.
+  - A build is due when inputs to the shipped binary changed since the
+    published build. The generated edge identity alone never calls for a
+    build. The published checksums identify the baseline, so a tag moved
+    during an unfinished refresh cannot hide outstanding work. First
+    publication, an incomplete refresh or uncertain input selection requires
+    full verification and a complete build.
+  - Before building, the refresh requires successful completion of all
+    selected macOS checks and confirms the latest Linux result and tag
+    order again. A verified commit can still build after a newer push
+    while it remains on `main` and ahead of the published build. A failed
+    check stops the refresh before building.
 <!-- change:self-update-from-checkout -->
   - The `edge` prerelease never becomes GitHub's latest release. A nightly
     refresh selects at most one candidate. Starting at the observed canonical
@@ -182,13 +183,19 @@ command installs.
     failed, unfinished or unchecked tip cannot hide an eligible predecessor.
     Missing evidence never counts as success. An unreadable selection fails
     closed. There is no work behind the tag or for an already current build.
-  - Refreshes run serially. The hosted `macos` suite runs on the selected
-    commit. Only after it passes and the latest Linux result, `main` ancestry
-    and tag order are confirmed does the shared build run. Selection,
-    checks, workspace version, archives and publication refer to the same
-    commit even if `main` advances. A failed check ends the refresh without
-    trying another revision that night. Check scope belongs to
-    `project/instrukt/policy/testing`.
+  - Refreshes run serially. The nightly refresh checks the inputs selected by
+    `project/instrukt/policy/testing` against the published `edge` baseline
+    (`SHA256SUMS`) and runs the selected hosted `macos` checks on the selected
+    commit. A test-only change can require macOS checks without producing a
+    build; when neither checks nor a build are due, the refresh leaves the
+    published release and its tag in place. First publication, an incomplete
+    refresh, or uncertain input selection requires full verification and a
+    complete build.
+  - Only after all selected macOS checks pass and the latest Linux result,
+    `main` ancestry, and tag order are confirmed does the shared build run.
+    Selection, checks, workspace version, archives, and publication refer to
+    the same commit even if `main` advances. A failed check stops the
+    refresh before building without trying another revision that night.
 <!-- /planned-change:self-update-from-checkout -->
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a
@@ -204,9 +211,8 @@ command installs.
 - **Identifier:** the release tag.
 <!-- planned-change:self-update-from-checkout -->
 - **Lifecycle:** a `stable` release is built and published on the push of its
-  tag and superseded by the next one. The `edge` release is created by the
-  first green `main` commit, visible only once complete, and refreshed in place
-  by each newer green `main` commit.
+  tag and superseded by the next one. The first green `main` build creates
+  `edge`. Each subsequent eligible build refreshes it in place.
 <!-- change:self-update-from-checkout -->
 - **Lifecycle:** a version tag publishes one `stable` release. The first
   complete nightly build creates `edge` and subsequent eligible builds

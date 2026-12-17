@@ -425,6 +425,12 @@ to pre-satisfy:
 - **Browser-based frontend or web UI**: name the task that delivers the changed
   flow; live browser verification runs in the downstream `verifier` stage
   (`sdlc/policy/live-verification`).
+- **Layer 3 verification boundary**: reject as `Critical` any
+  `implementation-plan` that prescribes `verifier`'s Layer 3
+  `verification-plan` or oracle, invents external credential requirements
+  absent from Layer 1 (`project/<project>/spec/verification-substrate`), or
+  dictates when `verifier` must return `BLOCKED`
+  (`sdlc/policy/live-verification`).
 - **Reuse / duplication** (`code` Duplication item 4, `paradigm` Component reuse item 2,
   `simplify`): these produce no deliverable artifact, so verdict them against the
   plan's `referenced-paths` — does any task re-derive, mirror, or re-implement
