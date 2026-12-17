@@ -1264,7 +1264,10 @@ pub(crate) fn derive_ledger(
     let active_attempts: Vec<AttemptFact> = evidence
         .bindings
         .iter()
-        .filter(|b| b.attempt.released_at.is_none())
+        .filter(|b| {
+            b.attempt.released_at.is_none()
+                && !crate::work::is_completed_prior_executor_attempt(&b.attempt, &evidence.stamps)
+        })
         .map(|b| AttemptFact {
             role: b.role.clone(),
             attempt: b.attempt.number,

@@ -3019,6 +3019,176 @@ mod tests {
     }
 
     #[test]
+    fn v58_completed_pre_change_task_binding_releases_on_migration_while_unresolved_stays_open() {
+        use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        let completed_evidence = r#"{"role":"task-runner","session":"t3:legacy-done-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        let open_evidence = r#"{"role":"task-runner","session":"t3:legacy-open-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('55555555555555555555555555555555', 'demo', 'legacy-done', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('55555555555555555555555555555555', 2, 'task_firing_started',
+                     '2030-01-06T09:00:10Z', '{{\"session\":\"t3:legacy-done-1\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00Z\"}}');
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('55555555555555555555555555555555', 3, 'task_outcome',
+                     '2030-01-06T09:02:30Z', '{{\"session\":\"t3:legacy-done-1\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00Z\",\"result\":\"success\",\"reason\":null}}');
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('55555555555555555555555555555555', 'task-runner', 1,
+                     'instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z',
+                     't3', 't3:legacy-done-1', '{completed_evidence}');
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('66666666666666666666666666666666', 'demo', 'legacy-open', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 2);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('66666666666666666666666666666666', 2, 'task_firing_started',
+                     '2030-01-06T10:00:10Z', '{{\"session\":\"t3:legacy-open-1\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T10:00:00Z\"}}');
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('66666666666666666666666666666666', 'task-runner', 1,
+                     'instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z',
+                     't3', 't3:legacy-open-1', '{open_evidence}');
+             PRAGMA user_version = 58;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        let done = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "legacy-done")
+            .unwrap()
+            .record;
+        assert_eq!(done.bindings[0].attempt.assignment, AssignmentKind::Task);
+        assert_eq!(
+            done.bindings[0].attempt.task_run,
+            Some(TaskRunAuthorization::PriorExecutor)
+        );
+        assert_eq!(done.bindings[0].attempt.completion_sequence, Some(3));
+        assert_eq!(
+            done.bindings[0].attempt.released_at,
+            Some("2030-01-06T09:02:30Z".parse().unwrap())
+        );
+        assert!(super::super::_tasks::outstanding_task_run(done).is_none());
+
+        let open = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "legacy-open")
+            .unwrap()
+            .record;
+        assert_eq!(
+            open.bindings[0].attempt.task_run,
+            Some(TaskRunAuthorization::PriorExecutor)
+        );
+        assert!(open.bindings[0].attempt.released_at.is_none());
+        assert_eq!(
+            super::super::_tasks::outstanding_task_run(open)
+                .expect("unresolved prior-executor binding must stay outstanding")
+                .authorization,
+            TaskRunAuthorization::PriorExecutor
+        );
+    }
+
+    #[test]
+    fn v59_already_migrated_completed_prior_executor_binding_releases_on_v60_migration() {
+        use instrukt_runner::interfaces::TaskRunAuthorization;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        let db_store = instrukt_core::state_db::Store::state(&home);
+        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
+        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        // Already at v59: task_run is {"kind":"prior_executor"} while released_at is NULL.
+        let v59_done = r#"{"role":"task-runner","session":"t3:legacy-v59-done","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
+        let v59_open = r#"{"role":"task-runner","session":"t3:legacy-v59-open","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('77777777777777777777777777777777', 'demo', 'v59-done', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 3);
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES ('77777777777777777777777777777777', 3, 'task_outcome',
+                     '2030-01-06T09:04:00Z', '{{\"session\":\"t3:legacy-v59-done\"}}', 'task-runner',
+                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00+00:00\",\"result\":\"success\",\"reason\":null}}');
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('77777777777777777777777777777777', 'task-runner', 1,
+                     'instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z',
+                     't3', 't3:legacy-v59-done', '{v59_done}');
+             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('88888888888888888888888888888888', 'demo', 'v59-open', 'task', 'active',
+                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 2);
+             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES ('88888888888888888888888888888888', 'task-runner', 1,
+                     'instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z',
+                     't3', 't3:legacy-v59-open', '{v59_open}');
+             PRAGMA user_version = 59;"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
+        let (done_col_released, done_col_seq): (Option<String>, Option<u64>) = conn
+            .query_row(
+                "SELECT released_at, completion_sequence FROM session_bindings WHERE todo_id = '77777777777777777777777777777777'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(done_col_released.as_deref(), Some("2030-01-06T09:04:00Z"));
+        assert_eq!(done_col_seq, Some(3));
+        let open_col_released: Option<String> = conn
+            .query_row(
+                "SELECT released_at FROM session_bindings WHERE todo_id = '88888888888888888888888888888888'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(open_col_released.is_none());
+        drop(conn);
+
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let items = store.items().unwrap();
+        let done = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "v59-done")
+            .unwrap()
+            .record;
+        assert_eq!(
+            done.bindings[0].attempt.released_at,
+            Some("2030-01-06T09:04:00Z".parse().unwrap())
+        );
+        assert_eq!(done.bindings[0].attempt.completion_sequence, Some(3));
+        assert!(super::super::_tasks::outstanding_task_run(done).is_none());
+
+        let open = &items
+            .iter()
+            .find(|i| i.record.slug.as_str() == "v59-open")
+            .unwrap()
+            .record;
+        assert!(open.bindings[0].attempt.released_at.is_none());
+        assert_eq!(
+            super::super::_tasks::outstanding_task_run(open)
+                .expect("unresolved v59 prior-executor binding must stay outstanding")
+                .authorization,
+            TaskRunAuthorization::PriorExecutor
+        );
+    }
+
+    #[test]
     fn store_round_trips_hold_needs_human_and_provenance_for_current_and_released_holds() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());

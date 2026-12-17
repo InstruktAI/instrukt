@@ -1026,3 +1026,178 @@ fn recurring_occurrences_move_with_the_computers_current_timezone() {
         &jiff::tz::TimeZone::get("Europe/Amsterdam").unwrap()
     ));
 }
+
+fn insert_v59_prior_executor_binding(
+    project: &Tracked,
+    slug: &str,
+    occ: &str,
+    with_outcome: Option<&str>,
+) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let (todo_id, seq): (String, u64) = db
+        .query_row(
+            "SELECT id, sequence FROM todos WHERE slug=?1",
+            [slug],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let legacy_key = format!("instrukt:task:demo/{todo_id}:{}", occ.replace(':', "%3A"));
+    let legacy_evidence = serde_json::json!({
+        "role": "task-runner",
+        "session": "t3:legacy-exec-1",
+        "worktree": null,
+        "runtime": "t3",
+        "native_placement": null,
+        "assignment": "task",
+        "occurrence": occ,
+        "attempt": 1,
+        "semantic_key": legacy_key,
+        "native_assignment": null,
+        "lane": "task_run",
+        "start_from": null,
+        "no_start_reason": null,
+        "branch": null,
+        "base_head": null,
+        "completion_sequence": null,
+        "completed_head": null,
+        "failure_reason": null,
+        "failure_head": null,
+        "failure_workspace": null,
+        "failed_at": null,
+        "released_at": null,
+        "task_run": {"kind": "prior_executor"}
+    })
+    .to_string();
+    db.execute(
+        "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+         VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
+        [&todo_id, &legacy_key, &legacy_evidence],
+    )
+    .unwrap();
+    let start_seq = seq + 1;
+    db.execute(
+        "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+         VALUES (?1, ?2, 'task_firing_started', '2030-01-06T09:00:05Z', '{\"session\":\"t3:legacy-exec-1\"}', 'task-runner', 'reported', ?3)",
+        instrukt_core::state_db::rusqlite::params![todo_id, start_seq, format!(r#"{{"occurrence":"{occ}"}}"#)],
+    )
+    .unwrap();
+    let mut final_seq = start_seq;
+    if let Some(result) = with_outcome {
+        final_seq = start_seq + 1;
+        let reason = if result == "error" {
+            serde_json::Value::String("legacy failure".into())
+        } else {
+            serde_json::Value::Null
+        };
+        let outcome_evidence = serde_json::json!({
+            "occurrence": occ,
+            "result": result,
+            "reason": reason,
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES (?1, ?2, 'task_outcome', '2030-01-06T09:02:00Z', '{\"session\":\"t3:legacy-exec-1\"}', 'task-runner', 'reported', ?3)",
+            instrukt_core::state_db::rusqlite::params![todo_id, final_seq, outcome_evidence],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE todos SET sequence = ?2 WHERE id = ?1",
+        instrukt_core::state_db::rusqlite::params![todo_id, final_seq],
+    )
+    .unwrap();
+}
+
+#[test]
+fn completed_prior_executor_one_off_task_does_not_stall_on_tick() {
+    let mut project = Tracked::new(true);
+    let preparer =
+        project.authorized_task_in("legacy-one-off-done", Some("2030-01-06T09:00:00Z"), &[]);
+    insert_v59_prior_executor_binding(
+        &project,
+        "legacy-one-off-done",
+        "2030-01-06T09:00:00Z",
+        Some("success"),
+    );
+
+    let threads_before = project.rt.started_count();
+    project.tick_at("2030-01-06T09:15:20Z");
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-one-off-done"),
+        0,
+        "completed prior-executor one-off task must not raise execution_stalled"
+    );
+    assert_eq!(project.rt.started_count(), threads_before);
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+    assert_eq!(
+        task_firing_occurrences(&project, "legacy-one-off-done"),
+        vec!["2030-01-06T09:00:00Z"]
+    );
+    let shown: serde_json::Value =
+        serde_json::from_str(&project.todo(["show", "legacy-one-off-done", "--json"])).unwrap();
+    assert_eq!(
+        shown["ledger"]["active_attempts"].as_array().unwrap().len(),
+        0,
+        "completed prior-executor binding must not appear in active_attempts"
+    );
+}
+
+#[test]
+fn completed_prior_executor_recurring_task_advances_to_next_occurrence_without_stalling() {
+    let mut project = Tracked::new(true);
+    let preparer =
+        project.authorized_task_in("legacy-recurring-done", Some("cron:*/15 * * * *"), &[]);
+    insert_v59_prior_executor_binding(
+        &project,
+        "legacy-recurring-done",
+        "2030-01-06T09:00:00Z",
+        Some("success"),
+    );
+
+    let threads_before = project.rt.started_count();
+    project.tick_at("2030-01-06T09:15:20Z");
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-recurring-done"),
+        0,
+        "completed prior-executor recurring task must not raise execution_stalled"
+    );
+    assert_eq!(project.rt.started_count(), threads_before);
+    assert_eq!(
+        project.rt.sent_count(&preparer),
+        1,
+        "next recurring occurrence must dispatch in place to the preparer"
+    );
+    assert_eq!(
+        task_firing_occurrences(&project, "legacy-recurring-done"),
+        vec!["2030-01-06T09:00:00Z", "2030-01-06T09:15:00Z"]
+    );
+}
+
+#[test]
+fn unresolved_prior_executor_task_binding_stalls_without_launching_replacement() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("legacy-prior-open", Some("cron:*/15 * * * *"), &[]);
+    insert_v59_prior_executor_binding(&project, "legacy-prior-open", "2030-01-06T09:00:00Z", None);
+
+    let threads_before = project.rt.started_count();
+    project.tick_at("2030-01-06T09:15:20Z");
+    assert_eq!(
+        project.rt.started_count(),
+        threads_before,
+        "unresolved prior-executor launch must not create a replacement executor"
+    );
+    assert_eq!(
+        project.rt.sent_count(&preparer),
+        0,
+        "unresolved prior-executor launch must block subsequent occurrences"
+    );
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-prior-open"),
+        1,
+        "unresolved prior-executor launch must surface execution_stalled"
+    );
+}

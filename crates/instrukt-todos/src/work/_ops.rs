@@ -1635,10 +1635,7 @@ fn apply_update(
                     .bindings
                     .iter()
                     .rev()
-                    .find(|binding| {
-                        binding.attempt.assignment == AssignmentKind::Task
-                            && binding.attempt.released_at.is_none()
-                    })
+                    .find(|binding| super::_tasks::is_open_task_binding(record, binding))
                     .is_some_and(|binding| binding.session.as_ref() == Some(caller)),
             });
         if !holder {
@@ -4309,6 +4306,177 @@ mod tests {
                     },
                     None,
                 )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn completed_prior_executor_binding_does_not_block_next_task_reservation_or_start() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (dir, work, project, _repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-prior",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T10:00:00Z".parse().unwrap();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            dir.path().join("home/.instrukt/state/instrukt.db"),
+        )
+        .unwrap();
+        let todo_id: String = db
+            .query_row("SELECT id FROM todos WHERE slug=?1", [slug.as_str()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let key1 = instrukt_runner::keyed::task_key(project.slug.as_str(), &todo_id, occ1);
+        let legacy_evidence = serde_json::json!({
+            "role": "task-runner",
+            "session": "t3:legacy-exec-1",
+            "worktree": null,
+            "runtime": "t3",
+            "native_placement": null,
+            "assignment": "task",
+            "occurrence": occ1.to_string(),
+            "attempt": 1,
+            "semantic_key": key1,
+            "native_assignment": null,
+            "lane": "task_run",
+            "start_from": null,
+            "no_start_reason": null,
+            "branch": null,
+            "base_head": null,
+            "completion_sequence": null,
+            "completed_head": null,
+            "failure_reason": null,
+            "failure_head": null,
+            "failure_workspace": null,
+            "failed_at": null,
+            "released_at": null,
+            "task_run": {"kind": "prior_executor"}
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
+            [&todo_id, &key1, &legacy_evidence],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES (?1, 10, 'task_firing_started', '2030-01-06T09:00:05Z', '{\"session\":\"t3:legacy-exec-1\"}', 'task-runner', 'reported', ?2)",
+            [&todo_id, &format!(r#"{{"occurrence":"{occ1}"}}"#)],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES (?1, 11, 'task_outcome', '2030-01-06T09:02:00Z', '{\"session\":\"t3:legacy-exec-1\"}', 'task-runner', 'reported', ?2)",
+            [
+                &todo_id,
+                &format!(r#"{{"occurrence":"{occ1}","result":"success","reason":null}}"#),
+            ],
+        )
+        .unwrap();
+        db.execute("UPDATE todos SET sequence = 11 WHERE id = ?1", [&todo_id])
+            .unwrap();
+        drop(db);
+
+        let res2 = work
+            .reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ2,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .expect("completed prior-executor binding must not block reserving next occurrence");
+        assert_eq!(res2.occurrence, occ2);
+        work.record_firing_started(&project, &slug, occ2, &writer)
+            .expect("completed prior-executor binding must not block starting next occurrence");
+    }
+
+    #[test]
+    fn unresolved_prior_executor_binding_blocks_task_reservation_and_start() {
+        use instrukt_core::ids::SessionRef;
+        use instrukt_runner::interfaces::{
+            CronExpr, SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (dir, work, project, _repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-prior-open",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let writer = SessionRef::parse("t3:orch-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T10:00:00Z".parse().unwrap();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            dir.path().join("home/.instrukt/state/instrukt.db"),
+        )
+        .unwrap();
+        let todo_id: String = db
+            .query_row("SELECT id FROM todos WHERE slug=?1", [slug.as_str()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let key1 = instrukt_runner::keyed::task_key(project.slug.as_str(), &todo_id, occ1);
+        let legacy_evidence = serde_json::json!({
+            "role": "task-runner",
+            "session": "t3:legacy-exec-1",
+            "worktree": null,
+            "runtime": "t3",
+            "native_placement": null,
+            "assignment": "task",
+            "occurrence": occ1.to_string(),
+            "attempt": 1,
+            "semantic_key": key1,
+            "native_assignment": null,
+            "lane": "task_run",
+            "start_from": null,
+            "no_start_reason": null,
+            "branch": null,
+            "base_head": null,
+            "completion_sequence": null,
+            "completed_head": null,
+            "failure_reason": null,
+            "failure_head": null,
+            "failure_workspace": null,
+            "failed_at": null,
+            "released_at": null,
+            "task_run": {"kind": "prior_executor"}
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
+            [&todo_id, &key1, &legacy_evidence],
+        )
+        .unwrap();
+        drop(db);
+
+        assert!(
+            work.reserve_task_run(
+                &project,
+                &slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ2,
+                    writer: writer.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Cron,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            work.record_firing_started(&project, &slug, occ2, &writer)
                 .is_err()
         );
     }

@@ -24,6 +24,32 @@ use super::Work;
 use crate::evidence::{Actor, StampFact, StampRecord, TaskResult, TodoStatus, artifact_names};
 use crate::workflow::PrerequisiteStanding;
 
+/// Whether `attempt` is a pre-change `PriorExecutor` task binding whose
+/// occurrence already carries a matching terminal `TaskOutcome` stamp.
+///
+/// Pre-v59 task executions recorded `TaskOutcome` without populating
+/// `released_at` on the `AssignmentKind::Task` binding; a matching outcome
+/// closes that legacy binding as consumed.
+pub(crate) fn is_completed_prior_executor_attempt(
+    attempt: &Attempt,
+    stamps: &[StampRecord],
+) -> bool {
+    attempt.assignment == AssignmentKind::Task
+        && attempt.task_run == Some(TaskRunAuthorization::PriorExecutor)
+        && attempt.occurrence.is_some_and(|occ| {
+            stamps.iter().any(
+                |s| matches!(&s.fact, StampFact::TaskOutcome { occurrence: o, .. } if *o == occ),
+            )
+        })
+}
+
+/// Whether `binding` is an open (unreleased and unconsumed) task assignment.
+pub(super) fn is_open_task_binding(record: &TodoRecord, binding: &Binding) -> bool {
+    binding.attempt.assignment == AssignmentKind::Task
+        && binding.attempt.released_at.is_none()
+        && !is_completed_prior_executor_attempt(&binding.attempt, &record.stamps)
+}
+
 /// Verifies current human approval for `record`'s `task-plan` and returns the
 /// authorized plan identity. Single owner across task reservation and start.
 pub(super) fn require_task_approval(record: &TodoRecord) -> Result<AuthorizedTaskPlan, WorkError> {
@@ -161,10 +187,11 @@ pub(super) fn validate_task_run_start(
         )));
     }
 
-    let unreleased_task =
-        record.bindings.iter().rev().find(|b| {
-            b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
-        });
+    let unreleased_task = record
+        .bindings
+        .iter()
+        .rev()
+        .find(|b| is_open_task_binding(record, b));
     let (occurrence, role) = if let Some(binding) = unreleased_task {
         if binding.session.as_ref() != Some(caller) {
             return Err(WorkError::refused(format!(
@@ -431,11 +458,13 @@ pub(super) fn resolve_task_preparer(
     }
 }
 
-/// The unreleased `AssignmentKind::Task` binding on `record`, if any.
+/// The open (unreleased and unconsumed) `AssignmentKind::Task` binding on `record`, if any.
 pub(super) fn outstanding_task_run(record: &TodoRecord) -> Option<OutstandingTaskRun> {
-    let binding = record.bindings.iter().rev().find(|b| {
-        b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
-    })?;
+    let binding = record
+        .bindings
+        .iter()
+        .rev()
+        .find(|b| is_open_task_binding(record, b))?;
     let occurrence = binding.attempt.occurrence?;
     let authorization = binding.attempt.task_run.clone()?;
     Some(OutstandingTaskRun {
@@ -535,10 +564,11 @@ pub(super) fn reserve_task_run(
         ))
         .into());
     }
-    if let Some(existing) =
-        record.bindings.iter().rev().find(|b| {
-            b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
-        })
+    if let Some(existing) = record
+        .bindings
+        .iter()
+        .rev()
+        .find(|b| is_open_task_binding(record, b))
     {
         if existing.attempt.occurrence == Some(request.occurrence)
             && existing.session.as_ref() == Some(&request.writer)
@@ -661,11 +691,11 @@ pub(super) fn cancel_unsent_task_run(
     let index = s.enter(todo)?;
     let machine = s.machine()?;
     let record = &s.items[index].record;
-    let Some(binding) = record.bindings.iter().find(|b| {
-        b.attempt.semantic_key == key
-            && b.attempt.assignment == AssignmentKind::Task
-            && b.attempt.released_at.is_none()
-    }) else {
+    let Some(binding) = record
+        .bindings
+        .iter()
+        .find(|b| b.attempt.semantic_key == key && is_open_task_binding(record, b))
+    else {
         return Ok(false);
     };
     let Some(occurrence) = binding.attempt.occurrence else {
@@ -687,11 +717,12 @@ pub(super) fn cancel_unsent_task_run(
     let reason_text = reason.to_owned();
     s.commit("unsent task occurrence retired", |s| {
         let record = &mut s.items[index].record;
-        if let Some(binding) = record.bindings.iter_mut().find(|b| {
-            b.attempt.semantic_key == key
-                && b.attempt.assignment == AssignmentKind::Task
-                && b.attempt.released_at.is_none()
-        }) {
+        if let Some(binding_idx) = record
+            .bindings
+            .iter()
+            .position(|b| b.attempt.semantic_key == key && is_open_task_binding(record, b))
+        {
+            let binding = &mut record.bindings[binding_idx];
             // Detach session/runtime from the retired unsent reservation so
             // SQLite's UNIQUE(runtime, semantic_key) does not block a later
             // newly approved plan for the same occurrence while keeping
@@ -798,11 +829,11 @@ pub(super) fn active_task_bindings(
         let Some(claim_session) = record.claim.as_ref().and_then(|c| c.session.as_ref()) else {
             continue;
         };
-        if let Some(binding) = record.bindings.iter().rev().find(|b| {
-            b.attempt.assignment == AssignmentKind::Task
-                && b.attempt.released_at.is_none()
-                && b.session.as_ref() == Some(claim_session)
-        }) {
+        if let Some(binding) =
+            record.bindings.iter().rev().find(|b| {
+                is_open_task_binding(record, b) && b.session.as_ref() == Some(claim_session)
+            })
+        {
             out.push(ActiveTaskBinding {
                 todo: record.slug.clone(),
                 role: binding.role.clone(),
@@ -828,7 +859,11 @@ pub(super) fn active_session_binding(
         .bindings
         .iter()
         .rev()
-        .find(|b| b.session.as_ref() == Some(session) && b.attempt.released_at.is_none())
+        .find(|b| {
+            b.session.as_ref() == Some(session)
+                && b.attempt.released_at.is_none()
+                && !is_completed_prior_executor_attempt(&b.attempt, &record.stamps)
+        })
         .map(|b| ActiveSessionBinding {
             semantic_key: b.attempt.semantic_key.clone(),
             assignment: b.attempt.assignment,
@@ -990,5 +1025,117 @@ mod tests {
             resolve_task_preparer(&non_session, Some(&t3)),
             TaskPreparerStatus::Missing { .. }
         ));
+    }
+
+    fn prior_executor_binding(occ: jiff::Timestamp, number: u64) -> Binding {
+        Binding {
+            role: RoleName::parse("task-runner").unwrap(),
+            session: Some(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            worktree: None,
+            attempt: Attempt {
+                runtime: Some(RuntimeName::parse("t3").unwrap()),
+                assignment: AssignmentKind::Task,
+                occurrence: Some(occ),
+                number,
+                semantic_key: format!(
+                    "instrukt:task:demo/0123456789abcdef0123456789abcdef:{}",
+                    occ.to_string().replace(':', "%3A")
+                ),
+                lane: Some(instrukt_runner::interfaces::Lane::TaskRun),
+                task_run: Some(instrukt_runner::interfaces::TaskRunAuthorization::PriorExecutor),
+                released_at: None,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn outcome_stamp(
+        occ: jiff::Timestamp,
+        result: crate::evidence::TaskResult,
+        sequence: u64,
+    ) -> crate::evidence::StampRecord {
+        crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: crate::evidence::StampFact::TaskOutcome {
+                occurrence: occ,
+                result,
+                reason: (result == crate::evidence::TaskResult::Error).then(|| "failed".into()),
+            },
+            at: ts(),
+            actor: Actor::Session(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("task-runner").unwrap()),
+            human_involved: None,
+            sequence,
+            model_provenance: crate::evidence::ModelProvenance::Reported,
+        }
+    }
+
+    #[test]
+    fn completed_prior_executor_binding_is_not_outstanding() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T09:15:00Z".parse().unwrap();
+        let mut record = task_record(
+            Actor::Session(prep_sess),
+            vec![
+                prior_executor_binding(occ1, 1),
+                prior_executor_binding(occ2, 2),
+            ],
+        );
+        record
+            .stamps
+            .push(outcome_stamp(occ1, crate::evidence::TaskResult::Success, 3));
+        record
+            .stamps
+            .push(outcome_stamp(occ2, crate::evidence::TaskResult::Error, 4));
+
+        assert!(super::outstanding_task_run(&record).is_none());
+        assert!(timing(&record, Some(&t3)).unwrap().outstanding.is_none());
+    }
+
+    #[test]
+    fn unresolved_prior_executor_binding_remains_outstanding() {
+        let t3 = RuntimeName::parse("t3").unwrap();
+        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
+        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let occ2: jiff::Timestamp = "2030-01-06T09:15:00Z".parse().unwrap();
+        let mut record = task_record(
+            Actor::Session(prep_sess),
+            vec![
+                prior_executor_binding(occ1, 1),
+                prior_executor_binding(occ2, 2),
+            ],
+        );
+        // Only occ1 has an outcome; occ2 has started without a terminal outcome.
+        record
+            .stamps
+            .push(outcome_stamp(occ1, crate::evidence::TaskResult::Success, 3));
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: crate::evidence::StampFact::TaskFiringStarted { occurrence: occ2 },
+            at: ts(),
+            actor: Actor::Session(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("task-runner").unwrap()),
+            human_involved: None,
+            sequence: 4,
+            model_provenance: crate::evidence::ModelProvenance::Reported,
+        });
+
+        let outstanding = super::outstanding_task_run(&record)
+            .expect("unresolved prior-executor binding must remain outstanding");
+        assert_eq!(outstanding.occurrence, occ2);
+        assert_eq!(
+            outstanding.authorization,
+            instrukt_runner::interfaces::TaskRunAuthorization::PriorExecutor
+        );
+        assert_eq!(
+            timing(&record, Some(&t3)).unwrap().outstanding,
+            Some(outstanding)
+        );
     }
 }

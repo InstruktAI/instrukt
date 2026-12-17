@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 59);
+    assert_eq!(current, 60);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -346,13 +346,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         1
     );
 
-    // Golden forward migration from v48 through v49..v59: a pre-v49
+    // Golden forward migration from v48 through v49..v60: a pre-v49
     // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v59 (adding sign_off_reflected, dropping retired
+    // full chain through schema v60 (adding sign_off_reflected, dropping retired
     // conversation tables, creating the co-review tables, adding MCP issuer-proof columns,
     // adding the outside-call, read-head and review-publication records, encrypting
-    // credentials, retiring task preferences, backfilling `holds.needs_human`, and
-    // normalizing pre-change task bindings).
+    // credentials, retiring task preferences, backfilling `holds.needs_human`,
+    // normalizing pre-change task bindings, and releasing completed prior-executor
+    // task bindings).
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
@@ -415,7 +416,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        59
+        60
     );
     assert_eq!(
         db.query_row(
@@ -596,7 +597,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        59
+        60
     );
     for retired in [
         "conversation_messages",
@@ -710,7 +711,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        59
+        60
     );
     #[derive(Debug, PartialEq, Eq)]
     struct MigratedHold {
@@ -1456,7 +1457,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 59; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 60; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

@@ -48,6 +48,7 @@ mod _session;
 mod _stamps;
 mod _store;
 mod _tasks;
+pub(crate) use _tasks::is_completed_prior_executor_attempt;
 mod _withdrawal;
 mod _worktrees;
 
