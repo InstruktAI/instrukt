@@ -159,6 +159,7 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         UPDATE runtime_bindings SET request=json_set(request,'$.preferences',json('[{\"agent\":\"claude\"}]'));
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        ALTER TABLE reflections DROP COLUMN native_issue;
         PRAGMA user_version=56;").unwrap();
     drop(db);
     p.env.upgrade().success();

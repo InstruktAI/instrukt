@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 60);
+    assert_eq!(current, 61);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -375,6 +375,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          DROP TABLE IF EXISTS review_pull_heads;
          DROP TABLE IF EXISTS review_input_cursors;
          ALTER TABLE reflections DROP COLUMN sign_off_reflected;
+         ALTER TABLE reflections DROP COLUMN native_issue;
          DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
@@ -415,7 +416,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        60
+        61
     );
     assert_eq!(
         db.query_row(
@@ -542,6 +543,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          DROP TABLE IF EXISTS review_pull_heads;
          DROP TABLE IF EXISTS review_input_cursors;
          ALTER TABLE reflections DROP COLUMN sign_off_reflected;
+         ALTER TABLE reflections DROP COLUMN native_issue;
          DROP TABLE IF EXISTS conversation_turns;
          DROP TABLE IF EXISTS connector_watermarks;
          ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
@@ -596,7 +598,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        60
+        61
     );
     for retired in [
         "conversation_messages",
@@ -684,6 +686,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
          ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+         ALTER TABLE reflections DROP COLUMN native_issue;
          PRAGMA user_version=57;",
     )
     .unwrap();
@@ -711,7 +714,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        60
+        61
     );
     #[derive(Debug, PartialEq, Eq)]
     struct MigratedHold {
@@ -1480,7 +1483,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 60; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 61; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
