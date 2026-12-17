@@ -41,12 +41,9 @@ observation privately to the governing session and stop before filing
    behaviour is wanted, and otherwise nothing.
 2. **Report or fix in context.** When your procedure routes what you notice
    outside your job to a governing session, report the observation there and
-   stop: that session decides it and files. Otherwise, within the repair
-   authority of `general/policy/commits`, when the repair is
-   documentation-only or a bounded code change of about five minutes, make it
-   yourself at once in a short-lived one-off worktree and file nothing.
-   A company's agent never holds repair authority: for it the answer is always
-   to report.
+   stop: that session decides it and files. Otherwise, when the repair is a
+   bounded finding (`general/policy/commits`), make it yourself and file
+   nothing; a company's agent reports instead.
 3. **Open the front door.** Start with a publishable `<description>` that
    satisfies `system/policy/public-surface-privacy` (the command derives the
    default slug from it), and run `instrukt bugs report '<description>'`. It
