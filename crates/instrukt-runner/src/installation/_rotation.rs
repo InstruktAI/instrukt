@@ -656,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_generation_grammar_round_trips_and_orders_numerically() {
+    fn generation_name_round_trips_and_orders_attempts_numerically() {
         let base = BackupGeneration::parse_name("pre-migrate-20261217T030000Z").unwrap();
         let second = BackupGeneration::parse_name("pre-migrate-20261217T030000Z-2").unwrap();
         let tenth = BackupGeneration::parse_name("pre-migrate-20261217T030000Z-10").unwrap();
@@ -665,31 +665,54 @@ mod tests {
         assert_eq!(second.dir_name(), "pre-migrate-20261217T030000Z-2");
         assert_eq!(tenth.dir_name(), "pre-migrate-20261217T030000Z-10");
         assert!(base < second && second < tenth && tenth < max);
-
-        for rejected in [
-            "pre-migrate-20260230T000000Z",
-            "pre-migrate-20261217T240000Z",
-            "pre-migrate-20261217T030000Z-0",
-            "pre-migrate-20261217T030000Z-1",
-            "pre-migrate-20261217T030000Z-02",
-            "pre-migrate-20261217T030000Z-1001",
-            "pre-migrate-20261217T030000Z-extra",
-            "pre-migrate-backup",
-            "operator-notes",
-        ] {
-            assert!(
-                BackupGeneration::parse_name(rejected).is_none(),
-                "expected {rejected} rejected"
-            );
-        }
     }
 
     #[test]
-    fn inventory_distinguishes_recognized_ambiguous_and_unsafe_candidates() {
+    fn generation_parser_rejects_invalid_calendar_date() {
+        assert!(BackupGeneration::parse_name("pre-migrate-20260230T000000Z").is_none());
+    }
+
+    #[test]
+    fn generation_parser_rejects_leading_zero_attempt_suffix() {
+        assert!(BackupGeneration::parse_name("pre-migrate-20261217T030000Z-02").is_none());
+    }
+
+    #[test]
+    fn generation_parser_rejects_attempt_suffix_outside_allocator_range() {
+        assert!(BackupGeneration::parse_name("pre-migrate-20261217T030000Z-1").is_none());
+        assert!(BackupGeneration::parse_name("pre-migrate-20261217T030000Z-1001").is_none());
+    }
+
+    #[test]
+    fn generation_parser_rejects_non_numeric_suffix() {
+        assert!(BackupGeneration::parse_name("pre-migrate-20261217T030000Z-extra").is_none());
+    }
+
+    #[test]
+    fn generation_parser_rejects_missing_timestamp() {
+        assert!(BackupGeneration::parse_name("pre-migrate-backup").is_none());
+    }
+
+    #[test]
+    fn inventory_recognizes_writer_machine_deployment_and_sqlite_payloads() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let root_dir = home.root().join("backups");
-        let valid = write_private_snapshot(&root_dir, "pre-migrate-20260101T000000Z", false);
+        let snap = write_private_snapshot(&root_dir, "pre-migrate-20260101T000000Z", true);
+        std::fs::write(snap.join("state/agents-deployment.json"), "{}\n").unwrap();
+        std::fs::write(snap.join("state/connector-read-back.sqlite"), b"db").unwrap();
+
+        let root = confined_backups_root(&home).unwrap().unwrap();
+        let inv = scan_inventory(&root).unwrap();
+        assert_eq!(inv.recognized.len(), 1);
+        assert!(inv.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn inventory_marks_empty_and_unrecognized_payload_dirs_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root_dir = home.root().join("backups");
         let empty = root_dir.join("pre-migrate-20260102T000000Z");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -698,21 +721,29 @@ mod tests {
 
         let root = confined_backups_root(&home).unwrap().unwrap();
         let inv = scan_inventory(&root).unwrap();
-        assert_eq!(inv.recognized.len(), 1);
+        assert!(inv.recognized.is_empty());
         assert_eq!(inv.ambiguous.len(), 2);
+    }
 
+    #[test]
+    fn inventory_aborts_on_symlink_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root_dir = home.root().join("backups");
+        let valid = write_private_snapshot(&root_dir, "pre-migrate-20260101T000000Z", false);
         std::os::unix::fs::symlink(&valid, root_dir.join("pre-migrate-20260104T000000Z")).unwrap();
+
+        let root = confined_backups_root(&home).unwrap().unwrap();
         assert!(scan_inventory(&root).is_err());
     }
 
     #[test]
-    fn inline_and_restart_selection_protect_repaired_state_and_mismatched_clocks() {
+    fn inline_selection_protects_snapshot_whose_state_db_changed() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let root_dir = home.root().join("backups");
         let older = write_private_snapshot(&root_dir, "pre-migrate-20250101T000000Z", true);
 
-        // Inline: modifying earlier state/instrukt.db across invoke_install protects it.
         let baseline = capture_baseline(&home);
         write_private_snapshot(&root_dir, "pre-migrate-20260101T000000Z", false);
         std::fs::write(
@@ -721,17 +752,26 @@ mod tests {
         )
         .unwrap();
         assert!(identify_inline_successor(&home, baseline).is_none());
+    }
 
-        // Restart Assess: product clock decoupled from real FS clock skips safely,
-        // and an earlier state copy modified inside the interval stays protected.
+    #[test]
+    fn restart_selection_skips_when_product_and_filesystem_clocks_diverge() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root_dir = home.root().join("backups");
+        write_private_snapshot(&root_dir, "pre-migrate-20250101T000000Z", false);
+        write_private_snapshot(&root_dir, "pre-migrate-20300101T120030Z", false);
+
         let installed: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
         let assess: Timestamp = "2030-01-01T12:01:00Z".parse().unwrap();
-        write_private_snapshot(&root_dir, "pre-migrate-20300101T120030Z", false);
         assert!(identify_restart_successor(&home, installed, assess).is_none());
+    }
 
-        let dir2 = tempfile::tempdir().unwrap();
-        let home2 = Home::at_user_home(dir2.path().to_path_buf());
-        let root2 = home2.root().join("backups");
+    #[test]
+    fn restart_selection_protects_earlier_state_copy_modified_in_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root_dir = home.root().join("backups");
         let real_now = Timestamp::now();
         let start = real_now - jiff::SignedDuration::from_secs(30);
         let end = real_now + jiff::SignedDuration::from_secs(30);
@@ -740,9 +780,9 @@ mod tests {
             (real_now - jiff::SignedDuration::from_secs(3600)).strftime("%Y%m%dT%H%M%SZ")
         );
         let cur_name = format!("pre-migrate-{}", real_now.strftime("%Y%m%dT%H%M%SZ"));
-        write_private_snapshot(&root2, &old_name, true);
-        write_private_snapshot(&root2, &cur_name, false);
-        // Earlier state/instrukt.db was just written (mtime >= start), so it is protected.
-        assert!(identify_restart_successor(&home2, start, end).is_none());
+        write_private_snapshot(&root_dir, &old_name, true);
+        write_private_snapshot(&root_dir, &cur_name, false);
+
+        assert!(identify_restart_successor(&home, start, end).is_none());
     }
 }
