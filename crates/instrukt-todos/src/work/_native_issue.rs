@@ -1079,6 +1079,15 @@ fn validate_endpoint(
             validated.insert(expected.number, EndpointCheck::NotFound(reason.clone()));
             Ok(EndpointCheck::NotFound(reason))
         }
+        Err(GitHubError::Status { status: 410, .. }) => {
+            let reason = format!(
+                "issue #{} was deleted from this repository",
+                expected.number
+            );
+            log_rejected("gone");
+            validated.insert(expected.number, EndpointCheck::NotFound(reason.clone()));
+            Ok(EndpointCheck::NotFound(reason))
+        }
         Err(err) => Err(err),
     }
 }
@@ -1240,7 +1249,7 @@ fn parent_is_already(
     let path = format!("/issues/{}/parent", source_issue.number);
     match gh.read(&path) {
         Ok(value) => Ok(_reflect::validated_issue_ref(&value, &path)? == expected),
-        Err(GitHubError::NotFound { .. }) => Ok(false),
+        Err(GitHubError::NotFound { .. } | GitHubError::Status { status: 410, .. }) => Ok(false),
         Err(err) => Err(err),
     }
 }
@@ -1294,10 +1303,12 @@ fn detach_parent(
             state.clear_parent(&confirmed.target_id);
             Ok(())
         }
-        Err(GitHubError::NotFound { .. }) => settle_missing(
-            state,
-            "parent sub-issue link was not found for removal".to_owned(),
-        ),
+        Err(GitHubError::NotFound { .. } | GitHubError::Status { status: 410, .. }) => {
+            settle_missing(
+                state,
+                "parent sub-issue link was not found for removal".to_owned(),
+            )
+        }
         Err(err) if is_definitive_link_refusal(&err) => {
             keep_refusal(state, safe_refusal_detail(&err));
             Ok(())
@@ -1330,7 +1341,7 @@ fn reconcile_blockers(
         );
         match gh.delete(&path, None) {
             Ok(_) => state.clear_blocker(&confirmed),
-            Err(GitHubError::NotFound { .. })
+            Err(GitHubError::NotFound { .. } | GitHubError::Status { status: 410, .. })
                 if !list_blocker_refs(gh, source_issue)?.contains(&confirmed.issue) =>
             {
                 state.clear_blocker(&confirmed);

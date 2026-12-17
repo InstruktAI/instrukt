@@ -6865,3 +6865,108 @@ fn concurrent_local_prerequisite_edit_during_native_flush_schedules_only_new_lin
         "second tick must not re-send the already-confirmed parent link"
     );
 }
+
+#[test]
+fn gone_prerequisite_target_settles_per_link_without_blocking_reflection() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("gone-prereq", "change", "Prerequisite later deleted.");
+    project.create("ok-prereq", "change", "Healthy prerequisite.");
+    tick_at(&mut project, t0);
+    let gone_num = issue_by_title(&project, "gone-prereq")["number"]
+        .as_u64()
+        .unwrap();
+    let ok_num = issue_by_title(&project, "ok-prereq")["number"]
+        .as_u64()
+        .unwrap();
+
+    // Reflect gone-child with both prerequisites, withdraw gone-prereq so it is
+    // no longer live/pending, then stage the upgrade boundary where gone-prereq's
+    // GitHub issue has been deleted (HTTP 410 Gone on GET /issues/{gone_num}).
+    project.ok([
+        "create",
+        "gone-child",
+        "Child depending on a deleted issue and a live issue.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "gone-prereq,ok-prereq",
+    ]);
+    project.ok(["remove", "gone-prereq"]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+    clear_native_issue_bookkeeping(&project);
+
+    project
+        .github
+        .respond_once(
+            "GET",
+            &format!("/issues/{gone_num}"),
+            CannedResponse {
+                status: 410,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "This issue was deleted"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+
+    let child_num = issue_by_title(&project, "gone-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        project
+            .github
+            .blocked_by(REPOSITORY, child_num)
+            .unwrap()
+            .contains(&ok_num),
+        "410 Gone prerequisite must not block confirming healthy prerequisites"
+    );
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, child_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
+    );
+    let body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Prerequisites:** gone-prereq
+
+        ## Intent
+
+        Child depending on a deleted issue and a live issue.
+        "
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "gone-child"])),
+        @"reflection: pending: GitHub refused prerequisite link to `gone-prereq`: issue #1 was deleted from this repository"
+    );
+
+    // An unchanged 410 refusal costs zero repeat calls on the next pass.
+    let reqs_before = project.github.requests().unwrap().len();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(4));
+    let repeat_reqs = &project.github.requests().unwrap()[reqs_before..];
+    assert!(
+        repeat_reqs.is_empty(),
+        "settled 410 Gone target refusal must cost 0 repeat calls: {repeat_reqs:?}"
+    );
+}
