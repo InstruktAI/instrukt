@@ -61,9 +61,6 @@ fn refused_recorded_checkout(cwd: &Path, records: &[PublishedRecord]) -> Option<
     match git::run_output(cwd, ["rev-parse", "--git-dir"]) {
         Ok(output) if output.status.success() => {
             let git_dir = std::str::from_utf8(&output.stdout).ok()?.trim();
-            if git_dir.is_empty() {
-                return None;
-            }
             let resolved = git::canonical_path(&cwd.join(git_dir));
             let expected = git::canonical_path(&checkout.join(".git"));
             if resolved != expected || canonical_cwd.starts_with(&resolved) {
