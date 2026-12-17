@@ -16,11 +16,19 @@ command installs.
 
 ## Ubiquitous language
 
+<!-- planned-change:self-update-from-checkout -->
 **Channel**
 : One of two binary distribution streams: `stable` (the default; immutable
   SemVer releases at tag `v<version>`) or `edge` (the rolling CI-built prerelease
   at tag `edge`, refreshed on green `main` commits). There is no third `nightly`
   channel.
+<!-- change:self-update-from-checkout -->
+**Channel**
+: One of two published streams. `stable` is the default and carries immutable
+  SemVer releases. The rolling prerelease at tag `edge` refreshes nightly.
+  A host build under `project/instrukt/spec/domain/runner` adds no channel
+  or published asset.
+<!-- /planned-change:self-update-from-checkout -->
 
 **Green `main` commit**
 : A commit of this repository's `main` on which every check that
@@ -96,6 +104,7 @@ command installs.
     a version, is refused before anything is downloaded;
   - the skill name `instrukt` at `skills/instrukt/SKILL.md`; the skill install
     command.
+<!-- planned-change:self-update-from-checkout -->
 - **Allowed dependencies:** the binary's `instrukt --version` output, which the
   installer compares with the identity the release names; publication's
   `instrukt status` report and the CLI's `-h`, which the cockpit names;
@@ -104,6 +113,14 @@ command installs.
   `edge` refresh from it, and the `macos` workflow, which a release calls on its
   tagged revision and an `edge` refresh calls on its commit; GitHub Releases; GitHub Actions' workflow runs; the Agent
   Skills format and the `skills` command.
+<!-- change:self-update-from-checkout -->
+- **Allowed dependencies:** the binary's `instrukt --version` output, which the
+  installer compares with the identity the release names, publication's
+  `instrukt status` report and the CLI's `-h`, the configuration, repository
+  and runner commands the cockpit runs, GitHub Actions scheduling and
+  workflow results (`ci` and `macos`), GitHub Releases, the Agent Skills
+  format and the `skills` command.
+<!-- /planned-change:self-update-from-checkout -->
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/release-linux-arm64-baseline.env`,
@@ -140,6 +157,7 @@ command installs.
     cockpit skill's `metadata.version` at the tagged commit. It becomes visible,
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
+<!-- planned-change:self-update-from-checkout -->
   - The `edge` release is a prerelease and never GitHub's latest release. Only a
     green `main` commit refreshes it. The refresh starts when the commit's
     Linux checks, the `ci` run of its push, complete successfully, and
@@ -156,6 +174,22 @@ command installs.
     run one at a time in the order they arrive and never displace one another.
     A completed run that did not succeed, or did not come from this repository's
     `main`, never waits among them.
+<!-- change:self-update-from-checkout -->
+  - The `edge` prerelease never becomes GitHub's latest release. A nightly
+    refresh selects at most one candidate. Starting at the observed canonical
+    `main` tip, it takes the newest first-parent commit whose latest `ci`
+    push run for this repository's `main` completed successfully. A newer
+    failed, unfinished or unchecked tip cannot hide an eligible predecessor.
+    Missing evidence never counts as success. An unreadable selection fails
+    closed. There is no work behind the tag or for an already current build.
+  - Refreshes run serially. The hosted `macos` suite runs on the selected
+    commit. Only after it passes and the latest Linux result, `main` ancestry
+    and tag order are confirmed does the shared build run. Selection,
+    checks, workspace version, archives and publication refer to the same
+    commit even if `main` advances. A failed check ends the refresh without
+    trying another revision that night. Check scope belongs to
+    `project/instrukt/policy/testing`.
+<!-- /planned-change:self-update-from-checkout -->
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a
     refresh that stopped before `SHA256SUMS` named it. The tag moves by a
@@ -168,10 +202,16 @@ command installs.
     other than it and the build the replaced `SHA256SUMS` named are removed. A
     refresh that finds `SHA256SUMS` already naming its build changes nothing.
 - **Identifier:** the release tag.
+<!-- planned-change:self-update-from-checkout -->
 - **Lifecycle:** a `stable` release is built and published on the push of its
   tag and superseded by the next one. The `edge` release is created by the
   first green `main` commit, visible only once complete, and refreshed in place
   by each newer green `main` commit.
+<!-- change:self-update-from-checkout -->
+- **Lifecycle:** a version tag publishes one `stable` release. The first
+  complete nightly build creates `edge` and subsequent eligible builds
+  refresh it in place.
+<!-- /planned-change:self-update-from-checkout -->
 
 The release binary carries publication's company-base source as compiled
 build data (`project/instrukt/spec/domain/publication`), together with
@@ -183,7 +223,14 @@ publication, asset download or additional installation step. Distribution
 packages that binary through the ordinary release and checksum path.
 Each source owner retains its inventory and consumer interface.
 
+<!-- planned-change:self-update-from-checkout -->
 #### Installed binary
+<!-- change:self-update-from-checkout -->
+#### Installed binary from a release
+
+This aggregate describes the release installer's writes. Automatic
+replacement belongs to `project/instrukt/spec/domain/runner`.
+<!-- /planned-change:self-update-from-checkout -->
 
 - **Root entity:** `instrukt` in the install directory.
 - **Contains:** the binary of one build for the computer's target.
@@ -236,10 +283,16 @@ This context emits no events.
 - **GitHub Releases → distribution — Conformist:** both channels' releases and
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
+<!-- planned-change:self-update-from-checkout -->
 - **GitHub Actions → distribution — Conformist:** the `edge` refresh starts from
   GitHub's completed-run event of the `ci` workflow and reads that run's
   conclusion on a commit as GitHub reports it; it takes the macOS suite's
   conclusion from its own call of the `macos` workflow.
+<!-- change:self-update-from-checkout -->
+- **GitHub Actions → distribution — Conformist:** the schedule starts the
+  refresh. Actions supplies the `ci` push results and the result of the
+  refresh's call to `macos`.
+<!-- /planned-change:self-update-from-checkout -->
 
 ## Known caveats
 

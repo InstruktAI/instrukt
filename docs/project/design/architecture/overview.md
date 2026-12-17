@@ -175,6 +175,7 @@ interface (`SelfUpdateStanding`) consumed by publication's `instrukt status`
 structured `(path, reason)` unreadable-state errors so publication never reads
 runner's private update bookkeeping file; `instrukt-runner` implements it and
 `instrukt-cli` wires it, preserving one-way `instrukt-runner` → `instrukt-core`.
+<!-- planned-change:self-update-from-checkout -->
 Core's build script (`crates/instrukt-core/build.rs`) compiles both release
 build identity (`BUILD: BuildIdentity` from `INSTRUKT_RELEASE_BUILD=1`) and the
 canonical compiled release identity (`BUILD_VERSION` from `CARGO_PKG_VERSION`
@@ -183,6 +184,16 @@ giving `instrukt --version`, `instrukt status`, runner self-update, and fleet
 membership advertisement one shared source of truth
 (`sdlc/principle/design-fundamentals`, DRY;
 `project/instrukt/spec/domain/distribution`).
+<!-- change:self-update-from-checkout -->
+
+Core compiles the live-home build identity and the version reported by
+the binary. Distribution supplies the published identity
+(`project/instrukt/spec/domain/distribution`). Runner supplies the local
+edge identity (`project/instrukt/spec/domain/runner`). Both use the release
+profile under `project/instrukt/policy/deployment-authority`. An identity
+string by itself grants no live-home access. The CLI, status, self-update
+and fleet advertisement all read the same compiled version.
+<!-- /planned-change:self-update-from-checkout -->
 
 Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
 mechanical worktree-and-branch release primitives — porcelain worktree listing
@@ -409,10 +420,17 @@ contract without executing its operation: what the command, each flag and
 each setting it touches is for, and when to choose it. `instrukt -h` lists the
 commands. Docs name `-h`.
 
+<!-- planned-change:self-update-from-checkout -->
 `instrukt --version` prints `instrukt <version>`; a binary built for the `edge`
 release prints its edge build identity instead
 (`project/instrukt/spec/domain/distribution`). The build receives that commit
 from the release workflow, and a malformed commit fails the build.
+<!-- change:self-update-from-checkout -->
+`instrukt --version` prints `instrukt` followed by the compiled version,
+including the source-specific commit identity on published and local
+edge builds (`project/instrukt/spec/domain/distribution`,
+`project/instrukt/spec/domain/runner`).
+<!-- /planned-change:self-update-from-checkout -->
 
 A command that fails ends with one readable line on stderr, `instrukt: `
 and then what failed, where, and what to run when there is a door; it is
@@ -527,6 +545,7 @@ flowchart LR
   E --> F["cockpit: instrukt status, then the interview"]
 ```
 
+<!-- planned-change:self-update-from-checkout -->
 The release installer is the one way the binary is installed or updated, from
 either channel, from any agent or none: it writes only `instrukt` into the
 install directory and touches no profile, home or agent setting, and an `edge`
@@ -536,6 +555,19 @@ carries no binary and upgrades none on its own; a `stable` skill and binary of
 the same release share one version. Everything set up afterwards goes through
 the CLI into the configuration layers, never into the skill
 (`project/instrukt/spec/domain/distribution`).
+<!-- change:self-update-from-checkout -->
+The release installer serves people and the cockpit
+(`project/instrukt/spec/feature/distribution/release-installer`). The skill
+carries no binary and upgrades none on its own. A `stable` skill and binary
+of the same release share one version. Setup goes through the CLI into the
+configuration layers.
+
+For automatic updates, runner takes distribution's verified release assets
+or prepares a local candidate under
+`project/instrukt/spec/feature/runner/self-update`. Both sources join at
+runner's atomic binary replacement and the same `instrukt install` boundary
+(`project/instrukt/spec/feature/runner/module-installation`).
+<!-- /planned-change:self-update-from-checkout -->
 
 The CLI wires one set of migration participants for installation and live
 restore. Runner inspects the home at the point of use, after the swap for a

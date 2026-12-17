@@ -27,6 +27,14 @@ and stamps; workflow owns authorization and derived workflow state.
 
 ## Ubiquitous language
 
+<!-- planned:self-update-from-checkout -->
+**Local edge build**
+: A host's own tested binary of an observed canonical `InstruktAI/instrukt`
+  `main` commit. Its identity is `<version>+local.<sha40>` with the workspace
+  version and the full lowercase hexadecimal commit ID. A published edge
+  build uses `project/instrukt/spec/domain/distribution`'s identity.
+
+<!-- /planned:self-update-from-checkout -->
 **Runner invocation**
 : One execution that performs the available work of enabled modules.
 
@@ -1535,6 +1543,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     for once-per-episode outage reporting
     (`project/instrukt/design/architecture/outside-gate`).
 - **Admission, monotonicity, and idempotency:**
+<!-- planned-change:self-update-from-checkout -->
   - On `edge`: a build `<version>+edge.<sha12>` parsed from `SHA256SUMS` for
     this computer's supported Rust target triple is admitted only when its
     SemVer core is `>=` the active binary's SemVer core, its build identity
@@ -1543,6 +1552,32 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     core) its `SHA256SUMS` asset `updated_at` is not older than
     `last_applied_asset_updated_at`. Matching or older/replayed signals are
     absorbed idempotently with zero reinstall.
+<!-- change:self-update-from-checkout -->
+  - Between published builds on `edge`, keep the SemVer core floor, distinct
+    identity, bounded replay history and same-core manifest timestamp floor.
+    Only a published install advances the published history and timestamp.
+  - For any comparison involving a local build, order the full commits by
+    ancestry on canonical `main`. Resolve a published build from the exact
+    target entry in `SHA256SUMS`. Its short ID must resolve unambiguously
+    in canonical history. A tag alone cannot identify what is published
+    during a refresh. An active stable build on a machine switched to `edge`
+    is anchored by its release tag. Keep the SemVer core floor throughout.
+  - A publication at the active local commit or a descendant takes priority,
+    even if `main` has advanced again. An ancestor leaves the local binary
+    in place. This comparison still works through the canonical repository's
+    remote commit comparison when the checkout or toolchain has gone.
+    An unresolved identity, incomplete history or incomparable revisions
+    authorize no replacement that depends on that proof. Retry incomplete
+    evidence at the next due pass. Asset time, version and SHA text order
+    cannot establish descent.
+  - After allowing for rejoining, a local candidate must strictly descend
+    from both the active and current published builds. An unchanged release
+    response does not imply an unchanged `main`. Reuse a conditional result
+    only for a settled comparison that still applies. Never acknowledge a
+    deferred publication as installed. If local preparation fails, preserve
+    the failure for inspection and give an eligible publication priority
+    at the next due pass, before retrying local work.
+<!-- /planned-change:self-update-from-checkout -->
   - On `stable`: by true SemVer ordering against the active binary's SemVer
     core, the runner selects the highest strictly newer compatible release
     within the active compatibility series (patch within `0.x.*` while
@@ -1554,6 +1589,38 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     channel switch while active SemVer equals or exceeds the latest `stable`
     release) produce no reinstall and no downgrade
     (`sdlc/policy/backward-compatibility-hygiene`).
+<!-- planned:self-update-from-checkout -->
+- **Preparing a local candidate** (`project/instrukt/policy/deployment-authority`,
+  `general/policy/shared-machine-resources`):
+  - Only the installed runner on `edge` with an adopted checkout of this
+    repository and a working host Rust toolchain prepares a local install.
+    Registration and adoption establish eligibility. The runner obtains
+    the commit from canonical remote `refs/heads/main` independently of the
+    checkout's branch, index, working files, tracking refs and Git settings.
+    Checkout maintenance stays separate. Neither an isolated home nor a
+    development build can issue a live candidate.
+  - One bounded attempt occupies the existing self-update pass and lock.
+    Busy wakes enqueue nothing. The next pass samples the newest tip.
+    New descendants do not invalidate work in progress. A candidate that
+    leaves canonical history, loses eligibility or ceases to be newer
+    before replacement is discarded.
+  - Source, dependencies, tests and build outputs use private staging under
+    the existing transient staging contract. Reserve room above the machine
+    floor and monitor it through the attempt. Refuse or stop work on
+    insufficient or unknown headroom. Reap subprocesses and remove scratch
+    on exit, reclaiming abandoned staging under the lock after interruption.
+  - Run the host workspace tests and doctests with development identity
+    and isolated application roots. Build the installable binary only from
+    the same clean committed sources with locked dependencies. Keep live
+    credentials, hooks, user build overrides and checkout outputs out of
+    the build. Verify the resulting regular executable against the expected
+    local identity before the shared atomic replacement and convergence.
+  - A disk skip, failed build or failed test is an `install` obstruction
+    with a bounded, redacted reason identifying the failed step. A poll
+    alone cannot clear it while the local candidate remains outstanding.
+    A healthy replacement or a pass establishing that no update is owed
+    ends it. Temporary outside unavailability follows the outside gate.
+<!-- /planned:self-update-from-checkout -->
 - **Native verified atomic binary installation:** Rather than downloading or
   executing an unverified remote shell script, the runner executes the
   verification contract of
