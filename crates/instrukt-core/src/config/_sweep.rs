@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn schema_validation_rejects_sweep_in_project_layer() -> Result<(), Box<dyn std::error::Error>>
     {
-        let project = yaml("schema_version: 9\nproject: demo\nrunner: {sweep: 5m}\n")?;
+        let project = yaml("schema_version: 10\nproject: demo\nrunner: {sweep: 5m}\n")?;
         let findings = crate::config::_schema::check(&project, LayerKind::Project);
         assert!(
             findings

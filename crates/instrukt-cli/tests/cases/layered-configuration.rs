@@ -39,7 +39,7 @@ fn public_app_configuration_does_not_resolve_private_keys() {
     assert!(github.requests().unwrap().is_empty());
 }
 
-const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
+const MACHINE: &str = "schema_version: 17\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -47,14 +47,14 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 16\nblueprint:\n  engine: machine-engine\n",
+        "schema_version: 17\nblueprint:\n  engine: machine-engine\n",
     );
     let own = project(
         &env,
         "own",
-        "schema_version: 9\nproject: own\nblueprint:\n  engine: graphify\n",
+        "schema_version: 10\nproject: own\nblueprint:\n  engine: graphify\n",
     );
-    let other = project(&env, "other", "schema_version: 9\nproject: other\n");
+    let other = project(&env, "other", "schema_version: 10\nproject: other\n");
 
     let read =
         |repo: &Repo, args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
@@ -69,20 +69,20 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
 #[test]
 fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     let env = TestEnv::new();
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let own = project(
         &env,
         "own",
-        "schema_version: 9\nproject: own\nmodules:\n  todos: false\n",
+        "schema_version: 10\nproject: own\nmodules:\n  todos: false\n",
     );
-    let other = project(&env, "other", "schema_version: 9\nproject: other\n");
+    let other = project(&env, "other", "schema_version: 10\nproject: other\n");
     let read =
         |repo: &Repo, args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
     let unadopted = env.git_repo("unadopted");
     let opt_in = project(
         &env,
         "opt-in",
-        "schema_version: 9\nproject: opt-in\nmodules:\n  todos: true\n",
+        "schema_version: 10\nproject: opt-in\nmodules:\n  todos: true\n",
     );
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.todos"]), @"true");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"true");
@@ -93,7 +93,7 @@ fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 16\nmodules:\n  history: false\n");
+    write_global(&env, "schema_version: 17\nmodules:\n  history: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -336,18 +336,18 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     let repo = project(
         &env,
         "kept",
-        "schema_version: 9\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
+        "schema_version: 10\nproject: kept\nmodules: {todos: false}\nboard: acme/7\n",
     );
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(env.normalized_stdout(&validated), @"");
-    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 16; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 17; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 17; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 17; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -369,7 +369,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 17; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
@@ -539,11 +539,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 17 is newer than this instrukt supports (16); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 18 is newer than this instrukt supports (17); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, newer than this instrukt supports (16); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 18, newer than this instrukt supports (17); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -1360,11 +1360,11 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     );
     insta::assert_snapshot!("retire-pruned-global", pruned_global_text);
 
-    // 3. Current schema (global 15, project 9) rejects retired keys and wrong-layer module keys.
+    // 3. Current schema (global 17, project 10) rejects retired keys and wrong-layer module keys.
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
-        "schema_version: 16\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
+        "schema_version: 17\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
     );
     let global_findings =
         instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
@@ -1385,11 +1385,11 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         env.normalized_stdout(&global_validated)
     );
 
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let invalid_proj = project(
         &env,
         "invalid-proj",
-        "schema_version: 9\nproject: invalid-proj\nmodules:\n  events: true\n  blueprint: true\n  history: false\n  todos: false\nrequires:\n  - events\n  - blueprint\n",
+        "schema_version: 10\nproject: invalid-proj\nmodules:\n  events: true\n  blueprint: true\n  history: false\n  todos: false\nrequires:\n  - events\n  - blueprint\n",
     );
     let proj_findings = instrukt_core::config::validate(
         &home,
@@ -1418,7 +1418,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
     // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
     let global_path = env.instrukt_home().join("instrukt.yaml");
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let global_before = std::fs::read(&global_path).unwrap();
     let global_rev = Revision::of(&global_before).to_string();
     let global_refused = env
@@ -1444,7 +1444,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     let clean_proj = project(
         &env,
         "clean-proj",
-        "schema_version: 9\nproject: clean-proj\nmodules:\n  todos: false\n",
+        "schema_version: 10\nproject: clean-proj\nmodules:\n  todos: false\n",
     );
     let proj_path = clean_proj.path().join("instrukt.yaml");
     let proj_before = std::fs::read(&proj_path).unwrap();
@@ -2025,5 +2025,97 @@ fn user_task_runner_override_stays_isolated_from_task_preparer() {
             .iter()
             .all(|c| c["model"].as_str() != Some("claude-custom-legacy")),
         "task-runner override must never merge into task-preparer: {preparer_candidates:?}"
+    );
+}
+
+#[test]
+fn contribution_bar_and_hosts_validate_schema_and_isolate_conflicts() {
+    let env = TestEnv::new();
+    let host = "0123456789abcdef";
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  contribution_hosts:\n    intake-demo: {host}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+        ),
+    );
+    // Project schema exposes `github.contribution_bar` with no default on `max_changed_bytes`,
+    // and omits global-only `runner.contribution_hosts`.
+    let project_schema: serde_json::Value = serde_json::from_slice(
+        &env.run(
+            env.home(),
+            ["config", "schema", "github.contribution_bar", "--json"],
+        )
+        .success()
+        .get_output()
+        .stdout,
+    )
+    .unwrap();
+    assert!(
+        project_schema["properties"]["max_changed_bytes"]
+            .get("default")
+            .is_none(),
+        "max_changed_bytes must have no default: {project_schema}"
+    );
+    let global_schema: serde_json::Value = serde_json::from_slice(
+        &env.run(
+            env.home(),
+            [
+                "config",
+                "schema",
+                "--global",
+                "runner.contribution_hosts",
+                "--json",
+            ],
+        )
+        .success()
+        .get_output()
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(global_schema["type"], "object");
+
+    // Valid committed declaration with ordinary review off validates cleanly.
+    let valid = project(
+        &env,
+        "intake-demo",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: intake-demo\nmodules:\n  todos: true\nreview:\n  automatic: false\ngithub:\n  repository: acme/intake-demo\n  contribution_bar:\n    max_changed_bytes: 8192\n    required_headings: [Problem, Change, Checks]\n    protected_paths: [.github/, instrukt.yaml]\n    judged_requirements: [Focused change]\n    dependency_bots:\n      - id: 29139614\n        node_id: MDM6Qm90MjkxMzk2MTQ=\n        login: renovate[bot]\n"
+        ),
+    );
+    env.run(valid.path(), ["config", "validate"]).success();
+
+    // Missing `max_changed_bytes` fails validation and is refused by `config patch`.
+    let incomplete = project(
+        &env,
+        "incomplete-demo",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: incomplete-demo\nmodules:\n  todos: true\ngithub:\n  repository: acme/incomplete-demo\n"
+        ),
+    );
+    let rev = env
+        .normalized_stdout(
+            &env.run(incomplete.path(), ["config", "get", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    let refused = env
+        .run(
+            incomplete.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                &rev,
+                "--yaml",
+                "github:\n  contribution_bar:\n    required_headings: [Problem]\n    protected_paths: []\n    judged_requirements: []\n    dependency_bots: []\n",
+            ],
+        )
+        .failure();
+    assert!(
+        env.normalized_stderr(&refused)
+            .contains("github.contribution_bar.max_changed_bytes"),
+        "{}",
+        env.normalized_stderr(&refused)
     );
 }

@@ -126,6 +126,13 @@ pub(crate) fn findings(
     Ok(found)
 }
 
+/// Whether an active published index entry reaches `project` as a
+/// project-homed procedure subscriber (`procedure-subscription-routing`).
+pub fn entry_reaches_project(entry: &IndexEntry, project: Option<&ProjectSlug>) -> bool {
+    entry.subscription_home == Some(SubscriptionHome::Project)
+        && (entry.scope == IndexScope::Global || Some(&entry.source_project) == project)
+}
+
 /// Whether the active published `entries` that reach `project` route
 /// `runner.review_needed` to the review procedure and to nothing else: why
 /// not when they do not.
@@ -136,8 +143,7 @@ pub(crate) fn routes_review(
     let subscribed: Vec<(&IndexEntry, Vec<crate::event_type::TypePattern>)> = entries
         .iter()
         .filter(|entry| !entry.subscriptions.is_empty() && entry.delivered_by.is_empty())
-        .filter(|entry| entry.subscription_home == Some(SubscriptionHome::Project))
-        .filter(|entry| entry.scope == IndexScope::Global || Some(&entry.source_project) == project)
+        .filter(|entry| entry_reaches_project(entry, project))
         .filter_map(|entry| {
             subscriber_patterns(entry)
                 .ok()

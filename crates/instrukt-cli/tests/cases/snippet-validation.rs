@@ -51,7 +51,7 @@ fn snippet(taxonomy: &str, extra: &str, body: &str) -> String {
 
 /// The machine's runtime mapping: one agent CLI, `claude`, that dispatch
 /// defaults may name.
-const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\n";
+const MACHINE: &str = "schema_version: 17\nrunner: {runtime: t3}\nagents: {}\n";
 
 /// A repository declaring project `demo` that publishes the `acme` domain,
 /// on a machine whose runtime mapping can start `claude`.
@@ -774,7 +774,7 @@ fn independent_subscriptions_allow_roles_outside_the_workflow() {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 9\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
+        "schema_version: 10\nproject: demo\nmodules: {todos: true}\nworkflow: {domain: crew}\n",
     );
     for (name, role) in [
         ("explicit", "role: custom-handler\n"),

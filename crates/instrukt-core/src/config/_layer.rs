@@ -795,8 +795,24 @@ fn refused_findings(
         if super::_review::review_on(before) {
             findings.retain(|f| f.key != super::_review::REVIEW_AUTOMATIC_KEY);
         }
+        if super::_contributions::declared(before)
+            && before.get("github").and_then(|g| g.get("contribution_bar"))
+                == next.get("github").and_then(|g| g.get("contribution_bar"))
+            && before.get("webhooks") == next.get("webhooks")
+            && before.get("modules") == next.get("modules")
+        {
+            findings.retain(|f| f.kind != FindingKind::ContributionIntakeNotReady);
+        }
     }
     if layer.kind() == LayerKind::Global {
+        if before
+            .get("runner")
+            .and_then(|r| r.get("contribution_hosts"))
+            == next.get("runner").and_then(|r| r.get("contribution_hosts"))
+            && before.get("ingress") == next.get("ingress")
+        {
+            findings.retain(|f| !super::_contributions::withholds_global_contributions(f));
+        }
         let before_effective = super::_effective::effective_value(Some(before), None)?;
         if super::_validate::thread_retention_unavailable(&before_effective).is_some() {
             findings.retain(|f| !super::withholds_thread_retention(f));

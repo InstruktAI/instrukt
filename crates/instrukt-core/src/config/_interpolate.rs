@@ -21,6 +21,7 @@ pub(super) fn stored_reference(path: &str) -> bool {
     [
         "webhooks",
         "github.apps",
+        "github.contribution_bar",
         "ingress.conversations",
         "members",
         "connectors",
@@ -291,6 +292,17 @@ fn scan<'t>(
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// Whether `text` contains any `${NAME}` variable or `{dotted.path}`
+/// reference token recognized by the configuration interpolator.
+pub(super) fn contains_reference(text: &str) -> bool {
+    let mut found = false;
+    let _ = scan(text, |_| {
+        found = true;
+        Ok(String::new())
+    });
+    found
 }
 
 /// `text` with every reference replaced by `placeholder`, and whether the

@@ -83,6 +83,10 @@ pub enum FindingKind {
     /// local committed company declaration or local pairing secret is missing
     /// or conflicts with the route.
     ConversationRouteWithheld,
+    /// `github.contribution_bar` is declared, but one or more prerequisites
+    /// (GitHub repository, todos, accountable host, or raw-route isolation)
+    /// are unmet or uncertain.
+    ContributionIntakeNotReady,
 }
 
 impl FindingKind {
@@ -108,6 +112,7 @@ impl FindingKind {
             Self::AutomaticReviewNotReady => "automatic_review_not_ready",
             Self::NoCompanyIdentity => "no_company_identity",
             Self::ConversationRouteWithheld => "conversation_route_withheld",
+            Self::ContributionIntakeNotReady => "contribution_intake_not_ready",
         }
     }
 }

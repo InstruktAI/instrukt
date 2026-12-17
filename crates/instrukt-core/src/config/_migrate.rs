@@ -904,4 +904,106 @@ runner:
         assert_eq!(effective.runner_sweep()?, crate::config::DEFAULT_SWEEP);
         Ok(())
     }
+
+    #[test]
+    fn golden_v16_global_migrates_to_v17_preserving_settings_with_contribution_hosts_absent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir()?;
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf())
+            .opened(crate::home::Opening::Diagnostic);
+        let golden_v16 = "\
+schema_version: 16
+channel: stable
+modules:
+  history: true
+runner:
+  runtime: t3
+  sweep: 10m
+  autostart:
+    enabled: true
+    prep: {enabled: true}
+    work: {enabled: false}
+github:
+  api_url: https://api.github.com
+";
+        crate::fsx::atomic_write(&home.global_config(), golden_v16.as_bytes())?;
+        let upcycled = upcycle(yaml(golden_v16), LayerKind::Global, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(GLOBAL_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["channel"].as_str(), Some("stable"));
+        assert_eq!(upcycled["modules"]["history"].as_bool(), Some(true));
+        assert_eq!(upcycled["runner"]["sweep"].as_str(), Some("10m"));
+        assert!(
+            upcycled["runner"].get("contribution_hosts").is_none(),
+            "omitted runner.contribution_hosts must remain absent after conversion"
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Global);
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        let loaded = crate::config::Configuration::load_global(&home)?;
+        assert!(loaded.contribution_hosts()?.is_empty());
+        assert!(loaded.contribution_bar()?.is_none());
+        assert_eq!(std::fs::read_to_string(home.global_config())?, golden_v16);
+        assert_eq!(
+            upcycle(upcycled.clone(), LayerKind::Global, None),
+            upcycled,
+            "already-current global document stays unchanged"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn golden_v9_project_migrates_to_v10_preserving_settings_with_intake_off()
+    -> Result<(), Box<dyn std::error::Error>> {
+        crate::config::_runtime::install_fixture();
+        let dir = tempfile::tempdir()?;
+        let home = crate::home::Home::at_user_home(dir.path().join("home"))
+            .opened(crate::home::Opening::Diagnostic);
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo)?;
+        let golden_v9 = "\
+schema_version: 9
+project: demo
+modules:
+  todos: true
+github:
+  repository: acme/demo
+  approvers: [alice]
+workflow:
+  domain: sdlc
+  irreversible_sign_off: false
+review:
+  automatic: false
+";
+        let project_path = repo.join(crate::config::CONFIG_FILE_NAME);
+        std::fs::write(&project_path, golden_v9)?;
+        let upcycled = upcycle(yaml(golden_v9), LayerKind::Project, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(PROJECT_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["project"].as_str(), Some("demo"));
+        assert_eq!(upcycled["github"]["repository"].as_str(), Some("acme/demo"));
+        assert!(
+            upcycled["github"].get("contribution_bar").is_none(),
+            "omitted github.contribution_bar must remain absent after conversion"
+        );
+        let findings = crate::config::_schema::check(&upcycled, LayerKind::Project);
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        // Read-only load converts in memory without touching the committed file.
+        let loaded = crate::config::Configuration::load(&home, Some(&repo))?;
+        assert!(loaded.contribution_bar()?.is_none());
+        assert_eq!(loaded.github_repository()?, Some("acme/demo"));
+        assert_eq!(std::fs::read_to_string(&project_path)?, golden_v9);
+        assert_eq!(
+            upcycle(upcycled.clone(), LayerKind::Project, None),
+            upcycled,
+            "already-current project document stays unchanged"
+        );
+        Ok(())
+    }
 }

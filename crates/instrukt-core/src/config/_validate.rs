@@ -119,6 +119,12 @@ fn findings_in_scope(
             value,
             global.as_ref(),
         )?);
+        found.extend(super::_contributions::findings(
+            home,
+            root,
+            value,
+            global.as_ref(),
+        )?);
     }
     if let Layer::Project(_) = layer {
         let effective = effective_value(global.as_ref(), Some(value))?;

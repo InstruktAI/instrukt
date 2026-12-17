@@ -598,8 +598,17 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
             FindingKind::ConnectorsNeedTransport
                 | FindingKind::AutomaticReviewNotReady
                 | FindingKind::TodosNeedScreening
+                | FindingKind::ContributionIntakeNotReady
         ) {
             report.finding(label, &finding.message);
+        } else if instrukt_core::config::withholds_contributions(finding) {
+            report.finding(
+                label,
+                format!(
+                    "{}; outside contribution intake is withheld on this computer while other capabilities stay effective",
+                    finding.message
+                ),
+            );
         } else if instrukt_core::config::withholds_thread_retention(finding) {
             report.finding(
                 label,
