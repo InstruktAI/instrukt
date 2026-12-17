@@ -1,5 +1,5 @@
 ---
-source_sha256: 1de018239692e42fb880a0362ebf45d6a7e5b7d18a2585df35f9b6239ddfb23a
+source_sha256: 83bb5e4cdd107f5e40e0e5bd7a7d06aca63b4adf77c7a7402f163d8d4521ea26
 model: gemini-4-hydrogen
 ---
 - goal = end-to-end single `todo-orchestrator`, one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; intelligence routes composable primitives by scope/blast radius/risk, not rigid transition table.
@@ -21,7 +21,7 @@ model: gemini-4-hydrogen
 
 ### Non-trivial change/planned bug/high radius
 1. MUST `planner` (`sdlc/procedure/lifecycle/prepare/plan-draft`) radius/readiness/plan then independent `plan-reviewer` (`sdlc/procedure/lifecycle/prepare/review-plan`).
-2. MUST structural decision, external protocol/API client/auth/OAuth/retry-backoff integration/general-purpose machinery existing library provides or multi-crate -> plan carries architecture/outward existing-solutions reasoning (`sdlc/policy/preparation-artifact-quality`, `sdlc/policy/substrate-anchoring`), reviewer judges even skipped `architecture` on change; `architect`/`architecture-reviewer` only approved `prd`; change/bug scope-size split unreleased -> planner proposal, `instrukt todo stamp {slug} --role-complete`, no plan/children (`sdlc/procedure/lifecycle/prepare/plan-draft`); origin conversation checked at entry audit or `input` already settled one todo AND single coherent plan with durable task boundaries satisfies `sdlc/policy/definition-of-ready` -> never re-ask human, send `planner` back for that single plan with settled constraint; else present partition human, no plan-reviewer, keep claim | `--hold` until release.
+2. MUST structural decision, external protocol/API client/auth/OAuth/retry-backoff integration/general-purpose machinery existing library provides or multi-crate -> plan carries architecture/outward existing-solutions reasoning (`sdlc/policy/preparation-artifact-quality`, `sdlc/policy/substrate-anchoring`), reviewer judges even skipped `architecture` on change; `architect`/`architecture-reviewer` only approved `prd`; change/bug scope-size split unreleased -> planner proposal, `instrukt todo stamp {slug} --role-complete`, no plan/children (`sdlc/procedure/lifecycle/prepare/plan-draft`); `input` | `log` already records settled one-todo decision AND single coherent plan with durable task boundaries satisfies `sdlc/policy/definition-of-ready` -> never re-ask human, send `planner` back for that single plan against recorded constraint (omitted from `input` though settled in origin -> record in `input` | `log` under `sdlc/policy/todo-creation-discipline` without re-asking human); else present partition human, no plan-reviewer, keep claim | `--hold` until release.
 3. MUST builder -> independent review/live verification 4b with CI push first -> `fix-review-findings` on `changes_requested`/`FAIL`, substrate/prereq resolution 4b on `BLOCKED` -> deferrer/Escape Ratchet real-occurrence bugs -> exact push/`--finalize-ready`/`--unclaim` -> integrate.
 
 ### Feature (kind: feature)

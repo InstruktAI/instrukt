@@ -115,14 +115,17 @@ and route to `planner`, your own intake, or doc updates cleanly in the same
      `planner` records its proposal, releases the attempt with
      `instrukt todo stamp {slug} --role-complete`, and returns without drafting
      `implementation-plan` or filing children
-     (`sdlc/procedure/lifecycle/prepare/plan-draft`). If the originating
-     conversation checked at entry audit or `input` already settled keeping
-     the work as one todo — and a single coherent plan with durable task
-     boundaries satisfies `sdlc/policy/definition-of-ready` — do not re-ask the
-     human; send `planner` back to draft that single plan with the settled
-     constraint. Otherwise, present the proposed partition to the human without
-     dispatching `plan-reviewer`, and keep your claim or place `--hold` until
-     human release.
+     (`sdlc/procedure/lifecycle/prepare/plan-draft`). If `input` or `log` already
+     records a settled decision to keep the work as one todo — and a single
+     coherent plan with durable task boundaries satisfies
+     `sdlc/policy/definition-of-ready` — do not re-ask the human; send
+     `planner` back to draft that single plan against that recorded constraint
+     (if the decision was settled in the originating conversation but omitted
+     from `input`, record it in `input` or `log` under
+     `sdlc/policy/todo-creation-discipline` without re-asking the human).
+     Otherwise, present the proposed partition to the human without dispatching
+     `plan-reviewer`, and keep your claim or place `--hold` until human
+     release.
   3. Proceed to `builder` → independent `build-reviewer` and live verification
      (Step 4b, pushing `origin/<slug>/work` first when CI-hosted) →
      `fix-review-findings` remediation on `changes_requested` or `FAIL`, and
