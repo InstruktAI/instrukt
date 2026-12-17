@@ -33,7 +33,7 @@ impl Clock {
             started: Instant::now(),
         }
     }
-    fn now(&self) -> Timestamp {
+    pub(super) fn now(&self) -> Timestamp {
         self.checked_now().unwrap_or(Timestamp::MAX)
     }
     pub(super) fn checked_now(&self) -> Option<Timestamp> {

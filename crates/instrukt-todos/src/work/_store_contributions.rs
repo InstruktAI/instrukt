@@ -1,11 +1,14 @@
-//! Work-owned SQLite persistence helpers for `contribution_settlements`
-//! (`project/instrukt/spec/feature/work/state-database`).
+//! Work-owned SQLite persistence helpers for `contribution_settlements` and
+//! `contribution_action_cursors` (`project/instrukt/spec/feature/work/state-database`).
 
 use std::path::Path;
 
-use instrukt_core::ids::CommitSha;
-use instrukt_core::state_db::StateDbError;
-use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, params};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{CommitSha, ProjectSlug};
+use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
+use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_runner::state::{RunnerState, StateError};
+use instrukt_runner::validators::RequestValidators;
 use jiff::Timestamp;
 
 use super::_error::WorkError;
@@ -17,6 +20,115 @@ fn invalid(path: &Path, message: impl Into<String>) -> WorkError {
         path: path.to_path_buf(),
         message: message.into(),
     })
+}
+
+fn map_runner_state_error(err: StateError) -> WorkError {
+    match err {
+        StateError::Db(db) => WorkError::StateDb(db),
+        StateError::Fs(fs) => WorkError::Fs(fs),
+        StateError::Symlink { path } => WorkError::Symlink { path },
+        StateError::Read { path, source } => WorkError::Io { path, source },
+        StateError::InvalidFile { path, message } => {
+            WorkError::StateDb(StateDbError::invalid(&path, message))
+        }
+    }
+}
+
+/// Persisted chronological watermark for one outside PR's discussion action reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActionCursor {
+    pub last_comment_key: String,
+    pub last_comment_at: String,
+}
+
+/// Settled decision recorded in `contribution_settlements`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettlementDecision {
+    Adopt,
+    Decline,
+}
+
+impl SettlementDecision {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "adopt" => Some(Self::Adopt),
+            "decline" => Some(Self::Decline),
+            _ => None,
+        }
+    }
+}
+
+/// Outward disposition reflection state for one settled outside PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispositionState {
+    Pending,
+    Noticed,
+    Closed,
+    Delivered,
+}
+
+impl DispositionState {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(Self::Pending),
+            "noticed" => Some(Self::Noticed),
+            "closed" => Some(Self::Closed),
+            "delivered" => Some(Self::Delivered),
+            _ => None,
+        }
+    }
+}
+
+/// Complete row from `contribution_settlements`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContributionSettlementRecord {
+    pub project: ProjectSlug,
+    pub repository: String,
+    pub pull_request: u64,
+    pub decision: SettlementDecision,
+    pub offer_id: String,
+    pub comparison_digest: String,
+    pub head_sha: CommitSha,
+    pub comparison_base_sha: CommitSha,
+    pub target_branch: String,
+    pub source_url: String,
+    pub contributor_login: String,
+    pub owner_actor: String,
+    pub decision_comment_key: String,
+    pub decision_comment_url: Option<String>,
+    pub decision_writers: Vec<String>,
+    pub decided_at: Timestamp,
+    pub todo_id: Option<String>,
+    pub input_digest: Option<String>,
+    pub pin_ref: Option<String>,
+    pub pin_released_at: Option<Timestamp>,
+    pub disposition_state: DispositionState,
+    pub notice_comment_id: Option<u64>,
+    pub notice_comment_url: Option<String>,
+    pub delivery_commit: Option<CommitSha>,
+    pub delivery_comment_id: Option<u64>,
+    pub closed_at: Option<Timestamp>,
+    pub updated_at: Timestamp,
+}
+
+/// Inputs for recording a `decline` settlement inside a transaction.
+pub(crate) struct DeclineSettlementInput<'a> {
+    pub project: &'a ProjectSlug,
+    pub repository: &'a str,
+    pub pull_request: u64,
+    pub offer_id: &'a str,
+    pub comparison_digest: &'a str,
+    pub head_sha: &'a CommitSha,
+    pub comparison_base_sha: &'a CommitSha,
+    pub target_branch: &'a str,
+    pub source_url: &'a str,
+    pub contributor_login: &'a str,
+    pub owner_actor: &'a str,
+    pub decision_comment_key: &'a str,
+    pub decision_comment_url: Option<&'a str>,
+    pub decision_writers: &'a [String],
+    pub decided_at: Timestamp,
+    pub now: Timestamp,
 }
 
 /// Hydrates the adopted outside-contribution provenance bound to `todo_id`,
@@ -128,9 +240,9 @@ pub(super) fn load_adopted_contribution(
 }
 
 /// Ensures an adopted todo's `contribution_settlements` row exists inside the
-/// active writer transaction, preserving any existing custody or receipt columns
-/// on conflict while enforcing the unique `(project, repository, pull_request)`
-/// and `todo_id` constraints.
+/// active writer transaction, preserving custody/receipt columns on ordinary
+/// re-saves of the same `todo_id` while refusing any duplicate settlement for
+/// a different todo or prior decline.
 pub(super) fn save_adopted_contribution(
     tx: &Connection,
     path: &Path,
@@ -146,6 +258,24 @@ pub(super) fn save_adopted_contribution(
             format!("pull_request out of range: {}", adopted.pull_request),
         )
     })?;
+    let existing: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT decision, todo_id FROM contribution_settlements
+             WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
+            params![record.project.as_str(), adopted.repository, pull_i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(&on_sql)?;
+    if let Some((decision, todo_id)) = existing {
+        if decision == "adopt" && todo_id.as_deref() == Some(record.id.as_str()) {
+            return Ok(());
+        }
+        return Err(WorkError::refused(format!(
+            "outside pull request #{} on `{}` is already settled",
+            adopted.pull_request, adopted.repository
+        )));
+    }
     let writers_json = serde_json::to_string(&adopted.decision_writers)
         .map_err(|e| invalid(path, e.to_string()))?;
     let decided_at = adopted.decided_at.to_string();
@@ -155,8 +285,7 @@ pub(super) fn save_adopted_contribution(
              head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
              owner_actor, decision_comment_key, decision_comment_url, decision_writers,
              decided_at, todo_id, input_digest, updated_at
-         ) VALUES (?1, ?2, ?3, 'adopt', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-         ON CONFLICT (project, repository, pull_request) DO NOTHING",
+         ) VALUES (?1, ?2, ?3, 'adopt', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             record.project.as_str(),
             adopted.repository,
@@ -180,4 +309,343 @@ pub(super) fn save_adopted_contribution(
     )
     .map_err(&on_sql)?;
     Ok(())
+}
+
+/// Inputs for finalizing an adoption settlement's Git custody pin inside the
+/// same transaction that created the adopted todo.
+pub(crate) struct FinalizeAdoptionInput<'a> {
+    pub project: &'a ProjectSlug,
+    pub repository: &'a str,
+    pub pull_request: u64,
+    pub todo_id: &'a str,
+    pub pin_ref: &'a str,
+    pub now: Timestamp,
+}
+
+/// Records the local Git custody pin on an adoption settlement row inside the
+/// same transaction that created the adopted todo, and retires the spent
+/// runner observation row.
+pub(crate) fn finalize_adoption_in_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    input: &FinalizeAdoptionInput<'_>,
+) -> Result<(), WorkError> {
+    let on_sql = StateDbError::sqlite(path);
+    let pull_i64 = i64::try_from(input.pull_request).map_err(|_| {
+        invalid(
+            path,
+            format!("pull_request out of range: {}", input.pull_request),
+        )
+    })?;
+    let updated = tx
+        .execute(
+            "UPDATE contribution_settlements
+             SET pin_ref = ?4, updated_at = ?5
+             WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
+               AND decision = 'adopt' AND todo_id = ?6",
+            params![
+                input.project.as_str(),
+                input.repository,
+                pull_i64,
+                input.pin_ref,
+                input.now.to_string(),
+                input.todo_id,
+            ],
+        )
+        .map_err(&on_sql)?;
+    if updated != 1 {
+        return Err(WorkError::refused(format!(
+            "adoption settlement row for pull request #{} was not bound to todo `{}`",
+            input.pull_request, input.todo_id
+        )));
+    }
+    tx.execute(
+        "DELETE FROM contribution_observations
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
+        params![input.project.as_str(), input.repository, pull_i64],
+    )
+    .map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Atomically records a `decline` settlement (with `todo_id = NULL`) inside an
+/// active writer transaction, refusing any duplicate settlement for the source
+/// pull request and removing the spent runner observation row.
+pub(crate) fn insert_decline_settlement_in_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    input: &DeclineSettlementInput<'_>,
+) -> Result<(), WorkError> {
+    let on_sql = StateDbError::sqlite(path);
+    let pull_i64 = i64::try_from(input.pull_request).map_err(|_| {
+        invalid(
+            path,
+            format!("pull_request out of range: {}", input.pull_request),
+        )
+    })?;
+    let already_settled: Option<String> = tx
+        .query_row(
+            "SELECT decision FROM contribution_settlements
+             WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
+            params![input.project.as_str(), input.repository, pull_i64],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(&on_sql)?;
+    if already_settled.is_some() {
+        return Err(WorkError::refused(format!(
+            "outside pull request #{} on `{}` is already settled",
+            input.pull_request, input.repository
+        )));
+    }
+    let writers_json =
+        serde_json::to_string(input.decision_writers).map_err(|e| invalid(path, e.to_string()))?;
+    tx.execute(
+        "INSERT INTO contribution_settlements (
+             project, repository, pull_request, decision, offer_id, comparison_digest,
+             head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
+             owner_actor, decision_comment_key, decision_comment_url, decision_writers,
+             decided_at, todo_id, input_digest, disposition_state, updated_at
+         ) VALUES (?1, ?2, ?3, 'decline', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, NULL, 'pending', ?16)",
+        params![
+            input.project.as_str(),
+            input.repository,
+            pull_i64,
+            input.offer_id,
+            input.comparison_digest,
+            input.head_sha.as_str(),
+            input.comparison_base_sha.as_str(),
+            input.target_branch,
+            input.source_url,
+            input.contributor_login,
+            input.owner_actor,
+            input.decision_comment_key,
+            input.decision_comment_url,
+            writers_json,
+            input.decided_at.to_string(),
+            input.now.to_string(),
+        ],
+    )
+    .map_err(&on_sql)?;
+    tx.execute(
+        "DELETE FROM contribution_observations
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
+        params![input.project.as_str(), input.repository, pull_i64],
+    )
+    .map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Lock-free read of the settlement row for one `(project, repository, pull_request)`.
+pub(crate) fn load_settlement_for_source(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+) -> Result<Option<ContributionSettlementRecord>, WorkError> {
+    let Some(db) = StateRead::open(home)? else {
+        return Ok(None);
+    };
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    db.conn()
+        .query_row(
+            "SELECT project, repository, pull_request, decision, offer_id, comparison_digest,
+                    head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
+                    owner_actor, decision_comment_key, decision_comment_url, decision_writers,
+                    decided_at, todo_id, input_digest, pin_ref, pin_released_at,
+                    disposition_state, notice_comment_id, notice_comment_url, delivery_commit,
+                    delivery_comment_id, closed_at, updated_at
+             FROM contribution_settlements
+             WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
+            params![project.as_str(), repository, pull_i64],
+            |r| Ok(decode_settlement_row(&path, r)),
+        )
+        .optional()
+        .map_err(&on_sql)?
+        .transpose()
+}
+
+/// Lock-free read of one source PR's action reader cursor.
+pub(crate) fn load_action_cursor(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+) -> Result<Option<ActionCursor>, WorkError> {
+    let Some(db) = StateRead::open(home)? else {
+        return Ok(None);
+    };
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    let row: Option<(String, String)> = db
+        .conn()
+        .query_row(
+            "SELECT last_comment_key, last_comment_at
+             FROM contribution_action_cursors
+             WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
+            params![project.as_str(), repository, pull_i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(&on_sql)?;
+    Ok(row.map(|(last_comment_key, last_comment_at)| ActionCursor {
+        last_comment_key,
+        last_comment_at,
+    }))
+}
+
+/// Persists updated action cursor and optional conditional ETag validator in
+/// one short local writer transaction.
+pub(crate) fn save_action_cursor_and_validator(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+    cursor: Option<&ActionCursor>,
+    validator_key: &str,
+    etag: Option<&str>,
+) -> Result<(), WorkError> {
+    if cursor.is_none() && etag.is_none() {
+        return Ok(());
+    }
+    let path = home.state_db_file();
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    let on_sql = StateDbError::sqlite(&path);
+    if let Some(cursor) = cursor {
+        tx.execute(
+            "INSERT INTO contribution_action_cursors (
+                 project, repository, pull_request, last_comment_key, last_comment_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (project, repository, pull_request) DO UPDATE SET
+                 last_comment_key = excluded.last_comment_key,
+                 last_comment_at = excluded.last_comment_at",
+            params![
+                project.as_str(),
+                repository,
+                pull_i64,
+                cursor.last_comment_key,
+                cursor.last_comment_at,
+            ],
+        )
+        .map_err(&on_sql)?;
+    }
+    if let Some(etag) = etag {
+        RequestValidators::put_etag_in_tx(&tx, project, validator_key, etag)
+            .map_err(map_runner_state_error)?;
+    }
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Lock-free read of a cached conditional ETag validator for one source PR's
+/// action comment stream.
+pub(crate) fn load_action_validator(
+    home: &Home,
+    project: &ProjectSlug,
+    validator_key: &str,
+) -> Result<Option<String>, WorkError> {
+    let validators = RequestValidators::new(RunnerState::new(home));
+    validators
+        .get_etag(project, validator_key)
+        .map_err(map_runner_state_error)
+}
+
+fn decode_settlement_row(
+    path: &Path,
+    r: &instrukt_core::state_db::rusqlite::Row<'_>,
+) -> Result<ContributionSettlementRecord, WorkError> {
+    let on_sql = StateDbError::sqlite(path);
+    let project_raw: String = r.get(0).map_err(&on_sql)?;
+    let repository: String = r.get(1).map_err(&on_sql)?;
+    let pull_raw: i64 = r.get(2).map_err(&on_sql)?;
+    let decision_raw: String = r.get(3).map_err(&on_sql)?;
+    let offer_id: String = r.get(4).map_err(&on_sql)?;
+    let comparison_digest: String = r.get(5).map_err(&on_sql)?;
+    let head_raw: String = r.get(6).map_err(&on_sql)?;
+    let base_raw: String = r.get(7).map_err(&on_sql)?;
+    let target_branch: String = r.get(8).map_err(&on_sql)?;
+    let source_url: String = r.get(9).map_err(&on_sql)?;
+    let contributor_login: String = r.get(10).map_err(&on_sql)?;
+    let owner_actor: String = r.get(11).map_err(&on_sql)?;
+    let decision_comment_key: String = r.get(12).map_err(&on_sql)?;
+    let decision_comment_url: Option<String> = r.get(13).map_err(&on_sql)?;
+    let writers_json: String = r.get(14).map_err(&on_sql)?;
+    let decided_at_raw: String = r.get(15).map_err(&on_sql)?;
+    let todo_id: Option<String> = r.get(16).map_err(&on_sql)?;
+    let input_digest: Option<String> = r.get(17).map_err(&on_sql)?;
+    let pin_ref: Option<String> = r.get(18).map_err(&on_sql)?;
+    let pin_released_raw: Option<String> = r.get(19).map_err(&on_sql)?;
+    let disposition_raw: String = r.get(20).map_err(&on_sql)?;
+    let notice_comment_raw: Option<i64> = r.get(21).map_err(&on_sql)?;
+    let notice_comment_url: Option<String> = r.get(22).map_err(&on_sql)?;
+    let delivery_commit_raw: Option<String> = r.get(23).map_err(&on_sql)?;
+    let delivery_comment_raw: Option<i64> = r.get(24).map_err(&on_sql)?;
+    let closed_raw: Option<String> = r.get(25).map_err(&on_sql)?;
+    let updated_raw: String = r.get(26).map_err(&on_sql)?;
+
+    Ok(ContributionSettlementRecord {
+        project: ProjectSlug::parse(&project_raw).map_err(|e| invalid(path, e.to_string()))?,
+        repository,
+        pull_request: u64::try_from(pull_raw)
+            .map_err(|_| invalid(path, format!("invalid pull_request `{pull_raw}`")))?,
+        decision: SettlementDecision::parse(&decision_raw)
+            .ok_or_else(|| invalid(path, format!("invalid decision `{decision_raw}`")))?,
+        offer_id,
+        comparison_digest,
+        head_sha: CommitSha::parse(&head_raw).map_err(|e| invalid(path, e.to_string()))?,
+        comparison_base_sha: CommitSha::parse(&base_raw)
+            .map_err(|e| invalid(path, e.to_string()))?,
+        target_branch,
+        source_url,
+        contributor_login,
+        owner_actor,
+        decision_comment_key,
+        decision_comment_url,
+        decision_writers: serde_json::from_str(&writers_json)
+            .map_err(|e| invalid(path, e.to_string()))?,
+        decided_at: decided_at_raw
+            .parse()
+            .map_err(|e: jiff::Error| invalid(path, e.to_string()))?,
+        todo_id,
+        input_digest,
+        pin_ref,
+        pin_released_at: pin_released_raw
+            .as_deref()
+            .map(|s| {
+                s.parse()
+                    .map_err(|e: jiff::Error| invalid(path, e.to_string()))
+            })
+            .transpose()?,
+        disposition_state: DispositionState::parse(&disposition_raw)
+            .ok_or_else(|| invalid(path, format!("invalid disposition `{disposition_raw}`")))?,
+        notice_comment_id: notice_comment_raw
+            .map(|v| u64::try_from(v).map_err(|_| invalid(path, format!("invalid id `{v}`"))))
+            .transpose()?,
+        notice_comment_url,
+        delivery_commit: delivery_commit_raw
+            .as_deref()
+            .map(|s| CommitSha::parse(s).map_err(|e| invalid(path, e.to_string())))
+            .transpose()?,
+        delivery_comment_id: delivery_comment_raw
+            .map(|v| u64::try_from(v).map_err(|_| invalid(path, format!("invalid id `{v}`"))))
+            .transpose()?,
+        closed_at: closed_raw
+            .as_deref()
+            .map(|s| {
+                s.parse()
+                    .map_err(|e: jiff::Error| invalid(path, e.to_string()))
+            })
+            .transpose()?,
+        updated_at: updated_raw
+            .parse()
+            .map_err(|e: jiff::Error| invalid(path, e.to_string()))?,
+    })
 }

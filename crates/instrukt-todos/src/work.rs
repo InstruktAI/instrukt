@@ -22,6 +22,7 @@ mod _attempts;
 mod _board;
 mod _company_repos;
 mod _contribution_github;
+mod _contributions;
 mod _diff;
 mod _envelope;
 mod _error;
@@ -67,6 +68,7 @@ pub use _attempts::{
     PriorSession, ReservedAttempt, StoppedChild, WorkspaceEntry, WorkspaceRequest,
 };
 pub use _contribution_github::WorkContributionGitHub;
+pub use _contributions::{DecisionCommand, parse_decision_command};
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
