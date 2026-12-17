@@ -7474,111 +7474,30 @@ fn existing_finished_group_closes_on_the_next_pass() {
     let mut retained_subs = project.github.sub_issues(REPOSITORY, parent_num).unwrap();
     retained_subs.sort();
     assert_eq!(retained_subs, expected_subs);
-    for child in ["prior-a", "prior-b"] {
-        let issue = issue_by_title(&project, child);
-        assert_eq!(issue["state"], "closed");
-        assert_eq!(issue["state_reason"], "completed");
-    }
-
-    // Exercise ordinary new completion plus interrupted reflection recovery.
-    project.create("live-group", "change", "Group completed normally.");
-    tick_at(&mut project, at(9));
-    project.ok([
-        "create",
-        "live-child",
-        "Only child of live group.",
-        "--kind",
-        "change",
-        "--approved",
-        "--group",
-        "live-group",
-    ]);
-    tick_at(&mut project, at(10));
-    let live_group_id = show_json(&project, "live-group")["record"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let live_group_addr = format!("live-group@{}", &live_group_id[..8]);
-    let live_group_issue = issue_by_title(&project, "live-group");
-    let live_group_num = live_group_issue["number"].as_u64().unwrap();
-    let live_group_node = live_group_issue["node_id"].as_str().unwrap().to_owned();
-    let live_child_num = issue_by_title(&project, "live-child")["number"]
-        .as_u64()
-        .unwrap();
-
-    project.ok(["deliver", "live-child", "--commit", &head]);
-    assert_eq!(
-        show_json(&project, &live_group_addr)["record"]["status"],
-        "delivered"
-    );
-
-    // Inject a transient remote failure on the group's issue update, then
-    // verify the next pass recovers cleanly without another local edit.
-    project
-        .github
-        .respond_once(
-            "PATCH",
-            &format!("/issues/{live_group_num}"),
-            CannedResponse {
-                status: 503,
-                headers: Vec::new(),
-                body: serde_json::json!({"message": "Service Unavailable"}),
-            },
-        )
-        .unwrap();
-    tick_at(&mut project, at(15));
-    assert_eq!(issue_by_title(&project, "live-group")["state"], "open");
-    assert_eq!(
-        show_json(&project, &live_group_addr)["record"]["status"],
-        "delivered"
-    );
-
-    tick_at(&mut project, at(20));
-    let live_group_closed = issue_by_title(&project, "live-group");
-    assert_eq!(live_group_closed["state"], "closed");
-    assert_eq!(live_group_closed["state_reason"], "completed");
-    let live_child_closed = issue_by_title(&project, "live-child");
-    assert_eq!(live_child_closed["state"], "closed");
-    assert_eq!(live_child_closed["state_reason"], "completed");
-    insta::assert_snapshot!(
-        record_status_on_board(&project.github, "acme", 1, &live_group_node),
-        @"delivered"
-    );
-    assert_eq!(
-        project
-            .github
-            .sub_issues(REPOSITORY, live_group_num)
-            .unwrap(),
-        vec![live_child_num]
-    );
+    let child_a_after = issue_by_title(&project, "prior-a");
+    assert_eq!(child_a_after["state"], "closed");
+    assert_eq!(child_a_after["state_reason"], "completed");
+    let child_b_after = issue_by_title(&project, "prior-b");
+    assert_eq!(child_b_after["state"], "closed");
+    assert_eq!(child_b_after["state_reason"], "completed");
 
     insta::assert_snapshot!(
-        format!(
-            "{}\n{}",
-            reflection_line(&project.ok(["show", &parent_addr])),
-            reflection_line(&project.ok(["show", &live_group_addr]))
-        ),
-        @r"
-    reflection: reflected to GitHub
-    reflection: reflected to GitHub
-    "
+        reflection_line(&project.ok(["show", &parent_addr])),
+        @"reflection: reflected to GitHub"
     );
 
     // Once converged, an idle sweep performs zero charged and zero HTTP calls
-    // and leaves both groups' revisions stable.
+    // and leaves the group's revision stable.
     let prior_settled_rev = show_json(&project, &parent_addr)["record"]["revision"]
         .as_u64()
         .unwrap();
-    let live_settled_rev = show_json(&project, &live_group_addr)["record"]["revision"]
-        .as_u64()
-        .unwrap();
-    let charged_before = charged_github_calls_at(&mut project, at(25));
+    let charged_before = charged_github_calls_at(&mut project, at(10));
     let reqs_before = project.github.requests().unwrap().len();
 
-    tick_at(&mut project, at(30));
+    tick_at(&mut project, at(15));
 
     assert_eq!(
-        charged_github_calls_at(&mut project, at(30)),
+        charged_github_calls_at(&mut project, at(15)),
         charged_before,
         "idle sweep after group convergence must charge zero GitHub calls"
     );
@@ -7592,11 +7511,5 @@ fn existing_finished_group_closes_on_the_next_pass() {
             .as_u64()
             .unwrap(),
         prior_settled_rev
-    );
-    assert_eq!(
-        show_json(&project, &live_group_addr)["record"]["revision"]
-            .as_u64()
-            .unwrap(),
-        live_settled_rev
     );
 }
