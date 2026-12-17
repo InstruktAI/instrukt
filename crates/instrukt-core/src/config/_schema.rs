@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 16;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 17;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -198,6 +198,8 @@ enum Shape {
     RetentionWindow,
     /// Safety-sweep cadence (`runner.sweep`), parsed by `_sweep::parse`.
     SweepCadence,
+    /// Minimum available disk headroom floor in GiB (`runner.disk_headroom_floor`).
+    DiskHeadroomFloor,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
@@ -344,6 +346,10 @@ fn schema() -> Node {
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
                 ("sweep", Leaf(GlobalOnly, Shape::SweepCadence)),
+                (
+                    "disk_headroom_floor",
+                    Leaf(GlobalOnly, Shape::DiskHeadroomFloor),
+                ),
             ]),
         ),
         (
@@ -654,6 +660,7 @@ fn check_shape(
         Shape::Regenerable => super::_regenerable::check(value, path, out),
         Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
         Shape::SweepCadence => super::_sweep::check(value, path, out),
+        Shape::DiskHeadroomFloor => super::_disk_headroom::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
@@ -829,6 +836,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
             insert_at(
                 &mut root,
+                &["runner", "disk_headroom_floor"],
+                Value::Number(super::_disk_headroom::DEFAULT_DISK_HEADROOM_FLOOR_GIB.into()),
+            );
+            insert_at(
+                &mut root,
                 &["workflow", "irreversible_sign_off"],
                 Value::Bool(false),
             );
@@ -884,7 +896,7 @@ mod tests {
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
         modules: {history: true}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m, disk_headroom_floor: 20}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         modules: {todos: false}\n\
@@ -892,7 +904,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 16\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 17\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -923,9 +935,16 @@ mod tests {
                 })
             }
             Some("boolean") => value.is_boolean(),
-            Some("integer") => value
-                .as_u64()
-                .is_some_and(|n| object["minimum"].as_u64().is_none_or(|min| n >= min)),
+            Some("integer") => value.as_u64().is_some_and(|n| {
+                object
+                    .get("minimum")
+                    .and_then(J::as_u64)
+                    .is_none_or(|min| n >= min)
+                    && object
+                        .get("maximum")
+                        .and_then(J::as_u64)
+                        .is_none_or(|max| n <= max)
+            }),
             Some("array") => value.as_array().is_some_and(|items| {
                 object
                     .get("minItems")
@@ -1293,6 +1312,7 @@ runner: {{purge_finished_after: {window}}}
                 ("runner.runtime", N),
                 ("runner.purge_finished_after", N),
                 ("runner.sweep", N),
+                ("runner.disk_headroom_floor", N),
                 ("github.api_url", N),
             ]
         );
@@ -1691,5 +1711,37 @@ runner: {{purge_finished_after: {window}}}
             &layer_json_schema(LayerKind::Global),
             &as_json(&invalid)
         ));
+    }
+
+    #[test]
+    fn runner_disk_headroom_floor_matches_global_validator_and_json_schema() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let max = super::super::MAX_DISK_HEADROOM_FLOOR_GIB;
+        for (raw, valid) in [
+            ("1", true),
+            ("30", true),
+            (&max.to_string(), true),
+            ("0", false),
+            ("-1", false),
+            ("'30'", false),
+            ("'off'", false),
+            ("false", false),
+            ("30.5", false),
+            (&(max + 1).to_string(), false),
+        ] {
+            let doc = format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: {raw}\n"
+            );
+            assert_eq!(
+                check(&yaml(&doc), LayerKind::Global).is_empty(),
+                valid,
+                "validator mismatch for {raw}"
+            );
+            assert_eq!(
+                fits(&schema, &as_json(&doc)),
+                valid,
+                "schema fits mismatch for {raw}"
+            );
+        }
     }
 }

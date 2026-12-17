@@ -26,6 +26,7 @@ runner:
       task: true
   purge_finished_after: 'off'
   sweep: 30m
+  disk_headroom_floor: 30
   runtime: t3
 workflow:
   irreversible_sign_off: false

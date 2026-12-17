@@ -19,6 +19,7 @@ mod _channel;
 mod _company;
 mod _company_document;
 mod _connectors;
+mod _disk_headroom;
 mod _edit;
 mod _effective;
 mod _error;
@@ -77,6 +78,11 @@ pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
+};
+pub use _disk_headroom::{
+    BYTES_PER_GIB, DEFAULT_DISK_HEADROOM_FLOOR_GIB, DISK_HEADROOM_RECOVERY_MARGIN_GIB,
+    DiskHeadroomRefusal, DiskHeadroomThresholds, MAX_DISK_HEADROOM_FLOOR_GIB,
+    MIN_DISK_HEADROOM_FLOOR_GIB, RUNNER_DISK_HEADROOM_FLOOR_KEY,
 };
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
