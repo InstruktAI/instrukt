@@ -150,7 +150,7 @@ roles:
     can: [read, worker, record, orchestrate]
     candidates:
       - {profile: antigravity, model: gemini-4-neon, effort: medium}
-      - {profile: claude, model: claude-fable-5-2, effort: medium}
+      - {profile: claude, model: claude-opus-5-5, effort: medium}
       - {profile: codex, model: gpt-6.3-astra, effort: medium}
       - {profile: acpRegistry, model: default, company_only: true}
       - {profile: cursor, model: auto, effort: high, company_only: true}
