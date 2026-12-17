@@ -1695,7 +1695,7 @@ runner: {{purge_finished_after: {window}}}
     }
 
     #[test]
-    fn global_json_schema_enforces_ordered_screening_list_and_singleton_transcription() {
+    fn global_json_schema_accepts_ordered_screening_list_and_singleton_transcription() {
         let schema = layer_json_schema(LayerKind::Global);
         let valid = format!(
             "\
@@ -1716,21 +1716,33 @@ llm:
         );
         assert!(check(&yaml(&valid), LayerKind::Global).is_empty());
         assert!(fits(&schema, &as_json(&valid)));
+    }
 
-        for invalid in [
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:11434/v1\n    model: local\n"
-            ),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening: []\n"),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local\n      max_context_tokens: 8192\n"
-            ),
-        ] {
-            assert!(
-                !check(&yaml(&invalid), LayerKind::Global).is_empty(),
-                "{invalid}"
-            );
-            assert!(!fits(&schema, &as_json(&invalid)), "{invalid}");
-        }
+    #[test]
+    fn global_json_schema_rejects_bare_mapping_screening() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let invalid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:11434/v1\n    model: local\n"
+        );
+        assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
+        assert!(!fits(&schema, &as_json(&invalid)));
+    }
+
+    #[test]
+    fn global_json_schema_rejects_empty_screening_list() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening: []\n");
+        assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
+        assert!(!fits(&schema, &as_json(&invalid)));
+    }
+
+    #[test]
+    fn global_json_schema_rejects_unknown_screening_entry_field() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let invalid = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local\n      max_context_tokens: 8192\n"
+        );
+        assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
+        assert!(!fits(&schema, &as_json(&invalid)));
     }
 }

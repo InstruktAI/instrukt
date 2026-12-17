@@ -527,7 +527,7 @@ llm:
 }
 
 #[test]
-fn duplicate_slots_survive_scope_cooldown_independently_and_mixed_exhaustion_returns_defect() {
+fn duplicate_slots_survive_scope_cooldown_independently() {
     let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
     let (port, seen, handle) = spawn_scripted_server(vec![
         // Call 1: slot 0 gets 503 (cooldown), duplicate slot 1 gets 200!
@@ -577,45 +577,75 @@ llm:
 
     handle.join().unwrap().unwrap();
     assert_eq!(seen.lock().unwrap().len(), 3);
-
-    // Mixed refusal + operational defect in opposite orders -> CallDefect in both orders.
-    for order in [(413, 401), (401, 413)] {
-        let (p, _, h) = spawn_scripted_server(vec![
-            (order.0, vec![], b"body-a".to_vec()),
-            (order.1, vec![], b"body-b".to_vec()),
-        ])
-        .unwrap();
-        let y = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{p}/a\n      model: m\n    - url: http://127.0.0.1:{p}/b\n      model: m\n"
-        );
-        let (_d, home_o) = isolated_home(&y, &[]).unwrap();
-        let adm = inspect_global_screening(&home_o).unwrap();
-        let err = call(
-            &adm,
-            "mixed",
-            Some(64),
-            &test_gate(now),
-            CallerWait::Within(Duration::ZERO),
-            &|| false,
-        )
-        .unwrap_err();
-        h.join().unwrap().unwrap();
-        assert!(
-            matches!(
-                err,
-                instrukt_screening::CallDefect::UnexpectedStatus { status: 401, .. }
-            ),
-            "order={order:?} err={err:?}"
-        );
-    }
 }
 
 #[test]
-fn is_safe_never_shops_flagged_or_invalid_verdict_and_makes_all_refusal_conclusive() {
+fn mixed_refusal_then_defect_exhaustion_returns_defect() {
     let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+    let (port, _, handle) = spawn_scripted_server(vec![
+        (413, vec![], b"body-a".to_vec()),
+        (401, vec![], b"body-b".to_vec()),
+    ])
+    .unwrap();
+    let yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port}/a\n      model: m\n    - url: http://127.0.0.1:{port}/b\n      model: m\n"
+    );
+    let (_dir, home) = isolated_home(&yaml, &[]).unwrap();
+    let adm = inspect_global_screening(&home).unwrap();
+    let err = call(
+        &adm,
+        "mixed",
+        Some(64),
+        &test_gate(now),
+        CallerWait::Within(Duration::ZERO),
+        &|| false,
+    )
+    .unwrap_err();
+    handle.join().unwrap().unwrap();
+    assert!(
+        matches!(
+            err,
+            instrukt_screening::CallDefect::UnexpectedStatus { status: 401, .. }
+        ),
+        "err={err:?}"
+    );
+}
 
-    // 1) Completed flagged verdict on slot 0 ends check 1 without shopping slot 1;
-    //    check 2 hits slot 0 again (benign) -> Unsafe(Flagged), slot 1 never touched!
+#[test]
+fn mixed_defect_then_refusal_exhaustion_returns_defect() {
+    let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+    let (port, _, handle) = spawn_scripted_server(vec![
+        (401, vec![], b"body-a".to_vec()),
+        (413, vec![], b"body-b".to_vec()),
+    ])
+    .unwrap();
+    let yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port}/a\n      model: m\n    - url: http://127.0.0.1:{port}/b\n      model: m\n"
+    );
+    let (_dir, home) = isolated_home(&yaml, &[]).unwrap();
+    let adm = inspect_global_screening(&home).unwrap();
+    let err = call(
+        &adm,
+        "mixed",
+        Some(64),
+        &test_gate(now),
+        CallerWait::Within(Duration::ZERO),
+        &|| false,
+    )
+    .unwrap_err();
+    handle.join().unwrap().unwrap();
+    assert!(
+        matches!(
+            err,
+            instrukt_screening::CallDefect::UnexpectedStatus { status: 401, .. }
+        ),
+        "err={err:?}"
+    );
+}
+
+#[test]
+fn is_safe_never_shops_flagged_verdict_to_fallback() {
+    let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
     let flagged_answer = ok_completion(r#"{"verdict":"flagged","reason":"prompt injection"}"#);
     let benign_answer = ok_completion(r#"{"verdict":"benign"}"#);
     let (port, seen, handle) = spawn_scripted_server(vec![
@@ -646,43 +676,45 @@ fn is_safe_never_shops_flagged_or_invalid_verdict_and_makes_all_refusal_conclusi
     ));
     let paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
     assert_eq!(paths, vec!["/p0/chat/completions", "/p0/chat/completions"]);
+}
 
-    // 2) All-refusal exhaustion (CutOff) on check 1 is conclusive: screening returns Unsafe
-    //    immediately without running check 2 (so a later outage cannot overwrite Unsafe).
+#[test]
+fn is_safe_makes_all_refusal_exhaustion_conclusive_without_second_check() {
+    let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
     let cutoff = serde_json::json!({
         "choices": [{ "finish_reason": "length", "message": { "content": "cut" } }]
     })
     .to_string()
     .into_bytes();
-    let (port2, seen2, handle2) =
+    let (port, seen, handle) =
         spawn_scripted_server(vec![(200, vec![], cutoff.clone()), (200, vec![], cutoff)]).unwrap();
-    let yaml2 = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port2}/p0\n      model: m0\n    - url: http://127.0.0.1:{port2}/p1\n      model: m1\n"
+    let yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port}/p0\n      model: m0\n    - url: http://127.0.0.1:{port}/p1\n      model: m1\n"
     );
-    let (_dir2, home2) = isolated_home(&yaml2, &[]).unwrap();
-    let adm2 = inspect_global_screening(&home2).unwrap();
-    let res2 = instrukt_screening::is_safe(
-        &adm2,
+    let (_dir, home) = isolated_home(&yaml, &[]).unwrap();
+    let adm = inspect_global_screening(&home).unwrap();
+    let res = instrukt_screening::is_safe(
+        &adm,
         "some untrusted text here",
         &test_gate(now),
         CallerWait::Within(Duration::ZERO),
         &|| false,
     )
     .unwrap();
-    handle2.join().unwrap().unwrap();
+    handle.join().unwrap().unwrap();
     assert!(matches!(
-        res2,
+        res,
         instrukt_screening::SafeOutcome::Unsafe {
             cause: instrukt_screening::UnsafeCause::CutOff,
             ..
         }
     ));
     // Exactly 2 requests (1 check across 2 endpoints), NOT 4 — check 2 did not run!
-    assert_eq!(seen2.lock().unwrap().len(), 2);
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[test]
-fn is_safe_shares_one_positive_budget_across_checks_and_retry_skips_retired_terminal_entries() {
+fn is_safe_shares_one_positive_budget_across_checks() {
     let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
     let mono = Arc::new(Mutex::new(Instant::now()));
     let mono_c = mono.clone();
@@ -692,10 +724,10 @@ fn is_safe_shares_one_positive_budget_across_checks_and_retry_skips_retired_term
         Report::to(|_| {}),
     );
 
-    // 1) Check 1 succeeds while the server advances monotonic past the 5s budget.
-    //    The server stays alive and would answer `200 OK` benign to any second request,
-    //    so Check 2 MUST NOT reset time or open a second pass -> returns Waiting with
-    //    only 1 HTTP call!
+    // Check 1 succeeds while the server advances monotonic past the 5s budget.
+    // The server stays alive and would answer `200 OK` benign to any second request,
+    // so Check 2 MUST NOT reset time or open a second pass -> returns Waiting with
+    // only 1 HTTP call!
     let mono_srv = mono.clone();
     let server = LiveServer::spawn(move |hit| {
         if hit == 1
@@ -726,45 +758,47 @@ fn is_safe_shares_one_positive_budget_across_checks_and_retry_skips_retired_term
         "got {out:?}"
     );
     assert_eq!(seen_count, 1);
+}
 
-    // 2) Retry after temporary wait skips retired terminal entry (401 on slot 0) and succeeds
-    //    when slot 1 recovers after its backoff.
-    let mono2 = Arc::new(Mutex::new(Instant::now()));
-    let mono2_c = mono2.clone();
-    let gate2 = Gate::new(
+#[test]
+fn retry_after_temporary_wait_skips_retired_terminal_entry() {
+    let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+    let mono = Arc::new(Mutex::new(Instant::now()));
+    let mono_c = mono.clone();
+    let gate = Gate::new(
         Arc::new(move || now),
-        Arc::new(move || *mono2_c.lock().unwrap()),
+        Arc::new(move || *mono_c.lock().unwrap()),
         Report::to(|_| {}),
     );
-    let (port2, seen2, handle2) = spawn_scripted_server(vec![
+    let (port, seen, handle) = spawn_scripted_server(vec![
         (401, vec![], b"unauthorized".to_vec()),
         (503, vec![], b"temp down".to_vec()),
         (200, vec![], ok_completion("slot1-after-retry")),
     ])
     .unwrap();
-    let yaml2 = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port2}/p0\n      model: m0\n    - url: http://127.0.0.1:{port2}/p1\n      model: m1\n"
+    let yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port}/p0\n      model: m0\n    - url: http://127.0.0.1:{port}/p1\n      model: m1\n"
     );
-    let (_dir2, home2) = isolated_home(&yaml2, &[]).unwrap();
-    let adm2 = inspect_global_screening(&home2).unwrap();
-    let mono2_stop = mono2.clone();
-    let out2 = call(
-        &adm2,
+    let (_dir, home) = isolated_home(&yaml, &[]).unwrap();
+    let adm = inspect_global_screening(&home).unwrap();
+    let mono_stop = mono.clone();
+    let out = call(
+        &adm,
         "retry skips retired",
         Some(64),
-        &gate2,
+        &gate,
         CallerWait::UntilReturns,
         &move || {
-            *mono2_stop.lock().unwrap() += Duration::from_secs(5);
+            *mono_stop.lock().unwrap() += Duration::from_secs(5);
             false
         },
     )
     .unwrap();
-    handle2.join().unwrap().unwrap();
-    assert_eq!(out2, CallOutcome::Answered("slot1-after-retry".into()));
-    let paths2: Vec<String> = seen2.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    handle.join().unwrap().unwrap();
+    assert_eq!(out, CallOutcome::Answered("slot1-after-retry".into()));
+    let paths: Vec<String> = seen.lock().unwrap().iter().map(|r| r.0.clone()).collect();
     assert_eq!(
-        paths2,
+        paths,
         vec![
             "/p0/chat/completions",
             "/p1/chat/completions",

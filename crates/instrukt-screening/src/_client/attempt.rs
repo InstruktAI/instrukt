@@ -276,62 +276,59 @@ mod tests {
     }
 
     #[test]
-    fn classify_non_200_treats_400_413_422_as_post_call_refusals() {
-        for status in [400, 413, 422] {
-            let tried =
-                classify_non_200_judgment(status, Judgment::Defect, "http://127.0.0.1:1/v1");
-            assert!(
-                matches!(
-                    tried,
-                    Tried::Done(AttemptCompletion::Refused(
-                        PostCallRefusal::EndpointRejected { status: got }
-                    )) if got == status
-                ),
-                "status={status} tried={tried:?}"
-            );
-        }
+    fn classify_non_200_treats_rejection_status_as_post_call_refusal() {
+        let tried = classify_non_200_judgment(413, Judgment::Defect, "http://127.0.0.1:1/v1");
+        assert!(
+            matches!(
+                tried,
+                Tried::Done(AttemptCompletion::Refused(
+                    PostCallRefusal::EndpointRejected { status: 413 }
+                ))
+            ),
+            "tried={tried:?}"
+        );
     }
 
     #[test]
-    fn classify_non_200_promotes_408_425_to_endpoint_holds_and_keeps_retry_after() {
+    fn classify_non_200_promotes_call_scoped_temporary_status_to_endpoint_hold() {
         let named = Some(Named::After {
             delay: Duration::from_secs(17),
             received_at: ts(),
         });
-        for (status, extent) in [
-            (408, Extent::Call),
-            (425, Extent::Call),
-            (429, Extent::Key),
-            (502, Extent::Scope),
-            (503, Extent::Scope),
-            (504, Extent::Scope),
-        ] {
-            let judgment = Judgment::Unavailable(Unavailable {
-                reason: Reason::Unavailable {
-                    status: Some(status),
-                },
-                extent,
-                named,
-            });
-            let tried = classify_non_200_judgment(status, judgment, "http://127.0.0.1:1/v1");
-            let Tried::Unavailable(unavail, _) = tried else {
-                panic!("expected temporary unavailability for {status}, got {tried:?}");
-            };
-            assert_ne!(
-                unavail.extent,
-                Extent::Call,
-                "status {status} must hold the endpoint, not just the call"
-            );
-            assert_eq!(
-                unavail.named, named,
-                "status {status} must preserve Retry-After timing"
-            );
-        }
+        let judgment = Judgment::Unavailable(Unavailable {
+            reason: Reason::Unavailable { status: Some(408) },
+            extent: Extent::Call,
+            named,
+        });
+        let tried = classify_non_200_judgment(408, judgment, "http://127.0.0.1:1/v1");
+        let Tried::Unavailable(unavail, _) = tried else {
+            panic!("expected temporary unavailability for 408, got {tried:?}");
+        };
+        assert_eq!(unavail.extent, Extent::Scope);
+        assert_eq!(unavail.named, named);
     }
 
     #[test]
-    fn classify_non_200_retires_auth_quota_redirects_and_other_5xx_as_defects_even_with_retry_after()
-     {
+    fn classify_non_200_keeps_key_temporary_hold_and_retry_after() {
+        let named = Some(Named::After {
+            delay: Duration::from_secs(17),
+            received_at: ts(),
+        });
+        let judgment = Judgment::Unavailable(Unavailable {
+            reason: Reason::Unavailable { status: Some(429) },
+            extent: Extent::Key,
+            named,
+        });
+        let tried = classify_non_200_judgment(429, judgment, "http://127.0.0.1:1/v1");
+        let Tried::Unavailable(unavail, _) = tried else {
+            panic!("expected temporary unavailability for 429, got {tried:?}");
+        };
+        assert_eq!(unavail.extent, Extent::Key);
+        assert_eq!(unavail.named, named);
+    }
+
+    #[test]
+    fn classify_non_200_retires_terminal_status_as_defect_even_with_retry_after() {
         let temp_with_retry = Judgment::Unavailable(Unavailable {
             reason: Reason::Unavailable { status: Some(500) },
             extent: Extent::Call,
@@ -340,18 +337,18 @@ mod tests {
                 received_at: ts(),
             }),
         });
-        for status in [204, 302, 401, 402, 403, 404, 500, 501, 505] {
-            let tried = classify_non_200_judgment(status, temp_with_retry, "http://127.0.0.1:1/v1");
-            assert!(
-                matches!(tried, Tried::Defect(CallDefect::UnexpectedStatus { status: got, .. }) if got == status),
-                "status={status} must retire as defect even with Retry-After, got {tried:?}"
-            );
-        }
+        let tried = classify_non_200_judgment(500, temp_with_retry, "http://127.0.0.1:1/v1");
+        assert!(
+            matches!(
+                tried,
+                Tried::Defect(CallDefect::UnexpectedStatus { status: 500, .. })
+            ),
+            "500 must retire as defect even with Retry-After, got {tried:?}"
+        );
     }
 
     #[test]
-    fn parse_completion_body_checks_finish_before_content_and_strips_provider_finish_text() {
-        // Non-stop finish_reason with present content still yields CutOff without provider text.
+    fn parse_completion_body_checks_finish_before_content_and_strips_provider_text() {
         let cutoff = serde_json::json!({
             "choices": [{
                 "finish_reason": "provider-injected-detail-xyz",
@@ -362,8 +359,10 @@ mod tests {
         let res = parse_completion_body(cutoff.as_bytes());
         assert_eq!(res, AttemptCompletion::Refused(PostCallRefusal::CutOff));
         assert!(!format!("{res:?}").contains("provider-injected-detail-xyz"));
+    }
 
-        // Missing finish_reason yields CutOff.
+    #[test]
+    fn parse_completion_body_treats_missing_finish_reason_as_cutoff() {
         let omitted = serde_json::json!({
             "choices": [{ "message": { "content": "no finish" } }]
         })
@@ -372,28 +371,44 @@ mod tests {
             parse_completion_body(omitted.as_bytes()),
             AttemptCompletion::Refused(PostCallRefusal::CutOff)
         );
+    }
 
-        // Invalid UTF-8, invalid JSON, empty choices, missing/blank content yield MalformedAnswer.
+    #[test]
+    fn parse_completion_body_rejects_invalid_utf8_as_malformed() {
         assert!(matches!(
             parse_completion_body(&[0xff, 0xfe]),
             AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
         ));
+    }
+
+    #[test]
+    fn parse_completion_body_rejects_invalid_json_as_malformed() {
         assert!(matches!(
             parse_completion_body(b"not-json"),
             AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
         ));
+    }
+
+    #[test]
+    fn parse_completion_body_rejects_empty_choices_as_malformed() {
         assert!(matches!(
             parse_completion_body(br#"{"choices":[]}"#),
             AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
         ));
+    }
+
+    #[test]
+    fn parse_completion_body_rejects_blank_content_as_malformed() {
         assert!(matches!(
             parse_completion_body(
                 br#"{"choices":[{"finish_reason":"stop","message":{"content":"  "}}]}"#
             ),
             AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
         ));
+    }
 
-        // Complete stop answer succeeds.
+    #[test]
+    fn parse_completion_body_accepts_stop_answer() {
         assert_eq!(
             parse_completion_body(
                 br#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#

@@ -940,26 +940,58 @@ mod tests {
     }
 
     #[test]
-    fn check_rejects_bare_mapping_empty_list_null_and_non_map_element() {
-        for (yaml, expected_key) in [
-            (
-                "screening:\n  url: 'http://127.0.0.1:1234/v1'\n  model: plain\n",
-                "llm.screening",
-            ),
-            ("screening: []\n", "llm.screening"),
-            ("screening: null\n", "llm.screening"),
-            ("screening:\n  - 'not-a-mapping'\n", "llm.screening.0"),
-        ] {
-            let doc: Value = serde_yaml_ng::from_str(yaml).unwrap();
-            let mut findings = Vec::new();
-            check(&doc, LLM_KEY, &mut findings);
-            assert!(
-                findings
-                    .iter()
-                    .any(|f| f.key == expected_key && f.kind == FindingKind::InvalidValue),
-                "yaml={yaml} findings={findings:?}"
-            );
-        }
+    fn check_rejects_bare_mapping_screening() {
+        let doc: Value = serde_yaml_ng::from_str(
+            "screening:\n  url: 'http://127.0.0.1:1234/v1'\n  model: plain\n",
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "llm.screening" && f.kind == FindingKind::InvalidValue),
+            "findings={findings:?}"
+        );
+    }
+
+    #[test]
+    fn check_rejects_empty_screening_list() {
+        let doc: Value = serde_yaml_ng::from_str("screening: []\n").unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "llm.screening" && f.kind == FindingKind::InvalidValue),
+            "findings={findings:?}"
+        );
+    }
+
+    #[test]
+    fn check_rejects_null_screening() {
+        let doc: Value = serde_yaml_ng::from_str("screening: null\n").unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "llm.screening" && f.kind == FindingKind::InvalidValue),
+            "findings={findings:?}"
+        );
+    }
+
+    #[test]
+    fn check_rejects_non_mapping_screening_element() {
+        let doc: Value = serde_yaml_ng::from_str("screening:\n  - 'not-a-mapping'\n").unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "llm.screening.0" && f.kind == FindingKind::InvalidValue),
+            "findings={findings:?}"
+        );
     }
 
     #[test]
@@ -986,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn check_accepts_timeout_within_bounds_and_rejects_out_of_range_or_string() {
+    fn check_accepts_screening_timeout_within_bounds() {
         let ok_doc: Value = serde_yaml_ng::from_str(&format!(
             "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: plain\n    timeout: {DEFAULT_LLM_TIMEOUT_SECS}\n"
         ))
@@ -994,19 +1026,39 @@ mod tests {
         let mut findings = Vec::new();
         check(&ok_doc, LLM_KEY, &mut findings);
         assert!(findings.is_empty(), "{findings:?}");
+    }
 
-        for bad in ["timeout: 0", "timeout: '45'", "timeout: 601"] {
-            let doc: Value = serde_yaml_ng::from_str(&format!(
-                "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: plain\n    {bad}\n"
-            ))
-            .unwrap();
-            let mut findings = Vec::new();
-            check(&doc, LLM_KEY, &mut findings);
-            assert!(
-                findings.iter().any(|f| f.key == "llm.screening.0.timeout"),
-                "{bad}: {findings:?}"
-            );
-        }
+    #[test]
+    fn check_rejects_screening_timeout_below_min() {
+        let doc: Value = serde_yaml_ng::from_str(
+            "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: plain\n    timeout: 0\n",
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(findings.iter().any(|f| f.key == "llm.screening.0.timeout"));
+    }
+
+    #[test]
+    fn check_rejects_screening_timeout_above_max() {
+        let doc: Value = serde_yaml_ng::from_str(
+            "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: plain\n    timeout: 601\n",
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(findings.iter().any(|f| f.key == "llm.screening.0.timeout"));
+    }
+
+    #[test]
+    fn check_rejects_non_integer_screening_timeout() {
+        let doc: Value = serde_yaml_ng::from_str(
+            "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: plain\n    timeout: '45'\n",
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
+        assert!(findings.iter().any(|f| f.key == "llm.screening.0.timeout"));
     }
 
     #[test]
@@ -1213,7 +1265,7 @@ llm:
     }
 
     #[test]
-    fn opening_modes_propagate_older_schema_on_ordinary_reads_and_convert_on_diagnostic() {
+    fn ordinary_opening_propagates_older_schema_for_v16_screening() {
         let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let v16 = "\
 schema_version: 16
@@ -1222,42 +1274,64 @@ llm:
     url: http://127.0.0.1:11434/v1
     model: legacy-model
 ";
-        let base_home = Home::at_user_home(dir.path().to_path_buf());
-        crate::fsx::atomic_write(&base_home.global_config(), v16.as_bytes()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
+        crate::fsx::atomic_write(&home.global_config(), v16.as_bytes()).unwrap();
 
-        for opening in [Opening::Quiet, Opening::Read, Opening::Write] {
-            let home = base_home.clone().opened(opening);
-            let err = inspect_global_screening(&home).unwrap_err();
-            assert!(
-                matches!(err, ConfigError::OlderSchema { found: 16, .. }),
-                "opening={opening:?} err={err:?}"
-            );
-            let err = crate::config::Admitted::load(&home).unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    crate::config::AdmissionError::Config(ConfigError::OlderSchema {
-                        found: 16,
-                        ..
-                    })
-                ),
-                "opening={opening:?} err={err:?}"
-            );
-        }
-
-        for opening in [Opening::Diagnostic, Opening::Boundary] {
-            let home = base_home.clone().opened(opening);
-            let LlmAdmission::Admitted(endpoints) = inspect_global_screening(&home).unwrap() else {
-                panic!("expected converted admission under {opening:?}");
-            };
-            assert_eq!(endpoints.len(), 1);
-            assert_eq!(endpoints.as_slice()[0].model, "legacy-model");
-        }
-        // In-memory conversions left the on-disk v16 bytes untouched.
-        assert_eq!(
-            std::fs::read_to_string(base_home.global_config()).unwrap(),
-            v16
+        let err = inspect_global_screening(&home).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::OlderSchema { found: 16, .. }),
+            "err={err:?}"
         );
+        let err = crate::config::Admitted::load(&home).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::config::AdmissionError::Config(ConfigError::OlderSchema { found: 16, .. })
+            ),
+            "err={err:?}"
+        );
+    }
+
+    #[test]
+    fn diagnostic_opening_converts_v16_screening_in_memory_without_writing_disk() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let v16 = "\
+schema_version: 16
+llm:
+  screening:
+    url: http://127.0.0.1:11434/v1
+    model: legacy-model
+";
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Diagnostic);
+        crate::fsx::atomic_write(&home.global_config(), v16.as_bytes()).unwrap();
+
+        let LlmAdmission::Admitted(endpoints) = inspect_global_screening(&home).unwrap() else {
+            panic!("expected converted admission under Diagnostic");
+        };
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints.as_slice()[0].model, "legacy-model");
+        assert_eq!(std::fs::read_to_string(home.global_config()).unwrap(), v16);
+    }
+
+    #[test]
+    fn boundary_opening_converts_v16_screening_in_memory_without_writing_disk() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let v16 = "\
+schema_version: 16
+llm:
+  screening:
+    url: http://127.0.0.1:11434/v1
+    model: legacy-model
+";
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Boundary);
+        crate::fsx::atomic_write(&home.global_config(), v16.as_bytes()).unwrap();
+
+        let LlmAdmission::Admitted(endpoints) = inspect_global_screening(&home).unwrap() else {
+            panic!("expected converted admission under Boundary");
+        };
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints.as_slice()[0].model, "legacy-model");
+        assert_eq!(std::fs::read_to_string(home.global_config()).unwrap(), v16);
     }
 
     #[test]
