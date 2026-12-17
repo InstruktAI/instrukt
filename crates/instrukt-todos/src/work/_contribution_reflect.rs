@@ -38,16 +38,22 @@ use super::_store_contributions::{
 };
 use crate::evidence::TodoStatus;
 
+/// Machine-readable marker prefixes embedded by code in project-App
+/// disposition notices so reconciliation and tests never restate literals.
+pub const ADOPTED_MARKER_PREFIX: &str = "<!-- instrukt:contribution:adopted:";
+pub const DECLINED_MARKER_PREFIX: &str = "<!-- instrukt:contribution:declined:";
+pub const DELIVERED_MARKER_PREFIX: &str = "<!-- instrukt:contribution:delivered:";
+
 fn adopted_marker(todo_id: &str, offer_id: &instrukt_core::ids::OfferId) -> String {
-    format!("<!-- instrukt:contribution:adopted:{todo_id}:{offer_id} -->")
+    format!("{ADOPTED_MARKER_PREFIX}{todo_id}:{offer_id} -->")
 }
 
 fn declined_marker(offer_id: &instrukt_core::ids::OfferId, head: &CommitSha) -> String {
-    format!("<!-- instrukt:contribution:declined:{offer_id}:{head} -->")
+    format!("{DECLINED_MARKER_PREFIX}{offer_id}:{head} -->")
 }
 
 fn delivered_marker(todo_id: &str, commit: &CommitSha) -> String {
-    format!("<!-- instrukt:contribution:delivered:{todo_id}:{commit} -->")
+    format!("{DELIVERED_MARKER_PREFIX}{todo_id}:{commit} -->")
 }
 
 /// Finds an existing comment authored by the verified `project_bot` carrying
@@ -240,6 +246,14 @@ fn reflect_adopted(
             &comment_url,
             now,
         )?;
+        tracing::info!(
+            event = "contribution_adoption_noticed",
+            project = %settlement.project,
+            repository = %repo,
+            pull = pr,
+            head = %settlement.head_sha,
+            comment_id,
+        );
     }
 
     // 2. Delivery notice & closure: strictly driven by `Work::deliver`
@@ -273,6 +287,14 @@ fn reflect_adopted(
         if live.state == PullState::Open {
             port.set_pull_state(repo, pr, PullStateAction::Close, clock)
                 .map_err(|err| WorkError::refused(err.to_string()))?;
+            tracing::info!(
+                event = "contribution_pull_closed",
+                project = %settlement.project,
+                repository = %repo,
+                pull = pr,
+                head = %settlement.head_sha,
+                reason = "delivered",
+            );
         }
         mark_settlement_delivered(
             home,
@@ -285,6 +307,15 @@ fn reflect_adopted(
                 now,
             },
         )?;
+        tracing::info!(
+            event = "contribution_delivery_noticed",
+            project = %settlement.project,
+            repository = %repo,
+            pull = pr,
+            head = %settlement.head_sha,
+            delivery_commit = %delivery.commit,
+            comment_id = delivery_comment_id,
+        );
     }
     Ok(())
 }
@@ -316,6 +347,14 @@ fn reflect_declined(
             let published = port
                 .post_notice(repo, pr, &body, clock)
                 .map_err(|err| WorkError::refused(err.to_string()))?;
+            tracing::info!(
+                event = "contribution_decline_noticed",
+                project = %settlement.project,
+                repository = %repo,
+                pull = pr,
+                head = %settlement.head_sha,
+                comment_id = published.comment_id,
+            );
             (published.comment_id, published.html_url)
         };
 
@@ -331,7 +370,7 @@ fn reflect_declined(
 
     // 3. Close only when still open, then re-observe to detect if the close
     //    overtook a concurrent push; reopen and clear the superseded decline
-    //    if so.
+    //    only after reopen succeeds so a failed reopen stays pending for retry.
     if live.state == PullState::Open {
         let closed_view = port
             .set_pull_state(repo, pr, PullStateAction::Close, clock)
@@ -342,10 +381,35 @@ fn reflect_declined(
         let displaced = closed_view.head_sha.as_ref() != Some(&settlement.head_sha)
             || reobserved.head_sha.as_ref() != Some(&settlement.head_sha);
         if displaced {
-            let _ = port.set_pull_state(repo, pr, PullStateAction::Reopen, clock);
+            if let Err(err) = port.set_pull_state(repo, pr, PullStateAction::Reopen, clock) {
+                tracing::warn!(
+                    event = "contribution_decline_reopen_failed",
+                    project = %settlement.project,
+                    repository = %repo,
+                    pull = pr,
+                    head = %settlement.head_sha,
+                    error = %err,
+                );
+                return Err(WorkError::refused(err.to_string()));
+            }
+            tracing::info!(
+                event = "contribution_pull_reopened",
+                project = %settlement.project,
+                repository = %repo,
+                pull = pr,
+                head = %settlement.head_sha,
+            );
             reopen_superseded_decline(home, &settlement.project, repo, pr, &settlement.head_sha)?;
             return Ok(());
         }
+        tracing::info!(
+            event = "contribution_pull_closed",
+            project = %settlement.project,
+            repository = %repo,
+            pull = pr,
+            head = %settlement.head_sha,
+            reason = "declined",
+        );
     }
 
     mark_settlement_closed(
@@ -394,6 +458,7 @@ mod tests {
         comments: Mutex<Vec<ContributionComment>>,
         pulls: Mutex<VecDeque<ObservedContributionPull>>,
         state_actions: Mutex<Vec<PullStateAction>>,
+        fail_reopen: bool,
         posted: Mutex<Vec<String>>,
         delay_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     }
@@ -409,6 +474,7 @@ mod tests {
                 comments: Mutex::new(Vec::new()),
                 pulls: Mutex::new(pulls.into()),
                 state_actions: Mutex::new(Vec::new()),
+                fail_reopen: false,
                 posted: Mutex::new(Vec::new()),
                 delay_hook: None,
             }
@@ -573,6 +639,11 @@ mod tests {
                 .lock()
                 .map_err(|_| ContributionPortError::Unavailable("lock".into()))?;
             actions.push(action);
+            if self.fail_reopen && action == PullStateAction::Reopen {
+                return Err(ContributionPortError::Unavailable(
+                    "transient reopen failure".into(),
+                ));
+            }
             let q = self
                 .pulls
                 .lock()
@@ -875,11 +946,74 @@ mod tests {
             .map(|v| v.clone())
             .unwrap_or_default();
         assert_eq!(posted.len(), 1);
-        assert!(posted[0].contains(DELIVERED_SHA));
+        insta::assert_snapshot!(posted[0], @r"
+        <!-- instrukt:contribution:delivered:abababababababababababababababab:cccccccccccccccccccccccccccccccccccccccc -->
+        Delivered to `main` in [`cccccccccccccccccccccccccccccccccccccccc`](https://github.com/acme/demo/commit/cccccccccccccccccccccccccccccccccccccccc) (preserving adopted commit `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`).
+        ");
         let done = load_settlement_for_source(&home, &project, "acme/demo", 12)?
             .ok_or("missing done 12")?;
         assert_eq!(done.disposition_state, DispositionState::Delivered);
         assert_eq!(done.delivery_commit, Some(delivered_sha));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_reopen_after_displaced_decline_retains_settlement_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let project = ProjectSlug::parse("demo")?;
+        let head_a = CommitSha::parse(HEAD_A)?;
+        let head_b = CommitSha::parse(HEAD_B)?;
+        let base_a = CommitSha::parse(BASE_A)?;
+        let now: Timestamp = "2026-12-17T12:00:00Z".parse()?;
+        let clock = move || now;
+        let offer_13 = instrukt_core::ids::OfferId::parse("0000000000000013")?;
+        let cmp_13 = instrukt_core::ids::ComparisonDigest::parse(
+            "sha256:1313131313131313131313131313131313131313131313131313131313131313",
+        )?;
+        {
+            let mut db = StateDb::open(&home)?;
+            let tx = db.transaction()?;
+            insert_decline_settlement_in_tx(
+                &tx,
+                &home.state_db_file(),
+                &DeclineSettlementInput {
+                    project: &project,
+                    repository: "acme/demo",
+                    pull_request: 13,
+                    offer_id: &offer_13,
+                    comparison_digest: &cmp_13,
+                    head_sha: &head_a,
+                    comparison_base_sha: &base_a,
+                    target_branch: "main",
+                    source_url: "https://github.com/acme/demo/pull/13",
+                    contributor_login: "outsider",
+                    owner_actor: "owner-alice",
+                    decision_comment_key: "issuecomment:13",
+                    decision_comment_url: None,
+                    decision_writers: &["owner-alice".into()],
+                    decided_at: now,
+                    now,
+                },
+            )?;
+            tx.commit()?;
+        }
+        let mut port = StubContributionPort::new(vec![
+            pull_view(13, PullState::Open, &head_a),
+            pull_view(13, PullState::Closed, &head_b),
+        ]);
+        port.fail_reopen = true;
+        let settlement = load_settlement_for_source(&home, &project, "acme/demo", 13)?
+            .ok_or("missing settlement 13")?;
+        let err = reflect_one_settlement(&home, &port, &settlement, None, now, &clock);
+        assert!(
+            err.is_err(),
+            "reopen failure must be propagated instead of silently dropping the settlement"
+        );
+        let retained = load_settlement_for_source(&home, &project, "acme/demo", 13)?
+            .ok_or("settlement must stay in SQLite so the next pass retries reopen")?;
+        assert_eq!(retained.disposition_state, DispositionState::Pending);
         Ok(())
     }
 }

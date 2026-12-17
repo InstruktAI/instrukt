@@ -103,7 +103,7 @@ pub(crate) fn record_status(record: &TodoRecord) -> ShownStatus {
 }
 
 /// Safe outward projection of the initial adopted `input` artifact version
-/// (`project/instrukt/spec/feature/work/contribution-adoption`, SC-5):
+/// (`project/instrukt/spec/feature/work/contribution-adoption`):
 /// never replays raw contributed proposal Markdown onto GitHub issues, pull
 /// requests, or uploaded issue artifact versions. Names only verified source
 /// coordinates, adopted commit, owner decision attribution, and local input

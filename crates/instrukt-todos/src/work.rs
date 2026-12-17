@@ -69,6 +69,9 @@ pub use _attempts::{
     PriorSession, ReservedAttempt, StoppedChild, WorkspaceEntry, WorkspaceRequest,
 };
 pub use _contribution_github::WorkContributionGitHub;
+pub use _contribution_reflect::{
+    ADOPTED_MARKER_PREFIX, DECLINED_MARKER_PREFIX, DELIVERED_MARKER_PREFIX,
+};
 pub use _contributions::{DecisionCommand, parse_decision_command};
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
