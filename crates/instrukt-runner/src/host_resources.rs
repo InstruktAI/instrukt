@@ -598,14 +598,12 @@ mod tests {
         let occ = "b".repeat(64);
         let reference = format_alert_reference(&occ, &payload)?;
         assert!(reference.chars().count() <= MAX_ALERT_REFERENCE_CHARS);
-        assert!(reference.contains(&format!("occ={occ}")));
-        assert!(reference.contains("dev=16777234"));
-        assert!(reference.contains("root=home"));
-        assert!(reference.contains("avail=29.9GiB"));
-        assert!(reference.contains("floor=30.0GiB"));
-        assert!(reference.contains("partial=true"));
-        assert!(reference.contains("inspect=instrukt events status"));
         assert!(!reference.chars().any(char::is_control));
+        let normalized = reference.replace(&occ, "[OCCURRENCE_ID]");
+        insta::assert_snapshot!(
+            normalized,
+            @"disk-headroom occ=[OCCURRENCE_ID] dev=16777234 root=home avail=29.9GiB floor=30.0GiB top=project:0000000000000000:10.0GiB,project:0000000000000001:9.0GiB,project:0000000000000002:8.0GiB,project:0000000000000003:7.0GiB,project:0000000000000004:6.0GiB partial=true inspect=instrukt events status"
+        );
         Ok(())
     }
 
