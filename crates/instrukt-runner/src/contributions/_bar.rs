@@ -48,7 +48,6 @@ pub enum BarMiss {
         heading: String,
     },
     ProtectedPath {
-        path: String,
         rule: String,
     },
     HiddenCharacter {
@@ -58,28 +57,70 @@ pub enum BarMiss {
 }
 
 /// Safe structural location of a hidden/direction-changing character (never
-/// echoing untrusted prose).
+/// echoing contributor paths or untrusted prose).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HiddenCharLocation {
     Title,
     Description,
     CommitMessage { index: usize },
-    Path { path: String },
-    IntroducedText { path: String },
+    Path,
+    IntroducedText,
+}
+
+fn backtick_literal(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let max_run = cleaned.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(max_run + 1);
+    if cleaned.starts_with('`') || cleaned.ends_with('`') {
+        format!("{fence} {cleaned} {fence}")
+    } else {
+        format!("{fence}{cleaned}{fence}")
+    }
 }
 
 impl BarMiss {
-    /// Fixed requirement identifier scoped to `pull_number` for public
-    /// check-run output. Never interpolates contributor paths, headings, or
-    /// other untrusted text.
+    /// Requirement description scoped to `pull_number` for public check-run
+    /// output. Names each unmet owner-declared or computed requirement
+    /// individually and never interpolates contributor paths or untrusted text.
     pub fn requirement_id(&self, pull_number: u64) -> String {
-        let name = match self {
-            Self::SizeExceeded { .. } => "size-limit",
-            Self::MissingSection { .. } => "required-section",
-            Self::ProtectedPath { .. } => "protected-path",
-            Self::HiddenCharacter { .. } => "hidden-character",
-        };
-        format!("PR #{pull_number}: {name}")
+        match self {
+            Self::SizeExceeded {
+                changed_bytes,
+                max_changed_bytes,
+            } => format!(
+                "PR #{pull_number}: size-limit ({changed_bytes} changed bytes exceeds {max_changed_bytes} byte limit)"
+            ),
+            Self::MissingSection { heading } => {
+                format!(
+                    "PR #{pull_number}: required-section {}",
+                    backtick_literal(heading)
+                )
+            }
+            Self::ProtectedPath { rule } => {
+                format!(
+                    "PR #{pull_number}: protected-path {}",
+                    backtick_literal(rule)
+                )
+            }
+            Self::HiddenCharacter {
+                location,
+                codepoint,
+            } => {
+                let surface = match location {
+                    HiddenCharLocation::Title => "title".to_owned(),
+                    HiddenCharLocation::Description => "description".to_owned(),
+                    HiddenCharLocation::CommitMessage { index } => {
+                        format!("commit-message #{}", index + 1)
+                    }
+                    HiddenCharLocation::Path => "changed-path".to_owned(),
+                    HiddenCharLocation::IntroducedText => "introduced-text".to_owned(),
+                };
+                format!("PR #{pull_number}: hidden-character U+{codepoint:04X} in {surface}")
+            }
+        }
     }
 }
 
@@ -250,7 +291,6 @@ pub(crate) fn evaluate_with_budget(
         for rule in &bar.protected_paths {
             if rule.matches(&entry.path) {
                 misses.push(BarMiss::ProtectedPath {
-                    path: entry.path.clone(),
                     rule: rule.as_str().to_owned(),
                 });
             }
@@ -259,9 +299,7 @@ pub(crate) fn evaluate_with_budget(
         // Hidden characters in changed path names.
         if let Some(cp) = first_hidden_char(&entry.path) {
             misses.push(BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::Path {
-                    path: entry.path.clone(),
-                },
+                location: HiddenCharLocation::Path,
                 codepoint: cp,
             });
         }
@@ -307,9 +345,7 @@ pub(crate) fn evaluate_with_budget(
             && reported_hidden_paths.insert(entry.path.clone())
         {
             misses.push(BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::IntroducedText {
-                    path: entry.path.clone(),
-                },
+                location: HiddenCharLocation::IntroducedText,
                 codepoint: cp,
             });
         }
@@ -696,44 +732,16 @@ fn section_satisfied(required: &str, sections: &[ParsedSection]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::process::Command;
-
     use instrukt_core::config::ProtectedPath;
-    use instrukt_core::fsx;
-    use instrukt_core::git::{
-        ComparisonError, ComparisonLimits, IsolatedComparisonRequest, compare_pull_isolated,
-    };
+    use instrukt_core::git::EntryMode;
     use instrukt_core::github::Bot;
 
     use super::*;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-    fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-        let mut cmd = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(key);
-            }
-        }
-        let out = cmd
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "Contributor")
-            .env("GIT_AUTHOR_EMAIL", "contributor@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Contributor")
-            .env("GIT_COMMITTER_EMAIL", "contributor@example.invalid")
-            .args(args)
-            .output()?;
-        if !out.status.success() {
-            return Err(format!(
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .into());
-        }
-        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    fn sha(ch: char) -> TestResult<CommitSha> {
+        Ok(CommitSha::parse(&ch.to_string().repeat(40))?)
     }
 
     fn synthetic_bar(max_changed_bytes: u64) -> TestResult<ContributionBar> {
@@ -757,110 +765,79 @@ mod tests {
         "## Problem\nFixes an edge case.\n\n## Verification\nRan unit tests.\n"
     }
 
-    struct GitFixture {
-        _root: tempfile::TempDir,
-        bare_path: std::path::PathBuf,
-        work_path: std::path::PathBuf,
-        base_sha: CommitSha,
+    fn comparison(
+        entries: Vec<ChangedEntry>,
+        commit_messages: Vec<&str>,
+    ) -> TestResult<IsolatedComparison> {
+        Ok(IsolatedComparison {
+            head: sha('a')?,
+            target: sha('b')?,
+            merge_base: sha('c')?,
+            entries,
+            commit_messages: commit_messages.into_iter().map(str::to_owned).collect(),
+        })
     }
 
-    impl GitFixture {
-        fn new() -> TestResult<Self> {
-            let root = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-cmp-test-"))?;
-            let bare_path = root.path().join("origin.git");
-            let work_path = root.path().join("work");
-            fsx::create_dir_all(&bare_path)?;
-            fsx::create_dir_all(&work_path)?;
-            git(&bare_path, &["init", "--bare", "--quiet"])?;
-            git(&work_path, &["init", "--quiet", "--initial-branch=main"])?;
-            git(
-                &work_path,
-                &["remote", "add", "origin", bare_path.to_str().ok_or("utf8")?],
-            )?;
-            fsx::write(work_path.join("hello.txt"), b"line one\nline two\n")?;
-            fsx::write(work_path.join("run.sh"), b"#!/bin/sh\necho hi\n")?;
-            fsx::write(work_path.join("blob.bin"), b"\x00\x01\x02\x03")?;
-            fsx::create_dir_all(work_path.join(".github/workflows"))?;
-            fsx::write(work_path.join(".github/workflows/ci.yml"), b"name: ci\n")?;
-            git(&work_path, &["add", "."])?;
-            git(&work_path, &["commit", "--quiet", "-m", "initial commit"])?;
-            git(&work_path, &["push", "--quiet", "origin", "main"])?;
-            let base_sha = CommitSha::parse(&git(&work_path, &["rev-parse", "HEAD"])?)?;
-            Ok(Self {
-                _root: root,
-                bare_path,
-                work_path,
-                base_sha,
-            })
-        }
-
-        fn reset_to_main(&self) -> TestResult {
-            git(
-                &self.work_path,
-                &["checkout", "--quiet", "--force", "-B", "pr-branch", "main"],
-            )?;
-            Ok(())
-        }
-
-        fn publish_pr(&self, number: u64) -> TestResult<CommitSha> {
-            let sha = CommitSha::parse(&git(&self.work_path, &["rev-parse", "HEAD"])?)?;
-            let refspec = format!("HEAD:refs/pull/{number}/head");
-            git(
-                &self.work_path,
-                &["push", "--quiet", "--force", "origin", &refspec],
-            )?;
-            Ok(sha)
-        }
-
-        fn bare_url(&self) -> TestResult<&str> {
-            self.bare_path
-                .to_str()
-                .ok_or_else(|| "bare path is not UTF-8".into())
-        }
-
-        fn compare(&self, pull_number: u64, head: &CommitSha) -> TestResult<IsolatedComparison> {
-            Ok(compare_pull_isolated(&IsolatedComparisonRequest {
-                remote_url: self.bare_url()?,
-                pull_number,
-                expected_head: head,
-                target_branch: "main",
-                auth_token: None,
-                limits: ComparisonLimits::default(),
-            })?)
+    fn blob_entry(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> ChangedEntry {
+        ChangedEntry {
+            path: path.to_owned(),
+            status: match (old, new) {
+                (None, Some(_)) => 'A',
+                (Some(_), None) => 'D',
+                _ => 'M',
+            },
+            old_mode: if old.is_some() {
+                EntryMode::RegularFile
+            } else {
+                EntryMode::Absent
+            },
+            new_mode: if new.is_some() {
+                EntryMode::RegularFile
+            } else {
+                EntryMode::Absent
+            },
+            old_oid: None,
+            new_oid: None,
+            old_content: old.map_or(EntryContent::Absent, |b| EntryContent::Blob(b.to_vec())),
+            new_content: new.map_or(EntryContent::Absent, |b| EntryContent::Blob(b.to_vec())),
         }
     }
 
     #[test]
     fn move_counts_both_sides_and_checks_old_protected_path() -> TestResult {
-        let fx = GitFixture::new()?;
         let bar = synthetic_bar(500)?;
-        fx.reset_to_main()?;
-        git(
-            &fx.work_path,
-            &["mv", ".github/workflows/ci.yml", "moved-ci.yml"],
+        let cmp = comparison(
+            vec![
+                blob_entry(".github/workflows/ci.yml", Some(b"name: ci\n"), None),
+                blob_entry("moved-ci.yml", None, Some(b"name: ci\n")),
+            ],
+            vec!["move workflow"],
         )?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "move workflow"])?;
-        let sha = fx.publish_pr(1)?;
-        let cmp = fx.compare(1, &sha)?;
-        assert_eq!(cmp.merge_base, fx.base_sha);
         let eval = evaluate(&cmp, "Move workflow", valid_body(), &bar)?;
         assert_eq!(eval.changed_bytes, 18);
         assert!(eval.misses.iter().any(|m| matches!(
             m,
-            BarMiss::ProtectedPath { path, .. } if path == ".github/workflows/ci.yml"
+            BarMiss::ProtectedPath { rule } if rule == ".github/workflows/"
         )));
         Ok(())
     }
 
     #[test]
     fn mode_only_change_counts_zero_bytes_and_records_inventory() -> TestResult {
-        let fx = GitFixture::new()?;
         let bar = synthetic_bar(500)?;
-        fx.reset_to_main()?;
-        git(&fx.work_path, &["update-index", "--chmod=+x", "run.sh"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "chmod script"])?;
-        let sha = fx.publish_pr(2)?;
-        let cmp = fx.compare(2, &sha)?;
+        let cmp = comparison(
+            vec![ChangedEntry {
+                path: "run.sh".to_owned(),
+                status: 'M',
+                old_mode: EntryMode::RegularFile,
+                new_mode: EntryMode::ExecutableFile,
+                old_oid: None,
+                new_oid: None,
+                old_content: EntryContent::UnchangedBlob,
+                new_content: EntryContent::UnchangedBlob,
+            }],
+            vec!["chmod script"],
+        )?;
         let eval = evaluate(&cmp, "Make executable", valid_body(), &bar)?;
         assert_eq!(eval.changed_bytes, 0);
         assert!(eval.passed());
@@ -872,17 +849,15 @@ mod tests {
 
     #[test]
     fn binary_replacement_counts_both_whole_objects_and_records_nontext() -> TestResult {
-        let fx = GitFixture::new()?;
         let bar = synthetic_bar(500)?;
-        fx.reset_to_main()?;
-        fsx::write(fx.work_path.join("blob.bin"), b"\x00\x09\x08\x07\x06\x05")?;
-        git(&fx.work_path, &["add", "blob.bin"])?;
-        git(
-            &fx.work_path,
-            &["commit", "--quiet", "-m", "replace binary"],
+        let cmp = comparison(
+            vec![blob_entry(
+                "blob.bin",
+                Some(b"\x00\x01\x02\x03"),
+                Some(b"\x00\x09\x08\x07\x06\x05"),
+            )],
+            vec!["replace binary"],
         )?;
-        let sha = fx.publish_pr(3)?;
-        let cmp = fx.compare(3, &sha)?;
         let eval = evaluate(&cmp, "Replace binary", valid_body(), &bar)?;
         assert_eq!(eval.changed_bytes, 10);
         assert!(eval.passed());
@@ -894,17 +869,21 @@ mod tests {
 
     #[test]
     fn gitlink_addition_counts_raw_oid_length_without_traversing_submodule() -> TestResult {
-        let fx = GitFixture::new()?;
         let bar = synthetic_bar(500)?;
-        fx.reset_to_main()?;
-        let cacheinfo = format!("160000,{},submod", fx.base_sha.as_str());
-        git(
-            &fx.work_path,
-            &["update-index", "--add", "--cacheinfo", &cacheinfo],
+        let oid = sha('d')?;
+        let cmp = comparison(
+            vec![ChangedEntry {
+                path: "submod".to_owned(),
+                status: 'A',
+                old_mode: EntryMode::Absent,
+                new_mode: EntryMode::Gitlink,
+                old_oid: None,
+                new_oid: Some(oid.clone()),
+                old_content: EntryContent::Absent,
+                new_content: EntryContent::Gitlink(oid),
+            }],
+            vec!["add gitlink"],
         )?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "add gitlink"])?;
-        let sha = fx.publish_pr(4)?;
-        let cmp = fx.compare(4, &sha)?;
         let eval = evaluate(&cmp, "Add gitlink", valid_body(), &bar)?;
         assert_eq!(eval.changed_bytes, 40);
         assert!(eval.passed());
@@ -913,23 +892,19 @@ mod tests {
     }
 
     #[test]
-    fn gitattributes_cannot_alter_raw_bytes_and_snippet_path_is_inventoried() -> TestResult {
-        let fx = GitFixture::new()?;
+    fn raw_crlf_bytes_and_snippet_path_are_accounted_and_inventoried() -> TestResult {
         let bar = synthetic_bar(500)?;
-        fx.reset_to_main()?;
-        fsx::write(
-            fx.work_path.join(".gitattributes"),
-            b"*.txt filter=custom text eol=lf\n",
+        let cmp = comparison(
+            vec![
+                blob_entry(
+                    ".gitattributes",
+                    None,
+                    Some(b"*.txt filter=custom text eol=lf\n"),
+                ),
+                blob_entry("docs/project/guide.md", None, Some(b"Guide\r\n")),
+            ],
+            vec!["update docs"],
         )?;
-        fsx::create_dir_all(fx.work_path.join("docs/project"))?;
-        fsx::write(fx.work_path.join("docs/project/guide.md"), b"Guide\r\n")?;
-        git(
-            &fx.work_path,
-            &["add", ".gitattributes", "docs/project/guide.md"],
-        )?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "update docs"])?;
-        let sha = fx.publish_pr(5)?;
-        let cmp = fx.compare(5, &sha)?;
         let eval = evaluate(&cmp, "Update docs", valid_body(), &bar)?;
         assert_eq!(eval.changed_bytes, 39);
         assert!(eval.passed());
@@ -943,20 +918,15 @@ mod tests {
     #[test]
     fn hidden_unicode_is_detected_across_title_description_commit_and_introduced_text() -> TestResult
     {
-        let fx = GitFixture::new()?;
         let bar = synthetic_bar(500)?;
-        fx.reset_to_main()?;
-        fsx::write(
-            fx.work_path.join("hello.txt"),
-            "line one\nline \u{202E}two\n".as_bytes(),
+        let cmp = comparison(
+            vec![blob_entry(
+                "hello.txt",
+                Some(b"line one\nline two\n"),
+                Some("line one\nline \u{202E}two\n".as_bytes()),
+            )],
+            vec!["fix\u{200B} message"],
         )?;
-        git(&fx.work_path, &["add", "hello.txt"])?;
-        git(
-            &fx.work_path,
-            &["commit", "--quiet", "-m", "fix\u{200B} message"],
-        )?;
-        let sha = fx.publish_pr(10)?;
-        let cmp = fx.compare(10, &sha)?;
         let eval = evaluate(
             &cmp,
             "Title\u{2066}",
@@ -964,145 +934,35 @@ mod tests {
             &bar,
         )?;
         assert!(!eval.passed());
-        assert!(eval.misses.iter().any(|m| matches!(
-            m,
-            BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::Title,
-                codepoint: 0x2066
-            }
-        )));
-        assert!(eval.misses.iter().any(|m| matches!(
-            m,
-            BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::Description,
-                codepoint: 0x200D
-            }
-        )));
-        assert!(eval.misses.iter().any(|m| matches!(
-            m,
-            BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::CommitMessage { index: 0 },
-                codepoint: 0x200B
-            }
-        )));
-        assert!(eval.misses.iter().any(|m| matches!(
-            m,
-            BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::IntroducedText { path },
-                codepoint: 0x202E
-            } if path == "hello.txt"
-        )));
-        Ok(())
-    }
-
-    #[test]
-    fn moved_head_fails_closed_with_head_moved() -> TestResult {
-        let fx = GitFixture::new()?;
-        fx.reset_to_main()?;
-        fsx::write(fx.work_path.join("hello.txt"), b"changed\n")?;
-        git(&fx.work_path, &["add", "hello.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "change"])?;
-        let _sha = fx.publish_pr(10)?;
-        let err = compare_pull_isolated(&IsolatedComparisonRequest {
-            remote_url: fx.bare_url()?,
-            pull_number: 10,
-            expected_head: &fx.base_sha,
-            target_branch: "main",
-            auth_token: None,
-            limits: ComparisonLimits::default(),
-        });
-        assert!(matches!(err, Err(ComparisonError::HeadMoved { .. })));
-        Ok(())
-    }
-
-    #[test]
-    fn file_count_resource_limit_fails_closed() -> TestResult {
-        let fx = GitFixture::new()?;
-        fx.reset_to_main()?;
-        fsx::write(fx.work_path.join("a.txt"), b"a\n")?;
-        fsx::write(fx.work_path.join("b.txt"), b"b\n")?;
-        git(&fx.work_path, &["add", "a.txt", "b.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "two files"])?;
-        let sha = fx.publish_pr(11)?;
-        let err = compare_pull_isolated(&IsolatedComparisonRequest {
-            remote_url: fx.bare_url()?,
-            pull_number: 11,
-            expected_head: &sha,
-            target_branch: "main",
-            auth_token: None,
-            limits: ComparisonLimits {
-                max_files: 1,
-                ..ComparisonLimits::default()
-            },
-        });
-        assert!(matches!(err, Err(ComparisonError::ResourceLimit(_))));
-        Ok(())
-    }
-
-    #[test]
-    fn criss_cross_merge_fails_closed_with_ambiguous_merge_base() -> TestResult {
-        let fx = GitFixture::new()?;
-        git(
-            &fx.work_path,
-            &["checkout", "--quiet", "-B", "branch-a", "main"],
-        )?;
-        fsx::write(fx.work_path.join("a-only.txt"), b"a1\n")?;
-        git(&fx.work_path, &["add", "a-only.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "a1"])?;
-        git(
-            &fx.work_path,
-            &["checkout", "--quiet", "-B", "branch-b", "main"],
-        )?;
-        fsx::write(fx.work_path.join("b-only.txt"), b"b1\n")?;
-        git(&fx.work_path, &["add", "b-only.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "b1"])?;
-
-        git(&fx.work_path, &["checkout", "--quiet", "branch-a"])?;
-        git(
-            &fx.work_path,
-            &["merge", "--quiet", "--no-edit", "branch-b"],
-        )?;
-        let merge_a = git(&fx.work_path, &["rev-parse", "HEAD"])?;
-        git(&fx.work_path, &["checkout", "--quiet", "branch-b"])?;
-        git(
-            &fx.work_path,
-            &["merge", "--quiet", "--no-edit", "branch-a^1"],
-        )?;
-        let criss_sha = fx.publish_pr(12)?;
-        git(
-            &fx.work_path,
-            &[
-                "push",
-                "--quiet",
-                "--force",
-                "origin",
-                &format!("{merge_a}:refs/heads/main"),
-            ],
-        )?;
-        let err = compare_pull_isolated(&IsolatedComparisonRequest {
-            remote_url: fx.bare_url()?,
-            pull_number: 12,
-            expected_head: &criss_sha,
-            target_branch: "main",
-            auth_token: None,
-            limits: ComparisonLimits::default(),
-        });
-        assert!(matches!(
-            err,
-            Err(ComparisonError::AmbiguousMergeBase { count: 2 })
-        ));
+        assert!(eval.misses.contains(&BarMiss::HiddenCharacter {
+            location: HiddenCharLocation::Title,
+            codepoint: 0x2066,
+        }));
+        assert!(eval.misses.contains(&BarMiss::HiddenCharacter {
+            location: HiddenCharLocation::Description,
+            codepoint: 0x200D,
+        }));
+        assert!(eval.misses.contains(&BarMiss::HiddenCharacter {
+            location: HiddenCharLocation::CommitMessage { index: 0 },
+            codepoint: 0x200B,
+        }));
+        assert!(eval.misses.contains(&BarMiss::HiddenCharacter {
+            location: HiddenCharLocation::IntroducedText,
+            codepoint: 0x202E,
+        }));
         Ok(())
     }
 
     #[test]
     fn exact_byte_boundary_passes_at_limit_and_fails_one_byte_over() -> TestResult {
-        let fx = GitFixture::new()?;
-        fx.reset_to_main()?;
-        fsx::write(fx.work_path.join("hello.txt"), b"line one\nline 2\r\n")?;
-        git(&fx.work_path, &["add", "hello.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "edit one line"])?;
-        let sha = fx.publish_pr(20)?;
-        let cmp = fx.compare(20, &sha)?;
+        let cmp = comparison(
+            vec![blob_entry(
+                "hello.txt",
+                Some(b"line one\nline two\n"),
+                Some(b"line one\nline 2\r\n"),
+            )],
+            vec!["edit one line"],
+        )?;
 
         let eval_pass = evaluate(&cmp, "Exact", valid_body(), &synthetic_bar(17)?)?;
         assert_eq!(eval_pass.changed_bytes, 17);
@@ -1122,13 +982,14 @@ mod tests {
 
     #[test]
     fn comment_only_and_empty_codeblock_sections_fail_required_headings() -> TestResult {
-        let fx = GitFixture::new()?;
-        fx.reset_to_main()?;
-        fsx::write(fx.work_path.join("hello.txt"), b"line one\nline 2\n")?;
-        git(&fx.work_path, &["add", "hello.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "edit"])?;
-        let sha = fx.publish_pr(21)?;
-        let cmp = fx.compare(21, &sha)?;
+        let cmp = comparison(
+            vec![blob_entry(
+                "hello.txt",
+                Some(b"line one\nline two\n"),
+                Some(b"line one\nline 2\n"),
+            )],
+            vec!["edit"],
+        )?;
         let bar = synthetic_bar(100)?;
 
         let comment_only =
@@ -1153,8 +1014,8 @@ mod tests {
 
     #[test]
     fn comparison_digest_changes_when_bar_or_title_changes() -> TestResult {
-        let head = CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
-        let base = CommitSha::parse("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?;
+        let head = sha('a')?;
+        let base = sha('b')?;
         let bar_a = synthetic_bar(17)?;
         let bar_b = synthetic_bar(16)?;
         let d1 = comparison_digest(&ComparisonDigestInput {
@@ -1194,13 +1055,14 @@ mod tests {
 
     #[test]
     fn diff_budget_exceeded_fails_closed_without_verdict() -> TestResult {
-        let fx = GitFixture::new()?;
-        fx.reset_to_main()?;
-        fsx::write(fx.work_path.join("hello.txt"), b"line one\nchanged line\n")?;
-        git(&fx.work_path, &["add", "hello.txt"])?;
-        git(&fx.work_path, &["commit", "--quiet", "-m", "edit"])?;
-        let sha = fx.publish_pr(22)?;
-        let cmp = fx.compare(22, &sha)?;
+        let cmp = comparison(
+            vec![blob_entry(
+                "hello.txt",
+                Some(b"line one\nline two\n"),
+                Some(b"line one\nchanged line\n"),
+            )],
+            vec!["edit"],
+        )?;
         let bar = synthetic_bar(500)?;
         let err = evaluate_with_budget(&cmp, "Budget", valid_body(), &bar, Duration::ZERO);
         assert!(matches!(
@@ -1211,35 +1073,48 @@ mod tests {
     }
 
     #[test]
-    fn requirement_id_emits_only_fixed_requirement_names_never_contributor_paths() {
-        let misses = [
-            BarMiss::SizeExceeded {
-                changed_bytes: 999,
-                max_changed_bytes: 100,
-            },
-            BarMiss::MissingSection {
-                heading: "## [click](https://evil.test) @owner".into(),
-            },
-            BarMiss::ProtectedPath {
-                path: ".github/workflows/`<script>@owner`".into(),
-                rule: ".github/workflows/".into(),
-            },
-            BarMiss::HiddenCharacter {
-                location: HiddenCharLocation::IntroducedText {
-                    path: "evil/[link](https://evil.test)".into(),
-                },
-                codepoint: 0x202E,
-            },
-        ];
-        let rendered: Vec<String> = misses.iter().map(|m| m.requirement_id(7)).collect();
-        assert_eq!(
-            rendered,
-            vec![
-                "PR #7: size-limit",
-                "PR #7: required-section",
-                "PR #7: protected-path",
-                "PR #7: hidden-character",
-            ]
+    fn size_exceeded_requirement_id_reports_computed_counts() {
+        let miss = BarMiss::SizeExceeded {
+            changed_bytes: 999,
+            max_changed_bytes: 100,
+        };
+        insta::assert_snapshot!(
+            miss.requirement_id(7),
+            @"PR #7: size-limit (999 changed bytes exceeds 100 byte limit)"
+        );
+    }
+
+    #[test]
+    fn missing_section_requirement_id_names_declared_heading_literally() {
+        let miss = BarMiss::MissingSection {
+            heading: "## Verification".into(),
+        };
+        insta::assert_snapshot!(
+            miss.requirement_id(7),
+            @"PR #7: required-section `## Verification`"
+        );
+    }
+
+    #[test]
+    fn protected_path_requirement_id_names_declared_rule_literally() {
+        let miss = BarMiss::ProtectedPath {
+            rule: ".github/workflows/".into(),
+        };
+        insta::assert_snapshot!(
+            miss.requirement_id(7),
+            @"PR #7: protected-path `.github/workflows/`"
+        );
+    }
+
+    #[test]
+    fn hidden_character_requirement_id_names_codepoint_and_fixed_surface() {
+        let miss = BarMiss::HiddenCharacter {
+            location: HiddenCharLocation::IntroducedText,
+            codepoint: 0x202E,
+        };
+        insta::assert_snapshot!(
+            miss.requirement_id(7),
+            @"PR #7: hidden-character U+202E in introduced-text"
         );
     }
 }

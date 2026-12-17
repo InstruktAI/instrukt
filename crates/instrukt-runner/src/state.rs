@@ -26,9 +26,11 @@ use instrukt_core::state_db::rusqlite::{Connection, Transaction};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead, StoreError};
 
 pub use _contributions::{
-    ContributionObservationRecord, CurrentContributionOffer, PublishedOffer,
+    CONTRIBUTION_CHECK_KEY_PREFIX, ContributionObservationRecord, CurrentContributionOffer,
+    PublishedContributionCheck, PublishedOffer, contribution_check_key,
     contribution_observation_key, current_contribution_offer_in_tx,
-    delete_contribution_observation, load_project_contribution_observations,
+    delete_contribution_observation, load_project_contribution_checks,
+    load_project_contribution_observations, upsert_contribution_check,
     upsert_contribution_observation,
 };
 pub use _read_heads::{

@@ -58,9 +58,9 @@ fn contributor_corrects_missing_requirements() -> TestResult {
     let normalized_summary = summary.replace(&format!("PR #{pr_number}"), "PR #<NUM>");
     insta::assert_snapshot!(normalized_summary, @r"
     Unmet mechanical contribution-bar requirements:
-    - PR #<NUM>: hidden-character
-    - PR #<NUM>: protected-path
-    - PR #<NUM>: required-section
+    - PR #<NUM>: hidden-character U+202E in introduced-text
+    - PR #<NUM>: protected-path `instrukt.yaml`
+    - PR #<NUM>: required-section `## Verification`
     ");
     assert_eq!(
         project.model.request_count(),
@@ -479,5 +479,90 @@ fn owners_receive_advice_then_a_fresh_flag() -> TestResult {
         decline <HEAD> <OFFER>
     ");
 
+    Ok(())
+}
+
+#[test]
+fn repeated_incomplete_outside_head_and_new_neutral_head_publish_once() -> TestResult {
+    let mut project = ContributionProject::opted_in(true, 500)?;
+
+    // 1. Seed an outside PR whose head SHA is not yet present at refs/pull/<n>/head
+    //    so isolated comparison fails closed as incomplete on every sweep.
+    let stale_head = "9999999999999999999999999999999999999999";
+    project
+        .github
+        .set_branch(REPOSITORY, "missing-ref-branch", stale_head)?;
+    let _incomplete_pr = project.github.seed_pull(
+        REPOSITORY,
+        instrukt_test_support::github::PullSeed {
+            title: "Incomplete outside PR".into(),
+            head: "missing-ref-branch".into(),
+            base: "main".into(),
+            login: Some("outsider-inc".into()),
+            association: Some("FIRST_TIME_CONTRIBUTOR".into()),
+            fork: Some("outsider-inc/contrib-demo".into()),
+            ..Default::default()
+        },
+    )?;
+
+    // 2. Also seed a trusted same-repo PR whose head needs a single neutral check run.
+    let neutral_head = "8888888888888888888888888888888888888888";
+    project
+        .github
+        .set_branch(REPOSITORY, "trusted-branch", neutral_head)?;
+    let _trusted_pr = project.github.seed_pull(
+        REPOSITORY,
+        instrukt_test_support::github::PullSeed {
+            title: "Trusted internal PR".into(),
+            head: "trusted-branch".into(),
+            base: "main".into(),
+            login: Some("maintainer".into()),
+            association: Some("MEMBER".into()),
+            ..Default::default()
+        },
+    )?;
+
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse()?;
+    project.tick_at(t0);
+
+    let inc_runs_0 = project.github.check_runs_for(REPOSITORY, stale_head)?;
+    assert_eq!(inc_runs_0.len(), 1, "first incomplete pass creates one run");
+    assert_eq!(inc_runs_0[0]["status"].as_str(), Some("in_progress"));
+
+    let neutral_runs_0 = project.github.check_runs_for(REPOSITORY, neutral_head)?;
+    assert_eq!(
+        neutral_runs_0.len(),
+        1,
+        "first neutral pass creates one run"
+    );
+    assert_eq!(neutral_runs_0[0]["conclusion"].as_str(), Some("neutral"));
+    let pre_list_for_neutral = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|r| {
+            r.method == "GET"
+                && r.path
+                    .contains(&format!("/commits/{neutral_head}/check-runs"))
+        })
+        .count();
+    assert_eq!(
+        pre_list_for_neutral, 0,
+        "new neutral head must publish via one POST with zero prior check-runs GETs"
+    );
+
+    // 3. Second sweep while the outside head stays incomplete must NOT create a
+    //    duplicate check run on stale_head or re-publish neutral_head.
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+
+    let inc_runs_1 = project.github.check_runs_for(REPOSITORY, stale_head)?;
+    assert_eq!(
+        inc_runs_1.len(),
+        1,
+        "repeated incomplete sweeps must reuse the persisted run without duplicate POSTs"
+    );
+    let neutral_runs_1 = project.github.check_runs_for(REPOSITORY, neutral_head)?;
+    assert_eq!(neutral_runs_1.len(), 1);
     Ok(())
 }

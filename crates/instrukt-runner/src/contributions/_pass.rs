@@ -12,7 +12,7 @@ use jiff::Timestamp;
 
 use super::_advice::{self, AdviceRunContext};
 use super::_bar::{ComparisonDigestInput, comparison_digest};
-use super::_checks::{self, CheckPublishContext, NEUTRAL_HEAD_KEY_PREFIX};
+use super::_checks::{self, CheckPublishContext};
 use super::_comparison::{
     ClassificationContext, ComparedContribution, ContributionPullClass, OutsidePullCandidate,
     classify_pull, compare_candidate,
@@ -21,8 +21,9 @@ use crate::interfaces::{ContributionGitHub, ContributionScreening};
 use crate::review::PullObservation;
 use crate::runner::{Considered, RoundTrigger, RunnerContext};
 use crate::state::{
-    ContributionObservationRecord, ReadSubjectKind, RunnerState, contribution_observation_key,
-    delete_contribution_observation, load_project_contribution_observations, load_read_heads,
+    ContributionObservationRecord, PublishedContributionCheck, ReadSubjectKind, RunnerState,
+    contribution_check_key, contribution_observation_key, delete_contribution_observation,
+    load_project_contribution_checks, load_project_contribution_observations, load_read_heads,
     prune_read_heads, read_heads_need_prune, upsert_contribution_observation,
 };
 
@@ -38,6 +39,7 @@ pub(crate) struct PreparedContributions {
     pub(crate) bar: Option<ContributionBar>,
     pub(crate) cached_observation: Option<PullObservation>,
     pub(crate) persisted: BTreeMap<u64, ContributionObservationRecord>,
+    pub(crate) published_checks: BTreeMap<CommitSha, PublishedContributionCheck>,
     pub(crate) read_heads: BTreeMap<(ReadSubjectKind, String), CommitSha>,
 }
 
@@ -49,6 +51,7 @@ impl PreparedContributions {
             bar: None,
             cached_observation: None,
             persisted: BTreeMap::new(),
+            published_checks: BTreeMap::new(),
             read_heads: BTreeMap::new(),
         }
     }
@@ -83,7 +86,7 @@ pub(crate) struct ContributionPassResult {
 
 /// Pure local preparation (zero GitHub HTTP, zero credentials): checks whether
 /// this computer serves outside contribution intake for `considered`, restores
-/// durable current coordinates from `contribution_observations` and `read_heads`,
+/// durable current coordinates from `read_heads` (`ReadSubjectKind::Contribution`),
 /// and decides whether GitHub work is owed on this round.
 pub(crate) fn prepare(
     cx: &RunnerContext<'_>,
@@ -127,6 +130,18 @@ pub(crate) fn prepare(
     }
 
     let persisted = load_persisted_for_repo(state, &considered.project.slug, repository);
+    let (published_checks, checks_unreadable) =
+        match load_project_contribution_checks(state, &considered.project.slug, repository) {
+            Ok(checks) => (checks, false),
+            Err(error) => {
+                tracing::warn!(
+                    event = "contribution_checks_unreadable",
+                    project = %considered.project.slug,
+                    error = %error
+                );
+                (BTreeMap::new(), true)
+            }
+        };
     let (read_heads, read_heads_unreadable) = match load_read_heads(state, &considered.project.slug)
     {
         Ok(heads) => (heads, false),
@@ -141,10 +156,10 @@ pub(crate) fn prepare(
     };
     let candidate_needs_neutral = candidate.is_some_and(|sha| {
         !persisted.values().any(|rec| &rec.head_sha == sha)
-            && read_heads.get(&(
-                ReadSubjectKind::Contribution,
-                format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"),
-            )) != Some(sha)
+            && published_checks
+                .get(sha)
+                .and_then(|c| c.conclusion.as_deref())
+                != Some("neutral")
     });
     let trigger_owed = trigger.sweep
         || !trigger.notices.pull_requests.is_empty()
@@ -152,6 +167,7 @@ pub(crate) fn prepare(
         || !trigger.owed.contribution_pulls.is_empty()
         || trigger.owed.contributions_readiness_unmet
         || read_heads_unreadable
+        || checks_unreadable
         || candidate_needs_neutral;
 
     if trigger_owed {
@@ -161,6 +177,7 @@ pub(crate) fn prepare(
             bar: Some((**bar).clone()),
             cached_observation: None,
             persisted,
+            published_checks,
             read_heads,
         };
     }
@@ -180,6 +197,7 @@ pub(crate) fn prepare(
                 bar: Some((**bar).clone()),
                 cached_observation: None,
                 persisted,
+                published_checks,
                 read_heads,
             };
         }
@@ -192,7 +210,7 @@ pub(crate) fn prepare(
         bar,
         &cached_observation,
         &persisted,
-        &read_heads,
+        &published_checks,
     );
 
     PreparedContributions {
@@ -201,6 +219,7 @@ pub(crate) fn prepare(
         bar: Some((**bar).clone()),
         cached_observation: Some(cached_observation),
         persisted,
+        published_checks,
         read_heads,
     }
 }
@@ -234,7 +253,7 @@ fn cached_needs_work(
     bar: &ContributionBar,
     observation: &PullObservation,
     persisted: &BTreeMap<u64, ContributionObservationRecord>,
-    read_heads: &BTreeMap<(ReadSubjectKind, String), CommitSha>,
+    published_checks: &BTreeMap<CommitSha, PublishedContributionCheck>,
 ) -> bool {
     let Some(port) = port else {
         return false;
@@ -285,10 +304,10 @@ fn cached_needs_work(
     }
     non_outside_heads.iter().any(|sha| {
         !persisted.values().any(|rec| &rec.head_sha == sha)
-            && read_heads.get(&(
-                ReadSubjectKind::Contribution,
-                format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"),
-            )) != Some(sha)
+            && published_checks
+                .get(sha)
+                .and_then(|c| c.conclusion.as_deref())
+                != Some("neutral")
     })
 }
 
@@ -335,9 +354,9 @@ pub(crate) struct ContributionPassInputs<'a> {
 
 /// Executes outside-contribution classification, checkout-free isolated
 /// comparison, project-App check-run publication, and owner-advice publication
-/// over the shared `PullObservation`, updating `contribution_observations` and
-/// `read_heads` (`ReadSubjectKind::Contribution`) and leaving unresolved or
-/// incomplete pull requests owed.
+/// over the shared `PullObservation`, updating `read_heads`
+/// (`ReadSubjectKind::Contribution`) and leaving unresolved or incomplete pull
+/// requests owed.
 pub(crate) fn pass(
     inputs: &ContributionPassInputs<'_>,
     mut prepared: PreparedContributions,
@@ -474,16 +493,24 @@ pub(crate) fn pass(
         trigger.owed.contribution_pulls.remove(&stale_pr);
     }
 
-    // Build live `read_heads` keys (both active outside PR coordinates and active neutral heads).
+    // Build live `read_heads` keys (active outside PR coordinates and active per-SHA check records).
     let mut live_keys: BTreeSet<String> = active_outside
         .keys()
         .map(|pr| contribution_observation_key(repository, *pr))
         .collect();
+    for cand_pr in active_outside.values() {
+        live_keys.insert(contribution_check_key(repository, &cand_pr.head));
+    }
+    for (_, sha_opt, _) in &result.unresolved_pull_shas {
+        if let Some(sha) = sha_opt {
+            live_keys.insert(contribution_check_key(repository, sha));
+        }
+    }
     for sha in &result.non_outside_heads {
-        live_keys.insert(format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"));
+        live_keys.insert(contribution_check_key(repository, sha));
     }
     if let Some(cand) = candidate {
-        live_keys.insert(format!("{NEUTRAL_HEAD_KEY_PREFIX}{cand}"));
+        live_keys.insert(contribution_check_key(repository, cand));
     }
     if read_heads_need_prune(
         &prepared.read_heads,
@@ -654,7 +681,7 @@ pub(crate) fn pass(
         identity: &identity,
         port,
         candidate,
-        read_heads: &prepared.read_heads,
+        published_checks: &prepared.published_checks,
         now,
         clock,
     };

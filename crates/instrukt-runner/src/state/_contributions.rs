@@ -8,6 +8,8 @@
 //! `work` verifies current offer currency during settlement without querying
 //! runner tables directly.
 
+use std::collections::BTreeMap;
+
 use instrukt_core::ids::{CommitSha, ComparisonDigest, OfferId, ProjectSlug};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
 use jiff::Timestamp;
@@ -16,10 +18,32 @@ use serde::{Deserialize, Serialize};
 use super::_read_heads::ReadSubjectKind;
 use super::{RunnerState, StateError, db_path, invalid, sql};
 
+/// Prefix for per-SHA published check-run coordinates stored in `read_heads`
+/// under [`ReadSubjectKind::Contribution`].
+pub const CONTRIBUTION_CHECK_KEY_PREFIX: &str = "check:";
+
 /// Returns the `read_heads.subject_key` for one source PR's comparison and
 /// publication coordinates.
 pub fn contribution_observation_key(repository: &str, pull_request: u64) -> String {
     format!("{repository}#{pull_request}")
+}
+
+/// Returns the `read_heads.subject_key` for one `(repository, head_sha)`
+/// published `instrukt/contribution-bar` check run.
+pub fn contribution_check_key(repository: &str, head_sha: &CommitSha) -> String {
+    format!("{CONTRIBUTION_CHECK_KEY_PREFIX}{repository}:{head_sha}")
+}
+
+/// Last confirmed `instrukt/contribution-bar` check-run publication for one
+/// `(repository, head_sha)`, stored in `read_heads.contribution_coordinates`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedContributionCheck {
+    pub check_run_id: u64,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub title: String,
+    pub summary: String,
 }
 
 /// Confirmed owner offer publication for one compared contribution state.
@@ -179,12 +203,17 @@ pub fn load_project_contribution_observations(
                  FROM read_heads
                  WHERE project = ?1 AND subject_kind = ?2
                    AND contribution_coordinates IS NOT NULL
+                   AND substr(subject_key, 1, length(?3)) != ?3
                  ORDER BY subject_key",
             )
             .map_err(&on_sql)?;
         let rows = stmt
             .query_map(
-                params![project.as_str(), ReadSubjectKind::Contribution.as_str()],
+                params![
+                    project.as_str(),
+                    ReadSubjectKind::Contribution.as_str(),
+                    CONTRIBUTION_CHECK_KEY_PREFIX,
+                ],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -275,6 +304,87 @@ pub fn delete_contribution_observation(
                 project.as_str(),
                 ReadSubjectKind::Contribution.as_str(),
                 key
+            ],
+        )
+        .map_err(&on_sql)?;
+        Ok(())
+    })
+}
+
+/// Lock-free read of all persisted per-SHA `instrukt/contribution-bar`
+/// check-run publications for `(project, repository)`.
+pub fn load_project_contribution_checks(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    repository: &str,
+) -> Result<BTreeMap<CommitSha, PublishedContributionCheck>, StateError> {
+    let prefix = format!("{CONTRIBUTION_CHECK_KEY_PREFIX}{repository}:");
+    let loaded = state.read(|conn, path| {
+        let on_sql = sql(path);
+        let mut stmt = conn
+            .prepare(
+                "SELECT head, contribution_coordinates
+                 FROM read_heads
+                 WHERE project = ?1 AND subject_kind = ?2
+                   AND contribution_coordinates IS NOT NULL
+                   AND substr(subject_key, 1, length(?3)) = ?3",
+            )
+            .map_err(&on_sql)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    project.as_str(),
+                    ReadSubjectKind::Contribution.as_str(),
+                    &prefix,
+                ],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(&on_sql)?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (head_raw, coords_json) = row.map_err(&on_sql)?;
+            let head_sha = CommitSha::parse(&head_raw).map_err(|e| invalid(path, e))?;
+            let check: PublishedContributionCheck =
+                serde_json::from_str(&coords_json).map_err(|e| invalid(path, e))?;
+            out.insert(head_sha, check);
+        }
+        Ok(out)
+    })?;
+    Ok(loaded.unwrap_or_default())
+}
+
+/// Persists the last confirmed `instrukt/contribution-bar` check-run
+/// publication for `(project, repository, head_sha)` in `read_heads` in one
+/// short writer transaction.
+pub fn upsert_contribution_check(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    repository: &str,
+    head_sha: &CommitSha,
+    check: &PublishedContributionCheck,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    let key = contribution_check_key(repository, head_sha);
+    let coords_json =
+        serde_json::to_string(check).map_err(|e| invalid(&state.home().state_db_file(), e))?;
+    state.write(|tx| {
+        let path = db_path(tx);
+        let on_sql = sql(&path);
+        tx.execute(
+            "INSERT INTO read_heads (
+                 project, subject_kind, subject_key, head, observed_at, contribution_coordinates
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (project, subject_kind, subject_key) DO UPDATE SET
+                 head = excluded.head,
+                 observed_at = excluded.observed_at,
+                 contribution_coordinates = excluded.contribution_coordinates",
+            params![
+                project.as_str(),
+                ReadSubjectKind::Contribution.as_str(),
+                key,
+                head_sha.as_str(),
+                now.to_string(),
+                coords_json,
             ],
         )
         .map_err(&on_sql)?;
