@@ -8,10 +8,30 @@
 #   --archives: prints "<asset> <sha12>" for each edge archive on the release
 # Fails on a failed read, more than one edge release, or a live SHA256SUMS
 # with a line that names no edge archive or that names more than one build.
+# Optional EDGE_RELEASE_COUNTS_OUT receives release_list_pages,
+# release_asset_reads, and release_manifest_downloads without altering stdout.
 # Usage: GITHUB_REPOSITORY=<owner/name> GH_TOKEN=<token>
 #   scripts/edge-release-state.sh [--archives]
 set -eu
-fail() { printf 'edge-release-state: %s\n' "$*" >&2; exit 1; }
+release_list_pages=0
+release_asset_reads=0
+release_manifest_downloads=0
+
+write_counts() {
+    counts_out=${EDGE_RELEASE_COUNTS_OUT:-}
+    [ -n "$counts_out" ] || return 0
+    {
+        printf 'release_list_pages=%s\n' "$release_list_pages"
+        printf 'release_asset_reads=%s\n' "$release_asset_reads"
+        printf 'release_manifest_downloads=%s\n' "$release_manifest_downloads"
+    } > "$counts_out"
+}
+
+fail() {
+    write_counts
+    printf 'edge-release-state: %s\n' "$*" >&2
+    exit 1
+}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 case ${1:-} in
     ''|--archives) mode=${1:-state} ;;
@@ -47,13 +67,39 @@ edge_builds() {
 }
 
 if [ "$mode" = --archives ]; then
+    release_asset_reads=1
     gh release view edge --repo "$repository" --json assets --jq '.assets[].name' > "$tmp/assets" || fail 'cannot list edge assets'
+    write_counts
     edge_builds 1 0 "$tmp/assets"
     exit 0
 fi
 
-# Drafts included: fetching by tag omits them.
-state=$(gh api --paginate "repos/$repository/releases?per_page=100" --jq '.[] | select(.tag_name == "edge") | if .draft then "draft" else "published" end') || fail 'cannot list releases'
+# Page releases explicitly (drafts included: fetching by tag omits them) so
+# every page read including empty results is counted using actual boundaries.
+page=1
+: > "$tmp/matches"
+while :; do
+    release_list_pages=$((release_list_pages + 1))
+    gh api "repos/$repository/releases?per_page=100&page=$page" > "$tmp/page.json" || fail 'cannot list releases'
+    page_info=$(python3 - "$tmp/page.json" "$tmp/matches" <<'PY'
+import json, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, list):
+    sys.exit(2)
+with open(sys.argv[2], "a", encoding="utf-8") as out:
+    for item in data:
+        if isinstance(item, dict) and item.get("tag_name") == "edge":
+            out.write("draft\n" if item.get("draft") else "published\n")
+print(len(data))
+PY
+    ) || fail 'cannot parse releases page'
+    [ "$page_info" -eq 100 ] || break
+    page=$((page + 1))
+done
+
+state=$(cat "$tmp/matches")
 case $state in
     '') state=absent ;;
     draft|published) ;;
@@ -62,8 +108,10 @@ esac
 
 build=-
 if [ "$state" = published ]; then
+    release_asset_reads=1
     gh release view edge --repo "$repository" --json assets --jq '.assets[].name' > "$tmp/assets" || fail 'cannot list edge assets'
     if grep -qx SHA256SUMS "$tmp/assets"; then
+        release_manifest_downloads=1
         gh release download edge --repo "$repository" --pattern SHA256SUMS --output "$tmp/live" || fail 'cannot download the live SHA256SUMS'
         named=$(edge_builds 2 1 "$tmp/live") || fail 'the live SHA256SUMS has a line that names no edge archive'
         build=$(printf '%s\n' "$named" | awk '{print $2}' | sort -u)
@@ -72,4 +120,5 @@ if [ "$state" = published ]; then
         esac
     fi
 fi
+write_counts
 printf '%s %s\n' "$state" "$build"

@@ -749,33 +749,160 @@ struct EdgeFixture {
     env: TestEnv,
     remote: PathBuf,
     repo: common::Repo,
+    api_dir: PathBuf,
+    gh_ledger: PathBuf,
+    git_obs_log: PathBuf,
+    summary_file: PathBuf,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct EdgeLedger {
+    actions_pages: usize,
+    actions_exact: usize,
+    actions_jobs: usize,
+    release_list_pages: usize,
+    release_asset_reads: usize,
+    release_manifest_downloads: usize,
+    git_observations: usize,
+}
+
+fn ci_main_run(
+    id: u64,
+    attempt: u64,
+    sha: &str,
+    status: &str,
+    conclusion: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "run_attempt": attempt,
+        "event": "push",
+        "head_branch": "main",
+        "head_sha": sha,
+        "status": status,
+        "conclusion": conclusion,
+        "repository": { "full_name": "fixture/project" },
+        "head_repository": { "full_name": "fixture/project" }
+    })
+}
+
+fn format_http_json(body: &serde_json::Value, rate_limit_remaining: Option<u64>) -> String {
+    match rate_limit_remaining {
+        Some(rem) => format!("HTTP/2 200\r\nX-RateLimit-Remaining: {rem}\r\n\r\n{body}"),
+        None => format!("HTTP/2 200\r\nX-RateLimit-Remaining: 500\r\n\r\n{body}"),
+    }
 }
 
 impl EdgeFixture {
     fn new() -> Self {
         let mut env = TestEnv::new();
         let bin = env.path("bin");
+        let api_dir = env.path("edge-gh-api");
+        let gh_ledger = env.path("edge-gh-ledger");
+        let git_obs_log = env.path("edge-git-obs-log");
+        let summary_file = env.path("edge-step-summary.md");
         std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&api_dir).unwrap();
         let cut = if Path::new("/usr/bin/cut").exists() {
             "/usr/bin/cut"
         } else {
             "/bin/cut"
         };
         std::os::unix::fs::symlink(cut, bin.join("cut")).unwrap();
+        let real_git = Path::new("/usr/bin/git");
+        let git_bin = if real_git.exists() {
+            real_git.to_str().unwrap().to_owned()
+        } else {
+            String::from_utf8(
+                std::process::Command::new("which")
+                    .arg("git")
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim()
+            .to_owned()
+        };
+        script(
+            &bin.join("git"),
+            &format!(
+                concat!(
+                    "#!/bin/sh\nset -eu\n",
+                    "if [ -n \"${{EDGE_GIT_OBS_LOG:-}}\" ]; then\n",
+                    "  case \"${{1:-}}\" in\n",
+                    "    fetch|ls-remote) printf '%s\\n' \"$1\" >> \"$EDGE_GIT_OBS_LOG\" ;;\n",
+                    "  esac\n",
+                    "fi\n",
+                    "exec '{git_bin}' \"$@\"\n",
+                ),
+                git_bin = git_bin
+            ),
+        );
         script(
             &bin.join("gh"),
             concat!(
                 "#!/bin/sh\nset -eu\n",
-                "for a in \"$@\"; do [ \"$a\" != macos.yml ] || exit 99; done\n",
+                "log() { [ -z \"${EDGE_GH_LEDGER:-}\" ] || printf '%s\\n' \"$*\" >> \"$EDGE_GH_LEDGER\"; }\n",
                 "case \"${1:-} ${2:-}\" in\n",
-                "  'run list') [ \"${GH_FAIL_RUN_LIST:-0}\" != 1 ] || exit 1; ",
-                "if [ -n \"${GH_CI_RUN:-}\" ]; then printf '%s\\n' \"$GH_CI_RUN\"; fi ;;\n",
-                "  'api '*) if [ -n \"${GH_RELEASE_STATE:-}\" ]; then printf '%s\\n' \"$GH_RELEASE_STATE\"; fi ;;\n",
-                "  'release view') printf 'SHA256SUMS\\n' ;;\n",
-                "  'release download') out=''; while [ \"$#\" -gt 0 ]; do ",
-                "if [ \"$1\" = --output ]; then out=$2; shift 2; else shift; fi; done; ",
-                "printf '%s' \"${GH_SHA256SUMS:-}\" > \"$out\" ;;\n",
-                "  *) exit 98 ;;\nesac\n",
+                "  'api --include')\n",
+                "    endpoint=$5\n",
+                "    case \"$endpoint\" in\n",
+                "      */actions/workflows/ci.yml/runs*head_sha=*)\n",
+                "        sha=${endpoint#*head_sha=}; sha=${sha%%&*}\n",
+                "        log actions-exact \"$sha\"\n",
+                "        [ \"${GH_FAIL_EXACT:-0}\" != 1 ] || exit 1\n",
+                "        if [ -f \"$EDGE_GH_API_DIR/ci-exact-${sha}.resp\" ]; then\n",
+                "          cat \"$EDGE_GH_API_DIR/ci-exact-${sha}.resp\"\n",
+                "        elif [ -f \"$EDGE_GH_API_DIR/ci-exact-default.resp\" ]; then\n",
+                "          cat \"$EDGE_GH_API_DIR/ci-exact-default.resp\"\n",
+                "        else\n",
+                "          exit 1\n",
+                "        fi ;;\n",
+                "      */actions/workflows/ci.yml/runs*\\&page=*)\n",
+                "        page=${endpoint#*\\&page=}; page=${page%%&*}\n",
+                "        log actions-page \"$page\"\n",
+                "        [ \"${GH_FAIL_CI_RUNS:-0}\" != 1 ] || exit 1\n",
+                "        [ -f \"$EDGE_GH_API_DIR/ci-page-${page}.resp\" ] || exit 1\n",
+                "        cat \"$EDGE_GH_API_DIR/ci-page-${page}.resp\" ;;\n",
+                "      */actions/runs/*/attempts/*/jobs*)\n",
+                "        log actions-jobs \"$endpoint\"\n",
+                "        exit 96 ;;\n",
+                "      *) exit 97 ;;\n",
+                "    esac ;;\n",
+                "  'api '*)\n",
+                "    endpoint=$2\n",
+                "    case \"$endpoint\" in\n",
+                "      repos/*/releases?per_page=100\\&page=*)\n",
+                "        page=${endpoint#*\\&page=}; page=${page%%&*}\n",
+                "        log release-list \"$page\"\n",
+                "        [ \"${GH_FAIL_RELEASES:-0}\" != 1 ] || exit 1\n",
+                "        if [ -f \"$EDGE_GH_API_DIR/releases-page-${page}.json\" ]; then\n",
+                "          cat \"$EDGE_GH_API_DIR/releases-page-${page}.json\"\n",
+                "        elif [ \"$page\" = 1 ] && [ \"${GH_RELEASE_STATE:-}\" = published ]; then\n",
+                "          printf '[{\"tag_name\":\"edge\",\"draft\":false}]\\n'\n",
+                "        elif [ \"$page\" = 1 ] && [ \"${GH_RELEASE_STATE:-}\" = draft ]; then\n",
+                "          printf '[{\"tag_name\":\"edge\",\"draft\":true}]\\n'\n",
+                "        else\n",
+                "          printf '[]\\n'\n",
+                "        fi ;;\n",
+                "      *) exit 97 ;;\n",
+                "    esac ;;\n",
+                "  'release view')\n",
+                "    log release-assets\n",
+                "    if [ -n \"${GH_RELEASE_ASSETS+x}\" ]; then\n",
+                "      printf '%s' \"$GH_RELEASE_ASSETS\"\n",
+                "    else\n",
+                "      printf 'SHA256SUMS\\n'\n",
+                "    fi ;;\n",
+                "  'release download')\n",
+                "    log release-manifest\n",
+                "    out=''; while [ \"$#\" -gt 0 ]; do\n",
+                "      if [ \"$1\" = --output ]; then out=$2; shift 2; else shift; fi\n",
+                "    done\n",
+                "    printf '%s' \"${GH_SHA256SUMS:-}\" > \"$out\" ;;\n",
+                "  *) exit 98 ;;\n",
+                "esac\n",
             ),
         );
         let path = format!("{}:{}", bin.display(), env.injected("PATH").unwrap());
@@ -783,10 +910,30 @@ impl EdgeFixture {
         let remote = env.bare_remote("origin");
         let repo = env.clone_repo(&remote, "checkout");
         repo.write("Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
-        Self { env, remote, repo }
+        Self {
+            env,
+            remote,
+            repo,
+            api_dir,
+            gh_ledger,
+            git_obs_log,
+            summary_file,
+        }
     }
 
     fn commit_main(&self, name: &str) -> String {
+        self.repo.write(name, name);
+        let sha = self.repo.commit(name);
+        self.repo
+            .git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        sha
+    }
+
+    fn commit_main_with_version(&self, name: &str, version: &str) -> String {
+        self.repo.write(
+            "Cargo.toml",
+            &format!("[workspace.package]\nversion = \"{version}\"\n"),
+        );
         self.repo.write(name, name);
         let sha = self.repo.commit(name);
         self.repo
@@ -799,9 +946,94 @@ impl EdgeFixture {
             .git(&self.remote, ["update-ref", "refs/tags/edge", sha]);
     }
 
-    fn run(
+    fn set_ci_page(
+        &self,
+        page: usize,
+        total_count: usize,
+        runs: Vec<serde_json::Value>,
+        rate_limit_remaining: Option<u64>,
+    ) {
+        let body = serde_json::json!({
+            "total_count": total_count,
+            "workflow_runs": runs,
+        });
+        std::fs::write(
+            self.api_dir.join(format!("ci-page-{page}.resp")),
+            format_http_json(&body, rate_limit_remaining),
+        )
+        .unwrap();
+    }
+
+    fn set_ci_exact(
         &self,
         sha: &str,
+        total_count: usize,
+        runs: Vec<serde_json::Value>,
+        rate_limit_remaining: Option<u64>,
+    ) {
+        let body = serde_json::json!({
+            "total_count": total_count,
+            "workflow_runs": runs,
+        });
+        std::fs::write(
+            self.api_dir.join(format!("ci-exact-{sha}.resp")),
+            format_http_json(&body, rate_limit_remaining),
+        )
+        .unwrap();
+    }
+
+    fn set_release_page(&self, page: usize, body: &serde_json::Value) {
+        std::fs::write(
+            self.api_dir.join(format!("releases-page-{page}.json")),
+            body.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn reset_logs(&self) {
+        for path in [&self.gh_ledger, &self.git_obs_log, &self.summary_file] {
+            if let Err(err) = std::fs::remove_file(path) {
+                assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+            }
+        }
+    }
+
+    fn ledger(&self) -> EdgeLedger {
+        let gh_text = std::fs::read_to_string(&self.gh_ledger).unwrap_or_default();
+        let git_text = std::fs::read_to_string(&self.git_obs_log).unwrap_or_default();
+        EdgeLedger {
+            actions_pages: gh_text
+                .lines()
+                .filter(|l| l.starts_with("actions-page "))
+                .count(),
+            actions_exact: gh_text
+                .lines()
+                .filter(|l| l.starts_with("actions-exact "))
+                .count(),
+            actions_jobs: gh_text
+                .lines()
+                .filter(|l| l.starts_with("actions-jobs "))
+                .count(),
+            release_list_pages: gh_text
+                .lines()
+                .filter(|l| l.starts_with("release-list "))
+                .count(),
+            release_asset_reads: gh_text.lines().filter(|l| *l == "release-assets").count(),
+            release_manifest_downloads: gh_text
+                .lines()
+                .filter(|l| *l == "release-manifest")
+                .count(),
+            git_observations: git_text.lines().filter(|l| !l.is_empty()).count(),
+        }
+    }
+
+    fn summary(&self) -> String {
+        std::fs::read_to_string(&self.summary_file).unwrap_or_default()
+    }
+
+    fn run(
+        &self,
+        head_sha: Option<&str>,
         args: &[&str],
         extra: &[(&str, &str)],
     ) -> (std::process::Output, Option<String>) {
@@ -814,37 +1046,40 @@ impl EdgeFixture {
                 out.display()
             );
         }
-        let output = self
-            .env
-            .command(Path::new("/bin/sh"), self.repo.path())
-            .arg(repo_script("prepare-edge-release.sh"))
+        let mut cmd = self.env.command(Path::new("/bin/sh"), self.repo.path());
+        cmd.arg(repo_script("prepare-edge-release.sh"))
             .args(args)
             .envs([
-                ("HEAD_SHA", sha),
                 ("GITHUB_OUTPUT", out.to_str().unwrap()),
                 ("GITHUB_REPOSITORY", "fixture/project"),
+                ("GITHUB_STEP_SUMMARY", self.summary_file.to_str().unwrap()),
                 ("GH_TOKEN", "stub"),
-                ("GH_CI_RUN", "completed success"),
+                ("EDGE_GH_API_DIR", self.api_dir.to_str().unwrap()),
+                ("EDGE_GH_LEDGER", self.gh_ledger.to_str().unwrap()),
+                ("EDGE_GIT_OBS_LOG", self.git_obs_log.to_str().unwrap()),
             ])
-            .envs(extra.iter().copied())
-            .output()
-            .unwrap();
+            .envs(extra.iter().copied());
+        if let Some(sha) = head_sha {
+            cmd.env("HEAD_SHA", sha);
+        }
+        let output = cmd.output().unwrap();
         let written = out.exists().then(|| std::fs::read_to_string(&out).unwrap());
         (output, written)
     }
 
     fn github_output(
         &self,
-        sha: &str,
+        head_sha: Option<&str>,
         args: &[&str],
         extra: &[(&str, &str)],
         shas: &[(&str, &str)],
     ) -> String {
-        let (out, written) = self.run(sha, args, extra);
+        let (out, written) = self.run(head_sha, args, extra);
         assert!(
             out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+            "stderr: {}\nstdout: {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout),
         );
         let mut text = written.unwrap();
         for (full, label) in shas {
@@ -855,8 +1090,13 @@ impl EdgeFixture {
         text
     }
 
-    fn should_publish(&self, sha: &str, args: &[&str], extra: &[(&str, &str)]) -> bool {
-        let text = self.github_output(sha, args, extra, &[]);
+    fn should_publish(
+        &self,
+        head_sha: Option<&str>,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> bool {
+        let text = self.github_output(head_sha, args, extra, &[]);
         text.lines()
             .find_map(|l| l.strip_prefix("should_publish="))
             .unwrap()
@@ -864,18 +1104,38 @@ impl EdgeFixture {
             .unwrap()
     }
 
-    fn assert_fails(&self, sha: &str, args: &[&str], extra: &[(&str, &str)]) {
-        let (out, written) = self.run(sha, args, extra);
-        assert!(!out.status.success() && written.is_none());
+    fn assert_fails(&self, head_sha: Option<&str>, args: &[&str], extra: &[(&str, &str)]) {
+        let (out, written) = self.run(head_sha, args, extra);
+        assert!(
+            !out.status.success() && written.is_none(),
+            "expected failure with no output, got status {:?} written={:?} stderr={}",
+            out.status,
+            written,
+            String::from_utf8_lossy(&out.stderr),
+        );
     }
 }
 
 #[test]
-fn prepare_edge_release_publishes_green_main_head_without_macos_run() {
+fn nightly_edge_select_and_confirm_publish_green_head_within_three_actions_reads() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
+    f.set_ci_page(
+        1,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
+    f.set_ci_exact(
+        &a,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
+
+    f.reset_logs();
     insta::assert_snapshot!(
-        f.github_output(&a, &["--require-head"], &[], &[(&a, "A")]),
+        f.github_output(None, &["--select"], &[], &[(&a, "A")]),
         @r"
     should_publish=true
     head_sha=[SHA_A]
@@ -883,10 +1143,353 @@ fn prepare_edge_release_publishes_green_main_head_without_macos_run() {
     release_label=v0.1.0-edge.[SHA_A12]
     "
     );
+    assert_eq!(
+        f.ledger(),
+        EdgeLedger {
+            actions_pages: 1,
+            actions_exact: 1,
+            actions_jobs: 0,
+            release_list_pages: 0,
+            release_asset_reads: 0,
+            release_manifest_downloads: 0,
+            git_observations: 2,
+        }
+    );
+    insta::assert_snapshot!(f.summary(), @r"
+    ### CI Evidence Actions Budget (edge_prepare)
+    - charged_requests: 2 (runs: 2, jobs: 0)
+    - uncharged_requests: 0
+    - allowance: ok
+    - outcome: selected
+
+    ### Edge Release Observations (edge_prepare)
+    - git_observations: 2
+    - release_list_pages: 0
+    - release_asset_reads: 0
+    - release_manifest_downloads: 0
+    - outcome: no edge tag yet
+    ");
+
+    // Even if main advances while hosted macOS runs, confirm accepts exact selected SHA.
+    let _b = f.commit_main("b");
+    f.reset_logs();
+    insta::assert_snapshot!(
+        f.github_output(Some(&a), &[], &[], &[(&a, "A")]),
+        @r"
+    should_publish=true
+    head_sha=[SHA_A]
+    tag_sha=
+    release_label=v0.1.0-edge.[SHA_A12]
+    "
+    );
+    assert_eq!(
+        f.ledger(),
+        EdgeLedger {
+            actions_pages: 0,
+            actions_exact: 1,
+            actions_jobs: 0,
+            release_list_pages: 0,
+            release_asset_reads: 0,
+            release_manifest_downloads: 0,
+            git_observations: 2,
+        }
+    );
+    insta::assert_snapshot!(f.summary(), @r"
+    ### CI Evidence Actions Budget (edge_confirm)
+    - charged_requests: 1 (runs: 1, jobs: 0)
+    - uncharged_requests: 0
+    - allowance: ok
+    - outcome: confirmed
+
+    ### Edge Release Observations (edge_confirm)
+    - git_observations: 2
+    - release_list_pages: 0
+    - release_asset_reads: 0
+    - release_manifest_downloads: 0
+    - outcome: no edge tag yet
+    ");
+}
+
+#[test]
+fn nightly_edge_select_picks_green_predecessor_past_red_tip_and_derives_selected_version() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main_with_version("a", "0.1.0");
+    f.tag_edge(&a);
+    let b = f.commit_main_with_version("b", "0.2.0");
+    let c = f.commit_main_with_version("c", "0.3.0");
+    // Tip c has a newer failed rerun masking an earlier green run; predecessor b is green.
+    f.set_ci_page(
+        1,
+        4,
+        vec![
+            ci_main_run(30, 2, &c, "completed", Some("failure")),
+            ci_main_run(30, 1, &c, "completed", Some("success")),
+            ci_main_run(20, 1, &b, "completed", Some("success")),
+            ci_main_run(10, 1, &a, "completed", Some("success")),
+        ],
+        None,
+    );
+    f.set_ci_exact(
+        &b,
+        1,
+        vec![ci_main_run(20, 1, &b, "completed", Some("success"))],
+        None,
+    );
+
+    f.reset_logs();
+    insta::assert_snapshot!(
+        f.github_output(None, &["--select"], &[], &[(&a, "A"), (&b, "B")]),
+        @r"
+    should_publish=true
+    head_sha=[SHA_B]
+    tag_sha=[SHA_A]
+    release_label=v0.2.0-edge.[SHA_B12]
+    "
+    );
+    assert_eq!(
+        f.ledger(),
+        EdgeLedger {
+            actions_pages: 1,
+            actions_exact: 1,
+            actions_jobs: 0,
+            release_list_pages: 0,
+            release_asset_reads: 0,
+            release_manifest_downloads: 0,
+            git_observations: 2,
+        }
+    );
+}
+
+#[test]
+fn nightly_edge_select_excludes_off_main_runs_and_publishes_docs_only_advance() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.tag_edge(&a);
+    f.repo.git(["checkout", "--quiet", "-b", "side"]);
+    let side = f.repo.commit("side");
+    f.repo.git(["checkout", "--quiet", "main"]);
+    let d = f.commit_main("docs/project/nightly-note.md");
+
+    f.set_ci_page(
+        1,
+        3,
+        vec![
+            ci_main_run(40, 1, &side, "completed", Some("success")),
+            ci_main_run(35, 1, &d, "completed", Some("success")),
+            ci_main_run(10, 1, &a, "completed", Some("success")),
+        ],
+        None,
+    );
+    f.set_ci_exact(
+        &d,
+        1,
+        vec![ci_main_run(35, 1, &d, "completed", Some("success"))],
+        None,
+    );
+
+    f.reset_logs();
+    insta::assert_snapshot!(
+        f.github_output(None, &["--select"], &[], &[(&a, "A"), (&d, "D")]),
+        @r"
+    should_publish=true
+    head_sha=[SHA_D]
+    tag_sha=[SHA_A]
+    release_label=v0.1.0-edge.[SHA_D12]
+    "
+    );
+    assert_eq!(f.ledger().actions_pages, 1);
+    assert_eq!(f.ledger().actions_exact, 1);
+    assert_eq!(f.ledger().actions_jobs, 0);
+}
+
+#[test]
+fn nightly_edge_select_skips_published_tip_with_zero_actions_reads_and_counts_release_pages() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.tag_edge(&a);
+    let page1: Vec<_> = (0..100)
+        .map(|i| serde_json::json!({ "tag_name": format!("v0.0.{i}"), "draft": false }))
+        .collect();
+    f.set_release_page(1, &serde_json::Value::Array(page1));
+    f.set_release_page(
+        2,
+        &serde_json::json!([{ "tag_name": "edge", "draft": false }]),
+    );
+    let sums = edge_pub_sums(&a);
+
+    f.reset_logs();
+    insta::assert_snapshot!(
+        f.github_output(
+            None,
+            &["--select"],
+            &[("GH_SHA256SUMS", &sums)],
+            &[(&a, "A")],
+        ),
+        @r"
+    should_publish=false
+    head_sha=[SHA_A]
+    tag_sha=[SHA_A]
+    release_label=v0.1.0-edge.[SHA_A12]
+    "
+    );
+    assert_eq!(
+        f.ledger(),
+        EdgeLedger {
+            actions_pages: 0,
+            actions_exact: 0,
+            actions_jobs: 0,
+            release_list_pages: 2,
+            release_asset_reads: 1,
+            release_manifest_downloads: 1,
+            git_observations: 2,
+        }
+    );
+    insta::assert_snapshot!(f.summary(), @r"
+    ### Edge Release Observations (edge_prepare)
+    - git_observations: 2
+    - release_list_pages: 2
+    - release_asset_reads: 1
+    - release_manifest_downloads: 1
+    - outcome: already current
+    ");
+
+    // Empty release listing still counts 1 page in edge-release-state.sh while preserving stdout.
+    f.set_release_page(1, &serde_json::json!([]));
+    let counts_file = f.env.path("empty-release-counts");
+    f.reset_logs();
+    let state_out = f
+        .env
+        .command(Path::new("/bin/sh"), f.repo.path())
+        .arg(repo_script("edge-release-state.sh"))
+        .envs([
+            ("GITHUB_REPOSITORY", "fixture/project"),
+            ("GH_TOKEN", "stub"),
+            ("EDGE_GH_API_DIR", f.api_dir.to_str().unwrap()),
+            ("EDGE_GH_LEDGER", f.gh_ledger.to_str().unwrap()),
+            ("EDGE_RELEASE_COUNTS_OUT", counts_file.to_str().unwrap()),
+        ])
+        .output()
+        .unwrap();
+    assert!(state_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&state_out.stdout), "absent -\n");
+    assert_eq!(f.ledger().release_list_pages, 1);
+    insta::assert_snapshot!(std::fs::read_to_string(&counts_file).unwrap(), @r"
+    release_list_pages=1
+    release_asset_reads=0
+    release_manifest_downloads=0
+    ");
+}
+
+#[test]
+fn nightly_edge_select_and_confirm_finish_incomplete_same_tag_refresh() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.tag_edge(&a);
+    f.set_ci_page(
+        1,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
+    f.set_ci_exact(
+        &a,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
+
+    // Draft same-tag release goes through Actions selection and publishes.
+    f.reset_logs();
+    assert!(f.should_publish(None, &["--select"], &[("GH_RELEASE_STATE", "draft")]));
+    assert_eq!(
+        f.ledger(),
+        EdgeLedger {
+            actions_pages: 1,
+            actions_exact: 1,
+            actions_jobs: 0,
+            release_list_pages: 1,
+            release_asset_reads: 0,
+            release_manifest_downloads: 0,
+            git_observations: 2,
+        }
+    );
+
+    // Published same-tag release whose live SHA256SUMS names an older build also finishes refresh.
+    let stale_sums = edge_pub_sums(&"1".repeat(40));
+    f.reset_logs();
+    assert!(f.should_publish(
+        None,
+        &["--select"],
+        &[
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &stale_sums),
+        ],
+    ));
+    assert_eq!(f.ledger().actions_pages, 1);
+    assert_eq!(f.ledger().actions_exact, 1);
+    assert_eq!(f.ledger().release_manifest_downloads, 1);
+
+    // Confirm repeats both Git observations and re-checks the manifest on tag equality.
+    f.reset_logs();
+    assert!(f.should_publish(
+        Some(&a),
+        &[],
+        &[
+            ("GH_RELEASE_STATE", "published"),
+            ("GH_SHA256SUMS", &stale_sums),
+        ],
+    ));
+    assert_eq!(
+        f.ledger(),
+        EdgeLedger {
+            actions_pages: 0,
+            actions_exact: 1,
+            actions_jobs: 0,
+            release_list_pages: 1,
+            release_asset_reads: 1,
+            release_manifest_downloads: 1,
+            git_observations: 2,
+        }
+    );
+}
+
+#[test]
+fn nightly_edge_select_pages_second_page_and_tolerates_over_thousand_historical_runs() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
     f.tag_edge(&a);
     let b = f.commit_main("b");
+    let c = f.commit_main("c");
+
+    // Second-page evidence: page 1 has 100 failed/unrelated runs (including red tip c);
+    // page 2 holds green predecessor b. Total across prepare + confirm is P+2 = 4.
+    let mut p1 = vec![ci_main_run(300, 1, &c, "completed", Some("failure"))];
+    for i in 0..99 {
+        let filler = format!("{:040x}", 1000 + i);
+        p1.push(ci_main_run(
+            299 - i as u64,
+            1,
+            &filler,
+            "completed",
+            Some("failure"),
+        ));
+    }
+    let p2 = vec![
+        ci_main_run(150, 1, &b, "completed", Some("success")),
+        ci_main_run(100, 1, &a, "completed", Some("success")),
+    ];
+    f.set_ci_page(1, 102, p1, None);
+    f.set_ci_page(2, 102, p2, None);
+    f.set_ci_exact(
+        &b,
+        1,
+        vec![ci_main_run(150, 1, &b, "completed", Some("success"))],
+        None,
+    );
+
+    f.reset_logs();
     insta::assert_snapshot!(
-        f.github_output(&b, &["--require-head"], &[], &[(&a, "A"), (&b, "B")]),
+        f.github_output(None, &["--select"], &[], &[(&a, "A"), (&b, "B")]),
         @r"
     should_publish=true
     head_sha=[SHA_B]
@@ -894,91 +1497,239 @@ fn prepare_edge_release_publishes_green_main_head_without_macos_run() {
     release_label=v0.1.0-edge.[SHA_B12]
     "
     );
-}
+    let prep = f.ledger();
+    assert_eq!(
+        (prep.actions_pages, prep.actions_exact, prep.actions_jobs),
+        (2, 1, 0)
+    );
 
-#[test]
-fn prepare_edge_release_skips_superseded_head_with_require_head() {
-    let f = EdgeFixture::new();
-    let (a, b) = (f.commit_main("a"), f.commit_main("b"));
-    assert!(!f.should_publish(&a, &["--require-head"], &[]));
-    assert!(f.should_publish(&b, &["--require-head"], &[]));
-}
+    f.reset_logs();
+    assert!(f.should_publish(Some(&b), &[], &[]));
+    let conf = f.ledger();
+    assert_eq!(
+        (conf.actions_pages, conf.actions_exact, conf.actions_jobs),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        prep.actions_pages + prep.actions_exact + conf.actions_exact,
+        4
+    );
 
-#[test]
-fn prepare_edge_release_builds_superseded_main_commit_without_require_head() {
-    let f = EdgeFixture::new();
-    let (a, b) = (f.commit_main("a"), f.commit_main("b"));
-    insta::assert_snapshot!(
-        f.github_output(&a, &[], &[], &[(&a, "A"), (&b, "B")]),
-        @r"
-    should_publish=true
-    head_sha=[SHA_A]
-    tag_sha=
-    release_label=v0.1.0-edge.[SHA_A12]
-    "
+    // Over 1,000 total historical runs still succeeds on page 1 once newest eligible first parent is proven.
+    let mut p1_large = vec![
+        ci_main_run(2000, 1, &c, "completed", Some("failure")),
+        ci_main_run(1999, 1, &b, "completed", Some("success")),
+    ];
+    for i in 0..98 {
+        let filler = format!("{:040x}", 2000 + i);
+        p1_large.push(ci_main_run(
+            1998 - i as u64,
+            1,
+            &filler,
+            "completed",
+            Some("success"),
+        ));
+    }
+    f.set_ci_page(1, 1500, p1_large, None);
+    f.reset_logs();
+    assert!(f.should_publish(None, &["--select"], &[]));
+    assert_eq!(
+        (
+            f.ledger().actions_pages,
+            f.ledger().actions_exact,
+            f.ledger().actions_jobs
+        ),
+        (1, 1, 0)
     );
 }
 
 #[test]
-fn prepare_edge_release_skips_commit_not_on_origin_main() {
+fn nightly_edge_select_reports_no_eligible_change_across_nights_in_p_reads() {
     let f = EdgeFixture::new();
     let _a = f.commit_main("a");
+    let b = f.commit_main("b");
+    let mut p1 = vec![ci_main_run(200, 1, &b, "completed", Some("failure"))];
+    for i in 0..99 {
+        let filler = format!("{:040x}", 3000 + i);
+        p1.push(ci_main_run(
+            199 - i as u64,
+            1,
+            &filler,
+            "completed",
+            Some("failure"),
+        ));
+    }
+    let p2 = vec![ci_main_run(50, 1, &_a, "completed", Some("failure"))];
+    f.set_ci_page(1, 101, p1, None);
+    f.set_ci_page(2, 101, p2, None);
+
+    f.reset_logs();
+    let night1 = f.github_output(None, &["--select"], &[], &[]);
+    insta::assert_snapshot!(
+        night1,
+        @r"
+    should_publish=false
+    head_sha=
+    tag_sha=
+    release_label=
+    "
+    );
+    let expected_ledger = EdgeLedger {
+        actions_pages: 2,
+        actions_exact: 0,
+        actions_jobs: 0,
+        release_list_pages: 0,
+        release_asset_reads: 0,
+        release_manifest_downloads: 0,
+        git_observations: 2,
+    };
+    assert_eq!(f.ledger(), expected_ledger);
+
+    f.reset_logs();
+    let night2 = f.github_output(None, &["--select"], &[], &[]);
+    assert_eq!(night2, night1);
+    assert_eq!(f.ledger(), expected_ledger);
+}
+
+#[test]
+fn nightly_edge_select_fails_closed_on_low_allowance_incomplete_truncation_and_api_errors() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+
+    // Low allowance after page 1 stops before exact proof and records allowance: low.
+    f.set_ci_page(
+        1,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        Some(2),
+    );
+    f.reset_logs();
+    f.assert_fails(None, &["--select"], &[]);
+    assert_eq!((f.ledger().actions_pages, f.ledger().actions_exact), (1, 0));
+    insta::assert_snapshot!(f.summary(), @r"
+    ### CI Evidence Actions Budget (edge_prepare)
+    - charged_requests: 1 (runs: 1, jobs: 0)
+    - uncharged_requests: 0
+    - allowance: low
+    - outcome: low-allowance
+
+    ### Edge Release Observations (edge_prepare)
+    - git_observations: 2
+    - release_list_pages: 0
+    - release_asset_reads: 0
+    - release_manifest_downloads: 0
+    - outcome: evidence-error
+    ");
+
+    // Incomplete page fails closed.
+    f.set_ci_page(
+        1,
+        150,
+        vec![ci_main_run(10, 1, &a, "completed", Some("failure"))],
+        None,
+    );
+    f.reset_logs();
+    f.assert_fails(None, &["--select"], &[]);
+
+    // Exact proof flip (latest rerun became failure between list and exact proof) fails closed.
+    f.set_ci_page(
+        1,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
+    f.set_ci_exact(
+        &a,
+        1,
+        vec![ci_main_run(10, 2, &a, "completed", Some("failure"))],
+        None,
+    );
+    f.reset_logs();
+    f.assert_fails(None, &["--select"], &[]);
+    assert_eq!((f.ledger().actions_pages, f.ledger().actions_exact), (1, 1));
+
+    // Truncated 10-page window with unresolved candidate fails closed.
+    for page in 1..=10 {
+        let runs: Vec<_> = (0..100)
+            .map(|i| {
+                let filler = format!("{:040x}", page * 1000 + i);
+                ci_main_run(
+                    5000 - (page * 100 + i) as u64,
+                    1,
+                    &filler,
+                    "completed",
+                    Some("success"),
+                )
+            })
+            .collect();
+        f.set_ci_page(page, 1500, runs, None);
+    }
+    f.reset_logs();
+    f.assert_fails(None, &["--select"], &[]);
+    assert_eq!(
+        (f.ledger().actions_pages, f.ledger().actions_exact),
+        (10, 0)
+    );
+
+    // Actions API error and origin fetch error fail closed.
+    f.assert_fails(None, &["--select"], &[("GH_FAIL_CI_RUNS", "1")]);
+    std::fs::remove_dir_all(&f.remote).unwrap();
+    f.assert_fails(None, &["--select"], &[]);
+}
+
+#[test]
+fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_published() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    let b = f.commit_main("b");
     f.repo.git(["checkout", "--quiet", "-b", "side"]);
     let side = f.repo.commit("side");
     f.repo.git(["checkout", "--quiet", "main"]);
-    assert!(!f.should_publish(&side, &["--require-head"], &[]));
-    assert!(!f.should_publish(&side, &[], &[]));
-}
 
-#[test]
-fn prepare_edge_release_skips_when_ci_has_no_run() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    assert!(!f.should_publish(&a, &["--require-head"], &[("GH_CI_RUN", "")]));
-}
-
-#[test]
-fn prepare_edge_release_skips_when_ci_is_in_progress() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    assert!(!f.should_publish(&a, &["--require-head"], &[("GH_CI_RUN", "in_progress ")]));
-}
-
-#[test]
-fn prepare_edge_release_skips_when_ci_failed() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    assert!(!f.should_publish(&a, &[], &[("GH_CI_RUN", "completed failure")]));
-}
-
-#[test]
-fn prepare_edge_release_skips_already_published_edge_commit() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    f.tag_edge(&a);
-    let sums = format!(
-        "deadbeef  instrukt-v0.1.0-edge.{}-x86_64-unknown-linux-gnu.tar.gz\n",
-        &a[..12]
+    // Failed latest rerun on selected revision -> skip.
+    f.set_ci_exact(
+        &b,
+        2,
+        vec![
+            ci_main_run(20, 2, &b, "completed", Some("failure")),
+            ci_main_run(20, 1, &b, "completed", Some("success")),
+        ],
+        None,
     );
-    let env = [("GH_RELEASE_STATE", "published"), ("GH_SHA256SUMS", &sums)];
-    assert!(!f.should_publish(&a, &[], &env));
-}
+    assert!(!f.should_publish(Some(&b), &[], &[]));
 
-#[test]
-fn prepare_edge_release_finishes_refresh_when_edge_release_is_draft() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    f.tag_edge(&a);
-    assert!(f.should_publish(&a, &[], &[("GH_RELEASE_STATE", "draft")]));
-}
+    // In-progress run -> skip.
+    f.set_ci_exact(
+        &b,
+        1,
+        vec![ci_main_run(21, 1, &b, "in_progress", None)],
+        None,
+    );
+    assert!(!f.should_publish(Some(&b), &[], &[]));
 
-#[test]
-fn prepare_edge_release_skips_commit_behind_edge_tag() {
-    let f = EdgeFixture::new();
-    let (a, b) = (f.commit_main("a"), f.commit_main("b"));
+    // No ci run -> skip.
+    f.set_ci_exact(&b, 0, vec![], None);
+    assert!(!f.should_publish(Some(&b), &[], &[]));
+
+    // Commit not on origin/main -> skip.
+    f.set_ci_exact(
+        &side,
+        1,
+        vec![ci_main_run(22, 1, &side, "completed", Some("success"))],
+        None,
+    );
+    assert!(!f.should_publish(Some(&side), &[], &[]));
+
+    // Commit behind edge tag -> skip.
     f.tag_edge(&b);
+    f.set_ci_exact(
+        &a,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
     insta::assert_snapshot!(
-        f.github_output(&a, &[], &[], &[(&a, "A"), (&b, "B")]),
+        f.github_output(Some(&a), &[], &[], &[(&a, "A"), (&b, "B")]),
         @r"
     should_publish=false
     head_sha=[SHA_A]
@@ -986,36 +1737,33 @@ fn prepare_edge_release_skips_commit_behind_edge_tag() {
     release_label=v0.1.0-edge.[SHA_A12]
     "
     );
+
+    // Already published at edge tag -> skip.
+    f.set_ci_exact(
+        &b,
+        1,
+        vec![ci_main_run(20, 1, &b, "completed", Some("success"))],
+        None,
+    );
+    let sums = edge_pub_sums(&b);
+    assert!(!f.should_publish(
+        Some(&b),
+        &[],
+        &[("GH_RELEASE_STATE", "published"), ("GH_SHA256SUMS", &sums)],
+    ));
+
+    // Confirm API failure fails closed.
+    f.assert_fails(Some(&b), &[], &[("GH_FAIL_EXACT", "1")]);
 }
 
 #[test]
-fn prepare_edge_release_fails_on_invalid_arguments() {
+fn prepare_edge_release_rejects_retired_and_invalid_arguments() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-    f.assert_fails(&a, &["--unknown"], &[]);
-    f.assert_fails(&a, &["--require-head", "extra"], &[]);
-}
-
-#[test]
-fn prepare_edge_release_fails_on_invalid_head_sha() {
-    let f = EdgeFixture::new();
-    let _a = f.commit_main("a");
-    f.assert_fails("not-a-sha", &[], &[]);
-}
-
-#[test]
-fn prepare_edge_release_fails_when_gh_run_list_fails() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    f.assert_fails(&a, &[], &[("GH_FAIL_RUN_LIST", "1")]);
-}
-
-#[test]
-fn prepare_edge_release_fails_when_origin_fetch_fails() {
-    let f = EdgeFixture::new();
-    let a = f.commit_main("a");
-    std::fs::remove_dir_all(&f.remote).unwrap();
-    f.assert_fails(&a, &[], &[]);
+    f.assert_fails(Some(&a), &["--require-head"], &[]);
+    f.assert_fails(Some(&a), &["--unknown"], &[]);
+    f.assert_fails(Some(&a), &["--select", "extra"], &[]);
+    f.assert_fails(Some("not-a-sha"), &[], &[]);
 }
 
 struct CiFixture {
@@ -2507,486 +3255,51 @@ fn ci_verify_jobs_rejects_failed_changes_job_with_stale_false_outputs() {
 }
 
 #[test]
-fn ci_resolve_edge_discards_partial_outputs_when_selector_failed() {
-    let f = CiFixture::new();
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--resolve-edge"],
-        &[
-            ("SELECT_OUTCOME", "failure"),
-            ("SELECT_COMPLETE", "true"),
-            ("SELECT_MACOS", "false"),
-            ("SELECT_BUILD", "false"),
-            ("SELECT_RUST_MODE", "none"),
-            ("SELECT_RUST_LIB_MODE", "none"),
-        ],
-        None,
-    );
-    insta::assert_snapshot!(out, @r"
-    run_macos=true
-    run_build=true
-    rust_mode=workspace
-    rust_lib_mode=workspace
-    rust_packages=
-    rust_lib_packages=
-    ");
-}
-
-#[test]
-fn edge_selection_skips_macos_and_build_for_docs_only_advance_with_zero_api_calls() {
+fn retired_edge_selector_flags_fail_with_usage_error() {
     let f = CiFixture::new();
     let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let d = f.edge.commit_main("docs/project/guide.md");
-    let sums = edge_pub_sums(&a);
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &d),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    );
-    assert_eq!(f.api_counts(), (0, 0));
-    insta::assert_snapshot!(out, @r"
-    run_macos=false
-    run_build=false
-    rust_mode=none
-    rust_lib_mode=none
-    rust_packages=
-    rust_lib_packages=
-    reason=classified
-    selection_complete=true
-    ");
-}
-
-#[test]
-fn edge_selection_narrows_macos_after_verified_test_only_ancestor() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let t = f
-        .edge
-        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let d = f.edge.commit_main("docs/project/guide2.md");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 201, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
-    }).to_string());
-    f.set_resp("jobs-201-1.resp", &serde_json::json!({
-        "total_count": 1,
-        "jobs": [{ "run_id": 201, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "success" }]
-    }).to_string());
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &d),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    );
-    assert_eq!(f.api_counts(), (1, 1));
-    insta::assert_snapshot!(out, @r"
-    run_macos=false
-    run_build=false
-    rust_mode=none
-    rust_lib_mode=none
-    rust_packages=
-    rust_lib_packages=
-    reason=narrowed-from-verified-macos
-    selection_complete=true
-    ");
-}
-
-#[test]
-fn edge_selection_skips_macos_when_exact_head_is_already_verified() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let b = f
-        .edge
-        .commit_main("crates/instrukt-connector-slack/src/app-manifest.yaml");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 205, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
-    }).to_string());
-    f.set_resp("jobs-205-1.resp", &serde_json::json!({
-        "total_count": 1,
-        "jobs": [{ "run_id": 205, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{b}]"), "status": "completed", "conclusion": "success" }]
-    }).to_string());
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &b),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    );
-    assert_eq!(f.api_counts(), (1, 1));
-    insta::assert_snapshot!(out, @r"
-    run_macos=false
-    run_build=true
-    rust_mode=none
-    rust_lib_mode=none
-    rust_packages=
-    rust_lib_packages=
-    reason=macos-verified-at-head
-    selection_complete=true
-    ");
-}
-
-#[test]
-fn edge_selection_stops_edge_history_at_four_candidate_cap() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let t = f
-        .edge
-        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let sums = edge_pub_sums(&a);
-    let runs: Vec<_> = (301..=306).map(|id| serde_json::json!({
-        "id": id, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" }
-    })).collect();
-    f.set_resp(
-        "runs.resp",
-        &serde_json::json!({ "total_count": 6, "workflow_runs": runs }).to_string(),
-    );
-    for id in 301..=306 {
-        f.set_resp(&format!("jobs-{id}-1.resp"), &serde_json::json!({ "total_count": 1, "jobs": [{ "run_id": id, "run_attempt": 1, "name": "prepare", "status": "completed", "conclusion": "success" }] }).to_string());
-    }
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &t),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    ));
-    assert_eq!(f.api_counts(), (1, 4));
     assert_eq!(
-        (
-            kv["run_macos"].as_str(),
-            kv["run_build"].as_str(),
-            kv["rust_packages"].as_str()
-        ),
-        ("true", "false", "instrukt-cli")
+        f.run_script("ci-changes.sh", &["--edge"], &[], None)
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        f.run_script("ci-changes.sh", &["--resolve-edge"], &[], None)
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        f.run_script("ci-evidence.sh", &["--edge-macos-base", &a, &a], &[], None)
+            .status
+            .code(),
+        Some(2)
     );
 }
 
 #[test]
-fn edge_selection_stops_optional_reads_on_low_rate_limit_allowance() {
+fn ci_macos_with_edge_verified_sha_runs_full_workspace_and_rejects_head_mismatch() {
     let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let t = f
-        .edge
-        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &format!("HTTP/2 200\r\nX-RateLimit-Remaining: 4\r\n\r\n{}", serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 401, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
-    })));
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &t),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
+    let head = f.edge.commit_main("README.md");
+    f.stdout_of(
+        "ci-macos.sh",
+        &[],
+        &[("CI_MACOS_EDGE_VERIFIED_SHA", &head)],
         None,
-    ));
-    assert_eq!(f.api_counts(), (1, 0));
-    assert_eq!(
-        (kv["run_macos"].as_str(), kv["rust_packages"].as_str()),
-        ("true", "instrukt-cli")
     );
-    insta::assert_snapshot!(f.summary(), @r"
-    ### CI Evidence Actions Budget (edge_history)
-    - charged_requests: 1 (runs: 1, jobs: 0)
-    - uncharged_requests: 0
-    - allowance: low
-    - outcome: low-allowance
+    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
+    clippy --workspace --all-targets --locked -- -D warnings
+    nextest run --workspace --locked --profile ci
+    test --workspace --locked --doc
     ");
-}
 
-#[test]
-fn edge_selection_ignores_failed_macos_job_in_edge_history() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let t = f
-        .edge
-        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let d = f.edge.commit_main("docs/project/after-fail.md");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 410, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
-    }).to_string());
-    f.set_resp("jobs-410-1.resp", &serde_json::json!({
-        "total_count": 1,
-        "jobs": [{ "run_id": 410, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "failure" }]
-    }).to_string());
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &d),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    ));
-    assert_eq!(f.api_counts(), (1, 1));
-    assert_eq!(
-        (
-            kv["run_macos"].as_str(),
-            kv["run_build"].as_str(),
-            kv["rust_packages"].as_str()
-        ),
-        ("true", "false", "instrukt-cli")
-    );
-}
-
-#[test]
-fn edge_selection_ignores_foreign_repository_edge_run() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let t = f
-        .edge
-        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let d = f.edge.commit_main("docs/project/after-foreign.md");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 411, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "other/fork" } }]
-    }).to_string());
-    f.set_resp("jobs-411-1.resp", &serde_json::json!({
-        "total_count": 1,
-        "jobs": [{ "run_id": 411, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "success" }]
-    }).to_string());
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &d),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    ));
-    assert_eq!(f.api_counts(), (1, 0));
-    assert_eq!(
-        (kv["run_macos"].as_str(), kv["rust_packages"].as_str()),
-        ("true", "instrukt-cli")
-    );
-}
-
-#[test]
-fn edge_selection_excludes_current_edge_run_from_history() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let t = f
-        .edge
-        .commit_main("crates/instrukt-cli/tests/cases/release-installer.rs");
-    let d = f.edge.commit_main("docs/project/after-self.md");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 412, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "success", "repository": { "full_name": "fixture/project" } }]
-    }).to_string());
-    f.set_resp("jobs-412-1.resp", &serde_json::json!({
-        "total_count": 1,
-        "jobs": [{ "run_id": 412, "run_attempt": 1, "name": format!("macos / clippy, test, doctests (macos-latest) [{t}]"), "status": "completed", "conclusion": "success" }]
-    }).to_string());
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &d),
-            ("TAG_SHA", &a),
-            ("GITHUB_RUN_ID", "412"),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    ));
-    assert_eq!(f.api_counts(), (1, 0));
-    assert_eq!(
-        (kv["run_macos"].as_str(), kv["rust_packages"].as_str()),
-        ("true", "instrukt-cli")
-    );
-}
-
-#[test]
-fn edge_selection_retains_packages_on_same_head_rerun_after_capacity_cancellation() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let b = f
-        .edge
-        .commit_main("crates/instrukt-connector-slack/src/app-manifest.yaml");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 501, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "cancelled", "repository": { "full_name": "fixture/project" } }]
-    }).to_string());
-    assert!(f.edge.should_publish(&b, &["--require-head"], &[]));
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &b),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    ));
-    assert_eq!(f.api_counts(), (1, 0));
-    assert_eq!(
-        (
-            kv["run_macos"].as_str(),
-            kv["run_build"].as_str(),
-            kv["rust_packages"].as_str()
-        ),
-        ("true", "true", "instrukt-cli instrukt-connector-slack")
-    );
-}
-
-#[test]
-fn edge_selection_inherits_unpublished_packages_when_docs_commit_supersedes_cancelled_head() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    f.edge.tag_edge(&a);
-    let _b = f
-        .edge
-        .commit_main("crates/instrukt-connector-slack/src/app-manifest.yaml");
-    let c = f.edge.commit_main("docs/project/after-cancel.md");
-    let sums = edge_pub_sums(&a);
-    f.set_resp("runs.resp", &serde_json::json!({
-        "total_count": 1,
-        "workflow_runs": [{ "id": 502, "run_attempt": 1, "event": "workflow_run", "status": "completed", "conclusion": "cancelled", "repository": { "full_name": "fixture/project" } }]
-    }).to_string());
-    let kv = parse_kv(&f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &c),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    ));
-    assert_eq!(
-        (
-            kv["run_macos"].as_str(),
-            kv["run_build"].as_str(),
-            kv["rust_packages"].as_str()
-        ),
-        ("true", "true", "instrukt-cli instrukt-connector-slack")
-    );
-}
-
-#[test]
-fn edge_selection_runs_full_workspace_when_edge_tag_is_absent() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("docs/project/only.md");
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[("HEAD_SHA", &a), ("TAG_SHA", "")],
+    let wrong = "0".repeat(40);
+    let mismatched = f.run_script(
+        "ci-macos.sh",
+        &[],
+        &[("CI_MACOS_EDGE_VERIFIED_SHA", &wrong)],
         None,
     );
-    assert_eq!(f.api_counts(), (0, 0));
-    insta::assert_snapshot!(out, @r"
-    run_macos=true
-    run_build=true
-    rust_mode=workspace
-    rust_lib_mode=workspace
-    rust_packages=
-    rust_lib_packages=
-    reason=no-published-baseline
-    selection_complete=true
-    ");
-}
-
-#[test]
-fn edge_selection_runs_full_workspace_on_same_tag_recovery_with_draft_release() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("docs/project/only.md");
-    f.edge.tag_edge(&a);
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &a),
-            ("TAG_SHA", &a),
-            ("GH_RELEASE_STATE", "draft"),
-        ],
-        None,
-    );
-    assert_eq!(f.api_counts(), (0, 0));
-    insta::assert_snapshot!(out, @r"
-    run_macos=true
-    run_build=true
-    rust_mode=workspace
-    rust_lib_mode=workspace
-    rust_packages=
-    rust_lib_packages=
-    reason=unfinished-publication
-    selection_complete=true
-    ");
-}
-
-#[test]
-fn edge_selection_runs_full_workspace_when_tag_is_ahead_of_live_checksums() {
-    let f = CiFixture::new();
-    let a = f.edge.commit_main("README.md");
-    let b = f.edge.commit_main("docs/project/only.md");
-    f.edge.tag_edge(&b);
-    let sums = edge_pub_sums(&a);
-    let out = f.stdout_of(
-        "ci-changes.sh",
-        &["--edge"],
-        &[
-            ("HEAD_SHA", &b),
-            ("TAG_SHA", &b),
-            ("GH_RELEASE_STATE", "published"),
-            ("GH_SHA256SUMS", &sums),
-        ],
-        None,
-    );
-    assert_eq!(f.api_counts(), (0, 0));
-    insta::assert_snapshot!(out, @r"
-    run_macos=true
-    run_build=true
-    rust_mode=workspace
-    rust_lib_mode=workspace
-    rust_packages=
-    rust_lib_packages=
-    reason=unfinished-publication
-    selection_complete=true
-    ");
+    assert!(!mismatched.status.success());
 }

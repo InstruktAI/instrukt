@@ -2,8 +2,9 @@
 """Read-only GitHub Actions evidence checks with bounded API request budgets.
 
 Covers pull-request push-reuse eligibility (`--pr-eligible`), main-push proof
-verification (`--push-proof`), and edge macOS history lookup
-(`--edge-macos-base <published-sha> <head-sha>`).
+verification (`--push-proof`), nightly edge candidate selection
+(`--edge-select <main-sha> [<tag-sha>]`), and exact-SHA edge confirmation
+(`--edge-confirm <sha>`).
 """
 
 import json
@@ -22,9 +23,8 @@ REQUIRED_JOBS = (
     "pinned T3 contract",
 )
 PROOF_STEP = "Record push-reuse proof"
-EDGE_MACOS_RE = re.compile(
-    r"^macos / clippy, test, doctests \(macos-latest\) \[([0-9a-f]{40})\]$"
-)
+MAX_ACTIONS_PAGES = 10
+ACTIONS_PER_PAGE = 100
 
 
 def is_sha(val: str) -> bool:
@@ -49,6 +49,29 @@ def git_rev_parse(spec: str) -> str | None:
         return None
     out = res.stdout.strip()
     return out if is_sha(out) else None
+
+
+def git_first_parent_chain(main_sha: str, stop_inclusive: str | None) -> list[str] | None:
+    res = subprocess.run(
+        ["git", "rev-list", "--first-parent", main_sha],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return None
+    chain: list[str] = []
+    for raw in res.stdout.splitlines():
+        sha = raw.strip()
+        if not sha:
+            continue
+        if not is_sha(sha):
+            return None
+        chain.append(sha)
+        if stop_inclusive is not None and sha == stop_inclusive:
+            return chain
+    if stop_inclusive is not None:
+        return None
+    return chain
 
 
 def parse_gh_response(raw: str) -> tuple[dict[str, str], object | None]:
@@ -270,98 +293,217 @@ def push_proof() -> int:
     return finish(True, "verified-pr-run")
 
 
-def edge_macos_base(published_sha: str, head_sha: str) -> int:
-    tracker = BudgetTracker("edge_history", complete_lookup_cost=5)
+def _matching_main_push_run(run: object, repo: str) -> dict[str, object] | None:
+    if not isinstance(run, dict):
+        return None
+    if run.get("event") != "push" or run.get("head_branch") != "main":
+        return None
+    run_repo_obj = run.get("repository")
+    if isinstance(run_repo_obj, dict) and run_repo_obj.get("full_name") != repo:
+        return None
+    head_repo_obj = run.get("head_repository")
+    if isinstance(head_repo_obj, dict) and head_repo_obj.get("full_name") != repo:
+        return None
+    head_sha = run.get("head_sha")
+    if not isinstance(head_sha, str) or not is_sha(head_sha):
+        return None
+    return run
 
-    def finish(verified: str, reason: str) -> int:
+
+def _run_order_key(run: dict[str, object]) -> tuple[int, int]:
+    run_id = run.get("id")
+    attempt = run.get("run_attempt")
+    id_num = run_id if isinstance(run_id, int) else 0
+    att_num = attempt if isinstance(attempt, int) else 0
+    return (id_num, att_num)
+
+
+def _is_run_green(run: dict[str, object]) -> bool:
+    return run.get("status") == "completed" and run.get("conclusion") == "success"
+
+
+def _verify_exact_ci_run(
+    tracker: BudgetTracker, repo: str, sha: str
+) -> tuple[bool | None, str]:
+    """Queries the latest `ci.yml` main push run for one exact SHA.
+
+    Returns `(True, "confirmed")` when the latest run completed with success,
+    `(False, reason)` when absent or not green, or `(None, reason)` on API
+    failure / malformed or incomplete payload.
+    """
+    runs_url = (
+        f"repos/{repo}/actions/workflows/ci.yml/runs"
+        f"?branch=main&event=push&head_sha={sha}&per_page={ACTIONS_PER_PAGE}"
+    )
+    runs_data = tracker.get_json("runs", runs_url)
+    if not isinstance(runs_data, dict):
+        return None, "runs-api-error"
+    total_runs = runs_data.get("total_count")
+    workflow_runs = runs_data.get("workflow_runs")
+    if not isinstance(total_runs, int) or not isinstance(workflow_runs, list):
+        return None, "invalid-runs-payload"
+    if total_runs > len(workflow_runs):
+        return None, "incomplete-runs-page"
+
+    latest: dict[str, object] | None = None
+    for item in workflow_runs:
+        matched = _matching_main_push_run(item, repo)
+        if matched is None or matched.get("head_sha") != sha:
+            continue
+        if latest is None or _run_order_key(matched) > _run_order_key(latest):
+            latest = matched
+
+    if latest is None:
+        return False, "no-ci-run"
+    status = latest.get("status")
+    conclusion = latest.get("conclusion")
+    if status == "completed" and conclusion == "success":
+        return True, "confirmed"
+    if status == "completed":
+        label = conclusion if isinstance(conclusion, str) and conclusion else "unknown"
+        return False, f"ci-{label}"
+    label = status if isinstance(status, str) and status else "unknown"
+    return False, f"ci-{label}"
+
+
+def edge_select(main_sha: str, tag_sha_raw: str) -> int:
+    tracker = BudgetTracker("edge_prepare", complete_lookup_cost=2)
+
+    def fail_closed(reason: str) -> int:
         tracker.write_summary(reason)
-        print(f"verified_sha={verified}")
+        sys.stderr.write(f"ci-evidence: {reason}\n")
+        return 1
+
+    def finish(selected: str, reason: str) -> int:
+        tracker.write_summary(reason)
+        print(f"selected_sha={selected}")
         print(f"reason={reason}")
         return 0
 
     repo = os.environ.get("GITHUB_REPOSITORY", "")
-    if (
-        not repo
-        or not is_sha(published_sha)
-        or not is_sha(head_sha)
-        or not git_is_ancestor(published_sha, head_sha)
-    ):
-        return finish(published_sha, "invalid-edge-baseline")
-    if published_sha == head_sha:
-        return finish(published_sha, "already-at-published")
+    if not repo or not is_sha(main_sha):
+        return fail_closed("invalid-edge-select-inputs")
+    tag_sha: str | None = None
+    if tag_sha_raw:
+        if not is_sha(tag_sha_raw):
+            return fail_closed("invalid-edge-tag-sha")
+        tag_sha = tag_sha_raw
 
-    current_run_raw = os.environ.get("GITHUB_RUN_ID", "")
-    current_run_id = int(current_run_raw) if current_run_raw.isdigit() else None
+    candidates = git_first_parent_chain(main_sha, tag_sha)
+    if not candidates:
+        return fail_closed("unusable-first-parent-chain")
 
-    runs_url = f"repos/{repo}/actions/workflows/edge-release.yml/runs?event=workflow_run&per_page=100"
-    runs_data = tracker.get_json("runs", runs_url)
-    if not isinstance(runs_data, dict):
-        return finish(published_sha, "runs-api-error")
-    workflow_runs = runs_data.get("workflow_runs")
-    if not isinstance(workflow_runs, list):
-        return finish(published_sha, "invalid-runs-payload")
+    latest_by_sha: dict[str, dict[str, object]] = {}
+    total_seen = 0
+    total_available: int | None = None
 
-    inspected = 0
-    cap_hit = False
-    for run in workflow_runs:
-        if not isinstance(run, dict):
-            continue
-        run_id = run.get("id")
-        attempt = run.get("run_attempt")
-        if not isinstance(run_id, int) or run_id <= 0 or not isinstance(attempt, int) or attempt <= 0:
-            continue
-        if current_run_id is not None and run_id == current_run_id:
-            continue
-        if run.get("event") != "workflow_run":
-            continue
-        run_repo_obj = run.get("repository")
-        run_repo = run_repo_obj.get("full_name") if isinstance(run_repo_obj, dict) else None
-        if run_repo != repo:
-            continue
-        if run.get("status") != "completed" or run.get("conclusion") != "success":
-            continue
-        if inspected >= 4:
-            cap_hit = True
-            break
-        if not tracker.can_spend(remaining_in_current=4 - inspected):
-            return finish(published_sha, "low-allowance")
-        inspected += 1
-        jobs_url = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
-        jobs_data = tracker.get_json("jobs", jobs_url)
-        if not isinstance(jobs_data, dict):
-            return finish(published_sha, "jobs-api-error")
-        total_jobs = jobs_data.get("total_count")
-        jobs = jobs_data.get("jobs")
-        if not isinstance(total_jobs, int) or not isinstance(jobs, list) or total_jobs > len(jobs):
-            return finish(published_sha, "incomplete-jobs-page")
+    for page in range(1, MAX_ACTIONS_PAGES + 1):
+        if page > 1 and not tracker.can_spend(remaining_in_current=2):
+            return fail_closed("low-allowance")
+        runs_url = (
+            f"repos/{repo}/actions/workflows/ci.yml/runs"
+            f"?branch=main&event=push&per_page={ACTIONS_PER_PAGE}&page={page}"
+        )
+        runs_data = tracker.get_json("runs", runs_url)
+        if not isinstance(runs_data, dict):
+            return fail_closed("runs-api-error")
+        total_count = runs_data.get("total_count")
+        workflow_runs = runs_data.get("workflow_runs")
+        if not isinstance(total_count, int) or not isinstance(workflow_runs, list):
+            return fail_closed("invalid-runs-payload")
+        if total_available is None:
+            total_available = total_count
+        expected_cap = min(total_count, MAX_ACTIONS_PAGES * ACTIONS_PER_PAGE)
+        total_seen += len(workflow_runs)
+        if len(workflow_runs) < ACTIONS_PER_PAGE and total_seen < expected_cap:
+            return fail_closed("incomplete-runs-page")
 
-        matched: list[tuple[dict[str, object], str]] = []
-        for job in jobs:
-            if not isinstance(job, dict):
-                return finish(published_sha, "invalid-job-entry")
-            if "run_id" in job and job.get("run_id") != run_id:
-                return finish(published_sha, "job-run-mismatch")
-            if "run_attempt" in job and job.get("run_attempt") != attempt:
-                return finish(published_sha, "job-attempt-mismatch")
-            name = job.get("name")
-            if not isinstance(name, str):
+        for item in workflow_runs:
+            matched = _matching_main_push_run(item, repo)
+            if matched is None:
                 continue
-            m = EDGE_MACOS_RE.match(name)
-            if m:
-                matched.append((job, m.group(1)))
-        if len(matched) != 1:
-            continue
-        job_obj, v_sha = matched[0]
-        if job_obj.get("status") != "completed" or job_obj.get("conclusion") != "success":
-            continue
-        if (
-            v_sha != published_sha
-            and git_is_ancestor(published_sha, v_sha)
-            and git_is_ancestor(v_sha, head_sha)
-        ):
-            return finish(v_sha, "verified-edge-macos")
+            sha = matched["head_sha"]
+            if not isinstance(sha, str):
+                continue
+            prev = latest_by_sha.get(sha)
+            if prev is None or _run_order_key(matched) > _run_order_key(prev):
+                latest_by_sha[sha] = matched
 
-    return finish(published_sha, "budget-cap-reached" if cap_hit else "no-newer-macos-evidence")
+        exhausted_all = total_seen >= total_count or (len(workflow_runs) == 0 and total_count == 0)
+
+        # Evaluate canonical first-parent candidates newest-first.
+        # A green candidate `cand` whose latest attempt is attempt 1 (or with
+        # every newer candidate already seen and ruled ineligible, or once all
+        # pages are exhausted) cannot be overtaken by a hidden run on a later
+        # page because main push runs appear newest-first.
+        missing_ahead = False
+        chosen: str | None = None
+        decisive = False
+        for cand in candidates:
+            run = latest_by_sha.get(cand)
+            if run is None:
+                missing_ahead = True
+                continue
+            if _is_run_green(run):
+                attempt = run.get("run_attempt")
+                is_first_attempt = not isinstance(attempt, int) or attempt <= 1
+                if not missing_ahead or is_first_attempt or exhausted_all:
+                    chosen = cand
+                    decisive = True
+                    break
+                # Missing newer candidate ahead of a rerun green candidate:
+                # keep paging until that newer candidate is resolved or pages end.
+                break
+            # Observed non-green latest run rules this candidate out; continue
+            # walking older first parents.
+
+        if decisive and chosen is not None:
+            if not tracker.can_spend(remaining_in_current=1):
+                return fail_closed("low-allowance")
+            ok, reason = _verify_exact_ci_run(tracker, repo, chosen)
+            if ok is None:
+                return fail_closed(reason)
+            if not ok:
+                return fail_closed(f"selected-exact-proof-failed:{reason}")
+            return finish(chosen, "selected")
+
+        if exhausted_all:
+            return finish("", "no-eligible-candidate")
+
+        # If the published edge tag itself was observed at attempt 1 and every
+        # strictly newer candidate was either ruled non-green or absent before
+        # it, no strictly newer commit can appear on older pages.
+        if tag_sha is not None:
+            tag_run = latest_by_sha.get(tag_sha)
+            if tag_run is not None and not _is_run_green(tag_run):
+                attempt = tag_run.get("run_attempt")
+                if not isinstance(attempt, int) or attempt <= 1:
+                    return finish("", "no-eligible-candidate")
+
+    return fail_closed("truncated-runs-window")
+
+
+def edge_confirm(sha: str) -> int:
+    tracker = BudgetTracker("edge_confirm", complete_lookup_cost=1)
+
+    def fail_closed(reason: str) -> int:
+        tracker.write_summary(reason)
+        sys.stderr.write(f"ci-evidence: {reason}\n")
+        return 1
+
+    def finish(confirmed: bool, reason: str) -> int:
+        tracker.write_summary(reason)
+        print(f"confirmed={'true' if confirmed else 'false'}")
+        print(f"reason={reason}")
+        return 0
+
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not repo or not is_sha(sha):
+        return fail_closed("invalid-edge-confirm-inputs")
+    ok, reason = _verify_exact_ci_run(tracker, repo, sha)
+    if ok is None:
+        return fail_closed(reason)
+    return finish(ok, reason)
 
 
 def main(argv: list[str]) -> int:
@@ -369,10 +511,14 @@ def main(argv: list[str]) -> int:
         return pr_eligible()
     if argv == ["--push-proof"]:
         return push_proof()
-    if len(argv) == 3 and argv[0] == "--edge-macos-base":
-        return edge_macos_base(argv[1], argv[2])
+    if len(argv) in (2, 3) and argv[0] == "--edge-select":
+        tag = argv[2] if len(argv) == 3 else ""
+        return edge_select(argv[1], tag)
+    if len(argv) == 2 and argv[0] == "--edge-confirm":
+        return edge_confirm(argv[1])
     sys.stderr.write(
-        "usage: scripts/ci-evidence.py [--pr-eligible | --push-proof | --edge-macos-base PUB HEAD]\n"
+        "usage: scripts/ci-evidence.py "
+        "[--pr-eligible | --push-proof | --edge-select MAIN [TAG] | --edge-confirm SHA]\n"
     )
     return 2
 

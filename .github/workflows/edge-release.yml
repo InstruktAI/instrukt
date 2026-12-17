@@ -6,53 +6,41 @@
 # multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
 # when a second Rust binary repository needs it.
 #
-# Refreshes the rolling edge release from a green main commit when outstanding
-# changes reach macOS checks or the shipped binary (project/instrukt/policy/testing,
-# project/instrukt/spec/domain/distribution). A successful ci push run on main
-# starts the refresh: prepare (--require-head) confirms ci succeeded and the
-# commit is still the head of main, then selects macOS and build work across
-# the unpublished/unverified range (scripts/ci-changes.sh --edge,
-# scripts/ci-evidence.sh). When neither is due, macos, confirm, build, and
-# publish skip. Test-only changes run selected macOS packages without building.
-# When a build is due, confirm re-checks ci, main ancestry, and edge-tag order
-# without requiring head equality after selected macOS passes (or is explicitly
-# not due), and build + publish refresh edge. If a hosted runner shortage
-# cancels a selected macOS job before it starts, rerunning edge-release re-enters
-# prepare against the current head and outstanding inputs. It runs after ci,
-# so contributors wait only on ci and contents: write stays on publish alone.
+# Refreshes the rolling edge release on an off-hour UTC nightly schedule from
+# the newest green canonical first-parent commit on main through the edge tag
+# inclusively (project/instrukt/policy/testing,
+# project/instrukt/spec/domain/distribution). prepare (--select) observes
+# origin/main and refs/tags/edge once, skips with zero Actions reads when the
+# tip is already published, and otherwise selects one eligible green revision
+# via bounded BudgetTracker reads (scripts/ci-evidence.sh). When a revision is
+# selected (including docs-only or incomplete same-tag refreshes), macos runs
+# the full hosted workspace suite on that exact SHA, confirm re-checks ci.yml,
+# main ancestry, and edge-tag order using staged trusted scripts from the
+# scheduled revision, and build + publish refresh edge. Contributors wait only
+# on ci and contents: write stays on publish alone.
 #
 # It depends on the workflow name ci (ci.yml): renaming it stops edge refreshes
 # without any error.
 #
-# Eligible completions (a successful ci push run on main of this repository)
-# share the edge-release group and wait in arrival order; none replaces another,
-# and a superseded or non-green commit skips in prepare before macos runs. Every
-# other completion gets a group of its own, so it never waits among or evicts
-# them. queue: max holds at most 100 pending runs. ci's own per-ref
-# cancel-in-progress coalesces main pushes, and when GitHub cancels an arrival
-# into a full queue, the next eligible newer commit still publishes.
+# Runs share one serial non-cancelling edge-release concurrency group so two
+# nightly refreshes never race on the rolling tag or release assets.
 name: edge-release
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
+  schedule:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  # Twin of the prepare job's if: below; the two predicates stay byte-identical.
-  group: ${{ (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success') && 'edge-release' || format('edge-release-ineligible-{0}', github.run_id) }}
+  group: edge-release
   cancel-in-progress: false
-  queue: max
 
 jobs:
   prepare:
-    # Twin of the concurrency group's predicate above; the two stay byte-identical.
-    if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
-    # actions: read lets prepare and confirm read ci and edge-release runs; no other job holds it.
+    # actions: read lets prepare and confirm read ci runs; no other job holds it.
     permissions:
       contents: read
       actions: read
@@ -61,62 +49,28 @@ jobs:
       head_sha: ${{ steps.decide.outputs.head_sha }}
       tag_sha: ${{ steps.decide.outputs.tag_sha }}
       release_label: ${{ steps.decide.outputs.release_label }}
-      run_macos: ${{ steps.resolve.outputs.run_macos }}
-      run_build: ${{ steps.resolve.outputs.run_build }}
-      rust_mode: ${{ steps.resolve.outputs.rust_mode }}
-      rust_lib_mode: ${{ steps.resolve.outputs.rust_lib_mode }}
-      rust_packages: ${{ steps.resolve.outputs.rust_packages }}
-      rust_lib_packages: ${{ steps.resolve.outputs.rust_lib_packages }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
       - id: decide
         name: decide
         env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/prepare-edge-release.sh --require-head
-      - id: select
-        name: select edge work
-        if: ${{ steps.decide.outputs.should_publish == 'true' }}
-        continue-on-error: true
-        env:
-          HEAD_SHA: ${{ steps.decide.outputs.head_sha }}
-          TAG_SHA: ${{ steps.decide.outputs.tag_sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-changes.sh --edge >> "$GITHUB_OUTPUT"
-      - id: resolve
-        name: resolve edge selection
-        if: ${{ steps.decide.outputs.should_publish == 'true' }}
-        env:
-          SELECT_OUTCOME: ${{ steps.select.outcome }}
-          SELECT_COMPLETE: ${{ steps.select.outputs.selection_complete }}
-          SELECT_MACOS: ${{ steps.select.outputs.run_macos }}
-          SELECT_BUILD: ${{ steps.select.outputs.run_build }}
-          SELECT_RUST_MODE: ${{ steps.select.outputs.rust_mode }}
-          SELECT_RUST_LIB_MODE: ${{ steps.select.outputs.rust_lib_mode }}
-          SELECT_RUST_PACKAGES: ${{ steps.select.outputs.rust_packages }}
-          SELECT_RUST_LIB_PACKAGES: ${{ steps.select.outputs.rust_lib_packages }}
-        run: scripts/ci-changes.sh --resolve-edge >> "$GITHUB_OUTPUT"
+        run: scripts/prepare-edge-release.sh --select
 
   macos:
     name: macos
     needs: prepare
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.should_publish == 'true' && needs.prepare.outputs.run_macos != 'false' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.should_publish == 'true' }}
     uses: ./.github/workflows/macos.yml
     with:
       ref: ${{ needs.prepare.outputs.head_sha }}
-      rust_mode: ${{ needs.prepare.outputs.rust_mode }}
-      rust_packages: ${{ needs.prepare.outputs.rust_packages }}
-      rust_lib_mode: ${{ needs.prepare.outputs.rust_lib_mode }}
-      rust_lib_packages: ${{ needs.prepare.outputs.rust_lib_packages }}
       edge_verified_sha: ${{ needs.prepare.outputs.head_sha }}
 
   confirm:
     needs: [prepare, macos]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.should_publish == 'true' && needs.prepare.outputs.run_build != 'false' && (needs.macos.result == 'success' || (needs.prepare.outputs.run_macos == 'false' && needs.macos.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.should_publish == 'true' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -127,6 +81,21 @@ jobs:
       tag_sha: ${{ steps.decide.outputs.tag_sha }}
       release_label: ${{ steps.decide.outputs.release_label }}
     steps:
+      - name: Check out trusted confirmation scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Stage trusted confirmation scripts
+        run: |
+          mkdir -p "$RUNNER_TEMP/edge-scripts"
+          cp -p \
+            scripts/prepare-edge-release.sh \
+            scripts/edge-release-state.sh \
+            scripts/release-targets.sh \
+            scripts/workspace-version.sh \
+            scripts/ci-evidence.sh \
+            scripts/ci-evidence.py \
+            "$RUNNER_TEMP/edge-scripts/"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.head_sha }}
@@ -136,11 +105,11 @@ jobs:
         env:
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/prepare-edge-release.sh
+        run: '"$RUNNER_TEMP/edge-scripts/prepare-edge-release.sh"'
 
   build:
     needs: confirm
-    if: needs.confirm.outputs.should_publish == 'true'
+    if: ${{ !cancelled() && needs.confirm.result == 'success' && needs.confirm.outputs.should_publish == 'true' }}
     uses: ./.github/workflows/build-release.yml
     with:
       ref: ${{ needs.confirm.outputs.head_sha }}
@@ -149,6 +118,7 @@ jobs:
 
   publish:
     needs: [confirm, build]
+    if: ${{ !cancelled() && needs.confirm.result == 'success' && needs.confirm.outputs.should_publish == 'true' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

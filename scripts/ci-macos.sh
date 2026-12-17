@@ -1,14 +1,15 @@
 #!/bin/sh
-# CI's macOS check (project/instrukt/policy/testing), run inside the edge
-# refresh on a green head of main, by hand, on candidate verification
-# dispatches, and on every tagged release (.github/workflows/macos.yml):
-# clippy, the nextest suite, and applicable doctests for the selected packages
-# (or the full workspace by default). Formatting, document, configuration,
-# coverage, Python and shell checks are OS-independent and run on Linux alone.
+# CI's macOS check (project/instrukt/policy/testing), run inside the nightly
+# edge refresh on the selected green main revision, by hand, on candidate
+# verification dispatches, and on every tagged release
+# (.github/workflows/macos.yml): clippy, the nextest suite, and applicable
+# doctests for the full workspace by default (or optional selected packages).
+# Formatting, document, configuration, coverage, Python and shell checks are
+# OS-independent and run on Linux alone.
 #   scripts/ci-macos.sh [--verify-candidate]
 #
-# Modes: default runs the workspace suite (or selected edge packages, or
-# filtered nextest subset); --verify-candidate validates candidate inputs,
+# Modes: default runs the full workspace suite (or optional selected packages,
+# or filtered nextest subset); --verify-candidate validates candidate inputs,
 # HEAD, and optional origin ref, emits CANDIDATE VERIFICATION IDENTITY, and
 # exits 0.
 #
