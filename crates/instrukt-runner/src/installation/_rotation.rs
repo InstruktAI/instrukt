@@ -17,6 +17,7 @@ use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use super::_upgrade::WriterLayout;
 use super::{Report, Request};
 use crate::self_update::{SelfUpdateState, UpdateOutcome, read_state};
 
@@ -101,6 +102,7 @@ struct BackupsRoot {
     path: PathBuf,
     dev: u64,
     euid: u32,
+    layout: WriterLayout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,6 +397,7 @@ fn confined_backups_root(home: &Home) -> Result<Option<BackupsRoot>, String> {
         path,
         dev: meta.dev(),
         euid,
+        layout: WriterLayout::for_home(home),
     }))
 }
 
@@ -428,7 +431,7 @@ fn scan_inventory(root: &BackupsRoot) -> Result<Inventory, String> {
             all_recognized: true,
             ..TreeScan::default()
         };
-        inspect_tree(&path, Path::new(""), root.dev, root.euid, &mut scan)?;
+        inspect_tree(&path, Path::new(""), root, &mut scan)?;
         if scan.file_count == 0 || !scan.all_recognized {
             inventory.ambiguous.insert(generation);
             continue;
@@ -460,8 +463,7 @@ struct TreeScan {
 fn inspect_tree(
     dir: &Path,
     rel_dir: &Path,
-    root_dev: u64,
-    euid: u32,
+    root: &BackupsRoot,
     scan: &mut TreeScan,
 ) -> Result<(), String> {
     let entries =
@@ -473,28 +475,30 @@ fn inspect_tree(
         let path = dir.join(&name);
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|err| format!("cannot inspect snapshot entry: {err}"))?;
-        if meta.file_type().is_symlink() || meta.dev() != root_dev || meta.uid() != euid {
+        if meta.file_type().is_symlink() || meta.dev() != root.dev || meta.uid() != root.euid {
             return Err("refusing unsafe entry inside snapshot".into());
         }
         if meta.is_dir() {
             if rel_dir.as_os_str().is_empty()
-                && !matches!(name.to_str(), Some("state" | "companies" | "workspaces"))
+                && !name
+                    .to_str()
+                    .is_some_and(|n| root.layout.recognizes_top_dir(n))
             {
                 scan.all_recognized = false;
             }
-            inspect_tree(&path, &rel, root_dev, euid, scan)?;
+            inspect_tree(&path, &rel, root, scan)?;
         } else if meta.is_file() {
             // Confirm readability without reading multi-GB database payloads.
             let _ = std::fs::File::open(&path)
                 .map_err(|err| format!("snapshot payload unreadable: {err}"))?;
             scan.file_count += 1;
-            if !is_recognized_backup_file(&rel) {
+            if !root.layout.recognizes_file(&rel) {
                 scan.all_recognized = false;
             } else {
                 let ctime = meta_ctime(&meta)?;
                 let btime = meta.created().ok().and_then(system_time_to_timestamp);
                 scan.payload_times.push((btime, ctime));
-                if rel == Path::new("state/instrukt.db") {
+                if root.layout.is_state_db(&rel) {
                     scan.state_db = Some(FileFingerprint {
                         dev: meta.dev(),
                         ino: meta.ino(),
@@ -509,30 +513,6 @@ fn inspect_tree(
         }
     }
     Ok(())
-}
-
-fn is_recognized_backup_file(rel: &Path) -> bool {
-    let mut comps = rel.components();
-    let Some(std::path::Component::Normal(first)) = comps.next() else {
-        return false;
-    };
-    let Some(first_str) = first.to_str() else {
-        return false;
-    };
-    if comps.next().is_none() {
-        return matches!(
-            first_str,
-            "instrukt.yaml" | "agents.yaml" | "agents.deployment.yaml"
-        );
-    }
-    let Some(file_name) = rel.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    match first_str {
-        "state" | "companies" => file_name.ends_with(".db"),
-        "workspaces" => file_name == ".meta.yaml",
-        _ => false,
-    }
 }
 
 fn system_time_to_timestamp(time: SystemTime) -> Option<Timestamp> {

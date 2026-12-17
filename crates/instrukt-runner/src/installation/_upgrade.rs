@@ -236,16 +236,79 @@ fn copy_if_present(source: &Path, destination: &Path) -> Result<(), MigrationErr
     )?)
 }
 
-/// Where the backup keeps `source`: at its path below the home, or below
-/// `state/` for a state directory kept elsewhere.
-fn backup_destination(home: &Home, backup_dir: &Path, source: &Path) -> PathBuf {
+/// Relative path inside a pre-migration backup for `source`: its path below
+/// the home, or below `state/` for a state directory kept elsewhere.
+pub(super) fn backup_relative_path(home: &Home, source: &Path) -> PathBuf {
     if let Ok(relative) = source.strip_prefix(home.root()) {
-        return backup_dir.join(relative);
+        return relative.to_path_buf();
     }
     if let Ok(relative) = source.strip_prefix(home.state_dir()) {
-        return backup_dir.join("state").join(relative);
+        return Path::new("state").join(relative);
     }
-    backup_dir
-        .join("state")
-        .join(source.file_name().unwrap_or(source.as_os_str()))
+    Path::new("state").join(source.file_name().unwrap_or(source.as_os_str()))
+}
+
+fn backup_destination(home: &Home, backup_dir: &Path, source: &Path) -> PathBuf {
+    backup_dir.join(backup_relative_path(home, source))
+}
+
+/// Relative payload layout that `back_up` can emit for `home`, derived from
+/// the writer's own machine-configuration paths, state directory mapping,
+/// company proposal stores, and workspace envelopes.
+pub(super) struct WriterLayout {
+    machine_docs: [PathBuf; 3],
+    state_root: PathBuf,
+    state_db: PathBuf,
+}
+
+impl WriterLayout {
+    pub(super) fn for_home(home: &Home) -> Self {
+        let machine_docs =
+            super::_documents::machine_files(home).map(|p| backup_relative_path(home, &p));
+        let state_root = home
+            .state_dir()
+            .strip_prefix(home.root())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| PathBuf::from("state"));
+        let state_db = backup_relative_path(home, &home.state_db_file());
+        Self {
+            machine_docs,
+            state_root,
+            state_db,
+        }
+    }
+
+    pub(super) fn is_state_db(&self, rel: &Path) -> bool {
+        rel == self.state_db
+    }
+
+    pub(super) fn recognizes_top_dir(&self, name: &str) -> bool {
+        let state_top = self
+            .state_root
+            .components()
+            .next()
+            .and_then(|c| c.as_os_str().to_str());
+        state_top == Some(name)
+            || name == "companies"
+            || name == instrukt_core::home::WORKSPACES_DIR_NAME
+    }
+
+    pub(super) fn recognizes_file(&self, rel: &Path) -> bool {
+        if self.machine_docs.iter().any(|doc| doc == rel) {
+            return true;
+        }
+        let Some(file_name) = rel.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if rel.starts_with(&self.state_root) {
+            return file_name.ends_with(".db") || file_name.ends_with(".sqlite");
+        }
+        if rel.starts_with("companies") {
+            return file_name.ends_with(".db");
+        }
+        if rel.starts_with(instrukt_core::home::WORKSPACES_DIR_NAME) {
+            return file_name == ".meta.yaml";
+        }
+        false
+    }
 }

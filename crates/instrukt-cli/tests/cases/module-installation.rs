@@ -2887,6 +2887,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let agents = c.env.instrukt_home().join("agents.yaml");
     let previous = "schema_version: 4\nroles: {planner: {tier: light}}\n";
     std::fs::write(&agents, previous).unwrap();
+    let deployment = r#"{"schema_version":1,"digest":"earlier"}"#;
+    std::fs::write(state.join("agents-deployment.json"), deployment).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
         Connection::open(path)
             .unwrap()
@@ -3099,6 +3101,10 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     assert_eq!(
         std::fs::read_to_string(backup.join("agents.yaml")).unwrap(),
         previous
+    );
+    assert_eq!(
+        std::fs::read_to_string(backup.join("state/agents-deployment.json")).unwrap(),
+        deployment
     );
     assert_ne!(std::fs::read_to_string(&agents).unwrap(), previous);
     assert_eq!(
