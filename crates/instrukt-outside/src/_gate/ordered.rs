@@ -654,7 +654,7 @@ mod tests {
         };
         assert_eq!(wait.at(), now + jiff::SignedDuration::from_secs(10));
         // Ties break by declared order: `second` precedes `third`, and `first` is held until 15s.
-        assert!(wait.to_string().contains("second"), "wait={wait}");
+        assert_eq!(wait, f.gate.waiting(&keys[1]).unwrap());
     }
 
     #[test]

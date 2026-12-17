@@ -694,20 +694,11 @@ fn global_schema_text_shows_screening_array_item_fields_and_timeout() {
         )
         .success(),
     );
-    assert!(
-        readable.contains("llm.screening.<index>.url"),
-        "readable={readable}"
-    );
-    assert!(
-        readable.contains("llm.screening.<index>.model"),
-        "readable={readable}"
-    );
-    assert!(
-        readable.contains("llm.screening.<index>.api_key"),
-        "readable={readable}"
-    );
-    assert!(
-        readable.contains("llm.screening.<index>.timeout"),
-        "readable={readable}"
-    );
+    insta::assert_snapshot!(readable, @"
+    llm.screening (list of object, optional) — Non-empty ordered failover list of OpenAI-compatible chat-completions endpoints used by capability-free calls and `instrukt is-safe` (a single endpoint is a one-entry list; every configured entry may receive complete prompts).
+    llm.screening.<index>.api_key (${NAME} secret reference, optional) — Optional API key for this screening endpoint (omit for local servers that need no key); an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`
+    llm.screening.<index>.model (string, required) — Non-empty model identifier served by the endpoint. Bring a plain model with no built-in search or browsing; instrukt performs no runtime check on which model is configured.
+    llm.screening.<index>.timeout (integer, optional, default 45) — Per-request HTTP timeout in whole seconds.
+    llm.screening.<index>.url (string, required) — Base URL of an OpenAI-compatible chat-completions service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment.
+    ");
 }

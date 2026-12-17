@@ -1025,7 +1025,6 @@ llm:
         pending.apply(&write_home, |doc| applied.push((doc.from, doc.to)))?;
         assert_eq!(applied, vec![(16, 17)]);
         let persisted = std::fs::read_to_string(write_home.global_config())?;
-        assert!(persisted.contains("${SCREENING_TOKEN}"));
         assert!(!persisted.contains("sk-golden-secret-synth"));
         assert_eq!(yaml(&persisted), yaml(expected_v17));
         assert!(

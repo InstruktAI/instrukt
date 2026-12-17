@@ -2017,12 +2017,14 @@ llm:
         &env.run(env.home(), ["config", "get", "--global", "llm.screening"])
             .success(),
     );
-    assert!(readback.contains("local-primary"), "readback={readback}");
-    assert!(readback.contains("cloud-fallback"), "readback={readback}");
-    assert!(
-        readback.contains("${SCREENING_FALLBACK_KEY}"),
-        "reference must remain unexpanded: {readback}"
-    );
+    insta::assert_snapshot!(readback, @"
+    - url: http://127.0.0.1:11434/v1
+      model: local-primary
+    - url: https://fallback.example.test/v1
+      model: cloud-fallback
+      api_key: ${SCREENING_FALLBACK_KEY}
+      timeout: 30
+    ");
     assert!(
         !readback.contains("sk-fallback-secret-synth"),
         "secret value leaked in readback: {readback}"
@@ -2084,9 +2086,9 @@ llm:
         )
         .failure();
     let refused_err = stderr(&env, &refused);
-    assert!(
-        refused_err.contains("llm.screening.1.api_key"),
-        "expected indexed finding in refusal: {refused_err}"
+    insta::assert_snapshot!(
+        refused_err,
+        @"instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.api_key: `${MISSING_FALLBACK_KEY}` machine-local secrets.env: missing or blank required value; store it with `instrukt secrets set MISSING_FALLBACK_KEY`"
     );
     assert_eq!(std::fs::read(&global_path).unwrap(), valid_bytes);
     let still_ok = stdout(
@@ -2094,7 +2096,7 @@ llm:
         &env.run(env.home(), ["config", "get", "--global", "llm.screening"])
             .success(),
     );
-    assert!(still_ok.contains("${SCREENING_FALLBACK_KEY}"));
+    assert_eq!(still_ok, readback);
 
     // 3. Independently load the invalid declaration in a separate isolated home to observe
     //    indexed scrubbed validation findings and whole-purpose admission withholding.
@@ -2110,14 +2112,15 @@ llm:
     let bad_val = bad_env
         .run(bad_env.home(), ["config", "validate", "--global"])
         .failure();
-    let bad_out = format!(
-        "{}{}",
-        stdout(&bad_env, &bad_val),
-        stderr(&bad_env, &bad_val)
-    );
-    assert!(
-        bad_out.contains("llm.screening.1.api_key"),
-        "expected indexed finding on validate: {bad_out}"
+    // Exclude unrelated agents.yaml role-procedure warnings from this scenario's snapshot.
+    let bad_out = stdout(&bad_env, &bad_val);
+    let bad_layer: Vec<_> = bad_out
+        .lines()
+        .filter(|line| !line.starts_with("[TMP]/home/.instrukt/agents.yaml:"))
+        .collect();
+    insta::assert_snapshot!(
+        bad_layer.join("\n"),
+        @"[TMP]/home/.instrukt/instrukt.yaml: llm.screening.1.api_key: `${MISSING_FALLBACK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set MISSING_FALLBACK_KEY`"
     );
     let withheld = instrukt_core::config::inspect_global_screening(&bad_home).unwrap();
     assert!(

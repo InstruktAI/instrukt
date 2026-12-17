@@ -417,10 +417,11 @@ fn is_safe_refuses_older_v16_global_config_with_zero_wire_activity() -> anyhow::
         .assert()
         .failure();
     assert!(run.get_output().stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&run.get_output().stderr);
-    assert!(
-        stderr.contains("schema_version 16") && stderr.contains("instrukt install"),
-        "expected OlderSchema install guidance, got: {stderr}"
+    let stderr = String::from_utf8_lossy(&run.get_output().stderr)
+        .replace(env.instrukt_home().to_str().unwrap(), "[HOME]");
+    insta::assert_snapshot!(
+        stderr,
+        @"instrukt: [HOME]/instrukt.yaml has schema_version 16, older than the current 17; migrate it with `instrukt install`"
     );
     assert!(
         stub.requests().is_empty(),
@@ -559,10 +560,11 @@ llm:
         mixed_run.get_output().stdout.is_empty(),
         "operational failure must leave stdout empty"
     );
-    let mixed_err = String::from_utf8_lossy(&mixed_run.get_output().stderr);
-    assert!(
-        mixed_err.contains("401"),
-        "expected 401 defect in stderr: {mixed_err}"
+    let mixed_err = String::from_utf8_lossy(&mixed_run.get_output().stderr)
+        .replace(&format!("127.0.0.1:{mport}"), "127.0.0.1:[PORT]");
+    insta::assert_snapshot!(
+        mixed_err,
+        @"instrukt: unexpected HTTP status 401 from http://127.0.0.1:[PORT]/p1/chat/completions"
     );
     assert!(!mixed_err.contains("sk-mixed-secret-synth"));
     assert!(!mixed_err.contains("unauthorized provider secret body"));

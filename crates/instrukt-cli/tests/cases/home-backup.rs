@@ -1094,18 +1094,21 @@ llm:
             ],
         )
         .success();
-    let stdout_text = String::from_utf8_lossy(&restored.get_output().stdout);
-    assert!(
-        stdout_text.contains("from schema_version 16 to 17"),
-        "expected v16->v17 migration notice on live restore: {stdout_text}"
-    );
-
     let backups: Vec<_> = std::fs::read_dir(home.join("backups"))
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.path())
         .collect();
     assert_eq!(backups.len(), 1, "backups={backups:?}");
+    let normalized_stdout = String::from_utf8_lossy(&restored.get_output().stdout)
+        .replace(backups[0].to_str().unwrap(), "[BACKUP]")
+        .replace(home.to_str().unwrap(), "[HOME]")
+        .replace(&key, "[KEY]");
+    insta::assert_snapshot!(normalized_stdout, @"
+    restored [KEY] into [HOME] (2 files, 0 SQLite databases verified)
+    notice: pre-migration backup written to [BACKUP]
+    notice: migrated [HOME]/instrukt.yaml from schema_version 16 to 17
+    ");
     assert_eq!(
         std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
         v16_yaml

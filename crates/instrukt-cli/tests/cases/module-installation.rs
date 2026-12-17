@@ -5260,12 +5260,6 @@ llm:
         .success();
     let first_report: serde_json::Value =
         serde_json::from_slice(&first.get_output().stdout).unwrap();
-    assert!(
-        first_report["notices"].as_array().unwrap().iter().any(|n| n
-            .as_str()
-            .is_some_and(|s| s.contains("schema_version 16 to 17"))),
-        "expected v16->v17 migration notice, got {first_report}"
-    );
 
     // Pre-migration backup preserves the exact v16 bare-mapping file.
     let backups: Vec<_> = std::fs::read_dir(env.instrukt_home().join("backups"))
@@ -5274,6 +5268,25 @@ llm:
         .map(|e| e.path())
         .collect();
     assert_eq!(backups.len(), 1, "backups={backups:?}");
+    let normalize_notices = |report: &serde_json::Value| -> Vec<String> {
+        report["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                n.as_str()
+                    .unwrap()
+                    .replace(backups[0].to_str().unwrap(), "[BACKUP]")
+                    .replace(env.instrukt_home().to_str().unwrap(), "[HOME]")
+            })
+            .collect()
+    };
+    insta::assert_json_snapshot!(normalize_notices(&first_report), @r#"
+    [
+      "pre-migration backup written to [BACKUP]",
+      "migrated [HOME]/instrukt.yaml from schema_version 16 to 17"
+    ]
+    "#);
     assert_eq!(
         std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
         v16_yaml
@@ -5300,14 +5313,7 @@ llm:
         .success();
     let second_report: serde_json::Value =
         serde_json::from_slice(&second.get_output().stdout).unwrap();
-    assert!(
-        !second_report["notices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n.as_str().is_some_and(|s| s.contains("migrated"))),
-        "second install must not re-migrate: {second_report}"
-    );
+    insta::assert_json_snapshot!(normalize_notices(&second_report), @"[]");
     let backups_after: Vec<_> = std::fs::read_dir(env.instrukt_home().join("backups"))
         .unwrap()
         .filter_map(Result::ok)
