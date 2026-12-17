@@ -78,7 +78,7 @@ impl HostResourceAdmission {
         if self.permits_new_work() {
             return true;
         }
-        tracing::info!(
+        tracing::debug!(
             event = "todo_host_resource_deferred",
             project = %project,
             todo = %todo,
