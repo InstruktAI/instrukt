@@ -1248,13 +1248,10 @@ pub(super) fn expand(s: &Session<'_>, record: &TodoRecord) -> Vec<Prerequisite> 
                 stack.extend(children.into_iter().rev().map(|c| c.reference()));
             }
             TodoStatus::Delivered
-                if s.items.iter().any(|it| {
-                    it.record
-                        .group
-                        .as_ref()
-                        .is_some_and(|g| g.id == prerequisite.id)
-                        && super::_graph::counts_as_member(it.record.status)
-                }) =>
+                if super::_graph::is_completed_holder(
+                    &prerequisite,
+                    s.items.iter().map(|it| &it.record),
+                ) =>
             {
                 out.push(Prerequisite::DeliveredHolder {
                     id: prerequisite.id,

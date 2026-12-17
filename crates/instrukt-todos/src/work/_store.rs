@@ -388,6 +388,18 @@ pub(crate) struct Store {
     project: ProjectSlug,
 }
 
+/// SQL predicate matching `_graph::is_completed_holder` for a `todos` row
+/// aliased as `t`: `Delivered` with at least one retained counted member
+/// (`!Removed`, matching `_graph::counts_as_member`).
+macro_rules! completed_holder_sql {
+    () => {
+        "(t.status = 'delivered' AND EXISTS (\
+            SELECT 1 FROM todos AS c \
+            WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'\
+         ))"
+    };
+}
+
 impl Store {
     pub fn new(home: &Home, project: &ProjectSlug) -> Self {
         Self {
@@ -459,37 +471,29 @@ impl Store {
             let mut statement = conn
                 // Each arm starts from the listed values and reaches the
                 // matching rows by index; no other todo is visited. Completed
-                // structural holders (identified by retained non-removed
-                // children) stay outside workspace reclamation even in
-                // delivered history (`todos`).
-                .prepare_cached(
-                    "SELECT t.id FROM json_each(?3) AS r
-                     CROSS JOIN todos AS t ON t.branch = r.value
-                     WHERE t.project = ?1
-                       AND NOT (t.status = 'delivered' AND EXISTS (
-                           SELECT 1 FROM todos AS c
-                           WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'
-                       ))
-                     UNION
-                     SELECT t.id FROM json_each(?3) AS r
-                     CROSS JOIN session_bindings AS b ON b.branch = r.value
-                     CROSS JOIN todos AS t ON t.id = b.todo_id
-                     WHERE t.project = ?1
-                       AND NOT (t.status = 'delivered' AND EXISTS (
-                           SELECT 1 FROM todos AS c
-                           WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'
-                       ))
-                     UNION
-                     SELECT t.id FROM json_each(?2) AS r
-                     CROSS JOIN session_bindings AS b ON b.worktree = r.value
-                     CROSS JOIN todos AS t ON t.id = b.todo_id
-                     WHERE t.project = ?1
-                       AND NOT (t.status = 'delivered' AND EXISTS (
-                           SELECT 1 FROM todos AS c
-                           WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'
-                       ))
-                     ORDER BY 1",
-                )
+                // structural holders stay outside workspace reclamation even
+                // in delivered history (`todos`).
+                .prepare_cached(concat!(
+                    "SELECT matched.id FROM (\
+                         SELECT t.id FROM json_each(?3) AS r \
+                         CROSS JOIN todos AS t ON t.branch = r.value \
+                         WHERE t.project = ?1 \
+                         UNION \
+                         SELECT t.id FROM json_each(?3) AS r \
+                         CROSS JOIN session_bindings AS b ON b.branch = r.value \
+                         CROSS JOIN todos AS t ON t.id = b.todo_id \
+                         WHERE t.project = ?1 \
+                         UNION \
+                         SELECT t.id FROM json_each(?2) AS r \
+                         CROSS JOIN session_bindings AS b ON b.worktree = r.value \
+                         CROSS JOIN todos AS t ON t.id = b.todo_id \
+                         WHERE t.project = ?1\
+                     ) AS matched \
+                     JOIN todos AS t ON t.id = matched.id \
+                     WHERE NOT ",
+                    completed_holder_sql!(),
+                    " ORDER BY 1",
+                ))
                 .map_err(&sql)?;
             let ids = statement
                 .query_map(params![project.as_str(), worktrees, branches], |row| {
@@ -661,17 +665,15 @@ impl Store {
         self.read(false, |conn, path, project| {
             let sql = StateDbError::sqlite(path);
             let mut stmt = conn
-                .prepare_cached(
-                    "SELECT sb.worktree FROM session_bindings AS sb
-                     JOIN todos AS t ON t.id = sb.todo_id
-                     WHERE t.project = ?1
-                       AND t.status IN ('active', 'iceboxed', 'delivered')
-                       AND NOT (t.status = 'delivered' AND EXISTS (
-                           SELECT 1 FROM todos AS c
-                           WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'
-                       ))
-                       AND sb.worktree IS NOT NULL",
-                )
+                .prepare_cached(concat!(
+                    "SELECT sb.worktree FROM session_bindings AS sb \
+                     JOIN todos AS t ON t.id = sb.todo_id \
+                     WHERE t.project = ?1 \
+                       AND t.status IN ('active', 'iceboxed', 'delivered') \
+                       AND NOT ",
+                    completed_holder_sql!(),
+                    " AND sb.worktree IS NOT NULL",
+                ))
                 .map_err(&sql)?;
             let rows = stmt
                 .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
@@ -695,25 +697,19 @@ impl Store {
             let sql = StateDbError::sqlite(path);
             let found: Option<i64> = conn
                 .query_row(
-                    "SELECT 1 FROM todos AS t
-                     WHERE t.project = ?1
-                       AND t.status IN ('active', 'iceboxed', 'delivered')
-                       AND NOT (t.status = 'delivered' AND EXISTS (
-                           SELECT 1 FROM todos AS c
-                           WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'
-                       ))
-                       AND t.branch = ?2
-                     UNION ALL
-                     SELECT 1 FROM session_bindings AS sb
-                     JOIN todos AS t ON t.id = sb.todo_id
-                     WHERE t.project = ?1
-                       AND t.status IN ('active', 'iceboxed', 'delivered')
-                       AND NOT (t.status = 'delivered' AND EXISTS (
-                           SELECT 1 FROM todos AS c
-                           WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'
-                       ))
-                       AND sb.branch = ?2
-                     LIMIT 1",
+                    concat!(
+                        "SELECT 1 FROM (\
+                             SELECT id FROM todos WHERE project = ?1 AND branch = ?2 \
+                             UNION ALL \
+                             SELECT todo_id AS id FROM session_bindings WHERE branch = ?2\
+                         ) AS m \
+                         JOIN todos AS t ON t.id = m.id \
+                         WHERE t.project = ?1 \
+                           AND t.status IN ('active', 'iceboxed', 'delivered') \
+                           AND NOT ",
+                        completed_holder_sql!(),
+                        " LIMIT 1",
+                    ),
                     params![project.as_str(), branch],
                     |row| row.get(0),
                 )
@@ -728,23 +724,24 @@ impl Store {
     /// holder (`todos`, "Parking, withdrawal and delivery").
     pub fn reclaimable_delivered(&self, id: &TodoId) -> Result<Option<LocalItem>, WorkError> {
         self.read(None, |conn, path, project| {
-            let Some(item) = load_own(conn, path, project, id)? else {
-                return Ok(None);
-            };
-            if item.record.status != TodoStatus::Delivered {
-                return Ok(None);
-            }
-            let is_holder: bool = conn
+            let eligible: bool = conn
                 .query_row(
-                    "SELECT EXISTS (
-                         SELECT 1 FROM todos
-                         WHERE project = ?1 AND group_id = ?2 AND status != 'removed'
-                     )",
+                    concat!(
+                        "SELECT EXISTS (\
+                             SELECT 1 FROM todos AS t \
+                             WHERE t.project = ?1 AND t.id = ?2 AND t.status = 'delivered' \
+                               AND NOT ",
+                        completed_holder_sql!(),
+                        ")",
+                    ),
                     params![project.as_str(), id.as_str()],
                     |row| row.get(0),
                 )
                 .map_err(StateDbError::sqlite(path))?;
-            Ok((!is_holder).then_some(item))
+            if !eligible {
+                return Ok(None);
+            }
+            load_own(conn, path, project, id)
         })
     }
 

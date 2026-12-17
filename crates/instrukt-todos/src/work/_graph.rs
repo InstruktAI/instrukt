@@ -25,6 +25,19 @@ pub(crate) fn counts_as_member(status: TodoStatus) -> bool {
     }
 }
 
+/// Whether `record` is a completed structural holder: `Delivered` with at
+/// least one retained counted member (`dependencies-and-holds`, `todos`).
+pub(crate) fn is_completed_holder<'a>(
+    record: &TodoRecord,
+    records: impl IntoIterator<Item = &'a TodoRecord>,
+) -> bool {
+    record.status == TodoStatus::Delivered
+        && records.into_iter().any(|child| {
+            child.group.as_ref().is_some_and(|g| g.id == record.id)
+                && counts_as_member(child.status)
+        })
+}
+
 /// Compact project membership node for structural-holder completion
 /// (`dependencies-and-holds`).
 #[derive(Debug, Clone, PartialEq, Eq)]

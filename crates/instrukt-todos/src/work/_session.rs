@@ -587,40 +587,21 @@ impl<'w> Session<'w> {
                 }
             }
             let mut completion_seeds: Vec<TodoId> = Vec::new();
-            let mut push_seed = |id: &TodoId| {
-                if !completion_seeds.contains(id) {
-                    completion_seeds.push(id.clone());
-                }
-            };
             for (_, row) in &rows {
                 let base = self.bases.get(&row.record.id).map(|b| &b.record);
                 let base_group = base.and_then(|b| b.group.as_ref()).map(|g| &g.id);
                 let cur_group = row.record.group.as_ref().map(|g| &g.id);
-                if row.record.status == TodoStatus::Delivered
-                    && base.is_none_or(|b| b.status != TodoStatus::Delivered)
-                {
-                    if let Some(id) = base_group {
-                        push_seed(id);
-                    }
-                    if let Some(id) = cur_group {
-                        push_seed(id);
-                    }
+                let became = |status| {
+                    row.record.status == status && base.is_none_or(|b| b.status != status)
+                };
+                if became(TodoStatus::StructuralHolder) {
+                    completion_seeds.push(row.record.id.clone());
                 }
-                if base_group != cur_group {
-                    if let Some(id) = base_group {
-                        push_seed(id);
-                    }
-                    if let Some(id) = cur_group {
-                        push_seed(id);
-                    }
-                }
-                if row.record.status == TodoStatus::StructuralHolder
-                    && base.is_none_or(|b| b.status != TodoStatus::StructuralHolder)
+                if became(TodoStatus::Delivered)
+                    || became(TodoStatus::StructuralHolder)
+                    || base_group != cur_group
                 {
-                    push_seed(&row.record.id);
-                    if let Some(id) = cur_group {
-                        push_seed(id);
-                    }
+                    completion_seeds.extend([base_group, cur_group].into_iter().flatten().cloned());
                 }
             }
             // The change was judged against the graph as this command read
