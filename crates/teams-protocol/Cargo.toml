@@ -12,7 +12,6 @@ async-trait.workspace = true
 hex.workspace = true
 html5gum.workspace = true
 http.workspace = true
-httpdate.workspace = true
 jiff.workspace = true
 jsonwebtoken.workspace = true
 oauth2.workspace = true

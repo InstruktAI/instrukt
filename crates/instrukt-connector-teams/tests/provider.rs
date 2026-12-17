@@ -23,8 +23,8 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use instrukt_connector::{
     Admission, Attachment, CallMode, ConnectorError, ContextDecision, ContextSelector, Declared,
-    EarlierFact, Kind, OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope,
-    RequestContext, SecretResolver, canonical_registration,
+    EarlierFact, IngressRoute, Kind, OriginEvidence, PermissionCheck, PostOrigin,
+    ReplyReferenceEnvelope, RequestContext, SecretResolver, canonical_registration,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, IntakeError, IntakeOutcome, LOOPBACK_TARGET_HOST_HEADER, TEAMS,
@@ -229,63 +229,97 @@ fn declared_teams(admin_groups: &[&str], admin_roles: &[&str]) -> Declared {
     d
 }
 
-#[tokio::test]
-async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_distinct_caller()
--> Result<(), Box<dyn std::error::Error>> {
-    let rsa = EphemeralRsa::generate("kid-teams-1")?;
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let jwks_hits = Arc::new(AtomicUsize::new(0));
-    let jwks_hits_bg = Arc::clone(&jwks_hits);
-    let n_b64 = rsa.n_b64.clone();
-    let e_b64 = rsa.e_b64.clone();
+fn teams_route_identity() -> Result<TeamsRouteIdentity, Box<dyn std::error::Error>> {
+    let mut registration = BTreeMap::new();
+    registration.insert("tenant_id".to_owned(), TENANT_ID.to_owned());
+    registration.insert("app_id".to_owned(), APP_ID.to_owned());
+    let canonical = canonical_registration(TEAMS, &registration);
+    Ok(TeamsRouteIdentity::from_route(IngressRoute {
+        kind: TEAMS,
+        connector: "teams",
+        registration: &registration,
+        canonical_registration: &canonical,
+    })?)
+}
 
-    let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
-        if host == "login.botframework.com" && url.contains("openidconfiguration") {
-            return (
-                200,
-                vec![],
-                json!({
-                    "issuer": BOT_CONNECTOR_ISSUER,
-                    "jwks_uri": "https://login.botframework.com/v1/.well-known/keys"
-                })
-                .to_string(),
-            );
-        }
-        if host == "login.botframework.com" && url.contains("/keys") {
-            jwks_hits_bg.fetch_add(1, Ordering::SeqCst);
-            return (
-                200,
-                vec![],
-                json!({
-                    "keys": [{
-                        "kty": "RSA",
-                        "kid": "kid-teams-1",
-                        "n": n_b64,
-                        "e": e_b64,
-                        "endorsements": [MSTEAMS_ENDORSEMENT]
-                    }]
-                })
-                .to_string(),
-            );
-        }
-        (404, vec![], json!({"error": "unexpected"}).to_string())
-    }))?;
+struct IngressFixture {
+    rsa: EphemeralRsa,
+    now: Timestamp,
+    jwks_hits: Arc<AtomicUsize>,
+    server: MockMicrosoftServer,
+    meter: CallMeter,
+    verifier: TeamsIngressVerifier,
+    route: TeamsRouteIdentity,
+    auth: String,
+}
 
-    let meter = CallMeter::new();
-    let endpoint = make_endpoint(
-        &server.base_url,
-        now,
-        meter.clone(),
-        "ingress.teams",
-        CallMode::LongLived,
-    )?;
-    let verifier = TeamsIngressVerifier::new(&endpoint)?;
-    let route = TeamsRouteIdentity::new(TENANT_ID, APP_ID)?;
-    let auth = rsa.sign_bot_jwt(APP_ID, SERVICE_URL, now)?;
+impl IngressFixture {
+    fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        let rsa = EphemeralRsa::generate("kid-teams-1")?;
+        let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+        let jwks_hits = Arc::new(AtomicUsize::new(0));
+        let jwks_hits_bg = Arc::clone(&jwks_hits);
+        let n_b64 = rsa.n_b64.clone();
+        let e_b64 = rsa.e_b64.clone();
 
-    // 1. Personal chat accepts without mention, preserves sender/time/registration,
-    //    discards downloadUrl and raw adaptive card attachments.
-    let personal_body = serde_json::to_vec(&json!({
+        let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+            if host == "login.botframework.com" && url.contains("openidconfiguration") {
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "issuer": BOT_CONNECTOR_ISSUER,
+                        "jwks_uri": "https://login.botframework.com/v1/.well-known/keys"
+                    })
+                    .to_string(),
+                );
+            }
+            if host == "login.botframework.com" && url.contains("/keys") {
+                jwks_hits_bg.fetch_add(1, Ordering::SeqCst);
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "keys": [{
+                            "kty": "RSA",
+                            "kid": "kid-teams-1",
+                            "n": n_b64,
+                            "e": e_b64,
+                            "endorsements": [MSTEAMS_ENDORSEMENT]
+                        }]
+                    })
+                    .to_string(),
+                );
+            }
+            (404, vec![], json!({"error": "unexpected"}).to_string())
+        }))?;
+
+        let meter = CallMeter::new();
+        let endpoint = make_endpoint(
+            &server.base_url,
+            now,
+            meter.clone(),
+            "ingress.teams",
+            CallMode::LongLived,
+        )?;
+        let verifier = TeamsIngressVerifier::new(&endpoint)?;
+        let route = teams_route_identity()?;
+        let auth = rsa.sign_bot_jwt(APP_ID, SERVICE_URL, now)?;
+        Ok(Self {
+            rsa,
+            now,
+            jwks_hits,
+            server,
+            meter,
+            verifier,
+            route,
+            auth,
+        })
+    }
+}
+
+fn sample_personal_activity_body() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    Ok(serde_json::to_vec(&json!({
         "type": "message",
         "id": "act-personal-1",
         "timestamp": "2026-12-10T09:59:55Z",
@@ -312,10 +346,21 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
                 "content": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": "card"}]}
             }
         ]
-    }))?;
+    }))?)
+}
 
-    let outcome = verifier
-        .verify_and_translate(&route, "teams", Some(&auth), &personal_body)
+#[tokio::test]
+async fn ingress_personal_chat_translates_and_drops_download_urls_and_cards()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
+    let outcome = f
+        .verifier
+        .verify_and_translate(
+            &f.route,
+            "teams",
+            Some(&f.auth),
+            &sample_personal_activity_body()?,
+        )
         .await?;
     let IntakeOutcome::Addressed(incoming) = outcome else {
         return Err("expected Addressed personal message".into());
@@ -325,7 +370,10 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
     assert_eq!(incoming.thread, None);
     assert_eq!(incoming.sender, USER_ADA);
     assert_eq!(incoming.text, "What is my leave balance?");
-    assert_eq!(incoming.registration.as_deref(), Some(route.registration()));
+    assert_eq!(
+        incoming.registration.as_deref(),
+        Some(f.route.registration())
+    );
     assert_eq!(incoming.attachments.len(), 1);
     assert_eq!(incoming.attachments[0].name, "budget.pdf");
     assert_eq!(
@@ -339,14 +387,27 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
     assert!(!raw_ref.contains("must-be-dropped"));
     assert!(!raw_ref.contains("AdaptiveCard"));
     let envelope: ReplyReferenceEnvelope = serde_json::from_str(raw_ref)?;
-    envelope.validate(route.registration(), "a:1personalchat")?;
+    envelope.validate(f.route.registration(), "a:1personalchat")?;
     let dest: TeamsDestination = serde_json::from_str(&envelope.destination)?;
     assert_eq!(dest.service_url, SERVICE_URL.trim_end_matches('/'));
     assert_eq!(dest.sender_aad_id, USER_ADA);
+    Ok(())
+}
 
-    // 2. Warm channel message with plain-text lookalike name (no bot mention entity)
-    //    is ignored with ZERO additional Microsoft calls.
-    let hits_before_ignore = server.hits.load(Ordering::SeqCst);
+#[tokio::test]
+async fn ingress_warm_channel_lookalike_is_ignored_with_zero_microsoft_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
+    let _ = f
+        .verifier
+        .verify_and_translate(
+            &f.route,
+            "teams",
+            Some(&f.auth),
+            &sample_personal_activity_body()?,
+        )
+        .await?;
+    let hits_before_ignore = f.server.hits.load(Ordering::SeqCst);
     let lookalike_body = serde_json::to_vec(&json!({
         "type": "message",
         "id": "act-chan-ignore",
@@ -364,19 +425,23 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
         "text": "@Office please look at this"
     }))?;
     assert!(matches!(
-        verifier
-            .verify_and_translate(&route, "teams", Some(&auth), &lookalike_body)
+        f.verifier
+            .verify_and_translate(&f.route, "teams", Some(&f.auth), &lookalike_body)
             .await?,
         IntakeOutcome::Ignored { .. }
     ));
     assert_eq!(
-        server.hits.load(Ordering::SeqCst),
+        f.server.hits.load(Ordering::SeqCst),
         hits_before_ignore,
         "warm ignored activity must cost zero Microsoft calls"
     );
+    Ok(())
+}
 
-    // 3. Channel message with real bot mention entity strips ONLY the bot span
-    //    and preserves canonical channel+thread conversation key.
+#[tokio::test]
+async fn ingress_channel_bot_mention_strips_only_bot_span_and_preserves_thread_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
     let chan_addressed = serde_json::to_vec(&json!({
         "type": "message",
         "id": "act-chan-2",
@@ -405,8 +470,9 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
             }
         ]
     }))?;
-    let IntakeOutcome::Addressed(chan_in) = verifier
-        .verify_and_translate(&route, "teams", Some(&auth), &chan_addressed)
+    let IntakeOutcome::Addressed(chan_in) = f
+        .verifier
+        .verify_and_translate(&f.route, "teams", Some(&f.auth), &chan_addressed)
         .await?
     else {
         return Err("expected Addressed channel message".into());
@@ -418,20 +484,44 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
     );
     assert_eq!(chan_in.thread.as_deref(), Some("17000001"));
     assert_eq!(chan_in.text, "please check Bram");
+    Ok(())
+}
 
-    // 4. Wrong audience token is rejected as Unauthorized.
+#[tokio::test]
+async fn ingress_wrong_audience_token_is_unauthorized() -> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
     let wrong_aud_auth =
-        rsa.sign_bot_jwt("ffffffff-ffff-4fff-8fff-ffffffffffff", SERVICE_URL, now)?;
+        f.rsa
+            .sign_bot_jwt("ffffffff-ffff-4fff-8fff-ffffffffffff", SERVICE_URL, f.now)?;
     assert!(matches!(
-        verifier
-            .verify_and_translate(&route, "teams", Some(&wrong_aud_auth), &personal_body)
+        f.verifier
+            .verify_and_translate(
+                &f.route,
+                "teams",
+                Some(&wrong_aud_auth),
+                &sample_personal_activity_body()?,
+            )
             .await,
         Err(IntakeError::Unauthorized(_))
     ));
+    Ok(())
+}
 
-    // 5. Verify meter recorded exactly 2 charged calls (discovery + JWKS) under `ingress.teams`.
-    let snap = meter.drain();
-    assert_eq!(jwks_hits.load(Ordering::SeqCst), 1);
+#[tokio::test]
+async fn ingress_discovery_and_jwks_are_metered_under_ingress_caller()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
+    let _ = f
+        .verifier
+        .verify_and_translate(
+            &f.route,
+            "teams",
+            Some(&f.auth),
+            &sample_personal_activity_body()?,
+        )
+        .await?;
+    let snap = f.meter.drain();
+    assert_eq!(f.jwks_hits.load(Ordering::SeqCst), 1);
     let total_calls: u64 = snap
         .counts
         .iter()
@@ -439,7 +529,6 @@ async fn ingress_verifier_translates_addressed_ignores_noise_and_meters_under_di
         .map(|b| b.count)
         .sum();
     assert_eq!(total_calls, 2);
-
     Ok(())
 }
 
@@ -454,181 +543,217 @@ struct DirectoryState {
     cycle_role_pagination: bool,
 }
 
-#[tokio::test]
-async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_roles()
--> Result<(), Box<dyn std::error::Error>> {
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let state = Arc::new(Mutex::new(DirectoryState::default()));
-    {
-        let mut s = state
-            .lock()
-            .map_err(|_| std::io::Error::other("lock poisoned"))?;
-        s.users.insert(
-            USER_ADA.to_owned(),
-            json!({
-                "id": USER_ADA,
-                "userType": "Member",
-                "accountEnabled": true,
-                "displayName": "Ada Lovelace",
-                "mail": "ada@acme.example"
-            }),
-        );
-        s.users.insert(
-            USER_GUEST.to_owned(),
-            json!({
-                "id": USER_GUEST,
-                "userType": "Guest",
-                "accountEnabled": true,
-                "displayName": "External Guest",
-                "mail": "guest@other.example"
-            }),
-        );
-        s.users.insert(
-            USER_DISABLED.to_owned(),
-            json!({
-                "id": USER_DISABLED,
-                "userType": "Member",
-                "accountEnabled": false,
-                "displayName": "Disabled Member",
-                "mail": "disabled@acme.example"
-            }),
-        );
-        s.groups.insert(
-            GROUP_ADMINS.to_owned(),
-            json!({"id": GROUP_ADMINS, "securityEnabled": true, "displayName": "Company Admins"}),
-        );
-        s.groups.insert(
-            GROUP_NON_SECURITY.to_owned(),
-            json!({"id": GROUP_NON_SECURITY, "securityEnabled": false, "displayName": "Dist List"}),
-        );
-        s.member_groups
-            .insert(USER_ADA.to_owned(), vec![GROUP_ADMINS.to_owned()]);
-    }
+struct StandingFixture {
+    now: Timestamp,
+    state: Arc<Mutex<DirectoryState>>,
+    server: MockMicrosoftServer,
+    meter: CallMeter,
+    kind: TeamsKind,
+}
 
-    let bg_state = Arc::clone(&state);
-    let server = MockMicrosoftServer::start(Arc::new(move |host, url, body| {
-        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
-            return (
-                200,
-                vec![],
+impl StandingFixture {
+    fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+        let state = Arc::new(Mutex::new(DirectoryState::default()));
+        {
+            let mut s = state
+                .lock()
+                .map_err(|_| std::io::Error::other("lock poisoned"))?;
+            s.users.insert(
+                USER_ADA.to_owned(),
                 json!({
-                    "token_type": "Bearer",
-                    "expires_in": 3600,
-                    "access_token": "tok-synthetic"
-                })
-                .to_string(),
+                    "id": USER_ADA,
+                    "userType": "Member",
+                    "accountEnabled": true,
+                    "displayName": "Ada Lovelace",
+                    "mail": "ada@acme.example"
+                }),
             );
+            s.users.insert(
+                USER_GUEST.to_owned(),
+                json!({
+                    "id": USER_GUEST,
+                    "userType": "Guest",
+                    "accountEnabled": true,
+                    "displayName": "External Guest",
+                    "mail": "guest@other.example"
+                }),
+            );
+            s.users.insert(
+                USER_DISABLED.to_owned(),
+                json!({
+                    "id": USER_DISABLED,
+                    "userType": "Member",
+                    "accountEnabled": false,
+                    "displayName": "Disabled Member",
+                    "mail": "disabled@acme.example"
+                }),
+            );
+            s.groups.insert(
+                GROUP_ADMINS.to_owned(),
+                json!({"id": GROUP_ADMINS, "securityEnabled": true, "displayName": "Company Admins"}),
+            );
+            s.groups.insert(
+                GROUP_NON_SECURITY.to_owned(),
+                json!({"id": GROUP_NON_SECURITY, "securityEnabled": false, "displayName": "Dist List"}),
+            );
+            s.member_groups
+                .insert(USER_ADA.to_owned(), vec![GROUP_ADMINS.to_owned()]);
         }
-        if host != "graph.microsoft.com" {
-            return (404, vec![], json!({"error": "unknown host"}).to_string());
-        }
-        let Ok(s) = bg_state.lock() else {
-            return (500, vec![], json!({}).to_string());
-        };
-        if url.contains("/checkMemberGroups") {
-            if let Some(code) = s.fail_groups_with {
-                return (code, vec![], json!({"error": "denied"}).to_string());
-            }
-            let parsed: Value = serde_json::from_str(body).unwrap_or_default();
-            let requested: Vec<String> = parsed
-                .get("groupIds")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let user_id = url
-                .split("/users/")
-                .nth(1)
-                .and_then(|rest| rest.split('/').next())
-                .unwrap_or("");
-            let memberships = s.member_groups.get(user_id).cloned().unwrap_or_default();
-            let matched: Vec<String> = requested
-                .into_iter()
-                .filter(|g| memberships.iter().any(|m| m.eq_ignore_ascii_case(g)))
-                .collect();
-            return (200, vec![], json!({"value": matched}).to_string());
-        }
-        if let Some(rest) = url.strip_prefix("/v1.0/users/") {
-            let id = rest.split('?').next().unwrap_or("");
-            return match s.users.get(id) {
-                Some(u) => (200, vec![], u.to_string()),
-                None => (404, vec![], json!({"error": "notFound"}).to_string()),
-            };
-        }
-        if let Some(rest) = url.strip_prefix("/v1.0/groups/") {
-            if let Some(code) = s.fail_groups_with {
-                return (code, vec![], json!({"error": "denied"}).to_string());
-            }
-            let id = rest.split('?').next().unwrap_or("");
-            return match s.groups.get(id) {
-                Some(g) => (200, vec![], g.to_string()),
-                None => (404, vec![], json!({"error": "notFound"}).to_string()),
-            };
-        }
-        if url.starts_with("/v1.0/roleManagement/directory/roleAssignments") {
-            if let Some((code, retry_after)) = &s.fail_roles_with {
-                let headers = retry_after
-                    .as_ref()
-                    .map(|ra| vec![("Retry-After".to_owned(), ra.clone())])
-                    .unwrap_or_default();
-                return (
-                    *code,
-                    headers,
-                    json!({"error": "role read failed"}).to_string(),
-                );
-            }
-            if s.cycle_role_pagination {
+
+        let bg_state = Arc::clone(&state);
+        let server = MockMicrosoftServer::start(Arc::new(move |host, url, body| {
+            if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
                 return (
                     200,
                     vec![],
                     json!({
-                        "value": [],
-                        "@odata.nextLink": "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$skiptoken=loop"
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "access_token": "tok-synthetic"
                     })
                     .to_string(),
                 );
             }
-            return (
-                200,
-                vec![],
-                json!({"value": s.role_assignments}).to_string(),
-            );
-        }
-        (404, vec![], json!({"error": "unhandled"}).to_string())
-    }))?;
+            if host != "graph.microsoft.com" {
+                return (404, vec![], json!({"error": "unknown host"}).to_string());
+            }
+            let Ok(s) = bg_state.lock() else {
+                return (500, vec![], json!({}).to_string());
+            };
+            if url.contains("/checkMemberGroups") {
+                if let Some(code) = s.fail_groups_with {
+                    return (code, vec![], json!({"error": "denied"}).to_string());
+                }
+                let parsed: Value = serde_json::from_str(body).unwrap_or_default();
+                let requested: Vec<String> = parsed
+                    .get("groupIds")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let user_id = url
+                    .split("/users/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .unwrap_or("");
+                let memberships = s.member_groups.get(user_id).cloned().unwrap_or_default();
+                let matched: Vec<String> = requested
+                    .into_iter()
+                    .filter(|g| memberships.iter().any(|m| m.eq_ignore_ascii_case(g)))
+                    .collect();
+                return (200, vec![], json!({"value": matched}).to_string());
+            }
+            if let Some(rest) = url.strip_prefix("/v1.0/users/") {
+                let id = rest.split('?').next().unwrap_or("");
+                return match s.users.get(id) {
+                    Some(u) => (200, vec![], u.to_string()),
+                    None => (404, vec![], json!({"error": "notFound"}).to_string()),
+                };
+            }
+            if let Some(rest) = url.strip_prefix("/v1.0/groups/") {
+                if let Some(code) = s.fail_groups_with {
+                    return (code, vec![], json!({"error": "denied"}).to_string());
+                }
+                let id = rest.split('?').next().unwrap_or("");
+                return match s.groups.get(id) {
+                    Some(g) => (200, vec![], g.to_string()),
+                    None => (404, vec![], json!({"error": "notFound"}).to_string()),
+                };
+            }
+            if url.starts_with("/v1.0/roleManagement/directory/roleAssignments") {
+                if let Some((code, retry_after)) = &s.fail_roles_with {
+                    let headers = retry_after
+                        .as_ref()
+                        .map(|ra| vec![("Retry-After".to_owned(), ra.clone())])
+                        .unwrap_or_default();
+                    return (
+                        *code,
+                        headers,
+                        json!({"error": "role read failed"}).to_string(),
+                    );
+                }
+                if s.cycle_role_pagination {
+                    return (
+                        200,
+                        vec![],
+                        json!({
+                            "value": [],
+                            "@odata.nextLink": "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$skiptoken=loop"
+                        })
+                        .to_string(),
+                    );
+                }
+                return (
+                    200,
+                    vec![],
+                    json!({"value": s.role_assignments}).to_string(),
+                );
+            }
+            (404, vec![], json!({"error": "unhandled"}).to_string())
+        }))?;
 
-    let meter = CallMeter::new();
-    let endpoint = make_endpoint(
-        &server.base_url,
-        now,
-        meter.clone(),
-        "connector.teams",
-        CallMode::LongLived,
-    )?;
-    let kind = TeamsKind::new(endpoint);
+        let meter = CallMeter::new();
+        let endpoint = make_endpoint(
+            &server.base_url,
+            now,
+            meter.clone(),
+            "connector.teams",
+            CallMode::LongLived,
+        )?;
+        let kind = TeamsKind::new(endpoint);
+        Ok(Self {
+            now,
+            state,
+            server,
+            meter,
+            kind,
+        })
+    }
 
-    // 1. check_permissions withholds (Err, NEVER Degraded) when a configured group is not securityEnabled.
-    let bad_group_conn = kind.open(
+    fn open_default_admin_connector(
+        &self,
+    ) -> Result<Box<dyn instrukt_connector::Connector>, Box<dyn std::error::Error>> {
+        Ok(self.kind.open(
+            "acme",
+            "teams",
+            &declared_teams(&[GROUP_ADMINS], &[ROLE_COMPANY_ADMIN]),
+            &StaticSecrets,
+        )?)
+    }
+}
+
+#[tokio::test]
+async fn check_permissions_withholds_non_security_enabled_group()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.kind.open(
         "acme",
         "teams",
         &declared_teams(&[GROUP_NON_SECURITY], &[]),
         &StaticSecrets,
     )?;
-    assert!(bad_group_conn.check_permissions().await.is_err());
+    assert!(conn.check_permissions().await.is_err());
+    Ok(())
+}
 
-    // 2. check_permissions succeeds (Ready) with valid securityEnabled group + role mapping.
-    let conn = kind.open(
-        "acme",
-        "teams",
-        &declared_teams(&[GROUP_ADMINS], &[ROLE_COMPANY_ADMIN]),
-        &StaticSecrets,
-    )?;
+#[tokio::test]
+async fn check_permissions_returns_ready_for_valid_security_group_and_role()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.open_default_admin_connector()?;
     assert_eq!(conn.check_permissions().await?, PermissionCheck::Ready);
+    Ok(())
+}
 
-    // 3. Enabled full Member in designated securityEnabled group -> Admitted(is_admin: true).
+#[tokio::test]
+async fn admit_grants_admin_for_member_in_designated_security_group()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.open_default_admin_connector()?;
     match conn.admit(USER_ADA).await {
         Admission::Admitted(sender) => {
             assert_eq!(sender.name, "Ada Lovelace");
@@ -637,30 +762,64 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
         }
         other => return Err(format!("expected Admitted admin, got {other:?}").into()),
     }
+    Ok(())
+}
 
-    // 4. Removal between questions: remove Ada from GROUP_ADMINS -> next question sees is_admin: false!
-    {
-        let mut s = state
-            .lock()
-            .map_err(|_| std::io::Error::other("lock poisoned"))?;
-        s.member_groups.insert(USER_ADA.to_owned(), vec![]);
-    }
+#[tokio::test]
+async fn admit_reflects_admin_group_removal_on_next_question()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.open_default_admin_connector()?;
+    assert!(matches!(
+        conn.admit(USER_ADA).await,
+        Admission::Admitted(sender) if sender.is_admin
+    ));
+    f.state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock poisoned"))?
+        .member_groups
+        .insert(USER_ADA.to_owned(), vec![]);
     match conn.admit(USER_ADA).await {
         Admission::Admitted(sender) => assert!(!sender.is_admin),
         other => return Err(format!("expected non-admin after removal, got {other:?}").into()),
     }
+    Ok(())
+}
 
-    // 5. Guest, disabled member, and missing user -> NotOwn.
+#[tokio::test]
+async fn admit_refuses_guest_user_as_not_own() -> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.open_default_admin_connector()?;
     assert!(matches!(conn.admit(USER_GUEST).await, Admission::NotOwn));
-    assert!(matches!(conn.admit(USER_DISABLED).await, Admission::NotOwn));
-    assert!(matches!(conn.admit(USER_MISSING).await, Admission::NotOwn));
+    Ok(())
+}
 
-    // 6. Active role assignment at wrong scope does NOT confer admin; active assignment
-    //    to a group at `/` with nested membership DOES confer admin.
+#[tokio::test]
+async fn admit_refuses_disabled_member_as_not_own() -> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.open_default_admin_connector()?;
+    assert!(matches!(conn.admit(USER_DISABLED).await, Admission::NotOwn));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admit_refuses_missing_user_as_not_own() -> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    let conn = f.open_default_admin_connector()?;
+    assert!(matches!(conn.admit(USER_MISSING).await, Admission::NotOwn));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admit_ignores_active_role_assignment_outside_configured_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
     {
-        let mut s = state
+        let mut s = f
+            .state
             .lock()
             .map_err(|_| std::io::Error::other("lock poisoned"))?;
+        s.member_groups.insert(USER_ADA.to_owned(), vec![]);
         s.role_assignments = vec![json!({
             "id": "ra-wrong-scope",
             "principalId": USER_ADA,
@@ -668,6 +827,7 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
             "directoryScopeId": "/administrativeUnits/au-1"
         })];
     }
+    let conn = f.open_default_admin_connector()?;
     match conn.admit(USER_ADA).await {
         Admission::Admitted(sender) => {
             assert!(!sender.is_admin, "out-of-scope role must not grant admin")
@@ -676,8 +836,16 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
             return Err(format!("expected non-admin for out-of-scope role, got {other:?}").into());
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn admit_grants_admin_via_transitive_member_of_role_assigned_group()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
     {
-        let mut s = state
+        let mut s = f
+            .state
             .lock()
             .map_err(|_| std::io::Error::other("lock poisoned"))?;
         s.role_assignments = vec![json!({
@@ -689,63 +857,99 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
         s.member_groups
             .insert(USER_ADA.to_owned(), vec![GROUP_ROLE_ASSIGNED.to_owned()]);
     }
+    let conn = f.open_default_admin_connector()?;
     match conn.admit(USER_ADA).await {
-        Admission::Admitted(sender) => assert!(
-            sender.is_admin,
-            "transitive member of role-assigned group must be admin"
-        ),
+        Admission::Admitted(sender) => assert!(sender.is_admin),
         other => {
             return Err(format!("expected admin via role-assigned group, got {other:?}").into());
         }
     }
+    Ok(())
+}
 
-    // 7. Incomplete pagination (cycle) or lost grant (403) MUST return Undecided
-    //    and NEVER reuse the earlier positive or downgrade to false!
+#[tokio::test]
+async fn admit_returns_undecided_on_role_pagination_cycle() -> Result<(), Box<dyn std::error::Error>>
+{
+    let f = StandingFixture::start()?;
     {
-        let mut s = state
+        let mut s = f
+            .state
             .lock()
             .map_err(|_| std::io::Error::other("lock poisoned"))?;
         s.member_groups.insert(USER_ADA.to_owned(), vec![]);
         s.cycle_role_pagination = true;
     }
+    let conn = f.open_default_admin_connector()?;
     assert!(matches!(
         conn.admit(USER_ADA).await,
         Admission::Undecided { .. }
     ));
+    Ok(())
+}
 
-    // Grant loss (403 on role probe) withholds check_permissions AND leaves admit Undecided.
+#[tokio::test]
+async fn role_grant_loss_withholds_check_permissions() -> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
+    f.state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock poisoned"))?
+        .fail_roles_with = Some((403, None));
+    let conn = f.open_default_admin_connector()?;
+    assert!(conn.check_permissions().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn role_grant_loss_leaves_admit_undecided() -> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
     {
-        let mut s = state
+        let mut s = f
+            .state
             .lock()
             .map_err(|_| std::io::Error::other("lock poisoned"))?;
-        s.cycle_role_pagination = false;
+        s.member_groups.insert(USER_ADA.to_owned(), vec![]);
         s.fail_roles_with = Some((403, None));
     }
-    assert!(conn.check_permissions().await.is_err());
+    let conn = f.open_default_admin_connector()?;
     assert!(matches!(
         conn.admit(USER_ADA).await,
         Admission::Undecided { .. }
     ));
+    Ok(())
+}
 
-    // 8. 429 with Retry-After records Gate wait on LongLived caller and returns Undecided with wait.
+#[tokio::test]
+async fn admit_propagates_gate_wait_on_429_retry_after() -> Result<(), Box<dyn std::error::Error>> {
+    let f = StandingFixture::start()?;
     {
-        let mut s = state
+        let mut s = f
+            .state
             .lock()
             .map_err(|_| std::io::Error::other("lock poisoned"))?;
+        s.member_groups.insert(USER_ADA.to_owned(), vec![]);
         s.fail_roles_with = Some((429, Some("45".to_owned())));
     }
+    let conn = f.open_default_admin_connector()?;
     match conn.admit(USER_ADA).await {
         Admission::Undecided { wait, .. } => {
             assert!(wait.is_some(), "429 Retry-After must propagate Gate wait");
         }
         other => return Err(format!("expected Undecided with wait on 429, got {other:?}").into()),
     }
+    Ok(())
+}
 
-    // 9. One-shot CLI caller skips Gate cooldown waits while still metering under its own caller name.
+#[tokio::test]
+async fn oneshot_caller_meters_under_distinct_caller_name() -> Result<(), Box<dyn std::error::Error>>
+{
+    let f = StandingFixture::start()?;
+    let host_conn = f.open_default_admin_connector()?;
+    assert_eq!(host_conn.check_permissions().await?, PermissionCheck::Ready);
+
     let cli_endpoint = make_endpoint(
-        &server.base_url,
-        now,
-        meter.clone(),
+        &f.server.base_url,
+        f.now,
+        f.meter.clone(),
         "company.reply",
         CallMode::OneShot,
     )?;
@@ -753,7 +957,7 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
     let cli_conn = cli_kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
     assert_eq!(cli_conn.check_permissions().await?, PermissionCheck::Ready);
 
-    let snap = meter.drain();
+    let snap = f.meter.drain();
     let host_calls: u64 = snap
         .counts
         .iter()
@@ -771,7 +975,6 @@ async fn standing_checks_permissions_and_evaluates_fresh_entra_membership_and_ro
         cli_calls, 2,
         "one-shot CLI token exchanges must be metered under company.reply"
     );
-
     Ok(())
 }
 
@@ -837,320 +1040,354 @@ impl ContextSelector for RecordingSelector {
     }
 }
 
-#[tokio::test]
-async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_order_recovery_and_attachments()
--> Result<(), Box<dyn std::error::Error>> {
-    const TEAM_AAD_ID: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-    const USER_BRAM: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-    const USER_CLARA: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+struct CaptureFixture {
+    now: Timestamp,
+    reg: String,
+    own_origin: PostOrigin,
+    user_lookups: Arc<Mutex<Vec<String>>>,
+    _server: MockMicrosoftServer,
+    conn: Box<dyn instrukt_connector::Connector>,
+}
 
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let reg = teams_reg();
-    let own_origin = PostOrigin {
-        version: 1,
-        nonce: "0123456789abcdef0123456789abcdef".to_owned(),
-        digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-    };
-    let origin_marker_id = format!(
-        "instrukt:origin:v{}:{}:{}",
-        own_origin.version, own_origin.nonce, own_origin.digest
-    );
+impl CaptureFixture {
+    const TEAM_AAD_ID: &'static str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const USER_BRAM: &'static str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const USER_CLARA: &'static str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
-    let fail_once = Arc::new(AtomicUsize::new(1));
-    let user_lookups = Arc::new(Mutex::new(Vec::<String>::new()));
-    let bg_fail_once = Arc::clone(&fail_once);
-    let bg_user_lookups = Arc::clone(&user_lookups);
-    let bg_marker = origin_marker_id.clone();
+    fn start(fail_replies_once: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+        let reg = teams_reg();
+        let own_origin = PostOrigin {
+            version: 1,
+            nonce: "0123456789abcdef0123456789abcdef".to_owned(),
+            digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        };
+        let origin_marker_id = format!(
+            "instrukt:origin:v{}:{}:{}",
+            own_origin.version, own_origin.nonce, own_origin.digest
+        );
 
-    let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
-        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
-            return (
-                200,
-                vec![],
-                json!({
-                    "token_type": "Bearer",
-                    "expires_in": 3600,
-                    "access_token": "tok-capture"
-                })
-                .to_string(),
-            );
-        }
-        if host == "smba.trafficmanager.net" && url.contains("/v3/teams/") {
-            return (
-                200,
-                vec![],
-                json!({
-                    "id": "19:team@thread.tacv2",
-                    "name": "Engineering",
-                    "aadGroupId": TEAM_AAD_ID
-                })
-                .to_string(),
-            );
-        }
-        if host != "graph.microsoft.com" {
-            return (404, vec![], json!({}).to_string());
-        }
-        if let Some(rest) = url.strip_prefix("/v1.0/users/") {
-            let uid = rest.split('?').next().unwrap_or("").to_owned();
-            if let Ok(mut list) = bg_user_lookups.lock() {
-                list.push(uid.clone());
+        let fail_once = Arc::new(AtomicUsize::new(usize::from(fail_replies_once)));
+        let user_lookups = Arc::new(Mutex::new(Vec::<String>::new()));
+        let bg_fail_once = Arc::clone(&fail_once);
+        let bg_user_lookups = Arc::clone(&user_lookups);
+        let bg_marker = origin_marker_id;
+
+        let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+            if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "access_token": "tok-capture"
+                    })
+                    .to_string(),
+                );
             }
-            let mail = if uid.eq_ignore_ascii_case(USER_BRAM) {
-                "bram@acme.example"
-            } else {
-                "other@acme.example"
-            };
-            return (
-                200,
-                vec![],
-                json!({
-                    "id": uid,
-                    "userType": "Member",
-                    "accountEnabled": true,
-                    "displayName": "Member",
-                    "mail": mail
-                })
-                .to_string(),
-            );
-        }
-        if url.contains(&format!("/v1.0/teams/{TEAM_AAD_ID}/channels/"))
-            && !url.contains("/replies")
-        {
-            return (
-                200,
-                vec![],
-                json!({
-                    "id": "17000001",
-                    "messageType": "message",
-                    "createdDateTime": "2026-12-10T09:50:00Z",
-                    "channelIdentity": {
-                        "teamId": TEAM_AAD_ID,
-                        "channelId": "19:chan@thread.tacv2"
-                    },
-                    "from": {"user": {"id": USER_CLARA, "displayName": "Clara"}},
-                    "body": {"contentType": "text", "content": "Root message behind bot boundary"},
-                    "mentions": [],
-                    "attachments": []
-                })
-                .to_string(),
-            );
-        }
-        if url.contains("/replies") {
-            if bg_fail_once.swap(0, Ordering::SeqCst) > 0 {
-                return (503, vec![], json!({"error": "temporary"}).to_string());
+            if host == "smba.trafficmanager.net" && url.contains("/v3/teams/") {
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "id": "19:team@thread.tacv2",
+                        "name": "Engineering",
+                        "aadGroupId": Self::TEAM_AAD_ID
+                    })
+                    .to_string(),
+                );
             }
-            if !url.contains("page=2") {
+            if host != "graph.microsoft.com" {
+                return (404, vec![], json!({}).to_string());
+            }
+            if let Some(rest) = url.strip_prefix("/v1.0/users/") {
+                let uid = rest.split('?').next().unwrap_or("").to_owned();
+                if let Ok(mut list) = bg_user_lookups.lock() {
+                    list.push(uid.clone());
+                }
+                let mail = if uid.eq_ignore_ascii_case(Self::USER_BRAM) {
+                    "bram@acme.example"
+                } else {
+                    "other@acme.example"
+                };
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "id": uid,
+                        "userType": "Member",
+                        "accountEnabled": true,
+                        "displayName": "Member",
+                        "mail": mail
+                    })
+                    .to_string(),
+                );
+            }
+            if url.contains(&format!("/v1.0/teams/{}/channels/", Self::TEAM_AAD_ID))
+                && !url.contains("/replies")
+            {
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "id": "17000001",
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-10T09:50:00Z",
+                        "channelIdentity": {
+                            "teamId": Self::TEAM_AAD_ID,
+                            "channelId": "19:chan@thread.tacv2"
+                        },
+                        "from": {"user": {"id": Self::USER_CLARA, "displayName": "Clara"}},
+                        "body": {"contentType": "text", "content": "Root message behind bot boundary"},
+                        "mentions": [],
+                        "attachments": []
+                    })
+                    .to_string(),
+                );
+            }
+            if url.contains("/replies") {
+                if bg_fail_once.swap(0, Ordering::SeqCst) > 0 {
+                    return (503, vec![], json!({"error": "temporary"}).to_string());
+                }
+                if !url.contains("page=2") {
+                    return (
+                        200,
+                        vec![],
+                        json!({
+                            "value": [
+                                {
+                                    "id": "17000005",
+                                    "replyToId": "17000001",
+                                    "messageType": "message",
+                                    "createdDateTime": "2026-12-10T09:59:00Z",
+                                    "channelIdentity": {
+                                        "teamId": Self::TEAM_AAD_ID,
+                                        "channelId": "19:chan@thread.tacv2"
+                                    },
+                                    "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                                    "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> review this file</p>"},
+                                    "mentions": [{
+                                        "id": 0,
+                                        "mentionText": "Office",
+                                        "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                                    }],
+                                    "attachments": [{
+                                        "id": "ref-doc-1",
+                                        "contentType": "reference",
+                                        "name": "q4-plan.pdf",
+                                        "contentUrl": "https://contoso.sharepoint.com/sites/eng/Shared%20Documents/q4-plan.pdf"
+                                    }]
+                                },
+                                {
+                                    "id": "17000002",
+                                    "replyToId": "17000001",
+                                    "messageType": "message",
+                                    "createdDateTime": "2026-12-10T09:55:00Z",
+                                    "channelIdentity": {
+                                        "teamId": Self::TEAM_AAD_ID,
+                                        "channelId": "19:chan@thread.tacv2"
+                                    },
+                                    "from": {"application": {"id": APP_ID, "displayName": "Office", "applicationIdentityType": "bot"}},
+                                    "body": {"contentType": "html", "content": "<attachment id=\"card-1\"></attachment>"},
+                                    "mentions": [],
+                                    "attachments": [{
+                                        "id": "card-1",
+                                        "contentType": "application/vnd.microsoft.card.adaptive",
+                                        "content": serde_json::to_string(&json!({
+                                            "type": "AdaptiveCard",
+                                            "version": "1.5",
+                                            "body": [{"type": "TextBlock", "id": bg_marker, "text": "Earlier bot answer"}]
+                                        })).unwrap_or_default()
+                                    }]
+                                },
+                                {
+                                    "id": "17009999",
+                                    "replyToId": "OTHER-ROOT",
+                                    "messageType": "message",
+                                    "createdDateTime": "2026-12-10T09:58:00Z",
+                                    "channelIdentity": {
+                                        "teamId": Self::TEAM_AAD_ID,
+                                        "channelId": "19:chan@thread.tacv2"
+                                    },
+                                    "from": {"user": {"id": Self::USER_BRAM, "displayName": "Bram"}},
+                                    "body": {"contentType": "text", "content": "Unrelated thread must be excluded"},
+                                    "mentions": [],
+                                    "attachments": []
+                                }
+                            ],
+                            "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/teams/{}/channels/19%3Achan%40thread.tacv2/messages/17000001/replies?page=2", Self::TEAM_AAD_ID)
+                        })
+                        .to_string(),
+                    );
+                }
                 return (
                     200,
                     vec![],
                     json!({
                         "value": [
                             {
-                                "id": "17000005",
+                                "id": "17000004",
                                 "replyToId": "17000001",
                                 "messageType": "message",
-                                "createdDateTime": "2026-12-10T09:59:00Z",
+                                "createdDateTime": "2026-12-10T09:57:00Z",
                                 "channelIdentity": {
-                                    "teamId": TEAM_AAD_ID,
+                                    "teamId": Self::TEAM_AAD_ID,
                                     "channelId": "19:chan@thread.tacv2"
                                 },
+                                "from": {"user": {"id": Self::USER_BRAM, "displayName": "Bram"}},
+                                "body": {"contentType": "text", "content": "Bram's follow-up with copied marker"},
+                                "mentions": [],
+                                "attachments": [{
+                                    "id": "spoofed-card",
+                                    "contentType": "application/vnd.microsoft.card.adaptive",
+                                    "content": serde_json::to_string(&json!({
+                                        "type": "AdaptiveCard",
+                                        "body": [{"type": "TextBlock", "id": bg_marker, "text": "spoof"}]
+                                    })).unwrap_or_default()
+                                }]
+                            },
+                            {
+                                "id": "17000003",
+                                "replyToId": "17000001",
+                                "messageType": "systemEventMessage",
+                                "createdDateTime": "2026-12-10T09:56:00Z",
+                                "channelIdentity": {
+                                    "teamId": Self::TEAM_AAD_ID,
+                                    "channelId": "19:chan@thread.tacv2"
+                                },
+                                "from": {"user": {"id": Self::USER_BRAM, "displayName": "Bram"}},
+                                "body": {"contentType": "text", "content": "system event"},
+                                "mentions": [],
+                                "attachments": []
+                            }
+                        ]
+                    })
+                    .to_string(),
+                );
+            }
+            if url.contains("/v1.0/chats/19%3Agroup%40thread.v2/messages") {
+                return (
+                    200,
+                    vec![],
+                    json!({
+                        "value": [
+                            {
+                                "id": "g-3",
+                                "chatId": "19:group@thread.v2",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T09:59:00Z",
                                 "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
-                                "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> review this file</p>"},
+                                "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> summarize</p>"},
                                 "mentions": [{
                                     "id": 0,
                                     "mentionText": "Office",
                                     "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
                                 }],
-                                "attachments": [{
-                                    "id": "ref-doc-1",
-                                    "contentType": "reference",
-                                    "name": "q4-plan.pdf",
-                                    "contentUrl": "https://contoso.sharepoint.com/sites/eng/Shared%20Documents/q4-plan.pdf"
-                                }]
+                                "attachments": []
                             },
                             {
-                                "id": "17000002",
-                                "replyToId": "17000001",
-                                "messageType": "message",
-                                "createdDateTime": "2026-12-10T09:55:00Z",
-                                "channelIdentity": {
-                                    "teamId": TEAM_AAD_ID,
-                                    "channelId": "19:chan@thread.tacv2"
-                                },
-                                "from": {"application": {"id": APP_ID, "displayName": "Office", "applicationIdentityType": "bot"}},
-                                "body": {"contentType": "html", "content": "<attachment id=\"card-1\"></attachment>"},
-                                "mentions": [],
-                                "attachments": [{
-                                    "id": "card-1",
-                                    "contentType": "application/vnd.microsoft.card.adaptive",
-                                    "content": serde_json::to_string(&json!({
-                                        "type": "AdaptiveCard",
-                                        "version": "1.5",
-                                        "body": [{"type": "TextBlock", "id": bg_marker, "text": "Earlier bot answer"}]
-                                    })).unwrap_or_default()
-                                }]
-                            },
-                            {
-                                "id": "17009999",
-                                "replyToId": "OTHER-ROOT",
+                                "id": "g-2",
+                                "chatId": "19:group@thread.v2",
                                 "messageType": "message",
                                 "createdDateTime": "2026-12-10T09:58:00Z",
-                                "channelIdentity": {
-                                    "teamId": TEAM_AAD_ID,
-                                    "channelId": "19:chan@thread.tacv2"
-                                },
-                                "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
-                                "body": {"contentType": "text", "content": "Unrelated thread must be excluded"},
+                                "from": {"user": {"id": Self::USER_BRAM, "displayName": "Bram"}},
+                                "body": {"contentType": "text", "content": "First context message"},
+                                "mentions": [],
+                                "attachments": []
+                            },
+                            {
+                                "id": "g-1",
+                                "chatId": "19:group@thread.v2",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T09:57:00Z",
+                                "from": {"user": {"id": Self::USER_CLARA, "displayName": "Clara"}},
+                                "body": {"contentType": "text", "content": "Exceeds limit=1; must NOT be enriched"},
                                 "mentions": [],
                                 "attachments": []
                             }
-                        ],
-                        "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/messages/17000001/replies?page=2")
+                        ]
                     })
                     .to_string(),
                 );
             }
-            return (
-                200,
-                vec![],
-                json!({
-                    "value": [
-                        {
-                            "id": "17000004",
-                            "replyToId": "17000001",
-                            "messageType": "message",
-                            "createdDateTime": "2026-12-10T09:57:00Z",
-                            "channelIdentity": {
-                                "teamId": TEAM_AAD_ID,
-                                "channelId": "19:chan@thread.tacv2"
-                            },
-                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
-                            "body": {"contentType": "text", "content": "Bram's follow-up with copied marker"},
-                            "mentions": [],
-                            "attachments": [{
-                                "id": "spoofed-card",
-                                "contentType": "application/vnd.microsoft.card.adaptive",
-                                "content": serde_json::to_string(&json!({
-                                    "type": "AdaptiveCard",
-                                    "body": [{"type": "TextBlock", "id": bg_marker, "text": "spoof"}]
-                                })).unwrap_or_default()
-                            }]
-                        },
-                        {
-                            "id": "17000003",
-                            "replyToId": "17000001",
-                            "messageType": "systemEventMessage",
-                            "createdDateTime": "2026-12-10T09:56:00Z",
-                            "channelIdentity": {
-                                "teamId": TEAM_AAD_ID,
-                                "channelId": "19:chan@thread.tacv2"
-                            },
-                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
-                            "body": {"contentType": "text", "content": "system event"},
-                            "mentions": [],
-                            "attachments": []
-                        }
-                    ]
-                })
-                .to_string(),
-            );
-        }
-        if url.contains("/v1.0/chats/19%3Agroup%40thread.v2/messages") {
-            return (
-                200,
-                vec![],
-                json!({
-                    "value": [
-                        {
-                            "id": "g-3",
-                            "chatId": "19:group@thread.v2",
-                            "messageType": "message",
-                            "createdDateTime": "2026-12-10T09:59:00Z",
-                            "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
-                            "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> summarize</p>"},
-                            "mentions": [{
-                                "id": 0,
-                                "mentionText": "Office",
-                                "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
-                            }],
-                            "attachments": []
-                        },
-                        {
-                            "id": "g-2",
-                            "chatId": "19:group@thread.v2",
-                            "messageType": "message",
-                            "createdDateTime": "2026-12-10T09:58:00Z",
-                            "from": {"user": {"id": USER_BRAM, "displayName": "Bram"}},
-                            "body": {"contentType": "text", "content": "First context message"},
-                            "mentions": [],
-                            "attachments": []
-                        },
-                        {
-                            "id": "g-1",
-                            "chatId": "19:group@thread.v2",
-                            "messageType": "message",
-                            "createdDateTime": "2026-12-10T09:57:00Z",
-                            "from": {"user": {"id": USER_CLARA, "displayName": "Clara"}},
-                            "body": {"contentType": "text", "content": "Exceeds limit=1; must NOT be enriched"},
-                            "mentions": [],
-                            "attachments": []
-                        }
-                    ]
-                })
-                .to_string(),
-            );
-        }
-        (404, vec![], json!({}).to_string())
-    }))?;
+            (404, vec![], json!({}).to_string())
+        }))?;
 
-    let meter = CallMeter::new();
-    let endpoint = make_endpoint(
-        &server.base_url,
-        now,
-        meter.clone(),
-        "connector.teams",
-        CallMode::OneShot,
-    )?;
-    let kind = TeamsKind::new(endpoint);
-    let mut declared = declared_teams(&[], &[]);
-    declared.insert_count("context_messages", 1);
-    let conn = kind.open("acme", "teams", &declared, &StaticSecrets)?;
+        let endpoint = make_endpoint(
+            &server.base_url,
+            now,
+            CallMeter::new(),
+            "connector.teams",
+            CallMode::OneShot,
+        )?;
+        let kind = TeamsKind::new(endpoint);
+        let mut declared = declared_teams(&[], &[]);
+        declared.insert_count("context_messages", 1);
+        let conn = kind.open("acme", "teams", &declared, &StaticSecrets)?;
+        Ok(Self {
+            now,
+            reg,
+            own_origin,
+            user_lookups,
+            _server: server,
+            conn,
+        })
+    }
 
+    fn channel_envelope(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+        let chan_dest = TeamsDestination {
+            service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+            target: TeamsTarget::Channel {
+                team_id: "19:team@thread.tacv2".to_owned(),
+                team_aad_group_id: None,
+                channel_id: "19:chan@thread.tacv2".to_owned(),
+                thread_root_id: "17000001".to_owned(),
+            },
+            reply_to_activity_id: "17000005".to_owned(),
+            bot_app_id: APP_ID.to_owned(),
+            sender_aad_id: USER_ADA.to_owned(),
+            tenant_id: TENANT_ID.to_owned(),
+        };
+        Ok(serde_json::to_string(&ReplyReferenceEnvelope {
+            version: 1,
+            registration: self.reg.clone(),
+            conversation: chan_conv.to_owned(),
+            activity_at: self.now,
+            destination: serde_json::to_string(&chan_dest)?,
+        })?)
+    }
+}
+
+#[tokio::test]
+async fn channel_capture_fails_on_transient_reply_page_outage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = CaptureFixture::start(true)?;
     let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
-    let chan_dest = TeamsDestination {
-        service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
-        target: TeamsTarget::Channel {
-            team_id: "19:team@thread.tacv2".to_owned(),
-            team_aad_group_id: None,
-            channel_id: "19:chan@thread.tacv2".to_owned(),
-            thread_root_id: "17000001".to_owned(),
-        },
-        reply_to_activity_id: "17000005".to_owned(),
-        bot_app_id: APP_ID.to_owned(),
-        sender_aad_id: USER_ADA.to_owned(),
-        tenant_id: TENANT_ID.to_owned(),
-    };
-    let chan_env = serde_json::to_string(&ReplyReferenceEnvelope {
-        version: 1,
-        registration: reg.clone(),
-        conversation: chan_conv.to_owned(),
-        activity_at: now,
-        destination: serde_json::to_string(&chan_dest)?,
-    })?;
-    let ctx = RequestContext::new(Some(&reg), Some(&chan_env));
-
-    // 1. Transient 503 reply page fails capture (never returns false empty!).
-    let mut sel_fail = RecordingSelector::new(Some(own_origin.clone()));
+    let chan_env = f.channel_envelope()?;
+    let ctx = RequestContext::new(Some(&f.reg), Some(&chan_env));
+    let mut sel = RecordingSelector::new(Some(f.own_origin.clone()));
     assert!(
-        conn.capture(chan_conv, "17000005", "fallback", ctx, &mut sel_fail)
+        f.conn
+            .capture(chan_conv, "17000005", "fallback", ctx, &mut sel)
             .await
             .is_err()
     );
+    Ok(())
+}
 
-    // 2. Retry recovers cleanly.
-    let mut sel_ok = RecordingSelector::new(Some(own_origin.clone()));
-    let captured = conn
-        .capture(chan_conv, "17000005", "fallback", ctx, &mut sel_ok)
+#[tokio::test]
+async fn channel_capture_enforces_thread_boundaries_and_ignores_spoofed_origin_markers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = CaptureFixture::start(false)?;
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_env = f.channel_envelope()?;
+    let ctx = RequestContext::new(Some(&f.reg), Some(&chan_env));
+    let mut sel = RecordingSelector::new(Some(f.own_origin.clone()));
+    let captured = f
+        .conn
+        .capture(chan_conv, "17000005", "fallback", ctx, &mut sel)
         .await?;
     assert_eq!(captured.text, "review this file");
     assert_eq!(captured.selected_newest_first.len(), 1);
@@ -1162,26 +1399,124 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
         captured.selected_newest_first[0].email.as_deref(),
         Some("bram@acme.example")
     );
-    assert_eq!(sel_ok.seen_origins[0].0.as_deref(), Some("17000004"));
-    assert_eq!(sel_ok.seen_origins[0].2, OriginEvidence::Absent);
-    assert_eq!(sel_ok.seen_origins[1].0.as_deref(), Some("17000002"));
+    assert_eq!(sel.seen_origins[0].0.as_deref(), Some("17000004"));
+    assert_eq!(sel.seen_origins[0].2, OriginEvidence::Absent);
+    assert_eq!(sel.seen_origins[1].0.as_deref(), Some("17000002"));
     assert_eq!(
-        sel_ok.seen_origins[1].2,
-        OriginEvidence::Present(own_origin.clone())
+        sel.seen_origins[1].2,
+        OriginEvidence::Present(f.own_origin.clone())
     );
-    assert!(!sel_ok.left_out);
+    assert!(!sel.left_out);
     let atts = captured
         .attachments
         .ok_or("expected authoritative Some(attachments)")?;
     assert_eq!(atts.len(), 1);
     assert_eq!(atts[0].name, "q4-plan.pdf");
     assert_eq!(atts[0].media_type, "application/pdf");
+    Ok(())
+}
 
-    // 3. Group chat capture with context_messages=1: Take enriches Bram only, Stop skips Clara,
-    //    and complete empty attachments returns Some(vec![]).
-    if let Ok(mut list) = user_lookups.lock() {
-        list.clear();
-    }
+#[tokio::test]
+async fn group_chat_capture_enriches_only_taken_messages_and_sets_empty_attachments()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = CaptureFixture::start(false)?;
+    let grp_conv = "19:group@thread.v2";
+    let grp_dest = TeamsDestination {
+        service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+        target: TeamsTarget::GroupChat {
+            chat_id: grp_conv.to_owned(),
+        },
+        reply_to_activity_id: "g-3".to_owned(),
+        bot_app_id: APP_ID.to_owned(),
+        sender_aad_id: USER_ADA.to_owned(),
+        tenant_id: TENANT_ID.to_owned(),
+    };
+    let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
+        version: 1,
+        registration: f.reg.clone(),
+        conversation: grp_conv.to_owned(),
+        activity_at: f.now,
+        destination: serde_json::to_string(&grp_dest)?,
+    })?;
+    let grp_ctx = RequestContext::new(Some(&f.reg), Some(&grp_env));
+    let mut sel_grp = RecordingSelector::new(None);
+    let grp_captured = f
+        .conn
+        .capture(grp_conv, "g-3", "fallback", grp_ctx, &mut sel_grp)
+        .await?;
+    assert_eq!(grp_captured.text, "summarize");
+    assert_eq!(grp_captured.selected_newest_first.len(), 1);
+    assert_eq!(
+        grp_captured.selected_newest_first[0].id.as_deref(),
+        Some("g-2")
+    );
+    assert!(sel_grp.left_out);
+    assert_eq!(grp_captured.attachments, Some(vec![]));
+    let looked_up = f
+        .user_lookups
+        .lock()
+        .map_err(|_| std::io::Error::other("lock poisoned"))?
+        .clone();
+    assert_eq!(
+        looked_up,
+        vec![CaptureFixture::USER_BRAM.to_owned()],
+        "only Take messages may trigger speaker directory enrichment"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_chat_capture_preserves_verified_connector_media()
+-> Result<(), Box<dyn std::error::Error>> {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+
+    let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
+            return (
+                200,
+                vec![],
+                json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok"})
+                    .to_string(),
+            );
+        }
+        if host == "graph.microsoft.com"
+            && url.starts_with("/v1.0/chats/19%3Agroup%40thread.v2/messages")
+        {
+            return (
+                200,
+                vec![],
+                json!({
+                    "value": [{
+                        "id": "g-3",
+                        "chatId": "19:group@thread.v2",
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-10T10:00:00Z",
+                        "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                        "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> check voice note</p>"},
+                        "mentions": [{
+                            "id": 0,
+                            "mentionText": "Office",
+                            "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                        }],
+                        "attachments": []
+                    }]
+                })
+                .to_string(),
+            );
+        }
+        (404, vec![], json!({}).to_string())
+    }))?;
+
+    let endpoint = make_endpoint(
+        &server.base_url,
+        now,
+        CallMeter::new(),
+        "connector.teams",
+        CallMode::OneShot,
+    )?;
+    let kind = TeamsKind::new(endpoint);
+    let conn = kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
     let grp_conv = "19:group@thread.v2";
     let grp_dest = TeamsDestination {
         service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
@@ -1200,34 +1535,31 @@ async fn channel_and_group_capture_enforce_boundaries_copied_markers_out_of_orde
         activity_at: now,
         destination: serde_json::to_string(&grp_dest)?,
     })?;
-    let grp_ctx = RequestContext::new(Some(&reg), Some(&grp_env));
-    let mut sel_grp = RecordingSelector::new(None);
-    let grp_captured = conn
-        .capture(grp_conv, "g-3", "fallback", grp_ctx, &mut sel_grp)
-        .await?;
-    assert_eq!(grp_captured.text, "summarize");
-    assert_eq!(grp_captured.selected_newest_first.len(), 1);
-    assert_eq!(
-        grp_captured.selected_newest_first[0].id.as_deref(),
-        Some("g-2")
-    );
-    assert!(sel_grp.left_out);
-    assert_eq!(grp_captured.attachments, Some(vec![]));
-    let looked_up = user_lookups
-        .lock()
-        .map_err(|_| std::io::Error::other("lock poisoned"))?
-        .clone();
-    assert_eq!(
-        looked_up,
-        vec![USER_BRAM.to_owned()],
-        "only Take messages may trigger speaker directory enrichment"
-    );
+    let voice_att = Attachment {
+        id: "voice-99".to_owned(),
+        name: "note.ogg".to_owned(),
+        media_type: "audio/ogg".to_owned(),
+        size: None,
+        locator: Some("teams-media:voice-99".to_owned()),
+    };
+    let incoming_atts = [voice_att.clone()];
+    let grp_ctx =
+        RequestContext::new(Some(&reg), Some(&grp_env)).with_incoming_attachments(&incoming_atts);
 
+    let mut sel = RecordingSelector::new(None);
+    let captured = conn
+        .capture(grp_conv, "g-3", "unused", grp_ctx, &mut sel)
+        .await?;
+    assert_eq!(
+        captured.attachments,
+        Some(vec![voice_att]),
+        "verified teams-media attachment must survive Graph group-chat capture"
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn group_chat_capture_preserves_verified_connector_media_and_excludes_missing_timestamps()
+async fn group_chat_capture_excludes_earlier_messages_without_timestamp()
 -> Result<(), Box<dyn std::error::Error>> {
     const USER_BRAM: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
@@ -1256,7 +1588,7 @@ async fn group_chat_capture_preserves_verified_connector_media_and_excludes_miss
                             "messageType": "message",
                             "createdDateTime": "2026-12-10T10:00:00Z",
                             "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
-                            "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> check voice note</p>"},
+                            "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> summarize</p>"},
                             "mentions": [{
                                 "id": 0,
                                 "mentionText": "Office",
@@ -1308,16 +1640,7 @@ async fn group_chat_capture_preserves_verified_connector_media_and_excludes_miss
         activity_at: now,
         destination: serde_json::to_string(&grp_dest)?,
     })?;
-    let voice_att = Attachment {
-        id: "voice-99".to_owned(),
-        name: "note.ogg".to_owned(),
-        media_type: "audio/ogg".to_owned(),
-        size: None,
-        locator: Some("teams-media:voice-99".to_owned()),
-    };
-    let incoming_atts = [voice_att.clone()];
-    let grp_ctx =
-        RequestContext::new(Some(&reg), Some(&grp_env)).with_incoming_attachments(&incoming_atts);
+    let grp_ctx = RequestContext::new(Some(&reg), Some(&grp_env));
 
     let mut sel = RecordingSelector::new(None);
     let captured = conn
@@ -1325,12 +1648,7 @@ async fn group_chat_capture_preserves_verified_connector_media_and_excludes_miss
         .await?;
     assert!(
         captured.selected_newest_first.is_empty(),
-        "earlier message with missing timestamp must be excluded (C10)"
-    );
-    assert_eq!(
-        captured.attachments,
-        Some(vec![voice_att]),
-        "verified teams-media attachment must survive Graph group-chat capture (C4)"
+        "earlier message with missing timestamp must be excluded"
     );
     Ok(())
 }
@@ -1427,7 +1745,7 @@ async fn speaker_email_enrichment_surfaces_forbidden_directory_failure()
         conn.capture(grp_conv, "g-3", "unused", grp_ctx, &mut sel)
             .await
             .is_err(),
-        "403 directory error during speaker email enrichment must surface (C14)"
+        "403 directory error during speaker email enrichment must surface"
     );
     Ok(())
 }

@@ -2307,6 +2307,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -4709,7 +4710,6 @@ dependencies = [
  "hex",
  "html5gum",
  "http",
- "httpdate",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
  "oauth2",

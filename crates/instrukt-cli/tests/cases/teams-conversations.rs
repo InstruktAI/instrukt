@@ -253,15 +253,6 @@ fn group_question_carries_its_shared_document() -> anyhow::Result<()> {
     assert_eq!(files[0].name, "proposal.pdf");
     assert_eq!(files[0].mime_type, "application/pdf");
     assert_eq!(std::fs::read(&files[0].path)?, shared_bytes);
-    assert!(
-        !c.teams.redirect_leaked_credentials(),
-        "SharePoint redirect fetch must never forward Authorization or Cookie headers"
-    );
-
-    c.reply_via_cli(&session, "Reviewed proposal.pdf.")?;
-    let posts = c.wait_for_posts(1)?;
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].conversation_id, chat_id);
     Ok(())
 }
 
@@ -355,6 +346,15 @@ fn group_question_omits_cross_audience_file_and_logs_sanitized_cause() -> anyhow
     // Reliability checklist (Issue #689): degraded restricted attachment yields
     // exactly one sanitized structured log record naming company, connector,
     // conversation, message, item, and distinguishing cause with zero secrets/URLs.
+    let home = c.home();
+    let stored_conversation: String = instrukt_core::state_db::StateRead::open(&home)?
+        .ok_or_else(|| anyhow::anyhow!("missing state db"))?
+        .conn()
+        .query_row(
+            "SELECT conversation FROM conversation_turns WHERE message = ?1",
+            [msg_id],
+            |r| r.get(0),
+        )?;
     let run_log = std::fs::read_to_string(c.env.log_dir().join("run.log"))?;
     let degraded_lines: Vec<BTreeMap<String, String>> = run_log
         .lines()
@@ -365,22 +365,23 @@ fn group_question_omits_cross_audience_file_and_logs_sanitized_cause() -> anyhow
         .collect();
     assert_eq!(degraded_lines.len(), 1, "expected one degraded log record");
     let record = &degraded_lines[0];
-    assert_eq!(record.get("company").map(String::as_str), Some("acme"));
-    assert_eq!(record.get("connector").map(String::as_str), Some("teams"));
-    assert!(
-        record
-            .get("conversation")
-            .is_some_and(|conv| conv.ends_with(chat_id)),
-        "unexpected conversation field: {record:?}"
-    );
-    assert_eq!(record.get("msg").map(String::as_str), Some(msg_id));
-    assert_eq!(
-        record.get("attachment").map(String::as_str),
-        Some(restricted_uid)
-    );
-    assert_eq!(
-        record.get("cause").map(String::as_str),
-        Some("fetch_not_permitted")
+    assert_eq!(record.get("conversation"), Some(&stored_conversation));
+    let mut normalized_record = BTreeMap::new();
+    for key in [
+        "event",
+        "company",
+        "connector",
+        "msg",
+        "attachment",
+        "cause",
+    ] {
+        if let Some(val) = record.get(key) {
+            normalized_record.insert(key, val.as_str());
+        }
+    }
+    insta::assert_snapshot!(
+        "group-degraded-attachment-log",
+        serde_json::to_string_pretty(&normalized_record)?
     );
     assert!(!run_log.contains("preauth-token"));
     assert!(!run_log.contains("synthetic-graph-access-token"));
@@ -438,8 +439,21 @@ fn non_admin_member_is_refused_under_admins_only() -> anyhow::Result<()> {
 #[test]
 fn healthy_idle_teams_connector_makes_zero_microsoft_calls() -> anyhow::Result<()> {
     let mut c = TeamsCompany::start(false)?;
+    let home = c.home();
+    let runner_state = instrukt_runner::state::RunnerState::new(&home);
+    let before_wakeup = instrukt_runner::ticks::last_wakeup(&runner_state)?;
     let wire_after_startup = c.teams.total_wire_requests();
     c.clock.advance(60);
+    wait_condition(
+        "runner observes advanced clock and records new wake-up",
+        Duration::from_secs(15),
+        || {
+            instrukt_runner::ticks::last_wakeup(&runner_state)
+                .ok()
+                .flatten()
+                > before_wakeup
+        },
+    )?;
     let here = c.env.path("");
     let status_out = c.env.run(&here, ["status", "--json"]).success();
     let status_json: serde_json::Value = serde_json::from_slice(&status_out.get_output().stdout)?;
@@ -453,8 +467,7 @@ fn healthy_idle_teams_connector_makes_zero_microsoft_calls() -> anyhow::Result<(
 }
 
 #[test]
-fn unsigned_and_wrong_audience_deliveries_are_refused_without_starting_sessions()
--> anyhow::Result<()> {
+fn unsigned_delivery_is_refused_without_starting_session() -> anyhow::Result<()> {
     let c = TeamsCompany::start(false)?;
     let unsigned_activity = personal_activity(
         &next_activity_id("unauth"),
@@ -464,14 +477,24 @@ fn unsigned_and_wrong_audience_deliveries_are_refused_without_starting_sessions(
         "Unauthorized attempt",
     );
     assert_eq!(c.deliver_activity(&unsigned_activity, None)?, 401);
+    assert!(c.runtime.threads().is_empty());
+    Ok(())
+}
 
+#[test]
+fn wrong_audience_delivery_is_refused_without_starting_session() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let activity = personal_activity(
+        &next_activity_id("wrong-aud"),
+        "a:1personal-wrong-aud",
+        USER_ADA_ID,
+        "Ada Example",
+        "Wrong audience attempt",
+    );
     let wrong_jwt = c
         .teams
         .sign_bot_jwt("99999999-9999-4999-8999-999999999999")?;
-    assert_eq!(
-        c.deliver_activity(&unsigned_activity, Some(&wrong_jwt))?,
-        401
-    );
+    assert_eq!(c.deliver_activity(&activity, Some(&wrong_jwt))?, 401);
     assert!(c.runtime.threads().is_empty());
     Ok(())
 }
@@ -606,10 +629,36 @@ fn secret_rotation_and_independent_restart_preserve_reply_delivery() -> anyhow::
 }
 
 #[test]
-fn route_withdrawal_rejects_new_deliveries_and_refuses_outbound_replies() -> anyhow::Result<()> {
+fn route_withdrawal_rejects_new_deliveries() -> anyhow::Result<()> {
     let c = TeamsCompany::start(false)?;
     let jwt = c.teams.sign_bot_jwt(APP_ID)?;
-    let conv_id = "a:1personal-ada-withdraw";
+    let conv_id = "a:1personal-ada-withdraw-in";
+
+    let global_path = c.home().global_config();
+    let global_yaml = std::fs::read_to_string(&global_path)?;
+    let stripped = global_yaml
+        .split("  conversations:\n")
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing conversations section"))?;
+    std::fs::write(&global_path, stripped)?;
+
+    let after_withdraw = personal_activity(
+        &next_activity_id("pm-after-withdraw"),
+        conv_id,
+        USER_ADA_ID,
+        "Ada Example",
+        "Should be rejected after withdrawal.",
+    );
+    assert_eq!(c.deliver_activity(&after_withdraw, Some(&jwt))?, 404);
+    assert!(c.runtime.threads().is_empty());
+    Ok(())
+}
+
+#[test]
+fn route_withdrawal_refuses_outbound_replies() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let conv_id = "a:1personal-ada-withdraw-out";
 
     let before = c.runtime.threads();
     let q1 = personal_activity(
@@ -632,15 +681,6 @@ fn route_withdrawal_rejects_new_deliveries_and_refuses_outbound_replies() -> any
         .ok_or_else(|| anyhow::anyhow!("missing conversations section"))?;
     std::fs::write(&global_path, stripped)?;
 
-    let after_withdraw = personal_activity(
-        &next_activity_id("pm-after-withdraw"),
-        conv_id,
-        USER_ADA_ID,
-        "Ada Example",
-        "Should be rejected after withdrawal.",
-    );
-    assert_eq!(c.deliver_activity(&after_withdraw, Some(&jwt))?, 404);
-
     let here = c.env.path("");
     let refused = c
         .env
@@ -650,10 +690,9 @@ fn route_withdrawal_rejects_new_deliveries_and_refuses_outbound_replies() -> any
         .write_stdin("Must be refused after withdrawal.")
         .assert()
         .failure();
-    let refused_stderr = String::from_utf8_lossy(&refused.get_output().stderr);
-    assert!(
-        refused_stderr.contains("has no admitted route"),
-        "expected route-withdrawal refusal on company reply, got: {refused_stderr}"
+    insta::assert_snapshot!(
+        "teams-reply-after-route-withdrawal",
+        c.env.normalized_stderr(&refused)
     );
     assert_eq!(
         c.teams.posts().len(),

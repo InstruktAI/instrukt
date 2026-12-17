@@ -365,8 +365,6 @@ impl GraphClient {
                 return Err(map_http_status(
                     RequestKind::TenantStorageDownload,
                     second.status,
-                    &second.headers,
-                    (self.clock)(),
                 ));
             }
             if second.body.len() > max_bytes {
@@ -387,8 +385,6 @@ impl GraphClient {
             return Err(map_http_status(
                 RequestKind::GraphDriveContent,
                 first.status,
-                &first.headers,
-                (self.clock)(),
             ));
         }
         if first.body.len() > max_bytes {

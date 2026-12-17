@@ -9,8 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub use instrukt_connector::canonical_registration;
-use instrukt_connector::{IdentifierFormat, Rule};
+use instrukt_connector::{IdentifierFormat, Rule, canonical_registration};
 use serde_yaml_ng::Value;
 
 use super::_admitted::AdmittedCompany;

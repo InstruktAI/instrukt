@@ -11,8 +11,8 @@ use url::Url;
 use crate::_auth::{SiteReaderCredentials, TokenProvider};
 use crate::_connector::bearer_headers;
 use crate::_http::{
-    Clock, HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError,
-    RequestKind, is_guid, map_http_status, map_transport_error, validate_sharepoint_next_link,
+    HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError, RequestKind,
+    is_guid, map_http_status, map_transport_error, validate_sharepoint_next_link,
     validate_sharepoint_site_url,
 };
 
@@ -67,20 +67,11 @@ pub fn parse_connected_group_claim(login_name: &str) -> Option<ConnectedGroupCla
 pub struct SharePointClient {
     transport: Arc<dyn HttpTransport>,
     tokens: Arc<TokenProvider>,
-    clock: Clock,
 }
 
 impl SharePointClient {
-    pub fn new(
-        transport: Arc<dyn HttpTransport>,
-        tokens: Arc<TokenProvider>,
-        clock: Clock,
-    ) -> Self {
-        Self {
-            transport,
-            tokens,
-            clock,
-        }
+    pub fn new(transport: Arc<dyn HttpTransport>, tokens: Arc<TokenProvider>) -> Self {
+        Self { transport, tokens }
     }
 
     /// Fetch one page of users/claims in numeric SharePoint group `site_group_id`
@@ -129,8 +120,6 @@ impl SharePointClient {
             return Err(map_http_status(
                 RequestKind::SharePointSiteGroupUsers,
                 resp.status,
-                &resp.headers,
-                (self.clock)(),
             ));
         }
         parse_site_group_users_page(&resp.body, &pinned_site)

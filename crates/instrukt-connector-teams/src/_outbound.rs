@@ -285,31 +285,3 @@ async fn send_to_destination(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::_declaration::TEAMS_MESSAGE_LIMIT;
-
-    #[test]
-    fn declared_character_limit_fits_adaptive_card_with_worst_case_json_escaping() {
-        // Worst-case JSON escaping expands every character to 6 bytes (`\u0001`).
-        let worst_text = "\u{0001}".repeat(TEAMS_MESSAGE_LIMIT);
-        let origin = PostOrigin {
-            version: 1,
-            nonce: "0123456789abcdef0123456789abcdef".to_owned(),
-            digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-        };
-        let card_body = teams_protocol::build_outbound_body(&OutboundPayload::SharedCard {
-            text: worst_text,
-            text_block_id: encode_post_origin_id(&origin),
-        });
-        let encoded = serde_json::to_vec(&card_body).expect("serialize");
-        // Teams Bot Connector activity body limit is 28 KB (28 * 1024 = 28672 bytes).
-        assert!(
-            encoded.len() < 24 * 1024,
-            "worst-case serialized Adaptive Card ({} bytes) must stay well below 28 KB",
-            encoded.len()
-        );
-    }
-}

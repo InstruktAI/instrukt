@@ -580,7 +580,7 @@ fn local_http_intake_acknowledges_ignored_activity_without_publishing()
 }
 
 #[test]
-fn local_http_intake_rejects_unauthorized_unknown_and_malformed_requests()
+fn local_http_intake_rejects_missing_authorization_with_401()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut harness = LocalIngressHarness::start(None)?;
     let rt = instrukt_outside::runtime::runtime()?;
@@ -594,7 +594,18 @@ fn local_http_intake_rejects_unauthorized_unknown_and_malformed_requests()
             .send()
             .await?;
         assert_eq!(unauth.status().as_u16(), 401);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    harness.stop()?;
+    Ok(())
+}
 
+#[test]
+fn local_http_intake_rejects_unknown_route_with_404() -> Result<(), Box<dyn std::error::Error>> {
+    let mut harness = LocalIngressHarness::start(None)?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    rt.block_on(async {
+        let base = &harness.base_url;
         let unknown = harness
             .http
             .post(format!("{base}/hooks/inbound/conversations/unknown-route"))
@@ -604,7 +615,18 @@ fn local_http_intake_rejects_unauthorized_unknown_and_malformed_requests()
             .send()
             .await?;
         assert_eq!(unknown.status().as_u16(), 404);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    harness.stop()?;
+    Ok(())
+}
 
+#[test]
+fn local_http_intake_rejects_query_string_with_404() -> Result<(), Box<dyn std::error::Error>> {
+    let mut harness = LocalIngressHarness::start(None)?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    rt.block_on(async {
+        let base = &harness.base_url;
         let with_query = harness
             .http
             .post(format!(
@@ -616,14 +638,37 @@ fn local_http_intake_rejects_unauthorized_unknown_and_malformed_requests()
             .send()
             .await?;
         assert_eq!(with_query.status().as_u16(), 404);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    harness.stop()?;
+    Ok(())
+}
 
+#[test]
+fn local_http_intake_rejects_non_post_method_with_405() -> Result<(), Box<dyn std::error::Error>> {
+    let mut harness = LocalIngressHarness::start(None)?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    rt.block_on(async {
+        let base = &harness.base_url;
         let wrong_method = harness
             .http
             .get(format!("{base}/hooks/inbound/conversations/route-alpha"))
             .send()
             .await?;
         assert_eq!(wrong_method.status().as_u16(), 405);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    harness.stop()?;
+    Ok(())
+}
 
+#[test]
+fn local_http_intake_rejects_non_json_content_type_with_415()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut harness = LocalIngressHarness::start(None)?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    rt.block_on(async {
+        let base = &harness.base_url;
         let wrong_ct = harness
             .http
             .post(format!("{base}/hooks/inbound/conversations/route-alpha"))

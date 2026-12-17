@@ -510,6 +510,27 @@ impl ConversationConsumerHost {
                 });
 
                 let worker_name = format!("conversation-relay:{}", target.target.route);
+                let record_worker_state =
+                    |home: instrukt_core::home::Home,
+                     worker: String,
+                     route: String,
+                     error: Option<String>| async move {
+                        match tokio::task::spawn_blocking(move || {
+                            crate::state::worker_state(&home, &worker, error.as_deref())
+                        })
+                        .await
+                        {
+                            Ok(recorded) => recorded,
+                            Err(join_err) => {
+                                tracing::warn!(
+                                    event = "conversation_relay_worker_state_task_failed",
+                                    %route,
+                                    error = %join_err,
+                                );
+                                false
+                            }
+                        }
+                    };
                 let mut retry_stop = stop_rx.clone();
                 let mut delay = Duration::from_secs(1);
                 let mut failing: Option<String> = None;
@@ -542,15 +563,13 @@ impl ConversationConsumerHost {
                                         );
                                     }
                                     if !shown_healthy {
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            crate::state::worker_state(
-                                                &ready_home,
-                                                &ready_worker,
-                                                None,
-                                            );
-                                        })
+                                        shown_healthy = record_worker_state(
+                                            ready_home,
+                                            ready_worker,
+                                            ready_route,
+                                            None,
+                                        )
                                         .await;
-                                        shown_healthy = true;
                                     }
                                     true
                                 } else {
@@ -578,18 +597,16 @@ impl ConversationConsumerHost {
                                 route = %target.target.route,
                                 error = %cause,
                             );
-                            let state_home = home.clone();
-                            let state_worker = worker_name.clone();
-                            let state_cause = cause.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                crate::state::worker_state(
-                                    &state_home,
-                                    &state_worker,
-                                    Some(&state_cause),
-                                );
-                            })
-                            .await;
-                            failing = Some(cause);
+                            if record_worker_state(
+                                home.clone(),
+                                worker_name.clone(),
+                                target.target.route.clone(),
+                                Some(cause.clone()),
+                            )
+                            .await
+                            {
+                                failing = Some(cause);
+                            }
                         }
                     }
                     tokio::select! {
@@ -599,12 +616,19 @@ impl ConversationConsumerHost {
                     }
                     delay = (delay * 2).min(Duration::from_secs(60));
                 }
-                let clear_home = home.clone();
-                let clear_worker = worker_name;
-                let _ = tokio::task::spawn_blocking(move || {
-                    crate::state::worker_state(&clear_home, &clear_worker, None);
-                })
-                .await;
+                if !record_worker_state(
+                    home.clone(),
+                    worker_name,
+                    target.target.route.clone(),
+                    None,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        event = "conversation_relay_worker_state_clear_failed",
+                        route = %target.target.route,
+                    );
+                }
                 let _ = wake.try_send(());
             });
 

@@ -477,28 +477,78 @@ async fn lost_acknowledgement_makes_single_attempt_and_returns_error() -> TestRe
 }
 
 #[tokio::test]
-async fn direct_message_refuses_wrong_recipient_and_shared_space_and_sends_to_personal()
+async fn declared_character_limit_fits_posted_adaptive_card_with_worst_case_json_escaping()
 -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let harness = OutboundHarness::start()?;
     let conn = harness.connector(now)?;
+    let origin = sample_origin();
 
-    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_destination())?;
-    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
     let group_ref = make_reply_ref(&reg, "19:group@thread.v2", now, &group_destination())?;
     let group_ctx = RequestContext::new(Some(&reg), Some(&group_ref));
+    // Worst-case JSON escaping expands every character to 6 bytes (`\u0001`).
+    let worst_text = "\u{0001}".repeat(instrukt_connector_teams::TEAMS_MESSAGE_LIMIT);
+    conn.answer("19:group@thread.v2", &worst_text, Some(&origin), group_ctx)
+        .await?;
+
+    let recorded = harness
+        .posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?;
+    let last = recorded.last().ok_or("missing posted card")?;
+    let encoded = serde_json::to_vec(&last.body)?;
+    assert!(
+        encoded.len() < 24 * 1024,
+        "worst-case posted Adaptive Card ({} bytes) must stay well below 28 KB",
+        encoded.len()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_message_refuses_wrong_recipient_without_posting() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_destination())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
 
     assert!(matches!(
         conn.direct_message(USER_BRAM, "sign in", personal_ctx)
             .await,
         Err(DirectMessageError::Final(_))
     ));
+    assert_eq!(harness.send_hits.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_message_refuses_shared_space_context_without_posting() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    let group_ref = make_reply_ref(&reg, "19:group@thread.v2", now, &group_destination())?;
+    let group_ctx = RequestContext::new(Some(&reg), Some(&group_ref));
+
     assert!(matches!(
         conn.direct_message(USER_ADA, "sign in", group_ctx).await,
         Err(DirectMessageError::Final(_))
     ));
     assert_eq!(harness.send_hits.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_message_sends_to_matching_personal_recipient() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_destination())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
 
     let dm_ok = conn
         .direct_message(USER_ADA, "Private sign-in link", personal_ctx)
@@ -508,39 +558,119 @@ async fn direct_message_refuses_wrong_recipient_and_shared_space_and_sends_to_pe
 }
 
 #[tokio::test]
-async fn status_emits_typing_only_and_notices_and_unsupported_outreach_behave() -> TestResult {
+async fn status_with_text_emits_typing_activity() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let harness = OutboundHarness::start()?;
     let conn = harness.connector(now)?;
-
     let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_destination())?;
     let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
-    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
-    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_destination())?;
-    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
 
     let place = conn.place("a:personal-ada", "act-p-1");
     conn.status(&place, Some("Working..."), personal_ctx)
         .await?;
-    {
-        let recorded = harness
-            .posts
-            .lock()
-            .map_err(|_| std::io::Error::other("lock"))?;
-        let last = recorded.last().ok_or("missing typing")?;
-        assert_eq!(last.body["type"], "typing");
-    }
-    let after_typing = harness.send_hits.load(Ordering::SeqCst);
+    let recorded = harness
+        .posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?;
+    let last = recorded.last().ok_or("missing typing")?;
+    assert_eq!(last.body["type"], "typing");
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_clear_emits_no_activity() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_destination())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+
+    let place = conn.place("a:personal-ada", "act-p-1");
     conn.status(&place, None, personal_ctx).await?;
-    assert_eq!(harness.send_hits.load(Ordering::SeqCst), after_typing);
+    assert_eq!(harness.send_hits.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_away_posts_refusal_to_target_channel_thread() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_destination())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
 
     conn.turn_away(chan_conv, "Refused", chan_ctx).await?;
+    let recorded = harness
+        .posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?;
+    let last = recorded.last().ok_or("missing turn_away post")?;
+    assert_eq!(
+        last.url,
+        "/emea/v3/conversations/19%3Achan%40thread.tacv2%3Bmessageid%3D17000001/activities/17000001"
+    );
+    assert_eq!(
+        last.body["attachments"][0]["content"]["body"][0]["text"],
+        "Refused"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_notice_posts_notice_to_target_channel_thread() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_destination())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
+
     conn.unavailable_notice(chan_conv, USER_ADA, "Temporarily unavailable", chan_ctx)
         .await?;
+    let recorded = harness
+        .posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?;
+    let last = recorded.last().ok_or("missing unavailable_notice post")?;
+    assert_eq!(
+        last.url,
+        "/emea/v3/conversations/19%3Achan%40thread.tacv2%3Bmessageid%3D17000001/activities/17000001"
+    );
+    assert_eq!(
+        last.body["attachments"][0]["content"]["body"][0]["text"],
+        "Temporarily unavailable"
+    );
+    Ok(())
+}
 
+#[tokio::test]
+async fn list_members_is_unsupported_on_teams() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
     assert!(conn.list_members().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_channels_is_unsupported_on_teams() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
     assert!(conn.list_channels().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn resolve_target_is_unsupported_on_teams() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
     let spec = TargetSpec::parse("ada@acme.example")?;
     assert!(conn.resolve_target(&spec).await.is_err());
     Ok(())

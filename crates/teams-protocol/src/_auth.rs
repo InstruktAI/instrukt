@@ -87,9 +87,6 @@ impl fmt::Debug for AccessToken {
 pub struct VerifiedBotToken {
     audience: String,
     service_url: Url,
-    kid: String,
-    issued_at: Option<Timestamp>,
-    expires_at: Timestamp,
     _sealed: (),
 }
 
@@ -100,18 +97,6 @@ impl VerifiedBotToken {
 
     pub fn service_url(&self) -> &Url {
         &self.service_url
-    }
-
-    pub fn kid(&self) -> &str {
-        &self.kid
-    }
-
-    pub fn issued_at(&self) -> Option<Timestamp> {
-        self.issued_at
-    }
-
-    pub fn expires_at(&self) -> Timestamp {
-        self.expires_at
     }
 }
 
@@ -163,8 +148,6 @@ struct BotJwtClaims {
     exp: i64,
     #[serde(default)]
     nbf: Option<i64>,
-    #[serde(default)]
-    iat: Option<i64>,
     #[serde(rename = "serviceurl")]
     service_url: String,
 }
@@ -267,16 +250,12 @@ impl BotTokenVerifier {
         if !service_urls_match(&token_service_url, expected_service_url) {
             return Err(ProtocolError::AuthFailed("serviceUrl claim mismatch"));
         }
-        let expires_at = Timestamp::from_second(claims.exp)
+        let _expires_at = Timestamp::from_second(claims.exp)
             .map_err(|_| ProtocolError::AuthFailed("invalid exp timestamp"))?;
-        let issued_at = claims.iat.and_then(|s| Timestamp::from_second(s).ok());
 
         Ok(VerifiedBotToken {
             audience: claims.aud,
             service_url: token_service_url,
-            kid,
-            issued_at,
-            expires_at,
             _sealed: (),
         })
     }
@@ -393,8 +372,6 @@ impl BotTokenVerifier {
             return Err(map_http_status(
                 RequestKind::Discovery,
                 discovery_resp.status,
-                &discovery_resp.headers,
-                (self.clock)(),
             ));
         }
         let doc: OpenIdDocument =
@@ -419,12 +396,7 @@ impl BotTokenVerifier {
             .await
             .map_err(|e| map_transport_error(RequestKind::Jwks, e))?;
         if jwks_resp.status != 200 {
-            return Err(map_http_status(
-                RequestKind::Jwks,
-                jwks_resp.status,
-                &jwks_resp.headers,
-                (self.clock)(),
-            ));
+            return Err(map_http_status(RequestKind::Jwks, jwks_resp.status));
         }
         parse_bot_jwks(&jwks_resp.body)
     }
@@ -861,7 +833,6 @@ impl TokenProvider {
 
         let oauth_client = OAuthTransportAdapter {
             transport: Arc::clone(&self.transport),
-            clock: Arc::clone(&self.clock),
             kind,
         };
 
@@ -879,7 +850,6 @@ impl TokenProvider {
                 oauth2::RequestTokenError::Other(_) => ProtocolError::Transient {
                     operation: kind.as_str(),
                     status: None,
-                    retry_after: None,
                 },
             });
         drop(assertion);
@@ -889,7 +859,6 @@ impl TokenProvider {
 
 struct OAuthTransportAdapter {
     transport: Arc<dyn HttpTransport>,
-    clock: Clock,
     kind: RequestKind,
 }
 
@@ -901,7 +870,6 @@ impl<'c> oauth2::AsyncHttpClient<'c> for OAuthTransportAdapter {
 
     fn call(&'c self, req: OAuthHttpRequest) -> Self::Future {
         let transport = Arc::clone(&self.transport);
-        let clock = Arc::clone(&self.clock);
         let kind = self.kind;
         Box::pin(async move {
             let url = Url::parse(&req.uri().to_string())
@@ -925,7 +893,7 @@ impl<'c> oauth2::AsyncHttpClient<'c> for OAuthTransportAdapter {
                 .await
                 .map_err(|e| map_transport_error(kind, e))?;
             if resp.status != 200 {
-                return Err(map_http_status(kind, resp.status, &resp.headers, clock()));
+                return Err(map_http_status(kind, resp.status));
             }
             let mut builder = http::Response::builder().status(resp.status);
             for (name, value) in &resp.headers {

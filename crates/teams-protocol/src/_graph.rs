@@ -12,9 +12,8 @@ use url::Url;
 use crate::_auth::{BotCredentials, TokenAudience, TokenProvider};
 use crate::_connector::{DownloadedMedia, bearer_headers};
 use crate::_http::{
-    Clock, HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError,
-    RequestKind, encode_segment, map_http_status, map_transport_error, validate_graph_next_link,
-    validate_id,
+    HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError, RequestKind,
+    encode_segment, map_http_status, map_transport_error, validate_graph_next_link, validate_id,
 };
 
 /// Fixed Microsoft Graph v1.0 base origin.
@@ -159,20 +158,11 @@ pub struct ChannelHostedContentTarget<'a> {
 pub struct GraphClient {
     pub(crate) transport: Arc<dyn HttpTransport>,
     pub(crate) tokens: Arc<TokenProvider>,
-    pub(crate) clock: Clock,
 }
 
 impl GraphClient {
-    pub fn new(
-        transport: Arc<dyn HttpTransport>,
-        tokens: Arc<TokenProvider>,
-        clock: Clock,
-    ) -> Self {
-        Self {
-            transport,
-            tokens,
-            clock,
-        }
+    pub fn new(transport: Arc<dyn HttpTransport>, tokens: Arc<TokenProvider>) -> Self {
+        Self { transport, tokens }
     }
 
     /// Fetch one page of group chat messages ordered newest-first
@@ -365,8 +355,6 @@ impl GraphClient {
             return Err(map_http_status(
                 RequestKind::GraphHostedContent,
                 resp.status,
-                &resp.headers,
-                (self.clock)(),
             ));
         }
         if resp.body.len() > max_bytes {
@@ -403,12 +391,7 @@ impl GraphClient {
             .await
             .map_err(|e| map_transport_error(kind, e))?;
         if resp.status != 200 {
-            return Err(map_http_status(
-                kind,
-                resp.status,
-                &resp.headers,
-                (self.clock)(),
-            ));
+            return Err(map_http_status(kind, resp.status));
         }
         serde_json::from_slice(&resp.body).map_err(|_| ProtocolError::Decode {
             operation: kind.as_str(),
@@ -456,12 +439,7 @@ impl GraphClient {
             .await
             .map_err(|e| map_transport_error(kind, e))?;
         if resp.status != 200 {
-            return Err(map_http_status(
-                kind,
-                resp.status,
-                &resp.headers,
-                (self.clock)(),
-            ));
+            return Err(map_http_status(kind, resp.status));
         }
         serde_json::from_slice(&resp.body).map_err(|_| ProtocolError::Decode {
             operation: kind.as_str(),

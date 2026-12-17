@@ -27,7 +27,6 @@ pub use _auth::{
 };
 pub use _connector::{
     ActivityReceipt, ConnectorClient, DownloadedMedia, OutboundPayload, TeamDetails,
-    build_outbound_body,
 };
 pub use _directory::{
     DirectoryGroup, DirectoryMemberRef, DirectoryObjectType, DirectoryUser,
@@ -40,10 +39,10 @@ pub use _graph::{
     GraphMessageType, GraphPage, GraphRosterMember,
 };
 pub use _http::{
-    Clock, HttpMethod, HttpRequest, HttpResponse, HttpTransport, MAX_CONTINUATION_PAGES,
-    MAX_DISCOVERY_RESPONSE_BYTES, MAX_JSON_RESPONSE_BYTES, ProtocolError, RequestKind,
-    TransportError, encode_segment, is_approved_sharepoint_host, is_guid, parse_retry_after,
-    redact_url, service_urls_match, validate_graph_next_link, validate_id, validate_jwks_uri,
+    APPROVED_SHAREPOINT_HOST_SUFFIXES, Clock, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
+    MAX_CONTINUATION_PAGES, MAX_DISCOVERY_RESPONSE_BYTES, MAX_JSON_RESPONSE_BYTES, ProtocolError,
+    RequestKind, TransportError, encode_segment, is_approved_sharepoint_host, is_guid, redact_url,
+    service_urls_match, validate_graph_next_link, validate_id, validate_jwks_uri,
     validate_service_url, validate_sharepoint_next_link, validate_sharepoint_site_url,
     validate_tenant_storage_redirect,
 };

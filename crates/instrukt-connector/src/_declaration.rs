@@ -1,5 +1,8 @@
 //! A kind's declaration as data, and the values one company declared.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+use url::{Host, Url};
 
 /// How a connector kind receives external messages from its provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +112,12 @@ pub enum IdentifierFormat {
     Guid,
     /// Slash-prefixed directory scope (for example `/` or `/<id>`).
     DirectoryScope,
-    /// Exact `https://<host>[:<port>]` origin without credentials, path, query, or fragment.
-    HttpsOrigin,
+    /// Exact `https://<host>` origin without credentials, non-default port,
+    /// path, query, fragment, or IP literal. When `allowed_host_suffixes` is
+    /// non-empty, the host must match one of those suffixes (exact or subdomain).
+    HttpsOrigin {
+        allowed_host_suffixes: &'static [&'static str],
+    },
 }
 
 impl IdentifierFormat {
@@ -129,29 +136,57 @@ impl IdentifierFormat {
                         !rest.is_empty() && !rest.contains(['\'', ' ', '\t', '\r', '\n', '?', '#'])
                     })
             }
-            Self::HttpsOrigin => is_https_origin(trimmed),
+            Self::HttpsOrigin {
+                allowed_host_suffixes,
+            } => is_https_origin(trimmed, allowed_host_suffixes),
         }
     }
 
     /// ECMA-262 JSON Schema `pattern` corresponding to this format.
-    pub const fn json_schema_pattern(self) -> &'static str {
+    pub fn json_schema_pattern(self) -> Cow<'static, str> {
         match self {
-            Self::Plain => "^[^\\n\\r]*\\S[^\\n\\r]*$",
-            Self::Guid => {
-                "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            Self::Plain => Cow::Borrowed("^[^\\n\\r]*\\S[^\\n\\r]*$"),
+            Self::Guid => Cow::Borrowed(
+                "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            ),
+            Self::DirectoryScope => Cow::Borrowed("^/[^\\s'?#]*$"),
+            Self::HttpsOrigin {
+                allowed_host_suffixes,
+            } => {
+                if allowed_host_suffixes.is_empty() {
+                    Cow::Borrowed("^https://[A-Za-z0-9.-]+/?$")
+                } else {
+                    let escaped: Vec<String> = allowed_host_suffixes
+                        .iter()
+                        .map(|suffix| suffix.replace('.', "\\."))
+                        .collect();
+                    Cow::Owned(format!(
+                        "^https://([A-Za-z0-9-]+\\.)*({})/?$",
+                        escaped.join("|")
+                    ))
+                }
             }
-            Self::DirectoryScope => "^/[^\\s'?#]*$",
-            Self::HttpsOrigin => "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$",
         }
     }
 
     /// Short human-readable expectation phrase for validation findings.
-    pub const fn expected_description(self) -> &'static str {
+    pub fn expected_description(self) -> Cow<'static, str> {
         match self {
-            Self::Plain => "a non-blank single-line identifier",
-            Self::Guid => "a valid GUID (8-4-4-4-12 hexadecimal)",
-            Self::DirectoryScope => "a directory scope starting with `/`",
-            Self::HttpsOrigin => "an exact HTTPS origin (`https://<host>`)",
+            Self::Plain => Cow::Borrowed("a non-blank single-line identifier"),
+            Self::Guid => Cow::Borrowed("a valid GUID (8-4-4-4-12 hexadecimal)"),
+            Self::DirectoryScope => Cow::Borrowed("a directory scope starting with `/`"),
+            Self::HttpsOrigin {
+                allowed_host_suffixes,
+            } => {
+                if allowed_host_suffixes.is_empty() {
+                    Cow::Borrowed("an exact HTTPS origin (`https://<host>`)")
+                } else {
+                    Cow::Owned(format!(
+                        "an approved HTTPS origin (`https://<host>` under {})",
+                        allowed_host_suffixes.join(", ")
+                    ))
+                }
+            }
         }
     }
 }
@@ -173,39 +208,37 @@ fn is_guid(s: &str) -> bool {
     true
 }
 
-fn is_https_origin(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("https://") else {
+fn is_https_origin(s: &str, allowed_host_suffixes: &[&str]) -> bool {
+    let Ok(url) = Url::parse(s) else {
         return false;
     };
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
-    if rest.is_empty()
-        || rest.contains(['@', '/', '?', '#', '\\'])
-        || rest.chars().any(char::is_whitespace)
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+        || url.port().is_some()
     {
         return false;
     }
-    let (host, port) = match rest.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (rest, None),
+    let Some(Host::Domain(domain)) = url.host() else {
+        return false;
     };
-    if host.is_empty()
-        || host.starts_with('.')
-        || host.ends_with('.')
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-    {
+    let lower = domain.to_ascii_lowercase();
+    if lower.is_empty() || lower.starts_with('.') || lower.ends_with('.') {
         return false;
     }
-    if let Some(port_str) = port {
-        let Ok(port_num) = port_str.parse::<u16>() else {
-            return false;
-        };
-        if port_num == 0 {
-            return false;
-        }
+    if allowed_host_suffixes.is_empty() {
+        return true;
     }
-    true
+    allowed_host_suffixes.iter().any(|suffix| {
+        let suffix = suffix.to_ascii_lowercase();
+        lower == suffix
+            || lower
+                .strip_suffix(&suffix)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
 }
 
 /// What a field's value must be.

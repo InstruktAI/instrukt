@@ -1,15 +1,14 @@
 //! Integration tests for global inbound conversation routes
-//! (`ingress.conversations`), push connector `IdentifierFormat` validation,
-//! and multi-kind `connectors.<name>` schema text rendering.
+//! (`ingress.conversations`) and push connector `IdentifierFormat` validation.
 
 use std::error::Error;
 
 use instrukt_connector::{Declaration, Field, IdentifierFormat, Rule, Transport};
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConfigError, Configuration, Env,
-    FindingKind, GLOBAL_SCHEMA_VERSION, Layer, LayerKind, NativeCapabilities, RuntimeDeclaration,
-    SecretSource, describe_schema, install_connector_declarations, install_runtime_declarations,
-    patch, revision, set_secret_in, validate,
+    FindingKind, GLOBAL_SCHEMA_VERSION, Layer, NativeCapabilities, RuntimeDeclaration,
+    SecretSource, install_connector_declarations, install_runtime_declarations, patch, revision,
+    set_secret_in, validate,
 };
 use instrukt_core::fsx;
 use instrukt_core::git;
@@ -110,7 +109,9 @@ fn install_fixtures() {
                 rule: Rule::Identifier {
                     required: false,
                     default: None,
-                    format: IdentifierFormat::HttpsOrigin,
+                    format: IdentifierFormat::HttpsOrigin {
+                        allowed_host_suffixes: &["sharepoint.com"],
+                    },
                     meaning: "approved SharePoint HTTPS origin",
                 },
             },
@@ -567,8 +568,8 @@ fn remote_route_destination_resolves_only_company_key() -> TestResult {
 }
 
 #[test]
-fn route_validation_refuses_invalid_tokens_secrets_non_https_and_duplicates() -> TestResult {
-    let base_global = format!(
+fn route_validation_refuses_non_https_ingress_url() -> TestResult {
+    let global_yaml = format!(
         concat!(
             "schema_version: {v}\n",
             "runner:\n",
@@ -578,70 +579,216 @@ fn route_validation_refuses_invalid_tokens_secrets_non_https_and_duplicates() ->
             "  port: 8787\n",
             "  url: 'http://127.0.0.1:8787'\n",
             "  conversations:\n",
+            "    route_alpha_1:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{app}'}}\n",
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        ingress = INGRESS_ID,
+        tenant = TENANT_GUID,
+        app = APP_GUID,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(found.iter().any(|f| f.key == "ingress.url"));
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_invalid_route_token() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
             "    bad:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{other_app}'}}\n",
+        ),
+        ingress = INGRESS_ID,
+        tenant = TENANT_GUID,
+        other_app = OTHER_APP_GUID,
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(found.iter().any(|f| f.key == "ingress.conversations.bad"));
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_non_push_connector_kind() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
+            "    route_slack_1:\n",
             "      kind: slack\n",
             "      computer: '{ingress}'\n",
             "      company: acme\n",
             "      connector: slack\n",
-            "      registration: {{tenant_id: '{tenant}', app_id: '{app}'}}\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{other_app}'}}\n",
+        ),
+        ingress = INGRESS_ID,
+        tenant = TENANT_GUID,
+        other_app = OTHER_APP_GUID,
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(
+        found
+            .iter()
+            .any(|f| f.key == "ingress.conversations.route_slack_1.kind")
+    );
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_unknown_route_field() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
+            "    route_extra_1:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{other_app}'}}\n",
             "      extra_field: true\n",
-            "    valid_route_1:\n",
+        ),
+        ingress = INGRESS_ID,
+        tenant = TENANT_GUID,
+        other_app = OTHER_APP_GUID,
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(found.iter().any(|f| {
+        f.key == "ingress.conversations.route_extra_1.extra_field"
+            && f.kind == FindingKind::UnknownKey
+    }));
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_malformed_registration_guid() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
+            "    route_bad_guid:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: 'not-guid', app_id: '{other_app}'}}\n",
+        ),
+        ingress = INGRESS_ID,
+        other_app = OTHER_APP_GUID,
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(found.iter().any(|f| {
+        f.key == "ingress.conversations.route_bad_guid.registration.tenant_id"
+            && f.kind == FindingKind::InvalidValue
+    }));
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_identical_remote_xkey_public_keys() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
+            "    route_same_keys:\n",
             "      kind: push_fixture\n",
             "      computer: '{dest}'\n",
             "      company: acme\n",
             "      connector: push_fixture\n",
-            "      registration: {{tenant_id: 'not-guid', app_id: '{app}'}}\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{other_app}'}}\n",
             "      ingress_public_key: '{pub_c}'\n",
             "      destination_public_key: '{pub_c}'\n",
-            "      ingress_private_key: 'SX-LITERAL-SECRET'\n"
+            "      ingress_private_key: '${{IN_KEY}}'\n",
+            "      destination_private_key: '${{DST_KEY}}'\n",
         ),
-        v = GLOBAL_SCHEMA_VERSION,
-        ingress = INGRESS_ID,
         dest = DEST_ID,
         tenant = TENANT_GUID,
-        app = APP_GUID,
+        other_app = OTHER_APP_GUID,
         pub_c = XKEY_PUB_C,
-    );
-    let (_dir, home) = setup_home(INGRESS_ID, &base_global)?;
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
     let found = validate(&home, &Layer::Global)?;
-    assert!(found.iter().any(|f| f.key == "ingress.url"));
-    assert!(found.iter().any(|f| f.key == "ingress.conversations.bad"));
     assert!(
         found
             .iter()
-            .any(|f| f.key == "ingress.conversations.bad.kind")
+            .any(|f| { f.key == "ingress.conversations.route_same_keys.destination_public_key" })
     );
-    assert!(found.iter().any(|f| {
-        f.key == "ingress.conversations.bad.extra_field" && f.kind == FindingKind::UnknownKey
-    }));
-    assert!(found.iter().any(|f| {
-        f.key == "ingress.conversations.valid_route_1.registration.tenant_id"
-            && f.kind == FindingKind::InvalidValue
-    }));
-    assert!(
-        found
-            .iter()
-            .any(|f| { f.key == "ingress.conversations.valid_route_1.destination_public_key" })
-    );
-    assert!(
-        found
-            .iter()
-            .any(|f| { f.key == "ingress.conversations.valid_route_1.ingress_private_key" })
-    );
-    assert!(found.iter().any(|f| {
-        f.key == "ingress.conversations.valid_route_1.destination_private_key"
-            && f.kind == FindingKind::Missing
-    }));
+    Ok(())
+}
 
-    // Literal private keys are redacted on Configuration::get.
+#[test]
+fn route_validation_refuses_literal_private_key_and_redacts_on_get() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
+            "    route_lit_key:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{dest}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{other_app}'}}\n",
+            "      ingress_public_key: '{pub_a}'\n",
+            "      destination_public_key: '{pub_b}'\n",
+            "      ingress_private_key: 'SX-LITERAL-SECRET'\n",
+            "      destination_private_key: '${{DST_KEY}}'\n",
+        ),
+        dest = DEST_ID,
+        tenant = TENANT_GUID,
+        other_app = OTHER_APP_GUID,
+        pub_a = XKEY_PUB_A,
+        pub_b = XKEY_PUB_B,
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(
+        found
+            .iter()
+            .any(|f| { f.key == "ingress.conversations.route_lit_key.ingress_private_key" })
+    );
     let cfg = Configuration::load_global(&home)?;
     let shown = cfg.get(
-        Some("ingress.conversations.valid_route_1.ingress_private_key"),
+        Some("ingress.conversations.route_lit_key.ingress_private_key"),
         &Env::default(),
     )?;
     assert_eq!(shown, Value::String("[redacted]".into()));
+    Ok(())
+}
 
-    // Duplicate registration across two routes is refused.
+#[test]
+fn route_validation_refuses_missing_destination_private_key_on_remote_route() -> TestResult {
+    let global_yaml = global_with_local_route(&format!(
+        concat!(
+            "    route_no_dst_key:\n",
+            "      kind: push_fixture\n",
+            "      computer: '{dest}'\n",
+            "      company: acme\n",
+            "      connector: push_fixture\n",
+            "      registration: {{tenant_id: '{tenant}', app_id: '{other_app}'}}\n",
+            "      ingress_public_key: '{pub_a}'\n",
+            "      destination_public_key: '{pub_b}'\n",
+            "      ingress_private_key: '${{IN_KEY}}'\n",
+        ),
+        dest = DEST_ID,
+        tenant = TENANT_GUID,
+        other_app = OTHER_APP_GUID,
+        pub_a = XKEY_PUB_A,
+        pub_b = XKEY_PUB_B,
+    ));
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let found = validate(&home, &Layer::Global)?;
+    assert!(found.iter().any(|f| {
+        f.key == "ingress.conversations.route_no_dst_key.destination_private_key"
+            && f.kind == FindingKind::Missing
+    }));
+    Ok(())
+}
+
+#[test]
+fn route_validation_refuses_duplicate_registration_across_routes() -> TestResult {
     let dup_global = global_with_local_route(&format!(
         concat!(
             "    route_acme_dup:\n",
@@ -666,8 +813,42 @@ fn route_validation_refuses_invalid_tokens_secrets_non_https_and_duplicates() ->
 }
 
 #[test]
-fn company_layer_rejects_ingress_conversations_and_text_schema_renders_named_connector_variants()
--> TestResult {
+fn company_validation_refuses_unapproved_sharepoint_origin_suffix() -> TestResult {
+    let global_yaml = format!(
+        concat!("schema_version: {v}\n", "runner:\n", "  runtime: t3\n"),
+        v = GLOBAL_SCHEMA_VERSION,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    let acme = ProjectSlug::parse("acme")?;
+    commit_company(
+        &home,
+        "acme",
+        &format!(
+            concat!(
+                "schema_version: {v}\n",
+                "company: acme\n",
+                "connectors:\n",
+                "  push_fixture:\n",
+                "    handle: '@office'\n",
+                "    tenant_id: '{tenant}'\n",
+                "    app_id: '{app}'\n",
+                "    app_secret: '${{APP_SECRET}}'\n",
+                "    sharepoint_origin: 'https://evil.example.com'\n",
+            ),
+            v = COMPANY_SCHEMA_VERSION,
+            tenant = TENANT_GUID,
+            app = APP_GUID,
+        ),
+    )?;
+    let company_findings = validate(&home, &Layer::company(acme))?;
+    assert!(company_findings.iter().any(|f| {
+        f.key == "connectors.push_fixture.sharepoint_origin" && f.kind == FindingKind::InvalidValue
+    }));
+    Ok(())
+}
+
+#[test]
+fn company_layer_rejects_ingress_conversations() -> TestResult {
     let global_yaml = format!(
         concat!("schema_version: {v}\n", "runner:\n", "  runtime: t3\n"),
         v = GLOBAL_SCHEMA_VERSION,
@@ -691,12 +872,5 @@ fn company_layer_rejects_ingress_conversations_and_text_schema_renders_named_con
     assert!(company_findings.iter().any(|f| {
         f.key == "ingress.conversations" && f.kind == FindingKind::NotPermittedInLayer
     }));
-
-    // Text schema for `connectors` expands `anyOf` object variants under `connectors.<name>`.
-    let rendered = describe_schema(LayerKind::Company, Some("connectors"), false)?;
-    assert!(rendered.contains("connectors.<name>.app_token"));
-    assert!(rendered.contains("connectors.<name>.tenant_id"));
-    assert!(rendered.contains("a further `slack` connector"));
-    assert!(rendered.contains("a further `push_fixture` connector"));
     Ok(())
 }

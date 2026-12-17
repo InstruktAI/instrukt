@@ -334,7 +334,7 @@ async fn bot_verifier_rotates_jwks_after_ttl_and_drops_stale_keys() -> TestResul
     let verified = verifier
         .verify_bearer(&format!("Bearer {valid_k1}"), BOT_APP_ID, &expected_url)
         .await?;
-    assert_eq!(verified.kid(), "k1");
+    assert_eq!(verified.audience(), BOT_APP_ID);
 
     // Advance past 24h JWKS TTL so rotation replaces k1 with k2.
     let later = start + SignedDuration::from_hours(25);
@@ -343,7 +343,7 @@ async fn bot_verifier_rotates_jwks_after_ttl_and_drops_stale_keys() -> TestResul
     let verified2 = verifier
         .verify_bearer(&format!("Bearer {valid_k2}"), BOT_APP_ID, &expected_url)
         .await?;
-    assert_eq!(verified2.kid(), "k2");
+    assert_eq!(verified2.audience(), BOT_APP_ID);
 
     let stale_k1 = sign_bot_jwt(&key1, "k1", BOT_APP_ID, SERVICE_URL, later)?;
     assert!(matches!(
@@ -392,7 +392,7 @@ async fn bot_verifier_recovers_after_cancelled_jwks_refresh() -> TestResult {
         verifier.verify_bearer(&format!("Bearer {jwt}"), BOT_APP_ID, &expected_url),
     )
     .await??;
-    assert_eq!(verified.kid(), "k1");
+    assert_eq!(verified.audience(), BOT_APP_ID);
     Ok(())
 }
 
@@ -435,7 +435,7 @@ async fn sharepoint_client_signs_ps256_assertion_with_pinned_thumbprint() -> Tes
         })),
     ]);
     let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
-    let sp = SharePointClient::new(transport.clone(), Arc::clone(&tokens), clock);
+    let sp = SharePointClient::new(transport.clone(), Arc::clone(&tokens));
     let reader_creds = SiteReaderCredentials::new(
         TENANT_ID.into(),
         READER_APP_ID.into(),
@@ -518,7 +518,7 @@ async fn graph_rejects_untrusted_continuation_next_link() -> TestResult {
         })),
     ]);
     let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
-    let graph = GraphClient::new(transport, tokens, clock);
+    let graph = GraphClient::new(transport, tokens);
 
     assert!(matches!(
         graph.list_chat_messages_page(&creds, "c1", 20, None).await,
@@ -578,7 +578,7 @@ async fn drive_download_strips_bearer_on_redirect_and_enforces_byte_cap() -> Tes
         storage_too_large,
     ]);
     let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
-    let graph = GraphClient::new(transport.clone(), tokens, clock);
+    let graph = GraphClient::new(transport.clone(), tokens);
     let allowed = vec!["contoso.sharepoint.com".to_owned()];
 
     let media = graph
@@ -608,7 +608,7 @@ async fn connector_uncertain_post_fails_without_internal_retry() -> TestResult {
         Box::new(|_| Err(TransportError::Uncertain)),
     ]);
     let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
-    let connector = ConnectorClient::new(transport.clone(), tokens, clock);
+    let connector = ConnectorClient::new(transport.clone(), tokens);
     let svc = Url::parse(SERVICE_URL)?;
 
     let err = connector

@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-company/tests/teams-attachments.rs
+expression: normalize_prompt(&turn.prompt)
+---
+[Member (<normalized>)]
+Please review
+
+Voice message (voice-note.ogg, audio/ogg): could not be transcribed.
+[/Member (<normalized>)]

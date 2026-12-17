@@ -112,13 +112,14 @@ for active requests. No periodic tenant scan contributes to the count.
 
 ## Known caveats
 
-Shared group-chat and channel replies use Adaptive Cards rather than plain
-Markdown messages so each bot post carries structured authorship evidence
-readable back through Microsoft Graph. Teams Adaptive Card `TextBlock`
-elements support a narrower Markdown subset than personal chat (for example,
-no arbitrary HTML or complex nested tables) and enforce a fixed card payload
-size ceiling, so long or richly formatted shared-space answers split into
-bounded pieces and render within Adaptive Card formatting limits.
+Every Teams answer — personal and shared-space alike — splits strictly by
+character count at the connector's declared per-message character limit,
+regardless of formatting. Shared group-chat and channel replies additionally
+render inside Adaptive Card `TextBlock` elements rather than plain Markdown
+messages so each bot post carries structured authorship evidence readable back
+through Microsoft Graph; Adaptive Card `TextBlock` elements support a narrower
+Markdown subset than personal chat (for example, no arbitrary HTML or complex
+nested tables) and enforce a fixed card payload size ceiling.
 
 ## Use cases
 

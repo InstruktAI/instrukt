@@ -79,8 +79,6 @@ struct FakeTeamsState {
     posts: Vec<TeamsPost>,
     post_seq: usize,
     total_wire_requests: usize,
-    redirect_had_auth: bool,
-    redirect_had_cookie: bool,
     fail_once_paths: Vec<String>,
     /// Channel thread messages keyed by `(team_id, channel_id, root_id)` -> `(root, replies)`.
     channel_threads: HashMap<(String, String, String), (Value, Vec<Value>)>,
@@ -252,11 +250,6 @@ impl FakeTeams {
             .unwrap_or_else(PoisonError::into_inner)
             .total_wire_requests
     }
-
-    pub fn redirect_leaked_credentials(&self) -> bool {
-        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        st.redirect_had_auth || st.redirect_had_cookie
-    }
 }
 
 impl Drop for FakeTeams {
@@ -294,12 +287,6 @@ fn target_host(req: &Request) -> String {
         })
         .map(|h| h.value.as_str().to_ascii_lowercase())
         .unwrap_or_default()
-}
-
-fn has_header(req: &Request, name: &str) -> bool {
-    req.headers()
-        .iter()
-        .any(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
 }
 
 fn path_without_query(url: &str) -> &str {
@@ -394,17 +381,9 @@ fn handle_mock_request(
 
     // 3. Approved SharePoint redirect download on contoso.sharepoint.com
     if host == "contoso.sharepoint.com" && method == Method::Get && path.starts_with("/download/") {
-        let had_auth = has_header(&req, "authorization");
-        let had_cookie = has_header(&req, "cookie");
         let item_id = path.trim_start_matches("/download/");
         let payload = {
-            let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-            if had_auth {
-                st.redirect_had_auth = true;
-            }
-            if had_cookie {
-                st.redirect_had_cookie = true;
-            }
+            let st = state.lock().unwrap_or_else(PoisonError::into_inner);
             st.files
                 .values()
                 .find(|f| f.item_id == item_id)

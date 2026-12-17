@@ -449,19 +449,7 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
     .success();
     let validation =
         env.normalized_stdout(&env.run(&here, ["config", "validate", "--company", "acme"]));
-    let connector_findings: Vec<&str> = validation
-        .lines()
-        .filter(|line| {
-            let key = line.split(':').nth(1).map(str::trim).unwrap_or("");
-            key.starts_with("connectors.slack")
-                || key.starts_with("connectors.teams")
-                || key.starts_with("connectors.support")
-        })
-        .collect();
-    assert!(
-        connector_findings.is_empty(),
-        "expected no connector schema findings, got: {connector_findings:?}\nfull output:\n{validation}"
-    );
+    insta::assert_snapshot!("company-connectors-validate", validation);
     company_patch("connectors: {teams: {unknown_field: 'x'}}").failure();
     let refused =
         company_patch("connectors: {slack: {signing_secret: '${SLACK_SIGNING}'}}").failure();

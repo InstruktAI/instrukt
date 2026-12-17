@@ -68,17 +68,25 @@ where
 }
 
 fn set_call_wait(wait: Option<Wait>) {
-    let _ = CALL_WAIT.try_with(|slot| {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = wait;
-    });
+    // OutsideTransport can be invoked directly outside an adapter
+    // `with_wait_scope` (for example in protocol-level callers); when no
+    // task-local wait slot is active on this task, there is no caller slot to
+    // populate.
+    if CALL_WAIT
+        .try_with(|slot| {
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = wait;
+        })
+        .is_err()
+    {}
 }
 
 /// Take the `Gate` wait captured for the current task-local connector call.
 pub(crate) fn take_call_wait() -> Option<Wait> {
+    // Calling outside `with_wait_scope` means no scoped adapter wait slot
+    // exists on this task, so returning `None` attaches no wait.
     CALL_WAIT
         .try_with(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
-        .ok()
-        .flatten()
+        .unwrap_or_default()
 }
 
 /// Process-scoped endpoint, outside gate, call meter, and caller identity for
@@ -356,18 +364,10 @@ impl HttpTransport for OutsideTransport {
                 result
             }
             Attempted::Wait { wait, error } => {
-                let remaining = wait.at().duration_since(gate.now());
-                let retry_after =
-                    (remaining.as_secs() > 0 || remaining.subsec_nanos() > 0).then(|| {
-                        Duration::new(
-                            remaining.as_secs().max(0) as u64,
-                            remaining.subsec_nanos().max(0) as u32,
-                        )
-                    });
                 set_call_wait(Some(wait));
                 match error {
                     Some(result) => result,
-                    None => Err(TransportError::GateWait { retry_after }),
+                    None => Err(TransportError::GateWait),
                 }
             }
         }
@@ -418,6 +418,56 @@ pub(crate) enum PageLoopError<E> {
     Inner(E),
 }
 
+/// Stateful bounded continuation-page driver enforcing `MAX_CONTINUATION_PAGES`
+/// and cycle detection for both whole-collection and incremental callers.
+pub(crate) struct BoundedPager {
+    next_link: Option<String>,
+    seen_links: HashSet<String>,
+    pages: usize,
+    done: bool,
+}
+
+impl BoundedPager {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_link: None,
+            seen_links: HashSet::new(),
+            pages: 0,
+            done: false,
+        }
+    }
+
+    pub(crate) async fn next_page<T, E, F, Fut>(
+        &mut self,
+        fetch_page: F,
+    ) -> Result<Option<Vec<T>>, PageLoopError<E>>
+    where
+        F: FnOnce(Option<String>) -> Fut,
+        Fut: Future<Output = Result<(Vec<T>, Option<String>), E>>,
+    {
+        if self.done {
+            return Ok(None);
+        }
+        if self.pages >= MAX_CONTINUATION_PAGES {
+            return Err(PageLoopError::BudgetExceeded);
+        }
+        self.pages += 1;
+        let (items, next) = fetch_page(self.next_link.take())
+            .await
+            .map_err(PageLoopError::Inner)?;
+        match next {
+            None => self.done = true,
+            Some(link) => {
+                if !self.seen_links.insert(link.clone()) {
+                    return Err(PageLoopError::Cycle);
+                }
+                self.next_link = Some(link);
+            }
+        }
+        Ok(Some(items))
+    }
+}
+
 pub(crate) async fn collect_bounded_pages<T, E, F, Fut>(
     mut fetch_page: F,
 ) -> Result<Vec<T>, PageLoopError<E>>
@@ -425,28 +475,10 @@ where
     F: FnMut(Option<String>) -> Fut,
     Fut: Future<Output = Result<(Vec<T>, Option<String>), E>>,
 {
+    let mut pager = BoundedPager::new();
     let mut all = Vec::new();
-    let mut next_link: Option<String> = None;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-
-    loop {
-        if pages >= MAX_CONTINUATION_PAGES {
-            return Err(PageLoopError::BudgetExceeded);
-        }
-        pages += 1;
-        let (items, next) = fetch_page(next_link.take())
-            .await
-            .map_err(PageLoopError::Inner)?;
+    while let Some(items) = pager.next_page(&mut fetch_page).await? {
         all.extend(items);
-        match next {
-            None => return Ok(all),
-            Some(link) => {
-                if !seen_links.insert(link.clone()) {
-                    return Err(PageLoopError::Cycle);
-                }
-                next_link = Some(link);
-            }
-        }
     }
+    Ok(all)
 }

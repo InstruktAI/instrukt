@@ -9,8 +9,8 @@ use instrukt_connector::{
 };
 use teams_protocol::{
     BotCredentials, ConnectorClient, GraphAppIdentityType, GraphAttachment, GraphChatMessage,
-    GraphClient, GraphMessageAuthor, GraphMessageType, MAX_CONTINUATION_PAGES, ProtocolError,
-    is_guid, matches_bot_id, render_graph_html_body,
+    GraphClient, GraphMessageAuthor, GraphMessageType, ProtocolError, is_guid, matches_bot_id,
+    render_graph_html_body,
 };
 use url::Url;
 
@@ -18,7 +18,9 @@ use crate::_intake::{
     TeamsAttachmentLocator, TeamsDestination, TeamsTarget, credential_free_https_str,
     media_type_from_extension, parse_verified_destination, resolve_team_aad_group_id,
 };
-use crate::_outside::{PageLoopError, collect_bounded_pages, connector_error, with_wait_scope};
+use crate::_outside::{
+    BoundedPager, PageLoopError, collect_bounded_pages, connector_error, with_wait_scope,
+};
 
 /// Prefix of the opaque, non-visible `TextBlock.id` carrying [`PostOrigin`]
 /// inside shared-space Adaptive Cards.
@@ -222,33 +224,46 @@ async fn capture_group_chat(
     incoming_attachments: &[Attachment],
     selector: &mut dyn ContextSelector,
 ) -> Result<CapturedSource, ConnectorError> {
-    let mut next_link: Option<String> = None;
-    let mut seen_links = HashSet::new();
-    let mut pages = 0usize;
-
+    let mut pager = BoundedPager::new();
     let mut addressed_record: Option<GraphChatMessage> = None;
     let mut selected_newest_first = Vec::new();
     let mut speaker_emails: HashMap<String, Option<String>> = HashMap::new();
     let mut stopped = false;
 
-    loop {
-        if pages >= MAX_CONTINUATION_PAGES {
-            if addressed_record.is_none() {
+    while !stopped {
+        let items = match pager
+            .next_page(|next_link| async move {
+                let page = inputs
+                    .graph
+                    .list_chat_messages_page(
+                        inputs.creds,
+                        chat_id,
+                        CHAT_PAGE_SIZE,
+                        next_link.as_deref(),
+                    )
+                    .await
+                    .map_err(connector_error)?;
+                Ok::<_, ConnectorError>((page.items, page.next_link))
+            })
+            .await
+        {
+            Ok(Some(items)) => items,
+            Ok(None) => break,
+            Err(PageLoopError::BudgetExceeded) if addressed_record.is_some() => break,
+            Err(PageLoopError::BudgetExceeded) => {
                 return Err(ConnectorError::new(
                     "group chat pagination exceeded budget before locating addressed message",
                 ));
             }
-            break;
-        }
-        pages += 1;
+            Err(PageLoopError::Cycle) => {
+                return Err(ConnectorError::new(
+                    "group chat continuation cycle detected",
+                ));
+            }
+            Err(PageLoopError::Inner(err)) => return Err(err),
+        };
 
-        let page = inputs
-            .graph
-            .list_chat_messages_page(inputs.creds, chat_id, CHAT_PAGE_SIZE, next_link.as_deref())
-            .await
-            .map_err(connector_error)?;
-
-        for msg in page.items {
+        for msg in items {
             if let Some(tid) = msg.tenant_id.as_deref()
                 && !tid.eq_ignore_ascii_case(&dest.tenant_id)
             {
@@ -268,9 +283,6 @@ async fn capture_group_chat(
                 continue;
             }
 
-            if stopped {
-                break;
-            }
             if !is_eligible_earlier(&msg) {
                 continue;
             }
@@ -294,22 +306,6 @@ async fn capture_group_chat(
                     stopped = true;
                     break;
                 }
-            }
-        }
-
-        if stopped {
-            break;
-        }
-
-        match page.next_link {
-            None => break,
-            Some(link) => {
-                if !seen_links.insert(link.clone()) {
-                    return Err(ConnectorError::new(
-                        "group chat continuation cycle detected",
-                    ));
-                }
-                next_link = Some(link);
             }
         }
     }

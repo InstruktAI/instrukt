@@ -707,56 +707,58 @@ async fn personal_file_fetches_via_redirect_stripping_auth_and_cookies() -> Test
 }
 
 #[tokio::test]
-async fn personal_path_fallback_accepts_matching_guid_on_404_and_rejects_replacement_and_403()
--> TestResult {
+async fn personal_path_fallback_accepts_matching_guid_on_404() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let pem = generate_rsa_pkcs8_pem()?;
     let state = default_state();
-    let server = start_file_fixture(Arc::clone(&state))?;
-    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
-    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
-    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
-    let att = personal_att();
-
     state
         .lock()
         .map_err(|_| std::io::Error::other("lock"))?
         .personal_id_status = 404;
+    let server = start_file_fixture(state)?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+
     let fetched_path = conn
-        .fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
+        .fetch_attachment(
+            "a:personal-ada",
+            "act-p-1",
+            &personal_att(),
+            1024,
+            personal_ctx,
+        )
         .await?;
     assert_eq!(fetched_path.bytes, b"%PDF-1.7-VERIFIED");
+    Ok(())
+}
 
-    // Same-name replacement with mismatched immutable GUID refuses with 0 content reads.
+#[tokio::test]
+async fn personal_path_fallback_rejects_mismatched_guid_without_content_read() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
     {
         let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
+        s.personal_id_status = 404;
         s.personal_path_guid = OTHER_UNIQUE_GUID.to_owned();
-        s.content_reads = 0;
     }
-    assert_eq!(
-        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
-            .await,
-        Err(AttachmentFetchError::NotPermitted)
-    );
-    assert_eq!(
-        state
-            .lock()
-            .map_err(|_| std::io::Error::other("lock"))?
-            .content_reads,
-        0
-    );
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
 
-    // 403 access denial on ID lookup never falls back to path lookup.
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.personal_id_status = 403;
-        s.personal_path_guid = FILE_UNIQUE_GUID.to_owned();
-        s.content_reads = 0;
-    }
     assert_eq!(
-        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
-            .await,
+        conn.fetch_attachment(
+            "a:personal-ada",
+            "act-p-1",
+            &personal_att(),
+            1024,
+            personal_ctx
+        )
+        .await,
         Err(AttachmentFetchError::NotPermitted)
     );
     assert_eq!(
@@ -770,24 +772,29 @@ async fn personal_path_fallback_accepts_matching_guid_on_404_and_rejects_replace
 }
 
 #[tokio::test]
-async fn post_capture_etag_drift_and_oversize_content_are_rejected() -> TestResult {
+async fn personal_id_lookup_403_refuses_without_path_fallback() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let pem = generate_rsa_pkcs8_pem()?;
     let state = default_state();
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .personal_id_status = 403;
     let server = start_file_fixture(Arc::clone(&state))?;
     let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
     let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
     let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
-    let att = personal_att();
 
-    state
-        .lock()
-        .map_err(|_| std::io::Error::other("lock"))?
-        .personal_etag_on_recheck = "\"v2-replaced\"".to_owned();
     assert_eq!(
-        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 1024, personal_ctx)
-            .await,
+        conn.fetch_attachment(
+            "a:personal-ada",
+            "act-p-1",
+            &personal_att(),
+            1024,
+            personal_ctx
+        )
+        .await,
         Err(AttachmentFetchError::NotPermitted)
     );
     assert_eq!(
@@ -797,15 +804,69 @@ async fn post_capture_etag_drift_and_oversize_content_are_rejected() -> TestResu
             .content_reads,
         0
     );
+    Ok(())
+}
 
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.personal_etag_on_recheck = "\"v1\"".to_owned();
-        s.unbounded_oversize = true;
-    }
+#[tokio::test]
+async fn post_capture_etag_drift_refuses_without_content_read() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .personal_etag_on_recheck = "\"v2-replaced\"".to_owned();
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+
     assert_eq!(
-        conn.fetch_attachment("a:personal-ada", "act-p-1", &att, 512, personal_ctx)
-            .await,
+        conn.fetch_attachment(
+            "a:personal-ada",
+            "act-p-1",
+            &personal_att(),
+            1024,
+            personal_ctx
+        )
+        .await,
+        Err(AttachmentFetchError::NotPermitted)
+    );
+    assert_eq!(
+        state
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?
+            .content_reads,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversize_file_content_returns_too_large() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .unbounded_oversize = true;
+    let server = start_file_fixture(state)?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+
+    assert_eq!(
+        conn.fetch_attachment(
+            "a:personal-ada",
+            "act-p-1",
+            &personal_att(),
+            512,
+            personal_ctx
+        )
+        .await,
         Err(AttachmentFetchError::TooLarge)
     );
     Ok(())
@@ -870,12 +931,12 @@ async fn group_chat_file_requires_complete_unexpired_audience_coverage() -> Test
 }
 
 #[tokio::test]
-async fn channel_site_group_accepts_members_claim_and_refuses_owners_only_claim() -> TestResult {
+async fn channel_site_group_accepts_members_claim() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let pem = generate_rsa_pkcs8_pem()?;
     let state = default_state();
-    let server = start_file_fixture(Arc::clone(&state))?;
+    let server = start_file_fixture(state)?;
     let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
 
     let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
@@ -896,12 +957,36 @@ async fn channel_site_group_accepts_members_claim_and_refuses_owners_only_claim(
         .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
         .await?;
     assert_eq!(chan_ok.bytes, b"%PDF-1.7-VERIFIED");
+    Ok(())
+}
 
-    {
-        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        s.channel_owners_only = true;
-        s.content_reads = 0;
-    }
+#[tokio::test]
+async fn channel_site_group_refuses_owners_only_claim_without_content_read() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    state
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .channel_owners_only = true;
+    let server = start_file_fixture(Arc::clone(&state))?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
+
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_dest())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
+    let chan_att = Attachment {
+        id: "chan-item-1".to_owned(),
+        name: "q4-plan.pdf".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        size: None,
+        locator: Some(
+            "https://contoso.sharepoint.com/sites/eng/Shared%20Documents/General/q4-plan.pdf"
+                .to_owned(),
+        ),
+    };
+
     assert_eq!(
         conn.fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
             .await,
@@ -918,12 +1003,11 @@ async fn channel_site_group_accepts_members_claim_and_refuses_owners_only_claim(
 }
 
 #[tokio::test]
-async fn channel_hosted_content_and_connector_media_normalize_media_types() -> TestResult {
+async fn channel_hosted_content_normalizes_media_type() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let pem = generate_rsa_pkcs8_pem()?;
-    let state = default_state();
-    let server = start_file_fixture(state)?;
+    let server = start_file_fixture(default_state())?;
     let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
 
     let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
@@ -943,6 +1027,16 @@ async fn channel_hosted_content_and_connector_media_normalize_media_types() -> T
         .await?;
     assert_eq!(hosted_ok.bytes, b"PNG-HOSTED");
     assert_eq!(hosted_ok.media_type.as_deref(), Some("image/png"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn connector_media_download_normalizes_media_type() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let server = start_file_fixture(default_state())?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::OneShot)?;
 
     let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_dest())?;
     let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
@@ -962,16 +1056,13 @@ async fn channel_hosted_content_and_connector_media_normalize_media_types() -> T
 }
 
 #[tokio::test]
-async fn channel_sender_drive_fallback_propagates_transient_outage_and_gate_cooldown() -> TestResult
-{
+async fn channel_sender_drive_fallback_propagates_transient_outage() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let pem = generate_rsa_pkcs8_pem()?;
     let state = default_state();
     {
         let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
-        // Item absent from channel filesFolder so fallback queries sender's OneDrive,
-        // which returns HTTP 429 with Retry-After -> triggers Gate cooldown on LongLived mode.
         s.channel_item_status = 404;
         s.sender_drive_status = 429;
     }
@@ -989,21 +1080,52 @@ async fn channel_sender_drive_fallback_propagates_transient_outage_and_gate_cool
         locator: None,
     };
 
-    // First call hits HTTP 429 -> Unavailable with Gate wait (C3).
-    let first = conn
+    let err = conn
         .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
         .await;
     assert!(matches!(
-        first,
+        err,
         Err(AttachmentFetchError::Unavailable(ref e)) if e.wait.is_some()
     ));
+    Ok(())
+}
 
-    // Second call during active Gate cooldown -> Unavailable with Gate wait, NEVER NotPermitted (C2).
-    let second = conn
+#[tokio::test]
+async fn channel_attachment_fetch_returns_unavailable_during_active_gate_cooldown() -> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let pem = generate_rsa_pkcs8_pem()?;
+    let state = default_state();
+    {
+        let mut s = state.lock().map_err(|_| std::io::Error::other("lock"))?;
+        s.channel_item_status = 404;
+        s.sender_drive_status = 429;
+    }
+    let server = start_file_fixture(state)?;
+    let conn = make_connector(&server.base_url, now, true, &pem, CallMode::LongLived)?;
+
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_dest())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
+    let chan_att = Attachment {
+        id: "chan-item-1".to_owned(),
+        name: "q4-plan.pdf".to_owned(),
+        media_type: "application/pdf".to_owned(),
+        size: None,
+        locator: None,
+    };
+
+    // Prime the outside Gate cooldown via the initial 429 response.
+    let _ = conn
+        .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
+        .await;
+
+    // A subsequent call during active Gate cooldown fails closed as Unavailable, never NotPermitted.
+    let during_cooldown = conn
         .fetch_attachment(chan_conv, "17000005", &chan_att, 1024, chan_ctx)
         .await;
     assert!(matches!(
-        second,
+        during_cooldown,
         Err(AttachmentFetchError::Unavailable(ref e)) if e.wait.is_some()
     ));
     Ok(())

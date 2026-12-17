@@ -4,7 +4,6 @@
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use http::HeaderMap;
@@ -183,7 +182,7 @@ pub enum TransportError {
     Uncertain,
     /// Host outside-gate cooldown active; caller must treat as transient and wait.
     #[error("outside gate cooldown active")]
-    GateWait { retry_after: Option<Duration> },
+    GateWait,
     /// Pre-send or client-side rejection with a sanitized static classification.
     #[error("transport rejected: {0}")]
     Rejected(&'static str),
@@ -215,15 +214,11 @@ pub enum ProtocolError {
     #[error("{operation} not found")]
     NotFound { operation: &'static str },
     #[error("{operation} rate limited")]
-    RateLimited {
-        operation: &'static str,
-        retry_after: Option<Duration>,
-    },
+    RateLimited { operation: &'static str },
     #[error("{operation} temporarily unavailable")]
     Transient {
         operation: &'static str,
         status: Option<u16>,
-        retry_after: Option<Duration>,
     },
     #[error("{operation} had an uncertain write outcome")]
     UncertainWrite { operation: &'static str },
@@ -236,16 +231,6 @@ pub enum ProtocolError {
 }
 
 impl ProtocolError {
-    /// Retry delay hint when Microsoft returned `Retry-After`.
-    pub fn retry_after(&self) -> Option<Duration> {
-        match self {
-            Self::RateLimited { retry_after, .. } | Self::Transient { retry_after, .. } => {
-                *retry_after
-            }
-            _ => None,
-        }
-    }
-
     /// Whether this failure represents a temporary condition suitable for
     /// caller-owned retry/waiting rather than permanent refusal.
     pub fn is_transient(&self) -> bool {
@@ -308,23 +293,6 @@ pub fn is_guid(value: &str) -> bool {
         }
     }
     true
-}
-
-/// Parse an HTTP `Retry-After` header as either integer seconds or an HTTP date.
-pub fn parse_retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
-    let raw = headers
-        .get(http::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    if let Ok(seconds) = raw.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let date = httpdate::parse_http_date(raw).ok()?;
-    let target = Timestamp::try_from(date).ok()?;
-    let delta = target.duration_since(now);
-    let secs = delta.as_secs().max(0) as u64;
-    Some(Duration::from_secs(secs))
 }
 
 /// Reject IP literals (including private, loopback, link-local) and require a
@@ -487,13 +455,20 @@ pub fn validate_sharepoint_next_link(raw: &str, site_url: &Url) -> Result<Url, P
     Ok(url)
 }
 
+/// Approved Microsoft SharePoint Online host suffixes.
+pub const APPROVED_SHAREPOINT_HOST_SUFFIXES: &[&str] = &[
+    "sharepoint.com",
+    "sharepoint-df.com",
+    "sharepoint.us",
+    "sharepoint.de",
+];
+
 /// Whether `host` is a Microsoft SharePoint Online host suffix.
 pub fn is_approved_sharepoint_host(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
-    host_matches_suffix(&lower, "sharepoint.com")
-        || host_matches_suffix(&lower, "sharepoint-df.com")
-        || host_matches_suffix(&lower, "sharepoint.us")
-        || host_matches_suffix(&lower, "sharepoint.de")
+    APPROVED_SHAREPOINT_HOST_SUFFIXES
+        .iter()
+        .any(|suffix| host_matches_suffix(&lower, suffix))
 }
 
 /// Validate a single Graph-issued redirect `Location` for drive item content.
@@ -535,39 +510,25 @@ pub fn map_transport_error(kind: RequestKind, err: TransportError) -> ProtocolEr
             ProtocolError::Transient {
                 operation,
                 status: None,
-                retry_after: None,
             }
         }
-        TransportError::GateWait { retry_after } => ProtocolError::RateLimited {
-            operation,
-            retry_after,
-        },
+        TransportError::GateWait => ProtocolError::RateLimited { operation },
         TransportError::Rejected(reason) => ProtocolError::InvalidInput(reason),
     }
 }
 
 /// Map an unsuccessful HTTP status into a classified [`ProtocolError`] without
 /// copying raw provider error bodies.
-pub fn map_http_status(
-    kind: RequestKind,
-    status: u16,
-    headers: &HeaderMap,
-    now: Timestamp,
-) -> ProtocolError {
+pub fn map_http_status(kind: RequestKind, status: u16) -> ProtocolError {
     let operation = kind.as_str();
-    let retry_after = parse_retry_after(headers, now);
     match status {
         401 => ProtocolError::AuthFailed(operation),
         403 => ProtocolError::Forbidden { operation, status },
         404 => ProtocolError::NotFound { operation },
-        429 => ProtocolError::RateLimited {
-            operation,
-            retry_after,
-        },
+        429 => ProtocolError::RateLimited { operation },
         408 | 500..=599 => ProtocolError::Transient {
             operation,
             status: Some(status),
-            retry_after,
         },
         _ => ProtocolError::Forbidden { operation, status },
     }

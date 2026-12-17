@@ -182,7 +182,7 @@ pub fn conversation_binding(
 
 /// Validate and resolve the target storage conversation for `binding`,
 /// enforcing registration partitioning for push bindings.
-pub fn validate_target_conversation(
+pub(super) fn validate_target_conversation(
     home: &Home,
     binding: &ConversationBinding,
     requested_conversation: Option<&str>,

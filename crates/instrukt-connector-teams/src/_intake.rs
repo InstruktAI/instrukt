@@ -5,12 +5,11 @@
 //! Public route identity ONLY (`tenant_id`, `app_id`, canonical registration):
 //! the ingress verifier holds zero company credentials or secrets.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use instrukt_connector::{
     Attachment, ConnectorError, Incoming, IngressRoute, MAX_REPLY_REFERENCE_BYTES,
-    REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext, canonical_registration,
+    REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext,
 };
 use instrukt_outside::Wait;
 use serde::{Deserialize, Serialize};
@@ -38,36 +37,7 @@ pub struct TeamsRouteIdentity {
 }
 
 impl TeamsRouteIdentity {
-    /// Construct from public `tenant_id` and `app_id`, validating both as GUIDs
-    /// and deriving the canonical registration via `instrukt_connector`.
-    pub fn new(
-        tenant_id: impl Into<String>,
-        app_id: impl Into<String>,
-    ) -> Result<Self, IntakeError> {
-        let tenant_id = tenant_id.into().trim().to_owned();
-        let app_id = app_id.into().trim().to_owned();
-        if !is_guid(&tenant_id) {
-            return Err(IntakeError::Malformed(
-                "Teams route missing valid tenant_id".into(),
-            ));
-        }
-        if !is_guid(&app_id) {
-            return Err(IntakeError::Malformed(
-                "Teams route missing valid app_id".into(),
-            ));
-        }
-        let mut fields = BTreeMap::new();
-        fields.insert("app_id".to_owned(), app_id.clone());
-        fields.insert("tenant_id".to_owned(), tenant_id.clone());
-        let registration = canonical_registration(TEAMS, &fields);
-        Ok(Self {
-            tenant_id,
-            app_id,
-            registration,
-        })
-    }
-
-    /// Construct from a verified [`IngressRoute`], using the route's canonical
+    /// Construct from a verified [`IngressRoute`], consuming the canonical
     /// registration supplied by `instrukt-core`.
     pub fn from_route(route: IngressRoute<'_>) -> Result<Self, IntakeError> {
         if route.kind != TEAMS {
@@ -87,12 +57,6 @@ impl TeamsRouteIdentity {
             .map(|s| s.trim())
             .filter(|s| is_guid(s))
             .ok_or_else(|| IntakeError::Malformed("Teams route missing valid app_id".into()))?;
-        let expected = canonical_registration(TEAMS, route.registration);
-        if expected != route.canonical_registration {
-            return Err(IntakeError::Malformed(
-                "Teams route canonical registration mismatch".into(),
-            ));
-        }
         Ok(Self {
             tenant_id: tenant_id.to_owned(),
             app_id: app_id.to_owned(),

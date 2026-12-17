@@ -11,9 +11,8 @@ use url::Url;
 
 use crate::_auth::{AccessToken, BotCredentials, TokenAudience, TokenProvider};
 use crate::_http::{
-    Clock, HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError,
-    RequestKind, encode_segment, map_http_status, map_transport_error, validate_id,
-    validate_service_url,
+    HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError, RequestKind,
+    encode_segment, map_http_status, map_transport_error, validate_id, validate_service_url,
 };
 
 /// Outbound Bot Connector message payload.
@@ -77,20 +76,11 @@ struct TeamDetailsRaw {
 pub struct ConnectorClient {
     transport: Arc<dyn HttpTransport>,
     tokens: Arc<TokenProvider>,
-    clock: Clock,
 }
 
 impl ConnectorClient {
-    pub fn new(
-        transport: Arc<dyn HttpTransport>,
-        tokens: Arc<TokenProvider>,
-        clock: Clock,
-    ) -> Self {
-        Self {
-            transport,
-            tokens,
-            clock,
-        }
+    pub fn new(transport: Arc<dyn HttpTransport>, tokens: Arc<TokenProvider>) -> Self {
+        Self { transport, tokens }
     }
 
     /// Post a message to a personal chat or group chat conversation.
@@ -180,12 +170,7 @@ impl ConnectorClient {
             .await
             .map_err(|e| map_transport_error(RequestKind::ConnectorTyping, e))?;
         if !(200..300).contains(&resp.status) {
-            return Err(map_http_status(
-                RequestKind::ConnectorTyping,
-                resp.status,
-                &resp.headers,
-                (self.clock)(),
-            ));
+            return Err(map_http_status(RequestKind::ConnectorTyping, resp.status));
         }
         Ok(())
     }
@@ -221,8 +206,6 @@ impl ConnectorClient {
             return Err(map_http_status(
                 RequestKind::ConnectorTeamDetails,
                 resp.status,
-                &resp.headers,
-                (self.clock)(),
             ));
         }
         let raw: TeamDetailsRaw =
@@ -282,8 +265,6 @@ impl ConnectorClient {
             return Err(map_http_status(
                 RequestKind::ConnectorAttachment,
                 resp.status,
-                &resp.headers,
-                (self.clock)(),
             ));
         }
         if resp.body.len() > max_bytes {
@@ -326,12 +307,7 @@ impl ConnectorClient {
             .await
             .map_err(|e| map_transport_error(RequestKind::ConnectorSend, e))?;
         if !(200..300).contains(&resp.status) {
-            return Err(map_http_status(
-                RequestKind::ConnectorSend,
-                resp.status,
-                &resp.headers,
-                (self.clock)(),
-            ));
+            return Err(map_http_status(RequestKind::ConnectorSend, resp.status));
         }
         // HTTP 2xx confirms Teams accepted the post; returning a decode error
         // here would prompt callers to retry and double-post to users, so an
@@ -345,7 +321,7 @@ impl ConnectorClient {
 }
 
 /// Build the JSON Bot Connector activity body for an [`OutboundPayload`].
-pub fn build_outbound_body(payload: &OutboundPayload) -> Value {
+fn build_outbound_body(payload: &OutboundPayload) -> Value {
     match payload {
         OutboundPayload::PersonalText { text, channel_data } => {
             let mut body = json!({

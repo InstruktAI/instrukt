@@ -52,7 +52,7 @@ pub(crate) fn encode_incoming(
 /// Encode and durably publish one addressed company message onto
 /// `INSTRUKT_CONVERSATIONS` with its deterministic `Nats-Msg-Id`, returning
 /// only after the publisher confirms persistence.
-pub fn retain_incoming(
+pub(crate) fn retain_incoming(
     publisher: &dyn ConversationPublisher,
     company: &ProjectSlug,
     incoming: Incoming,

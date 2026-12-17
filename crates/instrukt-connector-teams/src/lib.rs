@@ -30,7 +30,7 @@ use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
 use teams_protocol::{
     BotCredentials, ConnectorClient, GraphClient, SharePointClient, SiteReaderCredentials,
-    TokenProvider, is_approved_sharepoint_host, is_guid,
+    TokenProvider, is_guid,
 };
 use tokio::sync::watch;
 
@@ -135,17 +135,14 @@ impl TeamsKind {
         let graph = Arc::new(GraphClient::new(
             Arc::clone(&transport) as _,
             Arc::clone(&tokens),
-            Arc::clone(&clock),
         ));
         let connector = Arc::new(ConnectorClient::new(
             Arc::clone(&transport) as _,
             Arc::clone(&tokens),
-            Arc::clone(&clock),
         ));
         let sharepoint = Arc::new(SharePointClient::new(
             Arc::clone(&transport) as _,
             Arc::clone(&tokens),
-            Arc::clone(&clock),
         ));
         let created = GenerationCache {
             tokens,
@@ -368,28 +365,18 @@ fn parse_site_reader(
     let origin_raw = origin.ok_or_else(|| {
         ConnectorError::new("SharePoint site reader configuration requires `sharepoint_origin`")
     })?;
-    let parsed_origin = url::Url::parse(origin_raw)
-        .map_err(|_| ConnectorError::new("`sharepoint_origin` must be a valid HTTPS URL"))?;
-    if parsed_origin.scheme() != "https"
-        || !parsed_origin.username().is_empty()
-        || parsed_origin.password().is_some()
-        || parsed_origin.query().is_some()
-        || parsed_origin.fragment().is_some()
-        || !matches!(parsed_origin.path(), "" | "/")
-    {
-        return Err(ConnectorError::new(
-            "`sharepoint_origin` must be an exact HTTPS origin without credentials, path, query, or fragment",
-        ));
+    if !_declaration::SHAREPOINT_ORIGIN_FORMAT.is_valid(origin_raw) {
+        return Err(ConnectorError::new(format!(
+            "`sharepoint_origin` must be {}",
+            _declaration::SHAREPOINT_ORIGIN_FORMAT.expected_description()
+        )));
     }
+    let parsed_origin = url::Url::parse(origin_raw.trim())
+        .map_err(|_| ConnectorError::new("`sharepoint_origin` must be a valid HTTPS URL"))?;
     let sharepoint_host = parsed_origin
         .host_str()
         .ok_or_else(|| ConnectorError::new("`sharepoint_origin` missing host"))?
         .to_ascii_lowercase();
-    if !is_approved_sharepoint_host(&sharepoint_host) {
-        return Err(ConnectorError::new(
-            "`sharepoint_origin` host is outside approved SharePoint Online domains",
-        ));
-    }
     let pem = secrets.resolve(key_ref)?;
     let reader_gen = secret_generation(&[
         tenant_id.as_bytes(),

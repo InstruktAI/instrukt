@@ -62,7 +62,7 @@ pub(super) fn registration_tag_of_binding(binding_conversation: &str) -> Option<
 
 /// Strips the `push:<32hex>:` namespace prefix if present, returning the opaque
 /// provider conversation ID; returns connection keys unchanged.
-pub fn provider_conversation(storage_conversation: &str) -> &str {
+pub(crate) fn provider_conversation(storage_conversation: &str) -> &str {
     if let Some(rest) = storage_conversation.strip_prefix(PUSH_CONVERSATION_PREFIX)
         && let Some((tag, provider)) = rest.split_once(':')
         && is_hex_tag(tag)
@@ -83,7 +83,7 @@ pub fn provider_conversation(storage_conversation: &str) -> &str {
 /// - For push kinds (`registration: Some(reg)`), yields
 ///   `push:<tag>:<provider_conversation>` (or accepts an already-prefixed key
 ///   carrying the exact same tag, refusing any mismatched tag).
-pub fn storage_conversation(
+pub(super) fn storage_conversation(
     conversation: &str,
     registration: Option<&str>,
 ) -> Result<String, ConversationError> {
@@ -222,7 +222,7 @@ pub(super) fn company_binding_matches_turn_sql(
 /// sentinel (`binding_conv_expr`) to the `conversation_turns` rows (`turn_alias`)
 /// it owns: strictly partitioned by registration namespace AND excluding turns
 /// owned by a `session_scope = 'conversation'` binding.
-pub fn company_owned_turns_sql(turn_alias: &str, binding_conv_expr: &str) -> String {
+pub(super) fn company_owned_turns_sql(turn_alias: &str, binding_conv_expr: &str) -> String {
     let matches_namespace =
         company_binding_matches_turn_sql(binding_conv_expr, &format!("{turn_alias}.conversation"));
     format!(
@@ -333,7 +333,7 @@ pub(super) fn validate_incoming_context(
 /// [`Admitted`] generation (`None` for connection kinds such as Slack; `Err`
 /// if a push connector has no admitted route). Route-to-connector consistency
 /// is enforced by configuration admission (`instrukt-core::config`).
-pub fn current_push_registration(
+pub(crate) fn current_push_registration(
     admitted: &Admitted,
     company: &ProjectSlug,
     connector: &str,
@@ -363,7 +363,7 @@ pub fn current_push_registration(
 /// Resolve a push connector's current admitted registration from disk via
 /// configuration admission (`Admitted::load`), honoring route withholding.
 /// Returns `Ok(None)` for connection kinds.
-pub fn current_push_registration_from_home(
+pub(super) fn current_push_registration_from_home(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
@@ -402,7 +402,7 @@ pub fn current_push_registration_from_home(
 /// Verify that a stored binding's registration namespace matches the
 /// connector's current registration (refusing former registrations from acting
 /// on a replacement).
-pub fn verify_binding_registration(
+pub(super) fn verify_binding_registration(
     binding_conversation: &str,
     current_registration: Option<&str>,
 ) -> Result<(), ConversationError> {
@@ -473,7 +473,7 @@ where
 ///   failures, never `settled_at`, never a different conversation), refusing
 ///   ties that do not agree on a unique destination.
 /// - Fails closed on missing, malformed, inconsistent, or ambiguous evidence.
-pub fn resolve_persisted_reply_reference(
+pub(super) fn resolve_persisted_reply_reference(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
@@ -563,7 +563,7 @@ pub fn resolve_persisted_reply_reference(
 /// highest-timestamp ties with distinct destinations. Returns `Ok(None)` when
 /// no verified personal destination exists for this recipient under the
 /// current registration.
-pub fn resolve_personal_reply_reference(
+pub(crate) fn resolve_personal_reply_reference(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
@@ -596,15 +596,15 @@ pub fn resolve_personal_reply_reference(
         .collect::<Result<Vec<_>, _>>()
         .map_err(state::sql(db.path()))?;
 
-    let validated = rows.into_iter().filter_map(|(storage_conv, raw)| {
-        if !storage_conv.starts_with(&prefix) {
-            return None;
-        }
-        let provider_conv = provider_conversation(&storage_conv);
-        validate_reply_reference(&raw, expected_registration, provider_conv)
-            .ok()
-            .map(|env| (env, raw))
-    });
+    let validated = rows
+        .into_iter()
+        .filter(|(storage_conv, _)| storage_conv.starts_with(&prefix))
+        .map(|(storage_conv, raw)| {
+            let provider_conv = provider_conversation(&storage_conv);
+            let env = validate_reply_reference(&raw, expected_registration, provider_conv)?;
+            Ok((env, raw))
+        })
+        .collect::<Result<Vec<_>, ConversationError>>()?;
 
     select_newest_verified_reference(
         validated,
@@ -699,6 +699,9 @@ mod tests {
         valid_file_only.reply_reference = Some(make_envelope(reg, "19:dm@thread.v2", now, "{}"));
         let validated = validate_incoming_context(&valid_file_only, Some(reg)).unwrap();
         assert_eq!(validated.provider_conversation, "19:dm@thread.v2");
-        assert!(validated.storage_conversation.starts_with("push:"));
+        assert_eq!(
+            validated.storage_conversation,
+            super::storage_conversation("19:dm@thread.v2", Some(reg)).unwrap()
+        );
     }
 }

@@ -28,6 +28,12 @@ pub const DEFAULT_ADMIN_ROLE_SCOPE: &str = "/";
 /// conversation route.
 pub const TEAMS_REGISTRATION_FIELDS: &[&str] = &["tenant_id", "app_id"];
 
+/// Exact format rule shared by schema, config validation, admission, and
+/// connector open for `sharepoint_origin`.
+pub(crate) const SHAREPOINT_ORIGIN_FORMAT: IdentifierFormat = IdentifierFormat::HttpsOrigin {
+    allowed_host_suffixes: teams_protocol::APPROVED_SHAREPOINT_HOST_SUFFIXES,
+};
+
 const CONTEXT_MESSAGES_MEANING: &str = "the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted";
 
 const TEAMS_APP_MANIFEST: &str = include_str!("app-manifest.json");
@@ -145,7 +151,7 @@ pub static TEAMS_DECLARATION: Declaration = Declaration {
             rule: Rule::Identifier {
                 required: false,
                 default: None,
-                format: IdentifierFormat::HttpsOrigin,
+                format: SHAREPOINT_ORIGIN_FORMAT,
                 meaning: "Approved tenant SharePoint HTTPS origin (for example `https://contoso.sharepoint.com`) for site-group lookups and file redirects",
             },
         },

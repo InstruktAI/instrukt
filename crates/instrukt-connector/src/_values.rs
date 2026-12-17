@@ -8,7 +8,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Whether a connector is opened for long-lived runner serving or a one-shot
-/// CLI/notification command (determines outside-call timeout profile).
+/// CLI/notification command, controlling whether `instrukt-outside::Gate`
+/// cooldown checks and waits apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallMode {
     LongLived,

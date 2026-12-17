@@ -82,9 +82,8 @@ pub use _connectors::{
 pub use _conversation_routes::{
     AdmittedConversationRoute, AdmittedRouteDelivery, AdmittedRoutePairing,
     CONVERSATION_ROUTES_KEY, ConversationRoute, ConversationRouteDelivery,
-    ConversationRouteIdentity, ResolvedRouteKey, RoutePairing, canonical_registration,
-    https_ingress_url_admitted, is_valid_route_token, is_valid_xkey_public,
-    withholds_conversation_route,
+    ConversationRouteIdentity, ResolvedRouteKey, RoutePairing, https_ingress_url_admitted,
+    is_valid_route_token, is_valid_xkey_public, withholds_conversation_route,
 };
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};

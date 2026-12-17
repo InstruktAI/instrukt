@@ -69,52 +69,52 @@ pub(super) fn micros(at: Timestamp) -> i64 {
 }
 
 #[derive(Debug, Clone)]
-pub struct Conversation {
-    pub company: ProjectSlug,
-    pub connector: String,
-    pub conversation: String,
-    pub semantic_key: String,
-    pub request: Option<String>,
-    pub session: Option<SessionRef>,
-    pub role: RoleName,
-    pub session_scope: SessionScope,
-    pub needs_explicit_rollover: bool,
+pub(super) struct Conversation {
+    pub(super) company: ProjectSlug,
+    pub(super) connector: String,
+    pub(super) conversation: String,
+    pub(super) semantic_key: String,
+    pub(super) request: Option<String>,
+    pub(super) session: Option<SessionRef>,
+    pub(super) role: RoleName,
+    pub(super) session_scope: SessionScope,
+    pub(super) needs_explicit_rollover: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct TurnKey<'a> {
-    pub company: &'a ProjectSlug,
-    pub connector: &'a str,
-    pub conversation: &'a str,
-    pub message: &'a str,
+pub(super) struct TurnKey<'a> {
+    pub(super) company: &'a ProjectSlug,
+    pub(super) connector: &'a str,
+    pub(super) conversation: &'a str,
+    pub(super) message: &'a str,
 }
 
 #[derive(Debug, Clone)]
-pub struct TurnRecord {
-    pub sender_name: Option<String>,
-    pub sender_email: Option<String>,
-    pub sender_is_admin: bool,
-    pub attempt_status: AttemptStatus,
-    pub retry_count: u32,
-    pub dispatch_command_id: Option<String>,
-    pub observed_run_id: Option<String>,
-    pub boundary: Option<String>,
-    pub replied_at: Option<Timestamp>,
-    pub updated_at: Timestamp,
+pub(super) struct TurnRecord {
+    pub(super) sender_name: Option<String>,
+    pub(super) sender_email: Option<String>,
+    pub(super) sender_is_admin: bool,
+    pub(super) attempt_status: AttemptStatus,
+    pub(super) retry_count: u32,
+    pub(super) dispatch_command_id: Option<String>,
+    pub(super) observed_run_id: Option<String>,
+    pub(super) boundary: Option<String>,
+    pub(super) replied_at: Option<Timestamp>,
+    pub(super) updated_at: Timestamp,
 }
 
-pub struct DispatchedTurn<'a> {
-    pub key: TurnKey<'a>,
-    pub sender: &'a str,
-    pub sender_name: &'a str,
-    pub sender_email: Option<&'a str>,
-    pub sender_is_admin: bool,
-    pub is_direct: bool,
-    pub dispatch_command_id: Option<&'a str>,
-    pub boundary: &'a str,
-    pub packet_ref: Option<&'a str>,
-    pub reply_reference: Option<&'a str>,
-    pub now: Timestamp,
+pub(super) struct DispatchedTurn<'a> {
+    pub(super) key: TurnKey<'a>,
+    pub(super) sender: &'a str,
+    pub(super) sender_name: &'a str,
+    pub(super) sender_email: Option<&'a str>,
+    pub(super) sender_is_admin: bool,
+    pub(super) is_direct: bool,
+    pub(super) dispatch_command_id: Option<&'a str>,
+    pub(super) boundary: &'a str,
+    pub(super) packet_ref: Option<&'a str>,
+    pub(super) reply_reference: Option<&'a str>,
+    pub(super) now: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -262,7 +262,7 @@ pub(super) fn binding_key_for(
 /// Ensure the `connected_conversations` binding row exists, preserving disjoint
 /// binding ownership across `session_scope` transitions and push-registration
 /// namespaces.
-pub fn ensure_binding(
+pub(super) fn ensure_binding(
     state: &RunnerState,
     company: &ProjectSlug,
     connector: &str,
@@ -347,7 +347,7 @@ pub(super) fn set_binding_failure(
     .map(|_| ())
 }
 
-pub fn set_binding_session(
+pub(super) fn set_binding_session(
     state: &RunnerState,
     c: &Conversation,
     session: &SessionRef,
@@ -399,7 +399,7 @@ pub(super) fn set_binding_request(
     .map(|_| ())
 }
 
-pub fn load_turn(
+pub(super) fn load_turn(
     state: &RunnerState,
     k: &TurnKey<'_>,
 ) -> Result<Option<TurnRecord>, ConversationError> {
@@ -468,7 +468,7 @@ pub fn load_turn(
     }))
 }
 
-pub fn record_waiting_failure(
+pub(super) fn record_waiting_failure(
     state: &RunnerState,
     k: &TurnKey<'_>,
     sender: &str,
@@ -496,7 +496,10 @@ pub(super) fn delete_undispatched_turn(
     .map(|_| ())
 }
 
-pub fn record_dispatched(state: &RunnerState, turn: &DispatchedTurn<'_>) -> Result<(), StateError> {
+pub(super) fn record_dispatched(
+    state: &RunnerState,
+    turn: &DispatchedTurn<'_>,
+) -> Result<(), StateError> {
     exec(
         state,
         "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,reply_reference,failure,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'dispatched',0,?10,NULL,?11,?12,?13,NULL,?14) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET sender=excluded.sender,sender_name=excluded.sender_name,sender_email=excluded.sender_email,sender_is_admin=excluded.sender_is_admin,is_direct=excluded.is_direct,attempt_status='dispatched',dispatch_command_id=coalesce(excluded.dispatch_command_id,conversation_turns.dispatch_command_id),observed_run_id=NULL,boundary=excluded.boundary,packet_ref=excluded.packet_ref,reply_reference=coalesce(excluded.reply_reference,conversation_turns.reply_reference),failure=NULL,updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
@@ -575,7 +578,7 @@ pub(super) fn set_turn_failure(
     .map(|_| ())
 }
 
-pub fn mark_settled(
+pub(super) fn mark_settled(
     state: &RunnerState,
     k: &TurnKey<'_>,
     failure: Option<&str>,
