@@ -1,5 +1,5 @@
-//! Schema version 61 migration: outside-contribution settlement and observation
-//! tables, `read_heads` constraint rebuild for `contribution`, `session_bindings`
+//! Schema version 61 migration: outside-contribution settlement table,
+//! `read_heads` constraint rebuild for `contribution`, `session_bindings`
 //! placement resolution backfill, and `RuntimeStart` `worktree.resolution`
 //! conversion across all six persisted request tables
 //! (`project/instrukt/spec/feature/work/state-database`).
@@ -51,7 +51,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
              decision_comment_url TEXT,
              decision_writers     TEXT NOT NULL,
              decided_at           TEXT NOT NULL,
-             todo_id              TEXT,
+             todo_id              TEXT REFERENCES todos(id) ON DELETE CASCADE,
              input_digest         TEXT,
              pin_ref              TEXT,
              pin_released_at      TEXT,
@@ -181,37 +181,18 @@ fn migrate_runtime_requests(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
                     )));
                 }
             }
-            let changed = match wt_obj.get("resolution") {
-                None => {
-                    wt_obj.insert("resolution".into(), Value::String("unspecified".into()));
-                    true
-                }
-                Some(Value::String(text)) if valid_resolution(text) => {
-                    if text == "local_commit" {
-                        let base = wt_obj.get("base").and_then(Value::as_str).unwrap_or("");
-                        let from = wt_obj.get("from").and_then(Value::as_str).unwrap_or("");
-                        if crate::ids::CommitSha::parse(base).is_err() || from != base {
-                            return Err(abort(format!(
-                                "v61 migration: {table} rowid {rowid} local_commit worktree requires full commit SHA in from and base"
-                            )));
-                        }
-                    }
-                    false
-                }
-                Some(_) => {
-                    return Err(abort(format!(
-                        "v61 migration: {table} rowid {rowid} request.worktree.resolution is invalid"
-                    )));
-                }
-            };
-            if changed {
-                let encoded = serde_json::to_string(&value).map_err(|err| {
-                    abort(format!(
-                        "v61 migration: cannot serialize {table} rowid {rowid} request: {err}"
-                    ))
-                })?;
-                update.execute(params![encoded, rowid])?;
+            if wt_obj.contains_key("resolution") {
+                return Err(abort(format!(
+                    "v61 migration: {table} rowid {rowid} already carries unexpected request.worktree.resolution"
+                )));
             }
+            wt_obj.insert("resolution".into(), Value::String("unspecified".into()));
+            let encoded = serde_json::to_string(&value).map_err(|err| {
+                abort(format!(
+                    "v61 migration: cannot serialize {table} rowid {rowid} request: {err}"
+                ))
+            })?;
+            update.execute(params![encoded, rowid])?;
         }
     }
     Ok(())

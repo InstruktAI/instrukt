@@ -16,9 +16,9 @@ Intake stays disabled on every project until explicitly declared.
    - global configuration `~/.instrukt/instrukt.yaml` from `schema_version: 16`
      to `schema_version: 17` (admitting optional `runner.contribution_hosts`);
    - state database `~/.instrukt/state/instrukt.db` from schema `v60` to `v61`
-     (adding `contribution_settlements`, `contribution_action_cursors`,
-     `contribution_observations`, the `'contribution'` read-head channel,
-     `WorktreeResolution`, and `AdoptedContribution`).
+     (adding `contribution_settlements`, the `'contribution'` read-head channel
+     with `contribution_coordinates`, `WorktreeResolution`, and
+     `AdoptedContribution`).
    Keep shared repositories at project `schema_version: 9` (readable in memory
    with intake off) until every serving reader across participating computers
    supports project schema `10` and a human owner has reviewed the project's

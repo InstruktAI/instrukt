@@ -269,12 +269,15 @@ index `contribution_settlements_outstanding` over non-terminal dispositions
 
 The offer, comparison digest, owner, decision comment, writer set and decision
 (`adopt` or `decline`) identify the settlement. An adoption retains the unique
-todo binding, attributed input digest, adopted head, comparison base, and Git
-custody pin reference (`pin_ref` / `pin_released_at`); only Git holds commit
-objects. A decline stays until reflected closure (or removal if superseded by a
-newer push before closure completes); an adopted settlement follows its todo's
-retention and purge. Receipts (`disposition_state`, notice/delivery comment IDs,
-`delivery_commit`, `closed_at`) follow the disposition.
+todo binding (`todo_id REFERENCES todos(id) ON DELETE CASCADE`), attributed
+input digest, adopted head, comparison base, and Git custody pin reference
+(`pin_ref` / `pin_released_at`); only Git holds commit objects. A decline row
+stays marked `closed` after reflected closure so the runner keeps that pull
+request excluded from intake, and is removed only if superseded by a newer push
+before closure completes; an adopted settlement retires by cascade when its todo
+is purged after its recovery window. Receipts (`disposition_state`,
+notice/delivery comment IDs, `delivery_commit`, `closed_at`) follow the
+disposition.
 
 The work reservation and captured runtime requests retain the placement
 mode (`placement_resolution` / `worktree.resolution`). Migration preserves
@@ -1102,6 +1105,7 @@ the claim on the same login and generation. Removal advances the generation,
 deletes the login and cancels open and exchanging sign-ins for the selected
 key in one transaction.
 
+<!-- planned-change:outside-pr-intake -->
 **`request_validators`** — runner-owned conditional-request validators. Key:
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
 reuses for CI polling and review observation/recognition reads — and that
@@ -1118,6 +1122,30 @@ prefix checks. Mention validator entries are pruned transactionally with todo
 delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
 target-number changes; co-review and review validator entries are pruned by
 prefix as active pull requests and heads change.
+<!-- change:outside-pr-intake -->
+**`request_validators`** — runner-owned conditional-request validators. Key:
+`(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
+reuses for CI polling and review observation/recognition reads — and that
+review recognition reuses on any non-sweep round for eligible heads that no
+GitHub change names, without issuing a GitHub request — the compact tail-page
+cursor JSON for outside-contribution action polling, or `''` for ETag-only
+GitHub-mention and co-review surface reads). GitHub-mention surface validators
+use the `mentions:` key prefix (`MENTIONS_PREFIX`,
+`mentions:<todo_id>:<surface_kind>:<target_number>`), co-review surface
+validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+`coreview:<pull_request>:<surface_kind>`), review observation/recognition
+validators use the `review:` key prefix (`REVIEW_PREFIX`), and
+outside-contribution action-polling tail cursors and non-full tail-page ETags
+use the `contributions:` key prefix (`CONTRIBUTIONS_PREFIX`,
+`contributions:actions:<repository>:<pull_request>`), all accessed
+exclusively through runner's unified `RequestValidators` contract, while CI
+polling excludes `mentions:`, `coreview:`, `review:`, and `contributions:`
+prefixes via literal prefix checks. Mention validator entries are pruned
+transactionally with todo delivery, withdrawal completion, purge, `forget_etag`,
+reactivation, and target-number changes; co-review, review, and contribution
+validator entries are pruned by prefix as active pull requests, heads, and
+offers settle or retire.
+<!-- /planned-change:outside-pr-intake -->
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:
@@ -1287,7 +1315,7 @@ Change notices and the sweep; added in schema migration 55). Key:
 | `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull or check subject for `contribution`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
 | `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
-| `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for `contribution` subjects only (`NULL` for all other subject kinds). |
+| `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for per-PR `contribution` subjects, or confirmed per-SHA `instrukt/contribution-bar` check-run state (`check_run_id`, `status`, `conclusion`, `title`, `summary`) for `check:<repository>:<sha>` subjects (`NULL` for all other subject kinds). |
 <!-- /planned-change:outside-pr-intake -->
 
 <!-- planned-change:outside-pr-intake -->

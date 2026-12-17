@@ -976,6 +976,16 @@ mod tests {
         {
             let mut db = StateDb::open(&home)?;
             let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+                 VALUES (?1, ?2, ?3, 'feature', 'active', ?4, '{\"github\":\"owner-alice\"}', 1, 'skip', 1)",
+                instrukt_core::state_db::rusqlite::params![
+                    item.record.id.as_str(),
+                    project.as_str(),
+                    item.record.slug.as_str(),
+                    now.to_string(),
+                ],
+            )?;
             super::super::_store_contributions::save_adopted_contribution(
                 &tx,
                 &home.state_db_file(),

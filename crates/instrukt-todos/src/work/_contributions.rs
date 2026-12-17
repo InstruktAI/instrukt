@@ -1525,6 +1525,22 @@ mod tests {
         let mut db = StateDb::open(&home)?;
         let rec1 = make_record("11111111111111111111111111111111", "pr-7-first")?;
         let rec2 = make_record("22222222222222222222222222222222", "pr-7-second")?;
+        {
+            let tx = db.transaction()?;
+            for rec in [&rec1, &rec2] {
+                tx.execute(
+                    "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+                     VALUES (?1, ?2, ?3, 'feature', 'active', ?4, '{\"github\":\"owner-alice\"}', 1, 'skip', 1)",
+                    instrukt_core::state_db::rusqlite::params![
+                        rec.id.as_str(),
+                        project.as_str(),
+                        rec.slug.as_str(),
+                        now.to_string(),
+                    ],
+                )?;
+            }
+            tx.commit()?;
+        }
 
         // First adoption commits cleanly.
         {

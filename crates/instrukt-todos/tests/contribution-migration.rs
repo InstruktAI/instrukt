@@ -3,8 +3,8 @@
 //!
 //! Exercises the real upgrade path (`StoreDb::open_migrating`) and current typed
 //! readers across work (`session_bindings`, `contribution_settlements`), runner
-//! (`read_heads`, `contribution_observations`, `current_contribution_offer_in_tx`),
-//! and runtime (`RuntimeStart` `worktree.resolution` across all six tables).
+//! (`read_heads`, `current_contribution_offer_in_tx`), and runtime
+//! (`RuntimeStart` `worktree.resolution` across all six tables).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -487,6 +487,48 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
     assert_eq!(adopted.head.as_str(), sha_e);
     assert_eq!(adopted.comparison_base.as_str(), sha_b);
     assert_eq!(adopted.owner_actor, "owner-one");
+
+    // Purging the adopted todo cascades and removes its adopted settlement row,
+    // while keeping declined settlement rows (`todo_id IS NULL`) intact.
+    runner_state.write::<_, instrukt_runner::state::StateError>(|tx| {
+        tx.execute(
+            "DELETE FROM todos WHERE id = '11111111111111111111111111111111'",
+            [],
+        )
+        .map_err(|e| instrukt_core::state_db::StateDbError::Sqlite {
+            path: db_store.file.clone(),
+            source: e,
+        })?;
+        let adopted_left: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM contribution_settlements WHERE pull_request = 7",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| instrukt_core::state_db::StateDbError::Sqlite {
+                path: db_store.file.clone(),
+                source: e,
+            })?;
+        assert_eq!(
+            adopted_left, 0,
+            "deleting an adopted todo must cascade-delete its contribution_settlements row"
+        );
+        let decline_left: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM contribution_settlements WHERE pull_request = 9",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| instrukt_core::state_db::StateDbError::Sqlite {
+                path: db_store.file.clone(),
+                source: e,
+            })?;
+        assert_eq!(
+            decline_left, 1,
+            "declined settlement row with NULL todo_id must survive unrelated todo purge"
+        );
+        Ok(())
+    })?;
     Ok(())
 }
 
