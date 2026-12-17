@@ -56,7 +56,7 @@ impl Fixture {
         fsx::write(
             home.root().join("instrukt.yaml"),
             format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n"
             ),
         )?;
         let github = github::FakeGitHub::start();
@@ -1128,5 +1128,152 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
     );
     let newest_status = &fixture.github.statuses("fixture/project", head.as_str())[0];
     assert_eq!(newest_status["state"].as_str(), Some("failure"));
+    Ok(())
+}
+
+#[test]
+fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inputs_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    use instrukt_outside::{Gate, Report};
+    use instrukt_todos::work::review::{ReviewProject, read_review_inputs};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    let fixture = Fixture::new()?;
+    let now: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
+    github::sync_auth_clock(fixture.home.user_home(), Some(&now.to_string()));
+    fixture
+        .github
+        .set_collaborator_permission("fixture/project", "alice", "admin")
+        .set_collaborator_permission("fixture/project", "outsider", "none");
+    let head = git::run(&fixture.project.root, ["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    fixture
+        .github
+        .set_branch("fixture/project", "main", &head)
+        .set_branch("fixture/project", "feature", &head);
+    let pull = fixture.github.seed_pull(
+        "fixture/project",
+        github::PullSeed {
+            title: "Review target".into(),
+            head: "feature".into(),
+            base: "main".into(),
+            ..Default::default()
+        },
+    );
+    fixture.github.seed_comment(
+        "fixture/project",
+        pull,
+        "outsider",
+        "NONE",
+        "Please check this harmless outside comment for review clarity.",
+    );
+    fixture.github.seed_comment(
+        "fixture/project",
+        pull,
+        "alice",
+        "OWNER",
+        "@instruktai-reviewer Please evaluate the outside comment above.",
+    );
+
+    // Scripted loopback server for 2 screening endpoints:
+    // Call 1: /primary -> 503 with Retry-After: 60, /fallback -> benign (check 1),
+    //         /fallback -> benign (check 2, skipping cooled /primary).
+    // Call 2 (on same Gate, even with a fresh GitHubAccess):
+    //         /fallback -> benign (check 1), /fallback -> benign (check 2).
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = server
+        .server_addr()
+        .to_ip()
+        .ok_or("missing server ip")?
+        .port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_c = Arc::clone(&seen);
+    let handle = std::thread::spawn(move || -> Result<(), String> {
+        let benign = serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": r#"{"verdict":"benign"}"# }
+            }]
+        })
+        .to_string();
+        for i in 0..5 {
+            let req = server.recv().map_err(|e| e.to_string())?;
+            let path = req.url().to_owned();
+            seen_c.lock().map_err(|e| e.to_string())?.push(path);
+            let resp = if i == 0 {
+                let hdr = tiny_http::Header::from_bytes(b"Retry-After", b"60")
+                    .map_err(|()| "header".to_owned())?;
+                tiny_http::Response::from_string("unavailable")
+                    .with_status_code(503)
+                    .with_header(hdr)
+            } else {
+                tiny_http::Response::from_string(benign.clone()).with_status_code(200)
+            };
+            req.respond(resp).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
+
+    // Configure global ordered screening list pointing at the loopback server.
+    let global_path = fixture.home.root().join("instrukt.yaml");
+    let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&std::fs::read(&global_path)?)?;
+    cfg["llm"] = serde_yaml_ng::from_str(&format!(
+        "screening:\n  - url: http://127.0.0.1:{port}/primary\n    model: m0\n  - url: http://127.0.0.1:{port}/fallback\n    model: m1\n"
+    ))?;
+    fsx::write(&global_path, serde_yaml_ng::to_string(&cfg)?)?;
+
+    let mono = Instant::now();
+    let screening_gate = Gate::new(
+        Arc::new(move || now),
+        Arc::new(move || mono),
+        Report::to(|_| {}),
+    );
+    let review_project = ReviewProject {
+        slug: fixture.project.slug.clone(),
+        root: fixture.project.root.clone(),
+    };
+
+    // Call 1 cools down /primary and falls back to /fallback.
+    let access1 = instrukt_todos::work::GitHubAccess::new(fixture.home.clone());
+    let first = read_review_inputs(
+        &fixture.home,
+        &review_project,
+        &access1,
+        &screening_gate,
+        pull,
+        None,
+        &|| now,
+    )?;
+    assert_eq!(first.items.len(), 1);
+
+    // Call 2 uses a brand-new GitHubAccess (simulating Apps reload/replacement) while sharing
+    // the host-lifetime screening_gate: /primary remains skipped!
+    let access2 = instrukt_todos::work::GitHubAccess::new(fixture.home.clone());
+    let second = read_review_inputs(
+        &fixture.home,
+        &review_project,
+        &access2,
+        &screening_gate,
+        pull,
+        None,
+        &|| now,
+    )?;
+    assert_eq!(second.items.len(), 1);
+
+    handle.join().map_err(|_| "server panicked")??;
+    let paths = seen.lock().map_err(|e| e.to_string())?.clone();
+    assert_eq!(
+        paths,
+        vec![
+            "/primary/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+        ],
+        "shared screening_gate must preserve /primary cooldown across read_review_inputs calls and GitHubAccess replacement"
+    );
     Ok(())
 }

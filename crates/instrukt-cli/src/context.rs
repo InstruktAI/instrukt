@@ -10,6 +10,9 @@ use crate::output::Output;
 
 pub struct Ctx {
     pub github: std::sync::Arc<instrukt_todos::work::GitHubAccess>,
+    /// Host-lifetime outside gate shared across capability-free screening
+    /// consumers in this invocation (separate from GitHub App client reloads).
+    pub screening_gate: instrukt_outside::Gate,
     /// Host-made outside-call meter shared across the invocation.
     pub meter: instrukt_outside::CallMeter,
     /// The home (`$HOME/.instrukt`) of this invocation.
@@ -42,12 +45,18 @@ impl Ctx {
         }
         let clock = Clock::from_process()?;
         let meter = instrukt_outside::CallMeter::with_clock(clock.shared());
+        let screening_gate = instrukt_outside::Gate::new(
+            clock.shared(),
+            std::sync::Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::log(),
+        );
         let github = std::sync::Arc::new(instrukt_todos::work::GitHubAccess::with_meter(
             home.clone(),
             meter.clone(),
         ));
         Ok(Self {
             github,
+            screening_gate,
             meter,
             home,
             cwd,

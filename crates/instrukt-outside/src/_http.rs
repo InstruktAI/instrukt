@@ -131,9 +131,7 @@ pub async fn read_bounded_body(
 
 static SHARED_NO_REDIRECT_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
-/// Builds a `reqwest::Client` with the workspace's shared timeouts, User-Agent,
-/// TLS (`rustls`), and redirect policy.
-pub fn build_client(config: &ClientConfig) -> Result<reqwest::Client, reqwest::Error> {
+fn client_builder(config: &ClientConfig) -> reqwest::ClientBuilder {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .connect_timeout(config.connect_timeout)
@@ -142,7 +140,22 @@ pub fn build_client(config: &ClientConfig) -> Result<reqwest::Client, reqwest::E
     if !config.follow_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
-    builder.build()
+    builder
+}
+
+/// Builds a `reqwest::Client` with the workspace's shared timeouts, User-Agent,
+/// TLS (`rustls`), and redirect policy.
+pub fn build_client(config: &ClientConfig) -> Result<reqwest::Client, reqwest::Error> {
+    client_builder(config).build()
+}
+
+/// Builds a single-send `reqwest::Client` with `reqwest::retry::never()` so
+/// [`crate::Gate`] remains the sole retry authority while preserving all other
+/// shared client defaults.
+pub fn build_single_send_client(config: &ClientConfig) -> Result<reqwest::Client, reqwest::Error> {
+    client_builder(config)
+        .retry(reqwest::retry::never())
+        .build()
 }
 
 /// Returns a process-wide cached `reqwest::Client` with workspace defaults and

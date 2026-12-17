@@ -1292,7 +1292,7 @@ connectors:
             &Layer::Global,
             &rev,
             &serde_yaml_ng::from_str(
-                "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: m\n    api_key: '${TEST_SCR}'\n",
+                "llm:\n  screening:\n    - url: http://127.0.0.1:1234/v1\n      model: m\n      api_key: '${TEST_SCR}'\n",
             )
             .unwrap(),
         )

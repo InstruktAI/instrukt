@@ -86,7 +86,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -198,7 +198,7 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n{}",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\nllm: {{screening: [{{url: http://127.0.0.1:1/v1, model: test-screener}}]}}\n{}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             env.nats_declaration()
         ),
@@ -468,7 +468,7 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm: {{screening: [{{url: http://127.0.0.1:1/v1, model: test-screener}}]}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -1500,7 +1500,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2108,7 +2108,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2193,7 +2193,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2887,7 +2887,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 16; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 17; run `instrukt install` to back it up and migrate it",
   "the state database ([DB]): schema version 45 is older than this build's 56; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -2947,7 +2947,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 9, older than the current 17; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -3002,7 +3002,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 17; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
@@ -3819,7 +3819,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     std::fs::write(
         &global,
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -5231,4 +5231,87 @@ expires_at: 2030-01-11T00:00:00Z
             "Refused v1 show:\n{refused_err}\n---\nInstall --check:\n{check_out}\n---\nMigrated live show:\n{shown_out}\n---\nMigrated restore:\n{restored_out}"
         )
     );
+}
+
+#[test]
+fn v16_global_screening_mapping_migrates_at_install_with_backup_and_is_idempotent() {
+    let env = TestEnv::new();
+    let home = env.home().to_path_buf();
+    let global = env.instrukt_home().join("instrukt.yaml");
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    let v16_yaml = "\
+schema_version: 16
+runner: {runtime: t3}
+modules: {history: false}
+llm:
+  screening:
+    url: https://legacy.example.test/v1
+    model: legacy-screener
+    api_key: '${LEGACY_KEY}'
+    timeout: 45
+  transcription:
+    url: http://127.0.0.1:8000/v1
+    model: whisper-1
+";
+    std::fs::write(&global, v16_yaml).unwrap();
+
+    let first = env
+        .run(&home, ["install", "--module", "conversations", "--json"])
+        .success();
+    let first_report: serde_json::Value =
+        serde_json::from_slice(&first.get_output().stdout).unwrap();
+    assert!(
+        first_report["notices"].as_array().unwrap().iter().any(|n| n
+            .as_str()
+            .is_some_and(|s| s.contains("schema_version 16 to 17"))),
+        "expected v16->v17 migration notice, got {first_report}"
+    );
+
+    // Pre-migration backup preserves the exact v16 bare-mapping file.
+    let backups: Vec<_> = std::fs::read_dir(env.instrukt_home().join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(backups.len(), 1, "backups={backups:?}");
+    assert_eq!(
+        std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
+        v16_yaml
+    );
+
+    // Persisted global config is now v17 with a 1-entry screening list and untouched transcription.
+    let migrated_text = std::fs::read_to_string(&global).unwrap();
+    let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
+    assert_eq!(migrated["schema_version"].as_u64(), Some(17));
+    let list = migrated["llm"]["screening"].as_sequence().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        list[0]["url"].as_str(),
+        Some("https://legacy.example.test/v1")
+    );
+    assert_eq!(list[0]["model"].as_str(), Some("legacy-screener"));
+    assert_eq!(list[0]["api_key"].as_str(), Some("${LEGACY_KEY}"));
+    assert_eq!(list[0]["timeout"].as_u64(), Some(45));
+    assert!(migrated["llm"]["transcription"].is_mapping());
+
+    // A second install performs no second conversion and writes no new backup.
+    let second = env
+        .run(&home, ["install", "--module", "conversations", "--json"])
+        .success();
+    let second_report: serde_json::Value =
+        serde_json::from_slice(&second.get_output().stdout).unwrap();
+    assert!(
+        !second_report["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().is_some_and(|s| s.contains("migrated"))),
+        "second install must not re-migrate: {second_report}"
+    );
+    let backups_after: Vec<_> = std::fs::read_dir(env.instrukt_home().join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(backups_after.len(), 1);
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), migrated_text);
 }

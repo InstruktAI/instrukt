@@ -27,7 +27,7 @@ fn write_free_commands_and_wrapped_version_refusals_do_not_create_activity_store
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

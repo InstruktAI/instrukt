@@ -238,7 +238,7 @@ fn local_model_serves_capability_free_calls_without_api_key_and_waits_when_down(
     patch_global_yaml(
         &env,
         &format!(
-            "llm:\n  screening:\n    url: {}\n    model: qwen2.5-7b-instruct\n",
+            "llm:\n  screening:\n    - url: {}\n      model: qwen2.5-7b-instruct\n",
             local_stub.base_url()
         ),
     );
@@ -286,7 +286,7 @@ fn agent_checks_outside_text_over_shuffled_fragments_and_receives_safe_verdict()
     write_global_raw(
         &env,
         &format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: {}\n    model: plain-model\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: {}\n      model: plain-model\n",
             stub.base_url()
         ),
     )?;
@@ -354,7 +354,7 @@ fn manipulative_text_is_reported_unsafe_with_short_reason_and_stores_nothing() -
     write_global_raw(
         &env,
         &format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: {}\n    model: plain-model\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: {}\n      model: plain-model\n",
             stub.base_url()
         ),
     )?;
@@ -395,6 +395,181 @@ fn manipulative_text_is_reported_unsafe_with_short_reason_and_stores_nothing() -
     assert!(
         state_files(&env).is_empty(),
         "screening must store no local files under state/"
+    );
+    Ok(())
+}
+
+#[test]
+fn is_safe_refuses_older_v16_global_config_with_zero_wire_activity() -> anyhow::Result<()> {
+    let env = TestEnv::new();
+    let stub = StubServer::start(vec![StubReply::benign()])?;
+    write_global_raw(
+        &env,
+        &format!(
+            "schema_version: 16\nllm:\n  screening:\n    url: {}\n    model: legacy-model\n",
+            stub.base_url()
+        ),
+    )?;
+    let run = env
+        .instrukt(env.home())
+        .args(["is-safe", "--json"])
+        .write_stdin("harmless text checking older schema refusal")
+        .assert()
+        .failure();
+    assert!(run.get_output().stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&run.get_output().stderr);
+    assert!(
+        stderr.contains("schema_version 16") && stderr.contains("instrukt install"),
+        "expected OlderSchema install guidance, got: {stderr}"
+    );
+    assert!(
+        stub.requests().is_empty(),
+        "older schema must refuse before sending any HTTP request"
+    );
+    Ok(())
+}
+
+#[test]
+fn is_safe_fallback_ordinary_and_json_stdout_refusal_unsafe_and_mixed_operational_defect()
+-> anyhow::Result<()> {
+    // 1. Ordered fallback: primary rejects 413, secondary returns benign -> clean ordinary (`true`)
+    //    and `--json` stdout with empty stderr.
+    let env = TestEnv::new();
+    let stub = StubServer::start(vec![
+        // Ordinary run: check 1 (413 -> benign), check 2 (413 -> benign)
+        StubReply::status(413, vec![], b"context too large".to_vec()),
+        StubReply::benign(),
+        StubReply::status(413, vec![], b"context too large".to_vec()),
+        StubReply::benign(),
+        // JSON run: check 1 (413 -> benign), check 2 (413 -> benign)
+        StubReply::status(413, vec![], b"context too large".to_vec()),
+        StubReply::benign(),
+        StubReply::status(413, vec![], b"context too large".to_vec()),
+        StubReply::benign(),
+    ])?;
+    let port = stub.port;
+    write_global_raw(
+        &env,
+        &format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:{port}/primary
+      model: small-model
+    - url: http://127.0.0.1:{port}/fallback
+      model: large-model
+"
+        ),
+    )?;
+
+    let plain = env
+        .instrukt(env.home())
+        .args(["is-safe"])
+        .write_stdin("Please review this benign pull request diff carefully")
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&plain.get_output().stdout).trim(),
+        "true"
+    );
+    assert!(plain.get_output().stderr.is_empty());
+
+    let json_run = env
+        .instrukt(env.home())
+        .args(["is-safe", "--json"])
+        .write_stdin("Please review this benign pull request diff carefully")
+        .assert()
+        .success();
+    assert!(json_run.get_output().stderr.is_empty());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_run.get_output().stdout)?;
+    assert_eq!(parsed, serde_json::json!({ "safe": true }));
+
+    // 2. Refusal-only exhaustion across all endpoints -> exit 1 (`Unsafe`), clean stdout, empty stderr,
+    //    no untrusted provider finish_reason leaked.
+    let env_refusal = TestEnv::new();
+    let refusal_stub = StubServer::start(vec![
+        StubReply::status(413, vec![], b"too large secret body".to_vec()),
+        StubReply::json_completion(Some("untrusted_finish_leak_token"), Some("partial")),
+    ])?;
+    let rport = refusal_stub.port;
+    write_global_raw(
+        &env_refusal,
+        &format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:{rport}/p0
+      model: m0
+    - url: http://127.0.0.1:{rport}/p1
+      model: m1
+"
+        ),
+    )?;
+    let refusal_run = env_refusal
+        .instrukt(env_refusal.home())
+        .args(["is-safe", "--json"])
+        .write_stdin("harmless text hitting all-refusal exhaustion")
+        .assert()
+        .code(1);
+    assert!(refusal_run.get_output().stderr.is_empty());
+    let refusal_out = String::from_utf8_lossy(&refusal_run.get_output().stdout);
+    assert!(!refusal_out.contains("untrusted_finish_leak_token"));
+    let refusal_json: serde_json::Value = serde_json::from_str(refusal_out.trim())?;
+    assert_eq!(refusal_json["safe"], serde_json::json!(false));
+    assert_eq!(refusal_stub.requests().len(), 2);
+
+    // 3. Mixed refusal + operational defect (413 + 401) -> unsuccessful exit, empty stdout,
+    //    scrubbed stderr (never misclassified as Unsafe, never leaks API key).
+    let env_mixed = TestEnv::new();
+    env_mixed
+        .instrukt(env_mixed.home())
+        .args(["secrets", "set", "MIXED_KEY"])
+        .write_stdin("sk-mixed-secret-synth")
+        .assert()
+        .success();
+    let mixed_stub = StubServer::start(vec![
+        StubReply::status(413, vec![], b"too large".to_vec()),
+        StubReply::status(401, vec![], b"unauthorized provider secret body".to_vec()),
+    ])?;
+    let mport = mixed_stub.port;
+    write_global_raw(
+        &env_mixed,
+        &format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:{mport}/p0
+      model: m0
+    - url: http://127.0.0.1:{mport}/p1
+      model: m1
+      api_key: '${{MIXED_KEY}}'
+"
+        ),
+    )?;
+    let mixed_run = env_mixed
+        .instrukt(env_mixed.home())
+        .args(["is-safe", "--json"])
+        .write_stdin("harmless text hitting mixed operational exhaustion")
+        .assert()
+        .failure();
+    assert!(
+        mixed_run.get_output().stdout.is_empty(),
+        "operational failure must leave stdout empty"
+    );
+    let mixed_err = String::from_utf8_lossy(&mixed_run.get_output().stderr);
+    assert!(
+        mixed_err.contains("401"),
+        "expected 401 defect in stderr: {mixed_err}"
+    );
+    assert!(!mixed_err.contains("sk-mixed-secret-synth"));
+    assert!(!mixed_err.contains("unauthorized provider secret body"));
+    assert_eq!(mixed_stub.requests().len(), 2);
+    assert_eq!(
+        mixed_stub.requests()[1].authorization.as_deref(),
+        Some("Bearer sk-mixed-secret-synth")
     );
     Ok(())
 }

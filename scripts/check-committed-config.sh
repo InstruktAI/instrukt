@@ -35,8 +35,8 @@ exec python3 scripts/with-runtime-homes.py sh -eu -c '
 nats: {}
 llm:
   screening:
-    url: http://127.0.0.1:1/v1
-    model: local-check"
+    - url: http://127.0.0.1:1/v1
+      model: local-check"
     cd "$repository"
     "$binary" config validate
 ' check-config "$instrukt"

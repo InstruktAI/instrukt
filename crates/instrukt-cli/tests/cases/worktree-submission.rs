@@ -72,7 +72,7 @@ fn submission_project() -> anyhow::Result<(Crew, NatsServer)> {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n{nats_yaml}"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n{nats_yaml}"
         ),
     )?;
     crew.project.repo.write(
@@ -246,7 +246,7 @@ fn submit_admits_registered_project_under_company_projects_and_still_refuses_com
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n{nats_yaml}"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n{nats_yaml}"
         ),
     )?;
 

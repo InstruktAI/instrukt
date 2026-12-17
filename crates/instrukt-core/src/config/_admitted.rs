@@ -19,7 +19,7 @@ use serde_yaml_ng::Value;
 
 use super::_connectors::DeclaredConnector;
 use super::_error::{ConfigError, Finding, FindingKind};
-use super::_layer::{Layer, inspected, read, read_committed_root_document};
+use super::_layer::{Layer, inspected, read_committed_root_document, read_usable};
 use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
@@ -158,14 +158,12 @@ impl Admitted {
     /// candidate incomplete; a finding against a project's module withholds
     /// that module.
     pub fn load(home: &Home) -> Result<Candidate, AdmissionError> {
-        // Admission reads and never writes: older documents are converted in
-        // memory, and the profiles are the shipped ones when there is no file.
+        // Admission reads and never writes: the global document obeys `home`'s
+        // opening policy (in-memory conversion on diagnostic/boundary openings,
+        // `OlderSchema` refusal otherwise), and profiles default to shipped ones
+        // when absent.
         let global_path = home.global_config();
-        let raw_global = read(&global_path)?.map(|doc| doc.value);
-        let global_layer = raw_global
-            .clone()
-            .map(|raw| inspected(&Layer::Global, &global_path, raw))
-            .transpose()?;
+        let global_layer = read_usable(home, &Layer::Global)?;
         let agents_path = home.agents_file();
         let agents_bytes = match std::fs::read(&agents_path) {
             Ok(bytes) => Some(bytes),

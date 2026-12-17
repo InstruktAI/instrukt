@@ -15,7 +15,7 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 16;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 17;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -892,7 +892,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 16\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 17\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -923,6 +923,7 @@ mod tests {
                 })
             }
             Some("boolean") => value.is_boolean(),
+            Some("null") => value.is_null(),
             Some("integer") => value
                 .as_u64()
                 .is_some_and(|n| object["minimum"].as_u64().is_none_or(|min| n >= min)),
@@ -1691,5 +1692,45 @@ runner: {{purge_finished_after: {window}}}
             &layer_json_schema(LayerKind::Global),
             &as_json(&invalid)
         ));
+    }
+
+    #[test]
+    fn global_json_schema_enforces_ordered_screening_list_and_singleton_transcription() {
+        let schema = layer_json_schema(LayerKind::Global);
+        let valid = format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:11434/v1
+      model: local
+    - url: https://fallback.example.test/v1
+      model: cloud
+      api_key: '${{FALLBACK_KEY}}'
+      timeout: 30
+  transcription:
+    url: http://127.0.0.1:8000/v1
+    model: whisper-1
+    timeout: 90
+"
+        );
+        assert!(check(&yaml(&valid), LayerKind::Global).is_empty());
+        assert!(fits(&schema, &as_json(&valid)));
+
+        for invalid in [
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:11434/v1\n    model: local\n"
+            ),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening: []\n"),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local\n      max_context_tokens: 8192\n"
+            ),
+        ] {
+            assert!(
+                !check(&yaml(&invalid), LayerKind::Global).is_empty(),
+                "{invalid}"
+            );
+            assert!(!fits(&schema, &as_json(&invalid)), "{invalid}");
+        }
     }
 }

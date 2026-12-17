@@ -4,13 +4,13 @@
 
 use std::time::Instant;
 
-use instrukt_core::config::LlmAdmission;
-use instrukt_outside::{CallMeter, CallerWait, Gate, Wait};
+use instrukt_core::config::{LlmAdmission, LlmEndpoints};
+use instrukt_outside::{CallMeter, CallerWait, Gate, OrderedBudget, Wait};
 use serde::Deserialize;
 
 use crate::_client::{
-    CallDefect, CallOutcome, CallRefusal, DEFAULT_MAX_TOKENS, EntryRefusal, WaitBudget,
-    call_with_budget, check_admission,
+    CallDefect, CallOutcome, CallRefusal, DEFAULT_MAX_TOKENS, EntryRefusal, call_with_budget,
+    check_admission,
 };
 use crate::_fragments::prepare_fragments;
 
@@ -66,7 +66,7 @@ enum CheckResult {
 /// Synchronous wrapper around [`is_safe_async`] using the workspace-shared
 /// Tokio runtime bridge.
 pub fn is_safe(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
     caller_wait: CallerWait,
@@ -78,7 +78,7 @@ pub fn is_safe(
 
 /// Like [`is_safe`], recording every HTTP request into `meter` under `caller`.
 pub fn is_safe_metered(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
     meter: &CallMeter,
@@ -101,7 +101,7 @@ pub fn is_safe_metered(
 /// Screens `text` through two independent capability-free checks over shuffled
 /// 3-to-8-word fragments (or a single fragment for 1–5 words).
 pub async fn is_safe_async(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
     caller_wait: CallerWait,
@@ -112,7 +112,7 @@ pub async fn is_safe_async(
 
 /// Like [`is_safe_async`], recording every HTTP request into `meter` under `caller`.
 pub async fn is_safe_async_metered(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
     meter: &CallMeter,
@@ -132,7 +132,7 @@ pub async fn is_safe_async_metered(
 }
 
 async fn is_safe_inner(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
     meter: Option<(&CallMeter, &str)>,
@@ -165,13 +165,9 @@ async fn is_safe_inner(
     let fragment_count = fragments.len();
     let prompt = build_screening_prompt(&fragments)?;
     // Capture ONE shared monotonic deadline before check 1 so both sequential
-    // checks together stay within `CallerWait::Within(d)` without hitting
-    // `within.is_zero()`'s untimed single-try branch on check 2.
-    let budget = match caller_wait {
-        CallerWait::UntilReturns => WaitBudget::UntilReturns,
-        CallerWait::Within(duration) if duration.is_zero() => WaitBudget::SingleTry,
-        CallerWait::Within(duration) => WaitBudget::Until(gate.monotonic().checked_add(duration)),
-    };
+    // checks together stay within `CallerWait::Within(d)` without resetting
+    // time or converting elapsed budget into a fresh pass on check 2.
+    let budget = OrderedBudget::from_caller_wait(gate, caller_wait);
 
     let first = run_check(admission, &prompt, gate, meter, budget, stop).await?;
     let first_unsafe = match first {
@@ -214,11 +210,11 @@ async fn is_safe_inner(
 }
 
 async fn run_check(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     prompt: &str,
     gate: &Gate,
     meter: Option<(&CallMeter, &str)>,
-    budget: WaitBudget,
+    budget: OrderedBudget,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<CheckResult, CallDefect> {
     match call_with_budget(
@@ -237,20 +233,26 @@ async fn run_check(
         CallOutcome::Refused(CallRefusal::Entry(entry)) => {
             Ok(CheckResult::StopEarly(SafeOutcome::Refused(entry)))
         }
+        // All-refusal exhaustion is conclusive for screening so a later outage
+        // on the second check cannot replace an already-decided Unsafe verdict.
         CallOutcome::Refused(CallRefusal::EndpointRejected { status }) => {
             Ok(CheckResult::StopEarly(SafeOutcome::Unsafe {
                 reason: format!("endpoint rejected screening request (HTTP {status})"),
                 cause: UnsafeCause::EndpointRejected { status },
             }))
         }
-        CallOutcome::Refused(CallRefusal::CutOff { .. }) => Ok(CheckResult::Unsafe {
-            reason: "screening model answer was cut off before completion".into(),
-            cause: UnsafeCause::CutOff,
-        }),
-        CallOutcome::Refused(CallRefusal::MalformedAnswer { .. }) => Ok(CheckResult::Unsafe {
-            reason: "screening model returned a malformed answer".into(),
-            cause: UnsafeCause::MalformedAnswer,
-        }),
+        CallOutcome::Refused(CallRefusal::CutOff) => {
+            Ok(CheckResult::StopEarly(SafeOutcome::Unsafe {
+                reason: "screening model answer was cut off before completion".into(),
+                cause: UnsafeCause::CutOff,
+            }))
+        }
+        CallOutcome::Refused(CallRefusal::MalformedAnswer { .. }) => {
+            Ok(CheckResult::StopEarly(SafeOutcome::Unsafe {
+                reason: "screening model returned a malformed answer".into(),
+                cause: UnsafeCause::MalformedAnswer,
+            }))
+        }
         CallOutcome::Answered(answer) => match parse_verdict(&answer) {
             Some(Verdict::Benign) => Ok(CheckResult::Benign),
             Some(Verdict::Flagged(reason)) => Ok(CheckResult::Unsafe {

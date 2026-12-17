@@ -777,7 +777,7 @@ fn todo_only_reflection_pass_prunes_and_retires_coreview_state_with_automatic_re
     fsx::write(
         fixture.home.root().join(CONFIG_FILE_NAME),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: test-screener\n    api_key: null\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:1234/v1\n      model: test-screener\n      api_key: null\n"
         ),
     )?;
     fsx::write(

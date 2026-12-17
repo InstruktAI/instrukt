@@ -184,7 +184,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
             "--revision",
             global_rev.trim(),
             "--yaml",
-            "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "llm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
         ],
     )
     .success();
@@ -284,7 +284,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
     let refused = env.run(&outside, ["config", "init", "--global"]).failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 17; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 
@@ -682,4 +682,44 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         std::fs::read(company_home.join("company.yaml")).unwrap(),
         primary_before
     );
+}
+
+#[test]
+fn global_schema_text_and_json_show_screening_array_item_fields_and_timeout() {
+    let env = TestEnv::new();
+    let readable = stdout(
+        &env.run(
+            env.home(),
+            ["config", "schema", "--global", "llm.screening"],
+        )
+        .success(),
+    );
+    assert!(
+        readable.contains("llm.screening.<index>.url"),
+        "readable={readable}"
+    );
+    assert!(
+        readable.contains("llm.screening.<index>.model"),
+        "readable={readable}"
+    );
+    assert!(
+        readable.contains("llm.screening.<index>.api_key"),
+        "readable={readable}"
+    );
+    assert!(
+        readable.contains("llm.screening.<index>.timeout"),
+        "readable={readable}"
+    );
+
+    let json_text = stdout(
+        &env.run(
+            env.home(),
+            ["config", "schema", "--global", "--json", "llm.screening"],
+        )
+        .success(),
+    );
+    let schema: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(schema["type"], "array");
+    assert_eq!(schema["minItems"], 1);
+    assert!(schema["items"]["properties"].get("timeout").is_some());
 }

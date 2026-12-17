@@ -54,7 +54,7 @@ fn public_app_configuration_does_not_resolve_private_keys() {
     assert!(github.requests().is_empty());
 }
 
-const MACHINE: &str = "schema_version: 16\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n";
+const MACHINE: &str = "schema_version: 17\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -62,7 +62,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 16\nblueprint:\n  engine: machine-engine\n",
+        "schema_version: 17\nblueprint:\n  engine: machine-engine\n",
     );
     let own = project(
         &env,
@@ -83,7 +83,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
 #[test]
 fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     let env = TestEnv::new();
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let own = project(
         &env,
         "own",
@@ -106,7 +106,7 @@ fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 16\nmodules:\n  history: false\n");
+    write_global(&env, "schema_version: 17\nmodules:\n  history: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -345,13 +345,13 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(stdout(&env, &validated), @"");
-    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 16; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
+    insta::assert_snapshot!(stderr(&env, &validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 17; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 17; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(stderr(&env, &refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 17; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -373,7 +373,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 17; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
     ]
     "#);
     let read = |args: &[&str]| stdout(&env, &env.run(repo.path(), args).success());
@@ -543,11 +543,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 17 is newer than this instrukt supports (16); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 18 is newer than this instrukt supports (17); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, newer than this instrukt supports (16); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 18, newer than this instrukt supports (17); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -1151,7 +1151,7 @@ fn todos_require_valid_global_llm_screening() {
                 "--revision",
                 &rev,
                 "--yaml",
-                "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain-model\n    api_key: '${MISSING_SCREEN_KEY}'\n",
+                "llm:\n  screening:\n    - url: http://127.0.0.1:1234/v1\n      model: plain-model\n      api_key: '${MISSING_SCREEN_KEY}'\n",
             ],
         )
         .failure();
@@ -1173,7 +1173,7 @@ fn todos_require_valid_global_llm_screening() {
             "--revision",
             &rev,
             "--yaml",
-            "llm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain-model\n    api_key: '${SCREEN_KEY}'\n",
+            "llm:\n  screening:\n    - url: http://127.0.0.1:1234/v1\n      model: plain-model\n      api_key: '${SCREEN_KEY}'\n",
         ],
     )
     .success();
@@ -1335,7 +1335,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
-        "schema_version: 16\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
+        "schema_version: 17\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
     );
     let global_findings =
         instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
@@ -1356,7 +1356,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
         stdout(&env, &global_validated)
     );
 
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let invalid_proj = project(
         &env,
         "invalid-proj",
@@ -1389,7 +1389,7 @@ fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_sche
     // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
     // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
     let global_path = env.instrukt_home().join("instrukt.yaml");
-    write_global(&env, "schema_version: 16\n");
+    write_global(&env, "schema_version: 17\n");
     let global_before = std::fs::read(&global_path).unwrap();
     let global_rev = Revision::of(&global_before).to_string();
     let global_refused = env
@@ -1969,4 +1969,225 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
         inactive_names.contains(&"no-webhook") && inactive_names.contains(&"with-webhook"),
         "expected both projects when event platform is inactive: {inactive}"
     );
+}
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL18
+#[test]
+fn ordered_screening_configuration_is_admitted_as_a_unit() {
+    let env = TestEnv::new();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf())
+        .opened(instrukt_core::home::Opening::Read);
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    instrukt_core::config::set_secret(&home, "SCREENING_FALLBACK_KEY", "sk-fallback-secret-synth")
+        .unwrap();
+
+    env.run(env.home(), ["config", "init", "--global"])
+        .success();
+    let rev = Revision::of(&std::fs::read(&global_path).unwrap()).to_string();
+
+    // 1. Valid non-empty ordered list of endpoints is accepted via revision-checked patch,
+    //    validates cleanly, keeps `${NAME}` unexpanded on readback, and is admitted in order.
+    let valid_patch = "\
+llm:
+  screening:
+    - url: http://127.0.0.1:11434/v1
+      model: local-primary
+    - url: https://fallback.example.test/v1
+      model: cloud-fallback
+      api_key: '${SCREENING_FALLBACK_KEY}'
+      timeout: 30
+";
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            &rev,
+            "--yaml",
+            valid_patch,
+        ],
+    )
+    .success();
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+    let readback = stdout(
+        &env,
+        &env.run(env.home(), ["config", "get", "--global", "llm.screening"])
+            .success(),
+    );
+    assert!(readback.contains("local-primary"), "readback={readback}");
+    assert!(readback.contains("cloud-fallback"), "readback={readback}");
+    assert!(
+        readback.contains("${SCREENING_FALLBACK_KEY}"),
+        "reference must remain unexpanded: {readback}"
+    );
+    assert!(
+        !readback.contains("sk-fallback-secret-synth"),
+        "secret value leaked in readback: {readback}"
+    );
+
+    let admission = instrukt_core::config::inspect_global_screening(&home).unwrap();
+    let instrukt_core::config::LlmAdmission::Admitted(endpoints) = admission else {
+        panic!("expected admitted ordered screening endpoints, got {admission:?}");
+    };
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(
+        endpoints.as_slice()[0].url.as_str(),
+        "http://127.0.0.1:11434/v1"
+    );
+    assert_eq!(endpoints.as_slice()[0].model, "local-primary");
+    assert!(endpoints.as_slice()[0].api_key.is_none());
+    assert_eq!(
+        endpoints.as_slice()[1].url.as_str(),
+        "https://fallback.example.test/v1"
+    );
+    assert_eq!(endpoints.as_slice()[1].model, "cloud-fallback");
+    assert_eq!(
+        endpoints.as_slice()[1]
+            .api_key
+            .as_ref()
+            .map(instrukt_core::config::SecretValue::expose),
+        Some("sk-fallback-secret-synth")
+    );
+    assert_eq!(
+        endpoints.as_slice()[1].timeout,
+        std::time::Duration::from_secs(30)
+    );
+
+    // 2. Patching with a broken fallback entry (unresolved secret reference) is refused
+    //    and leaves the prior revision and effective configuration untouched.
+    let valid_bytes = std::fs::read(&global_path).unwrap();
+    let valid_rev = Revision::of(&valid_bytes).to_string();
+    let invalid_fallback_patch = "\
+llm:
+  screening:
+    - url: http://127.0.0.1:11434/v1
+      model: local-primary
+    - url: https://fallback.example.test/v1
+      model: cloud-fallback
+      api_key: '${MISSING_FALLBACK_KEY}'
+";
+    let refused = env
+        .run(
+            env.home(),
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                &valid_rev,
+                "--yaml",
+                invalid_fallback_patch,
+            ],
+        )
+        .failure();
+    let refused_err = stderr(&env, &refused);
+    assert!(
+        refused_err.contains("llm.screening.1.api_key"),
+        "expected indexed finding in refusal: {refused_err}"
+    );
+    assert_eq!(std::fs::read(&global_path).unwrap(), valid_bytes);
+    let still_ok = stdout(
+        &env,
+        &env.run(env.home(), ["config", "get", "--global", "llm.screening"])
+            .success(),
+    );
+    assert!(still_ok.contains("${SCREENING_FALLBACK_KEY}"));
+
+    // 3. Independently load the invalid declaration in a separate isolated home to observe
+    //    indexed scrubbed validation findings and whole-purpose admission withholding.
+    let bad_env = TestEnv::new();
+    let bad_home = instrukt_core::home::Home::at_user_home(bad_env.home().to_path_buf())
+        .opened(instrukt_core::home::Opening::Read);
+    write_global(
+        &bad_env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local-primary\n    - url: https://fallback.example.test/v1\n      model: cloud-fallback\n      api_key: '${{MISSING_FALLBACK_KEY}}'\n"
+        ),
+    );
+    let bad_val = bad_env
+        .run(bad_env.home(), ["config", "validate", "--global"])
+        .failure();
+    let bad_out = format!(
+        "{}{}",
+        stdout(&bad_env, &bad_val),
+        stderr(&bad_env, &bad_val)
+    );
+    assert!(
+        bad_out.contains("llm.screening.1.api_key"),
+        "expected indexed finding on validate: {bad_out}"
+    );
+    let withheld = instrukt_core::config::inspect_global_screening(&bad_home).unwrap();
+    assert!(
+        matches!(
+            withheld,
+            instrukt_core::config::LlmAdmission::Withheld(ref findings)
+                if findings.iter().any(|f| f.key == "llm.screening.1.api_key")
+        ),
+        "expected whole-purpose withholding with indexed finding, got {withheld:?}"
+    );
+
+    // 4. Project layers and company homes cannot declare `llm` (refused by patch and validate,
+    //    never overriding the valid global screening configuration).
+    let repo = project(
+        &env,
+        "cl18-proj",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cl18-proj\n"),
+    );
+    let proj_path = repo.path().join("instrukt.yaml");
+    let proj_bytes = std::fs::read(&proj_path).unwrap();
+    let proj_rev = Revision::of(&proj_bytes).to_string();
+    env.run(
+        repo.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            &proj_rev,
+            "--yaml",
+            valid_patch,
+        ],
+    )
+    .failure();
+    assert_eq!(std::fs::read(&proj_path).unwrap(), proj_bytes);
+
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::create_dir_all(&company_dir).unwrap();
+    let company_path = company_dir.join("company.yaml");
+    let company_yaml = format!(
+        "schema_version: {}\ncompany: acme\n",
+        instrukt_core::config::COMPANY_SCHEMA_VERSION
+    );
+    std::fs::write(&company_path, &company_yaml).unwrap();
+    let comp_rev = Revision::of(company_yaml.as_bytes()).to_string();
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            &comp_rev,
+            "--yaml",
+            valid_patch,
+        ],
+    )
+    .failure();
+    assert_eq!(
+        std::fs::read_to_string(&company_path).unwrap(),
+        company_yaml
+    );
+
+    // Direct company/project files containing `llm` fail validation.
+    std::fs::write(&company_path, format!("{company_yaml}{valid_patch}")).unwrap();
+    env.run(env.home(), ["config", "validate", "--company", "acme"])
+        .failure();
+    repo.write(
+        "instrukt.yaml",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: cl18-proj\n{valid_patch}"),
+    );
+    env.run(repo.path(), ["config", "validate"]).failure();
 }

@@ -3,13 +3,35 @@
 
 use instrukt_core::config::LlmEndpointConfig;
 use instrukt_outside::http::{
-    BodyReadError, ClientConfig, Judgment, build_client, judge_reqwest_error, judge_response,
-    read_bounded_body, redact_url, send_metered,
+    BodyReadError, ClientConfig, Judgment, build_single_send_client, judge_reqwest_error,
+    judge_response, read_bounded_body, redact_text, redact_url, send_metered,
 };
-use instrukt_outside::{CallKey, CallMeter, ChargeRule, Gate, Settings, Tried};
+use instrukt_outside::{CallKey, CallMeter, ChargeRule, Extent, Gate, Settings, Tried};
 use serde::{Deserialize, Serialize};
 
-use super::{CONNECT_TIMEOUT, CallDefect, CallOutcome, CallRefusal, MAX_RESPONSE_BODY_BYTES};
+use super::{CONNECT_TIMEOUT, CallDefect, MAX_RESPONSE_BODY_BYTES};
+
+/// Completed response from one endpoint attempt: either a bounded text answer
+/// or a post-call refusal that retires only this endpoint for the current call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AttemptCompletion {
+    Answered(String),
+    Refused(PostCallRefusal),
+}
+
+/// Post-call refusal produced by one endpoint attempt (causes no outside-gate
+/// cooldown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PostCallRefusal {
+    /// Model did not finish with `finish_reason == "stop"` (provider finish
+    /// string is stripped at construction so untrusted text never leaks).
+    CutOff,
+    /// Endpoint rejected the request with HTTP 400, 413, or 422.
+    EndpointRejected { status: u16 },
+    /// `200 OK` body exceeded the size limit, was invalid UTF-8/JSON, lacked a
+    /// first choice, or returned blank content.
+    MalformedAnswer { detail: &'static str },
+}
 
 /// Minimal capability-free chat-completions request: `tools` is structurally
 /// unrepresentable and no earlier conversation or `response_format` is sent.
@@ -82,18 +104,14 @@ impl<'a> AttemptTarget<'a> {
         }
     }
 
-    pub(super) fn safe_url(&self) -> &str {
-        &self.safe_url
-    }
-
     pub(super) async fn execute(
         &self,
         prompt: &str,
         max_tokens: u32,
         gate: &Gate,
         settings: &Settings<'_>,
-    ) -> Tried<CallOutcome, CallDefect> {
-        let client = match build_client(&ClientConfig {
+    ) -> Tried<AttemptCompletion, CallDefect> {
+        let client = match build_single_send_client(&ClientConfig {
             connect_timeout: CONNECT_TIMEOUT,
             request_timeout: self.endpoint.timeout,
             follow_redirects: false,
@@ -101,7 +119,9 @@ impl<'a> AttemptTarget<'a> {
         }) {
             Ok(client) => client,
             Err(error) => {
-                return Tried::Defect(CallDefect::HttpClient(error.without_url().to_string()));
+                return Tried::Defect(CallDefect::HttpClient(redact_text(
+                    &error.without_url().to_string(),
+                )));
             }
         };
         let body = ChatCompletionRequest {
@@ -128,7 +148,7 @@ impl<'a> AttemptTarget<'a> {
                 let scrubbed = error.without_url();
                 let defect = CallDefect::Transport {
                     url: self.safe_url.clone(),
-                    cause: scrubbed.to_string(),
+                    cause: redact_text(&scrubbed.to_string()),
                 };
                 return match judge_reqwest_error(&scrubbed, settings) {
                     Judgment::Unavailable(unavailable) => Tried::Unavailable(unavailable, defect),
@@ -144,16 +164,19 @@ impl<'a> AttemptTarget<'a> {
             let bytes = match read_bounded_body(response, MAX_RESPONSE_BODY_BYTES).await {
                 Ok(bytes) => bytes,
                 Err(BodyReadError::TooLarge { .. }) => {
-                    return Tried::Done(CallOutcome::Refused(CallRefusal::MalformedAnswer {
-                        detail: "response body exceeded maximum allowed size",
-                    }));
+                    return Tried::Done(AttemptCompletion::Refused(
+                        PostCallRefusal::MalformedAnswer {
+                            detail: "response body exceeded maximum allowed size",
+                        },
+                    ));
                 }
                 Err(BodyReadError::Transport(error)) => {
+                    let scrubbed = error.without_url();
                     let defect = CallDefect::Transport {
                         url: self.safe_url.clone(),
-                        cause: error.to_string(),
+                        cause: redact_text(&scrubbed.to_string()),
                     };
-                    return match judge_reqwest_error(&error, settings) {
+                    return match judge_reqwest_error(&scrubbed, settings) {
                         Judgment::Unavailable(unavailable) => {
                             Tried::Unavailable(unavailable, defect)
                         }
@@ -163,63 +186,219 @@ impl<'a> AttemptTarget<'a> {
             };
             return Tried::Done(parse_completion_body(&bytes));
         }
-        if matches!(status, 400 | 413 | 422) {
-            return Tried::Done(CallOutcome::Refused(CallRefusal::EndpointRejected {
-                status,
-            }));
-        }
-        if status < 400 {
-            return Tried::Defect(CallDefect::UnexpectedStatus {
-                url: self.safe_url.clone(),
-                status,
-            });
-        }
+        // Leave error bodies unread for all non-200 responses.
         let judgment = judge_response(status, response.headers(), received_at, None, settings);
-        let defect = CallDefect::UnexpectedStatus {
-            url: self.safe_url.clone(),
-            status,
-        };
-        match judgment {
-            Judgment::Unavailable(unavailable) => Tried::Unavailable(unavailable, defect),
-            Judgment::Defect | Judgment::Success => Tried::Defect(defect),
-        }
+        classify_non_200_judgment(status, judgment, &self.safe_url)
     }
+}
+
+/// Classifies any non-200 HTTP response from status and outside-gate header
+/// judgment alone (error body unread):
+/// - 400, 413, 422 -> post-call refusal (`EndpointRejected`, no cooldown)
+/// - 408, 425, 429, 502, 503, 504 -> temporary endpoint-wide wait preserving
+///   `Retry-After` timing (promoting call-only 408/425 waits to endpoint scope)
+/// - all other statuses (redirects, 401/402/403, 500, remaining 5xx) ->
+///   operational defect retiring this endpoint regardless of `Retry-After`.
+fn classify_non_200_judgment(
+    status: u16,
+    judgment: Judgment,
+    safe_url: &str,
+) -> Tried<AttemptCompletion, CallDefect> {
+    if matches!(status, 400 | 413 | 422) {
+        return Tried::Done(AttemptCompletion::Refused(
+            PostCallRefusal::EndpointRejected { status },
+        ));
+    }
+    let defect = CallDefect::UnexpectedStatus {
+        url: safe_url.to_owned(),
+        status,
+    };
+    if matches!(status, 408 | 425 | 429 | 502 | 503 | 504)
+        && let Judgment::Unavailable(mut unavailable) = judgment
+    {
+        if unavailable.extent == Extent::Call {
+            unavailable.extent = Extent::Scope;
+        }
+        return Tried::Unavailable(unavailable, defect);
+    }
+    Tried::Defect(defect)
 }
 
 fn completions_url(base: &url::Url) -> String {
     format!("{}/chat/completions", base.as_str().trim_end_matches('/'))
 }
 
-fn parse_completion_body(bytes: &[u8]) -> CallOutcome {
+fn parse_completion_body(bytes: &[u8]) -> AttemptCompletion {
     let Ok(text) = std::str::from_utf8(bytes) else {
-        return CallOutcome::Refused(CallRefusal::MalformedAnswer {
+        return AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer {
             detail: "response body is not valid UTF-8",
         });
     };
     let Ok(parsed) = serde_json::from_str::<ChatCompletionResponse>(text) else {
-        return CallOutcome::Refused(CallRefusal::MalformedAnswer {
+        return AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer {
             detail: "response body is not valid chat-completions JSON",
         });
     };
     let Some(choice) = parsed.choices.into_iter().next() else {
-        return CallOutcome::Refused(CallRefusal::MalformedAnswer {
+        return AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer {
             detail: "response contained no choices",
         });
     };
     if choice.finish_reason.as_deref() != Some("stop") {
-        return CallOutcome::Refused(CallRefusal::CutOff {
-            finish_reason: choice.finish_reason,
-        });
+        // Strip the provider's finish_reason string at construction so
+        // untrusted provider text never enters Debug, Display, or verdicts.
+        return AttemptCompletion::Refused(PostCallRefusal::CutOff);
     }
     let Some(content) = choice.message.and_then(|msg| msg.content) else {
-        return CallOutcome::Refused(CallRefusal::MalformedAnswer {
+        return AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer {
             detail: "response choice omitted message content",
         });
     };
     if content.trim().is_empty() {
-        return CallOutcome::Refused(CallRefusal::MalformedAnswer {
+        return AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer {
             detail: "response choice contained empty content",
         });
     }
-    CallOutcome::Answered(content)
+    AttemptCompletion::Answered(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use instrukt_outside::{Named, Reason, Unavailable};
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn ts() -> Timestamp {
+        "2026-11-28T10:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn classify_non_200_treats_400_413_422_as_post_call_refusals() {
+        for status in [400, 413, 422] {
+            let tried =
+                classify_non_200_judgment(status, Judgment::Defect, "http://127.0.0.1:1/v1");
+            assert!(
+                matches!(
+                    tried,
+                    Tried::Done(AttemptCompletion::Refused(
+                        PostCallRefusal::EndpointRejected { status: got }
+                    )) if got == status
+                ),
+                "status={status} tried={tried:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_non_200_promotes_408_425_to_endpoint_holds_and_keeps_retry_after() {
+        let named = Some(Named::After {
+            delay: Duration::from_secs(17),
+            received_at: ts(),
+        });
+        for (status, extent) in [
+            (408, Extent::Call),
+            (425, Extent::Call),
+            (429, Extent::Key),
+            (502, Extent::Scope),
+            (503, Extent::Scope),
+            (504, Extent::Scope),
+        ] {
+            let judgment = Judgment::Unavailable(Unavailable {
+                reason: Reason::Unavailable {
+                    status: Some(status),
+                },
+                extent,
+                named,
+            });
+            let tried = classify_non_200_judgment(status, judgment, "http://127.0.0.1:1/v1");
+            let Tried::Unavailable(unavail, _) = tried else {
+                panic!("expected temporary unavailability for {status}, got {tried:?}");
+            };
+            assert_ne!(
+                unavail.extent,
+                Extent::Call,
+                "status {status} must hold the endpoint, not just the call"
+            );
+            assert_eq!(
+                unavail.named, named,
+                "status {status} must preserve Retry-After timing"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_non_200_retires_auth_quota_redirects_and_other_5xx_as_defects_even_with_retry_after()
+     {
+        let temp_with_retry = Judgment::Unavailable(Unavailable {
+            reason: Reason::Unavailable { status: Some(500) },
+            extent: Extent::Call,
+            named: Some(Named::After {
+                delay: Duration::from_secs(60),
+                received_at: ts(),
+            }),
+        });
+        for status in [204, 302, 401, 402, 403, 404, 500, 501, 505] {
+            let tried = classify_non_200_judgment(status, temp_with_retry, "http://127.0.0.1:1/v1");
+            assert!(
+                matches!(tried, Tried::Defect(CallDefect::UnexpectedStatus { status: got, .. }) if got == status),
+                "status={status} must retire as defect even with Retry-After, got {tried:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_completion_body_checks_finish_before_content_and_strips_provider_finish_text() {
+        // Non-stop finish_reason with present content still yields CutOff without provider text.
+        let cutoff = serde_json::json!({
+            "choices": [{
+                "finish_reason": "provider-injected-detail-xyz",
+                "message": { "content": "partial answer" }
+            }]
+        })
+        .to_string();
+        let res = parse_completion_body(cutoff.as_bytes());
+        assert_eq!(res, AttemptCompletion::Refused(PostCallRefusal::CutOff));
+        assert!(!format!("{res:?}").contains("provider-injected-detail-xyz"));
+
+        // Missing finish_reason yields CutOff.
+        let omitted = serde_json::json!({
+            "choices": [{ "message": { "content": "no finish" } }]
+        })
+        .to_string();
+        assert_eq!(
+            parse_completion_body(omitted.as_bytes()),
+            AttemptCompletion::Refused(PostCallRefusal::CutOff)
+        );
+
+        // Invalid UTF-8, invalid JSON, empty choices, missing/blank content yield MalformedAnswer.
+        assert!(matches!(
+            parse_completion_body(&[0xff, 0xfe]),
+            AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
+        ));
+        assert!(matches!(
+            parse_completion_body(b"not-json"),
+            AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
+        ));
+        assert!(matches!(
+            parse_completion_body(br#"{"choices":[]}"#),
+            AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
+        ));
+        assert!(matches!(
+            parse_completion_body(
+                br#"{"choices":[{"finish_reason":"stop","message":{"content":"  "}}]}"#
+            ),
+            AttemptCompletion::Refused(PostCallRefusal::MalformedAnswer { .. })
+        ));
+
+        // Complete stop answer succeeds.
+        assert_eq!(
+            parse_completion_body(
+                br#"{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}"#
+            ),
+            AttemptCompletion::Answered("done".into())
+        );
+    }
 }

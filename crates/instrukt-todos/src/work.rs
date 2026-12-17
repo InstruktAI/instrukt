@@ -130,6 +130,13 @@ impl Work {
         self
     }
 
+    /// Injects the host-lifetime screening gate so mention screening shares
+    /// endpoint cooldowns with other screening consumers in the same process.
+    pub fn with_screening_gate(mut self, gate: instrukt_outside::Gate) -> Self {
+        self.screening_gate = gate;
+        self
+    }
+
     /// The project rooted at `root`, as its project layer names it.
     pub fn project_at(&self, root: &std::path::Path) -> Result<ProjectRef, WorkError> {
         let config = Configuration::load(&self.home, Some(root))?;
