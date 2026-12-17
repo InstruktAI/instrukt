@@ -137,7 +137,7 @@ pub(crate) fn flush(
             &_envelope::NativePresentation::default(),
         );
         let issue_newly_bound = item.reflection.issue.is_none();
-        let Some(issue) = ensure_issue(gh, item, &create_fields)? else {
+        let Some(mut issue) = ensure_issue(gh, item, &create_fields)? else {
             // GitHub refused the issue itself: kept with its reason, and
             // not sent again until the record changes it.
             item.reflection.pending = false;
@@ -151,11 +151,12 @@ pub(crate) fn flush(
             gh,
             &item.record,
             &mut item.reflection.native_issue,
-            issue,
+            &mut issue,
             &snapshot,
             opts.native.catalog,
             opts.native.validated,
         );
+        item.reflection.issue = Some(issue);
         let presentation = super::_native_issue::presentation_for(
             &item.record,
             &item.reflection.native_issue,

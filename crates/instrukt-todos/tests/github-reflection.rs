@@ -1711,3 +1711,59 @@ fn mismatched_artifact_name_at_recorded_address_is_reconciled_instead_of_collidi
     assert_eq!(prd_remote["artifact"]["name"].as_str(), Some("prd"));
     Ok(())
 }
+
+#[test]
+fn recreated_issue_without_todo_marker_is_rejected_without_mutating()
+-> Result<(), Box<dyn std::error::Error>> {
+    const REPO: &str = "fixture/project";
+    const UNRELATED_BODY: &str = "Unrelated human issue with no instrukt marker.";
+    let fixture = Fixture::new()?;
+    let github = &fixture.github;
+    let work = fixture.work();
+    let slug = TodoSlug::parse("wrong-issue-id")?;
+    fixture.create(&work, &slug)?;
+    assert!(fixture.reflect(&work)?.pending.is_empty());
+    let issue_num = fixture.show_issue(&work, &slug)?;
+
+    // Recreate the repository so the same issue number now belongs to an
+    // unrelated issue (different REST id and no matching todo marker).
+    github.add_repo(REPO)?;
+    let seeded_issue = github.seed_issue(
+        REPO,
+        github::IssueSeed {
+            title: "Unrelated issue".into(),
+            body: UNRELATED_BODY.into(),
+            labels: Vec::new(),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(seeded_issue, issue_num);
+
+    work.update(
+        &fixture.project,
+        &slug,
+        UpdateRequest {
+            hold: Some(ManualHold {
+                reason: "waiting".into(),
+                needs_human: false,
+            }),
+            ..Default::default()
+        },
+        None,
+    )?;
+    let patches_before = github
+        .requests_to("PATCH", &format!("/repos/{REPO}/issues/{issue_num}"))?
+        .len();
+    let report = fixture.reflect(&work)?;
+    assert_eq!(report.pending, vec![slug]);
+    let patches_after = github
+        .requests_to("PATCH", &format!("/repos/{REPO}/issues/{issue_num}"))?
+        .len();
+    assert_eq!(
+        patches_after, patches_before,
+        "identity mismatch without matching todo marker must not PATCH the unrelated issue"
+    );
+    let remote = github.issue(REPO, issue_num)?.ok_or("missing issue")?;
+    assert_eq!(remote["body"].as_str(), Some(UNRELATED_BODY));
+    Ok(())
+}

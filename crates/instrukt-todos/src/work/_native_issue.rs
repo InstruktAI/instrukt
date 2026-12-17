@@ -770,27 +770,48 @@ pub(crate) struct NativeFlushContext<'a> {
 
 /// Executes native Issue Type, sub-issue, and `blocked_by` reconciliation for
 /// `record` on `source_issue` using `source_snapshot`. Partial progress stays on
-/// `state` even if a later request fails.
+/// `state` even if a later request fails. When a repository is recreated at the
+/// same issue number and `source_snapshot` still carries `record.id`'s marker,
+/// updates `source_issue` to the live REST `IssueRef`.
 pub(crate) fn reconcile_native(
     gh: &GitHub,
     record: &TodoRecord,
     state: &mut NativeIssueState,
-    source_issue: IssueRef,
+    source_issue: &mut IssueRef,
     source_snapshot: &Value,
     catalog: &TargetCatalog,
     validated: &mut HashMap<u64, EndpointCheck>,
 ) -> Result<(), GitHubError> {
-    let source_path = format!("/issues/{}", source_issue.number);
+    let recorded_source = *source_issue;
+    let source_path = format!("/issues/{}", recorded_source.number);
     let actual_source = _reflect::validated_issue_ref(source_snapshot, &source_path)?;
-    if actual_source != source_issue {
-        return Err(GitHubError::Decode {
-            path: source_path,
-            message: format!(
-                "issue #{} identity {} does not match recorded id {}",
-                source_issue.number, actual_source.id, source_issue.id
-            ),
-        });
+    if actual_source != recorded_source {
+        if actual_source.number == recorded_source.number
+            && source_snapshot["body"]
+                .as_str()
+                .and_then(super::_envelope::issue_identity)
+                == Some(record.id.clone())
+        {
+            tracing::warn!(
+                event = "work_issue_id_rebound",
+                todo = %record.slug,
+                issue = actual_source.number,
+                recorded_id = recorded_source.id,
+                actual_id = actual_source.id,
+                "rebound reflected issue id after repository recreation"
+            );
+            *source_issue = actual_source;
+        } else {
+            return Err(GitHubError::Decode {
+                path: source_path,
+                message: format!(
+                    "issue #{} identity {} does not match recorded id {}",
+                    recorded_source.number, actual_source.id, recorded_source.id
+                ),
+            });
+        }
     }
+    let source_issue = *source_issue;
     validated.insert(source_issue.number, EndpointCheck::Valid(source_issue));
 
     let repository = gh.repository();
