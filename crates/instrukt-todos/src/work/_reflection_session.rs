@@ -73,9 +73,35 @@ pub(super) struct ReflectionSession<'w> {
 
 impl<'w> ReflectionSession<'w> {
     /// Opens a reflection pass for `project`, deferring client construction
-    /// until the first GitHub need. Takes no lock and performs no GitHub I/O.
+    /// until the first GitHub need and performing no GitHub I/O. Takes no
+    /// writer lock unless the loaded snapshot contains a structural holder
+    /// that already qualifies for completion, in which case all eligible open
+    /// groups are converged in one short local transaction before inbound
+    /// selection, pickup, or flush (`dependencies-and-holds`, `github-record`).
     pub(super) fn begin(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
-        let (session, api_url, repository) = Session::open_parts(work, project, false)?;
+        let (mut session, api_url, repository) = Session::open_parts(work, project, false)?;
+        let group_nodes: Vec<super::_graph::GroupNode> = session
+            .items
+            .iter()
+            .map(|it| super::_graph::GroupNode::of(&it.record))
+            .collect();
+        if !super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None).is_empty() {
+            let completed = session.store.complete_qualifying_holders(session.now)?;
+            for item in &completed {
+                tracing::info!(
+                    event = "work_recorded",
+                    change = "completed_holder",
+                    project = %item.record.project,
+                    todo = %item.record.slug,
+                    id = %item.record.id,
+                    revision = item.record.revision,
+                    "work record changed"
+                );
+            }
+            if !completed.is_empty() {
+                session.reload()?;
+            }
+        }
         // Anchored here, before any capability lock wait, so a wait for it
         // is part of every GitHub answer's elapsed time.
         let clock = Clock::starting(session.now);

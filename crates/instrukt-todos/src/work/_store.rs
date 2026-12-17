@@ -1084,6 +1084,29 @@ impl Store {
             Ok(Completed::Withdrawn(Box::new(written(tx, path, id)?)))
         })
     }
+
+    /// Re-evaluates all open structural holders of the project inside one
+    /// short writer transaction and transitions every qualifying non-protected
+    /// holder to `Delivered` (`dependencies-and-holds`, catch-up on runner pass).
+    pub fn complete_qualifying_holders(&self, now: Timestamp) -> Result<Vec<LocalItem>, WorkError> {
+        self.write(|tx, path, project| {
+            let nodes = load_project_nodes(tx, path, project)?;
+            let completed = complete_holders_in_tx(tx, path, project, &nodes, None, &[])?;
+            if !completed.is_empty() {
+                fleet_record(
+                    tx,
+                    path,
+                    project,
+                    &self.home,
+                    now,
+                    completed
+                        .iter()
+                        .map(|(prior, after)| (Some(prior), &after.record)),
+                )?;
+            }
+            Ok(completed.into_iter().map(|(_, row)| row).collect())
+        })
+    }
 }
 
 /// Commits the local change `mine` inside `tx`, computed from `base`, the

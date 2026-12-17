@@ -16,15 +16,15 @@ use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
 use instrukt_core::state_db::StateDb;
 use instrukt_runner::interfaces::{
     AcceptedDispatch, CatchUp, Claimant, Claims as _, CronExpr, DeliveredRemains,
-    DispatchReservation, Lane, ProjectRef, SessionBinding, SessionBindings as _, TaskFirings as _,
-    TaskRunReservationRequest, TaskSchedule, TaskTimingBasis, TodoKind,
+    DispatchReservation, Lane, ProjectRef, Reflection as _, SessionBinding, SessionBindings as _,
+    TaskFirings as _, TaskRunReservationRequest, TaskSchedule, TaskTimingBasis, TodoKind,
     TodoWorkspaceOwnership as _, TodoWorktree, WorktreeReclamation as _, WorktreeStanding,
 };
 use instrukt_todos::evidence::{
     ApprovalGate, ListedResources, TaskResult, TodoStatus, WorkEvidence as _, artifact_names,
 };
 use instrukt_todos::work::{
-    CreateRequest, StampRequest, TodoAddress, TodoId, TodoRecord, UpdateRequest, Work,
+    CreateRequest, Selection, StampRequest, TodoAddress, TodoId, TodoRecord, UpdateRequest, Work,
 };
 use instrukt_todos::workflow::authorized_task_plan;
 use jiff::Timestamp;
@@ -671,5 +671,57 @@ fn completed_holder_retains_workspace_exclusion_across_ownership_evidence_and_re
     );
     assert!(release.is_err());
     assert!(holder_wt.exists());
+    Ok(())
+}
+
+#[test]
+fn offline_catch_up_converges_locally_and_idle_passes_take_no_writer_lock()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
+    let holder = f.create(&work, "offline-group", TodoKind::Change, None, &[])?;
+    let child = f.create(
+        &work,
+        "offline-child",
+        TodoKind::Change,
+        Some("offline-group"),
+        &[],
+    )?;
+    let pre_rev = f.record_by_id(&work, &holder.id)?.revision;
+    work.deliver(&f.project, &child.slug, &f.head)?;
+    {
+        let db = StateDb::open(&f.home)?;
+        db.conn().execute(
+            "UPDATE todos SET status = 'structural_holder', revision = ?2 WHERE id = ?1",
+            instrukt_core::state_db::rusqlite::params![holder.id.as_str(), pre_rev as i64],
+        )?;
+        db.conn().execute(
+            "UPDATE reflections SET pending = 0 WHERE todo_id = ?1",
+            [holder.id.as_str()],
+        )?;
+    }
+
+    // `begin_pass` converges qualifying open groups locally with no GitHub
+    // credentials or network access.
+    let _pass = work.begin_pass(&f.project)?;
+    let converged = f.record_by_id(&work, &holder.id)?;
+    assert_eq!(converged.status, TodoStatus::Delivered);
+    assert_eq!(converged.revision, pre_rev + 1);
+    assert!(f.pending_reflection(&holder.id)?);
+
+    // Once converged, neither reads (`list`/`show`) nor an idle `begin_pass`
+    // acquires the home writer lock.
+    let _held_writer_lock = fsx::LockGuard::try_acquire(&f.home.writer_lock_file())?
+        .ok_or("expected writer lock to be free")?;
+    let delivered = work.list(&f.project, Selection::Delivered)?;
+    assert!(delivered.entries.iter().any(|e| e.record.id == holder.id));
+    let shown = f.exact_view(&work, &converged)?;
+    assert_eq!(shown.record.status, TodoStatus::Delivered);
+    let _idle_pass = work.begin_pass(&f.project)?;
+    assert_eq!(
+        f.record_by_id(&work, &holder.id)?.revision,
+        converged.revision
+    );
     Ok(())
 }
