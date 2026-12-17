@@ -3,6 +3,8 @@
     clippy::disallowed_methods,
     reason = "scenarios build their fixtures directly; the binary under test writes through the fence"
 )]
+#[path = "support/contributions.rs"]
+pub mod contributions;
 #[path = "support/conversing.rs"]
 pub mod conversing;
 #[path = "support/conversing_evidence.rs"]

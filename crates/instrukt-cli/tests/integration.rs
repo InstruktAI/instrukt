@@ -106,6 +106,8 @@ mod message_attachments;
 mod module_installation;
 #[path = "cases/outside-calls.rs"]
 mod outside_calls;
+#[path = "cases/outside-contributions.rs"]
+mod outside_contributions;
 #[path = "cases/owned-files.rs"]
 mod owned_files;
 #[path = "cases/pending-documentation.rs"]

@@ -1,7 +1,7 @@
 //! Serving-runner pass for outside contribution intake: local preparation,
 //! cold observation restore, classification over the shared pull-request
-//! listing, checkout-free isolated comparison, and durable coordinate updates
-//! (`project/instrukt/spec/feature/runner/outside-contributions`).
+//! listing, checkout-free isolated comparison, check publication, and durable
+//! coordinate updates (`project/instrukt/spec/feature/runner/outside-contributions`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -12,6 +12,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug};
 use jiff::Timestamp;
 
 use super::_bar::{ComparisonDigestInput, comparison_digest};
+use super::_checks::{self, CheckPublishContext, NEUTRAL_HEAD_KEY_PREFIX};
 use super::_comparison::{
     ClassificationContext, ComparedContribution, ContributionPullClass, OutsidePullCandidate,
     classify_pull, compare_candidate,
@@ -32,11 +33,12 @@ pub(crate) struct PreparedContributions {
     /// designated serving computer, raw GitHub webhook routes are clear, and
     /// the contribution GitHub port is wired.
     pub(crate) active: bool,
-    /// True when GitHub observation or comparison work is owed on this round.
+    /// True when GitHub observation, comparison, or check work is owed on this round.
     pub(crate) github_owed: bool,
     pub(crate) bar: Option<ContributionBar>,
     pub(crate) cached_observation: Option<PullObservation>,
     pub(crate) persisted: BTreeMap<u64, ContributionObservationRecord>,
+    pub(crate) read_heads: BTreeMap<(ReadSubjectKind, String), CommitSha>,
 }
 
 impl PreparedContributions {
@@ -47,6 +49,7 @@ impl PreparedContributions {
             bar: None,
             cached_observation: None,
             persisted: BTreeMap::new(),
+            read_heads: BTreeMap::new(),
         }
     }
 
@@ -55,8 +58,7 @@ impl PreparedContributions {
     }
 }
 
-/// Output of one outside-contribution observation and comparison pass, ready
-/// for check aggregation (Task 7) and owner advice (Task 8).
+/// Output of one outside-contribution observation and comparison pass.
 #[derive(Debug, Default)]
 pub(crate) struct ContributionPassResult {
     /// Newly compared or refreshed outside pull requests in this pass.
@@ -64,26 +66,30 @@ pub(crate) struct ContributionPassResult {
     /// Already-current outside pull requests reused from durable observations
     /// without re-fetching Git objects.
     pub(crate) unchanged: Vec<ContributionObservationRecord>,
-    /// Outside pull requests whose comparison could not finish and remain owed.
-    pub(crate) incomplete_pulls: BTreeSet<u64>,
+    /// Outside pull requests whose comparison could not finish, with their head SHA.
+    pub(crate) incomplete_pull_shas: BTreeMap<u64, CommitSha>,
     /// Pull requests whose classification lacked required identity/metadata.
-    pub(crate) unresolved_pulls: Vec<(Option<u64>, String)>,
+    pub(crate) unresolved_pull_shas: Vec<(Option<u64>, Option<CommitSha>, String)>,
+    /// SHAs whose previously observed outside PR left the active outside set
+    /// in this pass (requiring check re-aggregation or transition to neutral).
+    pub(crate) removed_shas: BTreeSet<CommitSha>,
     /// Observed heads belonging to non-outside PRs (trusted, dependency bot,
     /// own App bot, or todo-owned) for neutral check publication.
     pub(crate) non_outside_heads: BTreeSet<CommitSha>,
-    /// True when every applicable pull request was classified and compared
-    /// without transient or incomplete errors.
+    /// True when every applicable pull request was classified, compared, and
+    /// had its check run published without transient or incomplete errors.
     pub(crate) completed: bool,
 }
 
 /// Pure local preparation (zero GitHub HTTP, zero credentials): checks whether
 /// this computer serves outside contribution intake for `considered`, restores
-/// durable current coordinates from `contribution_observations`, and decides
-/// whether GitHub work is owed on this round.
+/// durable current coordinates from `contribution_observations` and `read_heads`,
+/// and decides whether GitHub work is owed on this round.
 pub(crate) fn prepare(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     considered: &Considered,
+    candidate: Option<&CommitSha>,
     repository: &str,
     raw_route_ready: bool,
     trigger: &RoundTrigger<'_>,
@@ -121,11 +127,20 @@ pub(crate) fn prepare(
     }
 
     let persisted = load_persisted_for_repo(state, &considered.project.slug, repository);
+    let read_heads = load_read_heads(state, &considered.project.slug).unwrap_or_default();
+    let candidate_needs_neutral = candidate.is_some_and(|sha| {
+        !persisted.values().any(|rec| &rec.head_sha == sha)
+            && read_heads.get(&(
+                ReadSubjectKind::Contribution,
+                format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"),
+            )) != Some(sha)
+    });
     let trigger_owed = trigger.sweep
         || !trigger.notices.pull_requests.is_empty()
         || trigger.owed.contributions_listing
         || !trigger.owed.contribution_pulls.is_empty()
-        || trigger.owed.contributions_readiness_unmet;
+        || trigger.owed.contributions_readiness_unmet
+        || candidate_needs_neutral;
 
     if trigger_owed {
         return PreparedContributions {
@@ -134,6 +149,7 @@ pub(crate) fn prepare(
             bar: Some((**bar).clone()),
             cached_observation: None,
             persisted,
+            read_heads,
         };
     }
 
@@ -152,6 +168,7 @@ pub(crate) fn prepare(
                 bar: Some((**bar).clone()),
                 cached_observation: None,
                 persisted,
+                read_heads,
             };
         }
     };
@@ -163,6 +180,7 @@ pub(crate) fn prepare(
         bar,
         &cached_observation,
         &persisted,
+        &read_heads,
     );
 
     PreparedContributions {
@@ -171,6 +189,7 @@ pub(crate) fn prepare(
         bar: Some((**bar).clone()),
         cached_observation: Some(cached_observation),
         persisted,
+        read_heads,
     }
 }
 
@@ -203,6 +222,7 @@ fn cached_needs_work(
     bar: &ContributionBar,
     observation: &PullObservation,
     persisted: &BTreeMap<u64, ContributionObservationRecord>,
+    read_heads: &BTreeMap<(ReadSubjectKind, String), CommitSha>,
 ) -> bool {
     let Some(port) = port else {
         return false;
@@ -223,24 +243,40 @@ fn cached_needs_work(
         trusted_bots: &[],
     };
     let mut active_outside = BTreeSet::new();
+    let mut non_outside_heads = BTreeSet::new();
     for pull in &observation.pulls {
         match classify_pull(&pull.raw, repository, bar, &ctx) {
             ContributionPullClass::Outside(candidate) => {
                 active_outside.insert(candidate.number);
-                if !observation_matches_candidate(
-                    persisted.get(&candidate.number),
-                    repository,
-                    &candidate,
-                    bar,
-                ) {
+                let existing = persisted.get(&candidate.number);
+                if !observation_matches_candidate(existing, repository, &candidate, bar)
+                    || existing.is_none_or(|rec| rec.check_run_id.is_none())
+                {
                     return true;
                 }
             }
             ContributionPullClass::Unresolved { .. } => return true,
-            _ => {}
+            ContributionPullClass::TodoOwned { .. }
+            | ContributionPullClass::DependencyBot { .. }
+            | ContributionPullClass::OwnAppBot { .. }
+            | ContributionPullClass::TrustedSameRepo { .. } => {
+                if let Some(sha) = &pull.head_sha {
+                    non_outside_heads.insert(sha.clone());
+                }
+            }
+            ContributionPullClass::Draft | ContributionPullClass::Settled { .. } => {}
         }
     }
-    persisted.keys().any(|pr| !active_outside.contains(pr))
+    if persisted.keys().any(|pr| !active_outside.contains(pr)) {
+        return true;
+    }
+    non_outside_heads.iter().any(|sha| {
+        !persisted.values().any(|rec| &rec.head_sha == sha)
+            && read_heads.get(&(
+                ReadSubjectKind::Contribution,
+                format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"),
+            )) != Some(sha)
+    })
 }
 
 fn observation_matches_candidate(
@@ -290,37 +326,42 @@ pub(crate) fn comparison_remote_url(
     }
 }
 
-/// Inputs for one outside-contribution observation and comparison pass.
+/// Inputs for one outside-contribution observation, comparison, and check pass.
 pub(crate) struct ContributionPassInputs<'a> {
     pub(crate) state: &'a RunnerState,
     pub(crate) considered: &'a Considered,
+    pub(crate) candidate: Option<&'a CommitSha>,
     pub(crate) repository: &'a str,
     pub(crate) pulls: &'a PullObservation,
     pub(crate) port: &'a dyn ContributionGitHub,
     pub(crate) read_token: Option<&'a str>,
     pub(crate) now: Timestamp,
+    pub(crate) clock: &'a dyn Fn() -> Timestamp,
 }
 
-/// Executes outside-contribution classification and checkout-free isolated
-/// comparison over the shared `PullObservation`, updating `contribution_observations`
-/// and `read_heads` (`ReadSubjectKind::Contribution`) and leaving unresolved or
-/// incomplete pull requests owed.
+/// Executes outside-contribution classification, checkout-free isolated
+/// comparison, and project-App check-run publication over the shared
+/// `PullObservation`, updating `contribution_observations` and `read_heads`
+/// (`ReadSubjectKind::Contribution`) and leaving unresolved or incomplete pull
+/// requests owed.
 pub(crate) fn pass(
     inputs: &ContributionPassInputs<'_>,
-    prepared: PreparedContributions,
+    mut prepared: PreparedContributions,
     trigger: &mut RoundTrigger<'_>,
 ) -> ContributionPassResult {
     let ContributionPassInputs {
         state,
         considered,
+        candidate,
         repository,
         pulls,
         port,
         read_token,
         now,
+        clock,
     } = *inputs;
     let project = &considered.project.slug;
-    let Some(bar) = prepared.bar else {
+    let Some(bar) = prepared.bar.take() else {
         return ContributionPassResult {
             completed: true,
             ..Default::default()
@@ -382,8 +423,8 @@ pub(crate) fn pass(
 
     for pull in &pulls.pulls {
         match classify_pull(&pull.raw, repository, &bar, &ctx) {
-            ContributionPullClass::Outside(candidate) => {
-                active_outside.insert(candidate.number, candidate);
+            ContributionPullClass::Outside(candidate_pr) => {
+                active_outside.insert(candidate_pr.number, candidate_pr);
             }
             ContributionPullClass::Unresolved { number, reason } => {
                 tracing::warn!(
@@ -397,14 +438,13 @@ pub(crate) fn pass(
                 } else {
                     trigger.owed.contributions_listing = true;
                 }
-                result.unresolved_pulls.push((number, reason));
+                result
+                    .unresolved_pull_shas
+                    .push((number, pull.head_sha.clone(), reason));
                 result.completed = false;
             }
             ContributionPullClass::Draft => {}
-            ContributionPullClass::Settled { .. } => {
-                // Terminal sources remain excluded and create no new obligation
-                // from post-adoption pushes alone.
-            }
+            ContributionPullClass::Settled { .. } => {}
             ContributionPullClass::TodoOwned { .. }
             | ContributionPullClass::DependencyBot { .. }
             | ContributionPullClass::OwnAppBot { .. }
@@ -417,28 +457,42 @@ pub(crate) fn pass(
     }
 
     // Prune durable coordinates for pull requests that left the active outside
-    // set (closed, merged, draft, settled, or moved into todo/trusted ownership).
-    for stale_pr in prepared.persisted.keys() {
-        if !active_outside.contains_key(stale_pr) {
-            if let Err(error) =
-                delete_contribution_observation(state, project, repository, *stale_pr)
-            {
-                tracing::warn!(
-                    event = "contribution_observation_prune_failed",
-                    project = %project,
-                    pull = stale_pr,
-                    error = %error
-                );
-                result.completed = false;
-            }
-            trigger.owed.contribution_pulls.remove(stale_pr);
+    // set and remember their SHAs so shared-SHA checks recompute.
+    let stale_prs: Vec<(u64, CommitSha)> = prepared
+        .persisted
+        .iter()
+        .filter(|(pr, _)| !active_outside.contains_key(pr))
+        .map(|(pr, rec)| (*pr, rec.head_sha.clone()))
+        .collect();
+    for (stale_pr, stale_sha) in stale_prs {
+        if let Err(error) = delete_contribution_observation(state, project, repository, stale_pr) {
+            tracing::warn!(
+                event = "contribution_observation_prune_failed",
+                project = %project,
+                pull = stale_pr,
+                error = %error
+            );
+            result.completed = false;
         }
+        prepared.persisted.remove(&stale_pr);
+        result.removed_shas.insert(stale_sha);
+        trigger.owed.contribution_pulls.remove(&stale_pr);
     }
-    let live_keys: BTreeSet<String> = active_outside.keys().map(u64::to_string).collect();
-    if let Ok(read_heads) = load_read_heads(state, project)
-        && read_heads_need_prune(&read_heads, ReadSubjectKind::Contribution, &live_keys)
-        && let Err(error) =
-            prune_read_heads(state, project, ReadSubjectKind::Contribution, &live_keys)
+
+    // Build live `read_heads` keys (both active outside PRs and active neutral heads).
+    let mut live_keys: BTreeSet<String> = active_outside.keys().map(u64::to_string).collect();
+    for sha in &result.non_outside_heads {
+        live_keys.insert(format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"));
+    }
+    if let Some(cand) = candidate {
+        live_keys.insert(format!("{NEUTRAL_HEAD_KEY_PREFIX}{cand}"));
+    }
+    if read_heads_need_prune(
+        &prepared.read_heads,
+        ReadSubjectKind::Contribution,
+        &live_keys,
+    ) && let Err(error) =
+        prune_read_heads(state, project, ReadSubjectKind::Contribution, &live_keys)
     {
         tracing::warn!(
             event = "contribution_read_heads_prune_failed",
@@ -447,47 +501,79 @@ pub(crate) fn pass(
         );
     }
 
-    if active_outside.is_empty() {
-        trigger.owed.contribution_pulls.clear();
-        return result;
+    // Determine which outside PRs need fresh isolated comparison:
+    // - new, changed digest, or explicitly owed PRs;
+    // - any failing sibling PR sharing a SHA with a changed/removed/missing-check PR,
+    //   so per-SHA aggregation always reports exact deterministic misses.
+    let mut needs_compare: BTreeSet<u64> = BTreeSet::new();
+    let mut dirty_shas: BTreeSet<CommitSha> = result.removed_shas.clone();
+    for (pull_number, cand_pr) in &active_outside {
+        let existing = prepared.persisted.get(pull_number);
+        let explicitly_owed = trigger.owed.contribution_pulls.contains(pull_number);
+        let missing_check_for_fail =
+            existing.is_some_and(|rec| !rec.bar_passed && rec.check_run_id.is_none());
+        if explicitly_owed
+            || missing_check_for_fail
+            || !observation_matches_candidate(existing, repository, cand_pr, &bar)
+        {
+            needs_compare.insert(*pull_number);
+            dirty_shas.insert(cand_pr.head.clone());
+        }
+    }
+    for (pull_number, cand_pr) in &active_outside {
+        if dirty_shas.contains(&cand_pr.head)
+            && prepared
+                .persisted
+                .get(pull_number)
+                .is_some_and(|rec| !rec.bar_passed)
+        {
+            needs_compare.insert(*pull_number);
+        }
     }
 
-    let remote_url = match comparison_remote_url(&considered.project.root, repository) {
-        Ok(url) => url,
-        Err(error) => {
-            tracing::warn!(
-                event = "contribution_remote_unresolved",
-                project = %project,
-                error = %error
-            );
-            trigger
-                .owed
-                .contribution_pulls
-                .extend(active_outside.keys().copied());
-            result
-                .incomplete_pulls
-                .extend(active_outside.keys().copied());
-            result.completed = false;
-            return result;
+    let remote_url = if needs_compare.is_empty() {
+        None
+    } else {
+        match comparison_remote_url(&considered.project.root, repository) {
+            Ok(url) => Some(url),
+            Err(error) => {
+                tracing::warn!(
+                    event = "contribution_remote_unresolved",
+                    project = %project,
+                    error = %error
+                );
+                for pr in &needs_compare {
+                    if let Some(cand_pr) = active_outside.get(pr) {
+                        result
+                            .incomplete_pull_shas
+                            .insert(*pr, cand_pr.head.clone());
+                    }
+                    trigger.owed.contribution_pulls.insert(*pr);
+                }
+                result.completed = false;
+                None
+            }
         }
     };
 
     let mut head_records: Vec<(String, CommitSha)> = Vec::new();
-    for (pull_number, candidate) in active_outside {
-        let existing = prepared.persisted.get(&pull_number);
-        let explicitly_owed = trigger.owed.contribution_pulls.contains(&pull_number);
-        if !explicitly_owed
-            && observation_matches_candidate(existing, repository, &candidate, &bar)
-            && let Some(record) = existing
-        {
-            result.unchanged.push(record.clone());
+    let mut current_records = prepared.persisted;
+    for (pull_number, cand_pr) in active_outside {
+        if !needs_compare.contains(&pull_number) {
+            if let Some(record) = current_records.get(&pull_number) {
+                result.unchanged.push(record.clone());
+            }
             continue;
         }
-
+        let Some(remote_url) = remote_url.as_deref() else {
+            continue;
+        };
+        let existing = current_records.get(&pull_number);
+        let cand_head = cand_pr.head.clone();
         match compare_candidate(
-            &remote_url,
+            remote_url,
             repository,
-            candidate,
+            cand_pr,
             &bar,
             read_token,
             ComparisonLimits::default(),
@@ -508,16 +594,11 @@ pub(crate) fn pass(
                     source_url: compared.candidate.source_url.clone(),
                     contributor_login: compared.candidate.contributor_login.clone(),
                     bar_passed: compared.evaluation.passed(),
-                    // Preserve check_run_id on the same head so Task 7 updates
-                    // the existing check run rather than creating duplicates.
                     check_run_id: if same_head {
                         existing.and_then(|prev| prev.check_run_id)
                     } else {
                         None
                     },
-                    // Preserve confirmed offer coordinates only when the full
-                    // comparison digest is unchanged; any fresh digest
-                    // invalidates earlier offers.
                     offer_id: if same_digest {
                         existing.and_then(|prev| prev.offer_id.clone())
                     } else {
@@ -553,11 +634,12 @@ pub(crate) fn pass(
                         error = %error
                     );
                     trigger.owed.contribution_pulls.insert(pull_number);
-                    result.incomplete_pulls.insert(pull_number);
+                    result.incomplete_pull_shas.insert(pull_number, cand_head);
                     result.completed = false;
                     continue;
                 }
                 head_records.push((pull_number.to_string(), compared.comparison.head.clone()));
+                current_records.insert(pull_number, record);
                 trigger.owed.contribution_pulls.remove(&pull_number);
                 result.compared.push(compared);
             }
@@ -569,7 +651,7 @@ pub(crate) fn pass(
                     error = %error
                 );
                 trigger.owed.contribution_pulls.insert(pull_number);
-                result.incomplete_pulls.insert(pull_number);
+                result.incomplete_pull_shas.insert(pull_number, cand_head);
                 result.completed = false;
             }
         }
@@ -588,6 +670,22 @@ pub(crate) fn pass(
             );
         }
     }
+
+    // Publish aggregated `instrukt/contribution-bar` check runs on outside heads
+    // and one `neutral` run on each new inapplicable project head.
+    let check_ctx = CheckPublishContext {
+        state,
+        project,
+        repository,
+        identity: &identity,
+        port,
+        candidate,
+        read_heads: &prepared.read_heads,
+        now,
+        clock,
+    };
+    let checks_ok = _checks::publish_checks(&check_ctx, &result, &mut current_records);
+    result.completed &= checks_ok;
 
     result
 }

@@ -205,6 +205,7 @@ pub(super) fn github_pass(
         cx,
         state,
         considered,
+        observed.candidate.as_ref(),
         &repository,
         candidate_obs.contributions_raw_route_ready,
         trigger,
@@ -500,6 +501,7 @@ pub(super) fn github_pass(
                 let pass_inputs = crate::contributions::ContributionPassInputs {
                     state,
                     considered,
+                    candidate: observed.candidate.as_ref(),
                     repository: &repository,
                     pulls,
                     port,
@@ -507,6 +509,7 @@ pub(super) fn github_pass(
                         .as_deref()
                         .map(instrukt_core::github::Credential::token),
                     now,
+                    clock,
                 };
                 let pass_result =
                     crate::contributions::pass(&pass_inputs, prepared_contributions, trigger);
@@ -540,8 +543,17 @@ fn load_cached_checks(
     repository: &str,
     commit: &CommitSha,
     reviewer: Option<&instrukt_core::github::Bot>,
+    contribution_bar: Option<ci::ContributionBarIdentity>,
 ) -> Option<ci::CommitChecks> {
-    match ci::cached_commit_checks(state, project, api_url, repository, commit, reviewer) {
+    match ci::cached_commit_checks_with_bar(
+        state,
+        project,
+        api_url,
+        repository,
+        commit,
+        reviewer,
+        contribution_bar,
+    ) {
         Ok(cached) => cached,
         Err(error) => {
             tracing::warn!(
@@ -562,16 +574,16 @@ fn load_cached_candidate_checks(
     repository: &str,
     commit: &CommitSha,
     canonical_branch: &str,
-    reviewer: Option<&ci::ReviewerIdentity>,
+    filter: ci::CachedCheckFilter<'_>,
 ) -> Option<ci::CandidateChecks> {
-    match ci::cached_candidate_checks(
+    match ci::cached_candidate_checks_filtered(
         state,
         project,
         api_url,
         repository,
         commit,
         canonical_branch,
-        reviewer,
+        filter,
     ) {
         Ok(cached) => cached,
         Err(error) => {
@@ -712,6 +724,41 @@ fn ci_read(
         (None, None)
     };
     let reviewer_bot = reviewer.as_ref().map(|r| &r.bot);
+    // On a project opted in to outside contributions, resolve the verified
+    // project App ID locally so CI separates ONLY that App's
+    // `instrukt/contribution-bar` check run across candidate, canonical, and
+    // dependency heads (`integration-gate`, "Candidate and verification").
+    let contribution_bar = if considered.contributions.is_admitted() {
+        let Some(port) = &cx.wiring.contributions else {
+            trigger.owed.ci_commits.extend(wanted);
+            tracing::warn!(
+                event = "contributions_unavailable",
+                project = %project.slug,
+                cause = "work's outside-contribution capability unavailable"
+            );
+            return false;
+        };
+        match port.project_identity() {
+            Ok(identity) => Some(ci::ContributionBarIdentity {
+                app_id: identity.project_app_id,
+            }),
+            Err(error) => {
+                trigger.owed.ci_commits.extend(wanted);
+                tracing::warn!(
+                    event = "contributions_identity_unreadable",
+                    project = %project.slug,
+                    error = %error
+                );
+                return false;
+            }
+        }
+    } else {
+        None
+    };
+    let check_filter = ci::CachedCheckFilter {
+        reviewer: reviewer.as_ref(),
+        contribution_bar,
+    };
 
     if wanted.is_empty() {
         // Even with zero GitHub CI reads owed, a local gate change (revised
@@ -725,7 +772,7 @@ fn ci_read(
                 repository,
                 cand,
                 &observed.canonical_branch,
-                reviewer.as_ref(),
+                check_filter,
             )
         {
             let cached_head = head.as_ref().and_then(|main_head| {
@@ -736,6 +783,7 @@ fn ci_read(
                     repository,
                     main_head,
                     reviewer_bot,
+                    contribution_bar,
                 )
                 .map(|c| c.state)
             });
@@ -746,18 +794,24 @@ fn ci_read(
                         automatic_review: true,
                         needs_work,
                         status: cached_cand.checks.review_status.clone(),
+                        contribution_bar_required: contribution_bar.is_some(),
+                        contribution_bar_state: cached_cand.checks.bar_state,
                     }),
                     Err(error) => {
                         tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
                         return false;
                     }
                 },
-                None => gate_hold.map(|hold| ci::ReviewGate {
-                    gate_hold: Some(hold),
-                    automatic_review: false,
-                    needs_work: false,
-                    status: None,
-                }),
+                None => {
+                    (gate_hold.is_some() || contribution_bar.is_some()).then_some(ci::ReviewGate {
+                        gate_hold,
+                        automatic_review: false,
+                        needs_work: false,
+                        status: None,
+                        contribution_bar_required: contribution_bar.is_some(),
+                        contribution_bar_state: cached_cand.checks.bar_state,
+                    })
+                }
             };
             for event in ci::events(
                 &project.slug,
@@ -793,6 +847,7 @@ fn ci_read(
             repository,
             main_head,
             reviewer_bot,
+            contribution_bar,
         ) {
             Some(cached) => cached_head_state = Some(cached.state),
             None => {
@@ -831,6 +886,9 @@ fn ci_read(
     .with_meter(cx.meter);
     if let Some(reviewer) = reviewer.clone() {
         client = client.with_reviewer(reviewer);
+    }
+    if let Some(bar) = contribution_bar {
+        client = client.with_contribution_bar(bar);
     }
     if let Some(cand) = candidate.as_ref()
         && wanted.contains(cand)
@@ -909,7 +967,7 @@ fn ci_read(
                     repository,
                     cand,
                     &observed.canonical_branch,
-                    reviewer.as_ref(),
+                    check_filter,
                 )
             } else {
                 None
@@ -929,6 +987,8 @@ fn ci_read(
                             automatic_review: true,
                             needs_work,
                             status: read.review_status.clone(),
+                            contribution_bar_required: contribution_bar.is_some(),
+                            contribution_bar_state: read.bar_state,
                         }),
                         Err(error) => {
                             tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
@@ -936,12 +996,16 @@ fn ci_read(
                         }
                     }
                 }
-                _ => gate_hold.map(|hold| ci::ReviewGate {
-                    gate_hold: Some(hold),
-                    automatic_review: false,
-                    needs_work: false,
-                    status: None,
-                }),
+                (_, _, read) => {
+                    (gate_hold.is_some() || contribution_bar.is_some()).then_some(ci::ReviewGate {
+                        gate_hold,
+                        automatic_review: false,
+                        needs_work: false,
+                        status: None,
+                        contribution_bar_required: contribution_bar.is_some(),
+                        contribution_bar_state: read.and_then(|r| r.bar_state),
+                    })
+                }
             };
             let candidate_decision =
                 candidate

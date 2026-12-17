@@ -29,6 +29,7 @@ mod _requirements;
 
 pub use _requirements::{
     CandidateChecks, CandidateRequirements, ReviewerIdentity, cached_candidate_checks,
+    cached_candidate_checks_filtered,
 };
 
 use instrukt_core::ids::{CommitSha, ProjectSlug};
@@ -64,7 +65,35 @@ impl CiState {
     }
 }
 
-/// What the candidate's review and local gate holds say of its result.
+/// Verified project App identity whose `instrukt/contribution-bar` check run
+/// is separated from ordinary CI evidence (`integration-gate`,
+/// `outside-contributions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContributionBarIdentity {
+    pub app_id: u64,
+}
+
+/// Observed standing of the verified project App's `instrukt/contribution-bar`
+/// check run on a commit, kept distinct from ordinary CI checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContributionBarState {
+    /// Latest verified project-App bar run completed `success` or `neutral`.
+    Satisfied,
+    /// Latest verified project-App bar run completed with a failing conclusion.
+    Failed,
+    /// Latest verified project-App bar run is queued, in progress, or skipped.
+    Pending,
+}
+
+/// Filter identities applied consistently to live and cached CI reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CachedCheckFilter<'a> {
+    pub reviewer: Option<&'a ReviewerIdentity>,
+    pub contribution_bar: Option<ContributionBarIdentity>,
+}
+
+/// What the candidate's review, local gate holds, and contribution-bar check
+/// say of its result.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewGate {
     /// Local gate hold (revised change request or unsatisfied pull-request
@@ -76,6 +105,12 @@ pub struct ReviewGate {
     pub needs_work: bool,
     /// The state of the reviewer bot's review status the commit carries.
     pub status: Option<String>,
+    /// Whether outside contribution intake is opted in for this project and
+    /// requires verified project-App bar evidence before promotion.
+    pub contribution_bar_required: bool,
+    /// Observed verified project-App `instrukt/contribution-bar` standing on
+    /// this candidate commit.
+    pub contribution_bar_state: Option<ContributionBarState>,
 }
 
 /// The candidate's observed CI state, canonical-branch requirement standing,
@@ -123,6 +158,17 @@ pub fn candidate_result(
                 Some(_) => {}
             }
         }
+    }
+    if candidate == CiState::Red {
+        return Some(CiResult::Failure);
+    }
+    if let Some(review) = review
+        && review.contribution_bar_required
+        && review.contribution_bar_state != Some(ContributionBarState::Satisfied)
+    {
+        // Missing, unresolved, or failing project-App contribution-bar evidence
+        // holds promotion independently of CI without hiding genuine red CI.
+        return None;
     }
     match (candidate, requirements, canonical_head) {
         (CiState::Red, _, _) => Some(CiResult::Failure),
@@ -333,6 +379,9 @@ pub struct CommitChecks {
     /// On a project that opted in, the state of the reviewer bot's review
     /// status the commit carries.
     pub review_status: Option<String>,
+    /// On a project that opted in to outside contributions, the verified
+    /// project App's `instrukt/contribution-bar` check standing separated from CI.
+    pub bar_state: Option<ContributionBarState>,
 }
 
 /// One commit's raw reduced status and check-run evidence alongside its
@@ -377,7 +426,8 @@ pub(crate) fn load_validators(
                  WHERE project = ?1
                    AND substr(request, 1, length(?2)) != ?2
                    AND substr(request, 1, length(?3)) != ?3
-                   AND substr(request, 1, length(?4)) != ?4",
+                   AND substr(request, 1, length(?4)) != ?4
+                   AND substr(request, 1, length(?5)) != ?5",
             )
             .map_err(&sql)?;
         let answers = statement
@@ -387,6 +437,7 @@ pub(crate) fn load_validators(
                     crate::validators::MENTIONS_PREFIX,
                     crate::validators::REVIEW_PREFIX,
                     crate::validators::COREVIEW_PREFIX,
+                    crate::validators::CONTRIBUTIONS_PREFIX,
                 ],
                 |row| {
                     Ok((
@@ -430,6 +481,50 @@ pub(crate) enum StatusRoute {
     Listing,
 }
 
+/// Separates ONLY check runs named `instrukt/contribution-bar` published by
+/// the verified project App (`bar.app_id`) from ordinary CI check runs.
+/// Same-name runs from any other App and unrelated contexts from the same App
+/// stay in ordinary CI.
+pub fn separate_contribution_bar(
+    checks: &CheckRuns,
+    bar: Option<ContributionBarIdentity>,
+) -> (CheckRuns, Option<ContributionBarState>) {
+    let Some(bar) = bar else {
+        return (checks.clone(), None);
+    };
+    let mut ci_runs = Vec::with_capacity(checks.check_runs.len());
+    let mut latest_bar: Option<(u64, usize, &CheckRun)> = None;
+    for (idx, run) in checks.check_runs.iter().enumerate() {
+        if run.name == crate::contributions::CONTRIBUTION_BAR_CHECK_NAME
+            && run.app_id() == Some(bar.app_id)
+        {
+            let replace = latest_bar
+                .is_none_or(|(prev_id, prev_idx, _)| (run.id, idx) >= (prev_id, prev_idx));
+            if replace {
+                latest_bar = Some((run.id, idx, run));
+            }
+        } else {
+            ci_runs.push(run.clone());
+        }
+    }
+    let bar_state = latest_bar.map(|(_, _, run)| {
+        if run.attests_execution() {
+            ContributionBarState::Satisfied
+        } else if run.failed() {
+            ContributionBarState::Failed
+        } else {
+            ContributionBarState::Pending
+        }
+    });
+    (
+        CheckRuns {
+            total_count: ci_runs.len(),
+            check_runs: ci_runs,
+        },
+        bar_state,
+    )
+}
+
 /// Shared status + check-run page walk for one commit (`base` =
 /// `{api_url}/repos/{repository}/commits/{commit}`), parameterized over how a
 /// single page URL is fetched (`Some(body)` when available, `None` when absent
@@ -439,6 +534,7 @@ pub(crate) fn walk_commit_checks(
     base: &str,
     status_route: StatusRoute,
     reviewer: Option<&instrukt_core::github::Bot>,
+    contribution_bar: Option<ContributionBarIdentity>,
     mut fetch_page: impl FnMut(&str) -> Result<Option<String>, CiError>,
 ) -> Result<Option<CommitEvidence>, CiError> {
     let (status, review_status) = match status_route {
@@ -488,21 +584,23 @@ pub(crate) fn walk_commit_checks(
         checks.check_runs.extend(next.check_runs);
         page += 1;
     }
-    let failed_checks = checks
+    let (ci_checks, bar_state) = separate_contribution_bar(&checks, contribution_bar);
+    let failed_checks = ci_checks
         .check_runs
         .iter()
         .filter(|run| run.failed())
         .cloned()
         .collect();
-    let state = classify(&status, &checks);
+    let state = classify(&status, &ci_checks);
     Ok(Some(CommitEvidence {
         checks: CommitChecks {
             state,
             failed_checks,
             review_status,
+            bar_state,
         },
         status,
-        runs: checks,
+        runs: ci_checks,
     }))
 }
 
@@ -517,6 +615,20 @@ pub fn cached_commit_checks(
     commit: &CommitSha,
     reviewer: Option<&instrukt_core::github::Bot>,
 ) -> Result<Option<CommitChecks>, CiError> {
+    cached_commit_checks_with_bar(state, project, api_url, repository, commit, reviewer, None)
+}
+
+/// Lock-free read of a commit's previously cached CI state with optional
+/// verified project-App `instrukt/contribution-bar` separation.
+pub fn cached_commit_checks_with_bar(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    api_url: &str,
+    repository: &str,
+    commit: &CommitSha,
+    reviewer: Option<&instrukt_core::github::Bot>,
+    contribution_bar: Option<ContributionBarIdentity>,
+) -> Result<Option<CommitChecks>, CiError> {
     let validators = load_validators(state, project)?;
     let base = format!(
         "{}/repos/{repository}/commits/{commit}",
@@ -527,10 +639,12 @@ pub fn cached_commit_checks(
     } else {
         StatusRoute::Combined
     };
-    Ok(walk_commit_checks(&base, route, reviewer, |url| {
-        Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-    })?
-    .map(|evidence| evidence.checks))
+    Ok(
+        walk_commit_checks(&base, route, reviewer, contribution_bar, |url| {
+            Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
+        })?
+        .map(|evidence| evidence.checks),
+    )
 }
 
 /// Replaces `project`'s validators and poll deferral in one transaction,
@@ -609,6 +723,10 @@ pub struct CiClient<'a> {
     /// On a project that opted in, the reviewer identity: statuses are read as
     /// a listing and its review status is set apart and delegated.
     pub(crate) reviewer: Option<ReviewerIdentity>,
+    /// On a project that opted in to outside contributions, the verified
+    /// project App identity whose `instrukt/contribution-bar` check run is
+    /// separated from CI.
+    pub(crate) contribution_bar: Option<ContributionBarIdentity>,
     /// Active candidate commit and its canonical branch when candidate
     /// requirements must be observed in this read.
     candidate: Option<(CommitSha, String)>,
@@ -630,6 +748,7 @@ impl<'a> CiClient<'a> {
             state,
             project,
             reviewer: None,
+            contribution_bar: None,
             candidate: None,
             meter: None,
         }
@@ -639,6 +758,13 @@ impl<'a> CiClient<'a> {
     /// status apart, as on a project that opted in to automatic review.
     pub fn with_reviewer(mut self, reviewer: ReviewerIdentity) -> Self {
         self.reviewer = Some(reviewer);
+        self
+    }
+
+    /// Separates the verified project App's `instrukt/contribution-bar` check
+    /// run from CI evidence on opted-in projects.
+    pub fn with_contribution_bar(mut self, bar: ContributionBarIdentity) -> Self {
+        self.contribution_bar = Some(bar);
         self
     }
 
@@ -685,9 +811,13 @@ impl<'a> CiClient<'a> {
                 "{}/repos/{}/commits/{commit}",
                 self.api_url, self.repository
             );
-            match walk_commit_checks(&base, status_route, reviewer_bot, |url| {
-                self.get(url, &mut validators, &mut interval).map(Some)
-            }) {
+            match walk_commit_checks(
+                &base,
+                status_route,
+                reviewer_bot,
+                self.contribution_bar,
+                |url| self.get(url, &mut validators, &mut interval).map(Some),
+            ) {
                 Ok(Some(evidence)) => {
                     states.push(evidence.checks.clone());
                     if is_candidate {
@@ -1380,6 +1510,8 @@ mod tests {
             automatic_review: true,
             needs_work,
             status: status.map(str::to_owned),
+            contribution_bar_required: false,
+            contribution_bar_state: None,
         }
     }
 
@@ -1391,6 +1523,8 @@ mod tests {
             automatic_review: false,
             needs_work: false,
             status: Some("success".into()),
+            contribution_bar_required: false,
+            contribution_bar_state: None,
         };
         assert_eq!(
             candidate_result(
@@ -1406,6 +1540,8 @@ mod tests {
             automatic_review: false,
             needs_work: false,
             status: Some("success".into()),
+            contribution_bar_required: false,
+            contribution_bar_state: None,
         };
         assert_eq!(
             candidate_result(

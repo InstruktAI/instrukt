@@ -287,6 +287,22 @@ impl FakeGitHub {
         Ok(())
     }
 
+    /// Updates the Markdown body of issue or pull request `number` and bumps `updated_at`.
+    pub fn set_issue_body(&self, repo: &str, number: u64, body: &str) -> Result<()> {
+        let mut state = self.lock()?;
+        let now = state.now();
+        let issue = state
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid(
+                "set_issue_body: missing or invalid issue number",
+            ))?;
+        issue.body = body.to_owned();
+        issue.updated_at = now;
+        Ok(())
+    }
+
     /// Makes `login` show on GitHub as an account of `kind`
     /// (`Organization` or `User`).
     pub fn set_account(&self, login: &str, kind: &str) -> Result<&Self> {

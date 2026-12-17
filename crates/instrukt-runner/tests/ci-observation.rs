@@ -617,3 +617,277 @@ fn cached_candidate_checks_satisfies_when_commit_rules_and_app_pages_are_complet
     assert_eq!(complete.requirements, CandidateRequirements::Satisfied);
     Ok(())
 }
+
+#[test]
+fn contribution_bar_separation_preserves_ci_no_ci_namesakes_and_unresolved_hold()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+
+    use instrukt_runner::ci::{
+        CachedCheckFilter, CandidateRequirements, CiState, ContributionBarIdentity,
+        ContributionBarState, ReviewGate, cached_candidate_checks_filtered, candidate_result,
+    };
+    use instrukt_runner::contributions::CONTRIBUTION_BAR_CHECK_NAME;
+
+    let project_app = ContributionBarIdentity { app_id: 1 };
+    let filter = CachedCheckFilter {
+        reviewer: None,
+        contribution_bar: Some(project_app),
+    };
+
+    // 1. Bar-only neutral from verified project App: supplies NO CI (`NothingReported`),
+    //    delegates ONLY the project-App-pinned bar requirement -> `NoCi` on clean main.
+    let fx = CachedCandidateFixture::new()?;
+    let base = fx.base();
+    fx.validators.save(
+        &fx.project,
+        &BTreeMap::from([
+            (
+                format!("{base}/statuses?per_page=100&page=1"),
+                CachedCandidateFixture::cached("[]".into()),
+            ),
+            (
+                format!("{base}/check-runs"),
+                CachedCandidateFixture::cached(
+                    serde_json::json!({
+                        "total_count": 1,
+                        "check_runs": [{
+                            "id": 100,
+                            "name": CONTRIBUTION_BAR_CHECK_NAME,
+                            "status": "completed",
+                            "conclusion": "neutral",
+                            "app": {"id": 1}
+                        }]
+                    })
+                    .to_string(),
+                ),
+            ),
+            (
+                format!(
+                    "{}/repos/{}/branches/release%2F1.0",
+                    CachedCandidateFixture::API,
+                    CachedCandidateFixture::REPO
+                ),
+                CachedCandidateFixture::cached(
+                    serde_json::json!({
+                        "protected": true,
+                        "protection": {
+                            "enabled": true,
+                            "required_status_checks": {
+                                "enforcement_level": "everyone",
+                                "contexts": [],
+                                "checks": [{"context": CONTRIBUTION_BAR_CHECK_NAME, "app_id": 1}]
+                            }
+                        }
+                    })
+                    .to_string(),
+                ),
+            ),
+            (
+                format!(
+                    "{}/repos/{}/rules/branches/release%2F1.0?per_page=100&page=1",
+                    CachedCandidateFixture::API,
+                    CachedCandidateFixture::REPO
+                ),
+                CachedCandidateFixture::cached("[]".into()),
+            ),
+        ]),
+    )?;
+    let bar_only = cached_candidate_checks_filtered(
+        &fx.state,
+        &fx.project,
+        CachedCandidateFixture::API,
+        CachedCandidateFixture::REPO,
+        &fx.sha,
+        CachedCandidateFixture::BRANCH,
+        filter,
+    )?
+    .ok_or("bar-only cache")?;
+    assert_eq!(bar_only.checks.state, CiState::NothingReported);
+    assert_eq!(
+        bar_only.checks.bar_state,
+        Some(ContributionBarState::Satisfied)
+    );
+    assert_eq!(bar_only.requirements, CandidateRequirements::NoneRequired);
+    let gate = ReviewGate {
+        contribution_bar_required: true,
+        contribution_bar_state: bar_only.checks.bar_state,
+        ..ReviewGate::default()
+    };
+    assert_eq!(
+        candidate_result(
+            bar_only.checks.state,
+            Some(CiState::NothingReported),
+            Some(&gate),
+            bar_only.requirements,
+        ),
+        Some(CiResult::NoCi)
+    );
+
+    // 2. Genuine CI failure still reports Red/Failure even when project-App bar is pending.
+    fx.validators.save(
+        &fx.project,
+        &BTreeMap::from([(
+            format!("{base}/check-runs"),
+            CachedCandidateFixture::cached(
+                serde_json::json!({
+                    "total_count": 2,
+                    "check_runs": [
+                        {
+                            "id": 101,
+                            "name": CONTRIBUTION_BAR_CHECK_NAME,
+                            "status": "in_progress",
+                            "conclusion": null,
+                            "app": {"id": 1}
+                        },
+                        {
+                            "id": 102,
+                            "name": "ci/unit-tests",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "app": {"id": 999}
+                        }
+                    ]
+                })
+                .to_string(),
+            ),
+        )]),
+    )?;
+    let genuine_red = cached_candidate_checks_filtered(
+        &fx.state,
+        &fx.project,
+        CachedCandidateFixture::API,
+        CachedCandidateFixture::REPO,
+        &fx.sha,
+        CachedCandidateFixture::BRANCH,
+        filter,
+    )?
+    .ok_or("red cache")?;
+    assert_eq!(genuine_red.checks.state, CiState::Red);
+    assert_eq!(
+        genuine_red.checks.bar_state,
+        Some(ContributionBarState::Pending)
+    );
+    assert_eq!(genuine_red.checks.failed_checks.len(), 1);
+    assert_eq!(genuine_red.checks.failed_checks[0].name, "ci/unit-tests");
+    let pending_bar_gate = ReviewGate {
+        contribution_bar_required: true,
+        contribution_bar_state: genuine_red.checks.bar_state,
+        ..ReviewGate::default()
+    };
+    assert_eq!(
+        candidate_result(
+            genuine_red.checks.state,
+            Some(CiState::Green),
+            Some(&pending_bar_gate),
+            genuine_red.requirements,
+        ),
+        Some(CiResult::Failure)
+    );
+
+    // 3. Same-name check run from a DIFFERENT App is NOT separated (stays normal CI)
+    //    and does NOT satisfy project-App bar_state (holds green candidate).
+    // 4. Unrelated context from the SAME project App is NOT separated (stays normal CI).
+    fx.validators.save(
+        &fx.project,
+        &BTreeMap::from([
+            (
+                format!("{base}/check-runs"),
+                CachedCandidateFixture::cached(
+                    serde_json::json!({
+                        "total_count": 2,
+                        "check_runs": [
+                            {
+                                "id": 201,
+                                "name": CONTRIBUTION_BAR_CHECK_NAME,
+                                "status": "completed",
+                                "conclusion": "success",
+                                "app": {"id": 555}
+                            },
+                            {
+                                "id": 202,
+                                "name": "project-lint",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "app": {"id": 1}
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ),
+            ),
+            (
+                format!(
+                    "{}/repos/{}/branches/release%2F1.0",
+                    CachedCandidateFixture::API,
+                    CachedCandidateFixture::REPO
+                ),
+                CachedCandidateFixture::cached(
+                    serde_json::json!({
+                        "protected": true,
+                        "protection": {
+                            "enabled": true,
+                            "required_status_checks": {
+                                "enforcement_level": "everyone",
+                                "contexts": [],
+                                "checks": [
+                                    {"context": CONTRIBUTION_BAR_CHECK_NAME, "app_id": 555},
+                                    {"context": "project-lint", "app_id": 1},
+                                    {"context": CONTRIBUTION_BAR_CHECK_NAME, "app_id": 1}
+                                ]
+                            }
+                        }
+                    })
+                    .to_string(),
+                ),
+            ),
+        ]),
+    )?;
+    let namesake_and_unrelated = cached_candidate_checks_filtered(
+        &fx.state,
+        &fx.project,
+        CachedCandidateFixture::API,
+        CachedCandidateFixture::REPO,
+        &fx.sha,
+        CachedCandidateFixture::BRANCH,
+        filter,
+    )?
+    .ok_or("namesake cache")?;
+    assert_eq!(namesake_and_unrelated.checks.state, CiState::Green);
+    assert_eq!(namesake_and_unrelated.checks.bar_state, None);
+    assert_eq!(
+        namesake_and_unrelated.requirements,
+        CandidateRequirements::Satisfied,
+        "other-App namesake and same-App unrelated context stay normal CI requirements"
+    );
+    // 5. Unresolved bar on a green candidate holds promotion (`None`) until project App reports.
+    let unresolved_gate = ReviewGate {
+        contribution_bar_required: true,
+        contribution_bar_state: None,
+        ..ReviewGate::default()
+    };
+    assert_eq!(
+        candidate_result(
+            namesake_and_unrelated.checks.state,
+            Some(CiState::Green),
+            Some(&unresolved_gate),
+            namesake_and_unrelated.requirements,
+        ),
+        None
+    );
+    let satisfied_gate = ReviewGate {
+        contribution_bar_required: true,
+        contribution_bar_state: Some(ContributionBarState::Satisfied),
+        ..ReviewGate::default()
+    };
+    assert_eq!(
+        candidate_result(
+            namesake_and_unrelated.checks.state,
+            Some(CiState::Green),
+            Some(&satisfied_gate),
+            namesake_and_unrelated.requirements,
+        ),
+        Some(CiResult::Success)
+    );
+    Ok(())
+}

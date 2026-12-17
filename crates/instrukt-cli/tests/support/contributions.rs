@@ -1,0 +1,298 @@
+//! Shared CLI boundary fixture for outside contribution intake and adoption
+//! (`UC-OC1`, `UC-OC2`, `UC-CA1`, `UC-CA2`, `UC-CA3`).
+//!
+//! Wires an isolated `TestEnv`, loopback `FakeGitHub`, loopback OpenAI-compatible
+//! model server, `FakeRuntime`, bare Git remote (`origin`), and real `instrukt tick`
+//! execution without touching live `~/.instrukt` or the installed binary.
+
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use assert_cmd::assert::Assert;
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use instrukt_core::home::Home;
+use serde_json::{Value, json};
+
+use crate::common::github::{FakeGitHub, PullSeed};
+use crate::common::{Repo, TestEnv};
+use crate::fixtures::documented::sync;
+use crate::fixtures::runtime::FakeRuntime;
+
+pub const REPOSITORY: &str = "acme/contrib-demo";
+pub const PROJECT_APP: u64 = 1;
+
+/// Loopback OpenAI-compatible model endpoint recording every received request.
+pub struct StubModelServer {
+    port: u16,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop_tx: mpsc::Sender<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StubModelServer {
+    pub fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        let server = Arc::new(
+            tiny_http::Server::http("127.0.0.1:0")
+                .map_err(|err| format!("bind stub model server: {err}"))?,
+        );
+        let port = server
+            .server_addr()
+            .to_ip()
+            .ok_or("stub model server missing IP")?
+            .port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let reqs_bg = Arc::clone(&requests);
+        let server_bg = Arc::clone(&server);
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            loop {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                match server_bg.recv_timeout(Duration::from_millis(25)) {
+                    Ok(Some(mut req)) => {
+                        let mut raw = String::new();
+                        let _ = req.as_reader().read_to_string(&mut raw);
+                        let body = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                        if let Ok(mut guard) = reqs_bg.lock() {
+                            guard.push(body);
+                        }
+                        let resp = tiny_http::Response::from_data(Vec::new()).with_status_code(500);
+                        let _ = req.respond(resp);
+                    }
+                    Ok(None) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            port,
+            requests,
+            stop_tx,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.port)
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.requests.lock().map(|r| r.len()).unwrap_or(0)
+    }
+}
+
+impl Drop for StubModelServer {
+    fn drop(&mut self) {
+        let _ = self.stop_tx.send(());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Shared opted-in project fixture for outside contributions (`UC-OC1`, `UC-OC2`,
+/// `UC-CA1`, `UC-CA2`, `UC-CA3`).
+pub struct ContributionProject {
+    pub env: TestEnv,
+    pub github: FakeGitHub,
+    pub model: StubModelServer,
+    pub repo: Repo,
+    pub rt: FakeRuntime,
+}
+
+impl ContributionProject {
+    /// Creates an opted-in project with a synthetic contribution bar, bare Git
+    /// `origin`, project App grants, loopback model endpoint, and `FakeRuntime`.
+    pub fn opted_in(
+        todos: bool,
+        max_changed_bytes: u64,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut env = TestEnv::new();
+        let github = crate::common::github::start();
+        github.add_repo(REPOSITORY)?;
+        github.set_installation_permissions(
+            PROJECT_APP,
+            json!({
+                "contents": "read",
+                "checks": "write",
+                "statuses": "read",
+                "issues": "write",
+                "pull_requests": "write",
+                "metadata": "read"
+            }),
+        )?;
+        let model = StubModelServer::start()?;
+        let rt = FakeRuntime::new(&env, "rt", false);
+
+        let home = Home::at_user_home(env.home().to_path_buf());
+        let local_machine = instrukt_core::machine::machine_id(&home)?;
+        let notify = format!(
+            "  notify: >-\n    sh -c 'printf \"%s\\n\" \"$1\" >> \"$0\"' '{}'\n",
+            rt.state_dir().join("notifications").display()
+        );
+        let nats = env.nats_declaration();
+        let global_yaml = format!(
+            concat!(
+                "schema_version: {schema}\n",
+                "ticks: off\n",
+                "runner:\n",
+                "  runtime: t3\n",
+                "  contribution_hosts:\n",
+                "    demo: {machine}\n",
+                "{notify}",
+                "{nats}",
+                "llm:\n",
+                "  screening:\n",
+                "    url: {model_url}\n",
+                "    model: test-screener\n",
+            ),
+            schema = GLOBAL_SCHEMA_VERSION,
+            machine = local_machine.as_str(),
+            notify = notify,
+            nats = nats,
+            model_url = model.base_url(),
+        );
+        let global_path = env.instrukt_home().join("instrukt.yaml");
+        if let Some(parent) = global_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&global_path, global_yaml)?;
+        env.configure_github(&github);
+        env.set_env("GITHUB_TOKEN", "test-token");
+
+        let repo = env.git_repo("demo");
+        let project_yaml = format!(
+            concat!(
+                "schema_version: {schema}\n",
+                "project: demo\n",
+                "modules:\n",
+                "  todos: {todos}\n",
+                "github:\n",
+                "  repository: {repo_name}\n",
+                "  contribution_bar:\n",
+                "    max_changed_bytes: {max_bytes}\n",
+                "    required_headings:\n",
+                "      - \"## Problem\"\n",
+                "      - \"## Verification\"\n",
+                "    protected_paths:\n",
+                "      - .github/workflows/\n",
+                "      - instrukt.yaml\n",
+                "    judged_requirements:\n",
+                "      - Problem statement matches the change\n",
+                "      - Verification evidence is concrete\n",
+                "    dependency_bots: []\n",
+            ),
+            schema = PROJECT_SCHEMA_VERSION,
+            todos = todos,
+            repo_name = REPOSITORY,
+            max_bytes = max_changed_bytes,
+        );
+        repo.write("instrukt.yaml", &project_yaml);
+        repo.write("src.txt", "baseline line\n");
+        repo.commit("init: project with contribution bar");
+        sync(&env, &repo);
+        if !repo.git(["status", "--porcelain"]).is_empty() {
+            repo.commit("fixture: include generated publication files");
+        }
+        let origin = env.bare_remote("contrib-origin");
+        let origin_str = origin.to_str().ok_or("origin path not UTF-8")?;
+        repo.git(["remote", "add", "origin", origin_str]);
+        repo.git(["push", "--quiet", "-u", "origin", "main"]);
+        let main_head = repo.head();
+        github.set_branch(REPOSITORY, "main", &main_head)?;
+
+        Ok(Self {
+            env,
+            github,
+            model,
+            repo,
+            rt,
+        })
+    }
+
+    /// Commits `files` onto a temporary branch from `main`, pushes it directly
+    /// to `refs/pull/<number>/head` on bare `origin`, seeds the outside PR on
+    /// `FakeGitHub`, and returns `(pr_number, head_sha)`.
+    pub fn open_outside_pr(
+        &self,
+        branch: &str,
+        files: &[(&str, &str)],
+        commit_message: &str,
+        title: &str,
+        body: &str,
+        contributor_login: &str,
+    ) -> Result<(u64, String), Box<dyn std::error::Error>> {
+        self.repo.git(["checkout", "--quiet", "-B", branch, "main"]);
+        for (path, content) in files {
+            self.repo.write(path, content);
+        }
+        let sha = self.repo.commit(commit_message);
+        self.repo.git(["checkout", "--quiet", "main"]);
+
+        self.github.set_branch(REPOSITORY, branch, &sha)?;
+        let number = self.github.seed_pull(
+            REPOSITORY,
+            PullSeed {
+                title: title.to_owned(),
+                head: branch.to_owned(),
+                base: "main".to_owned(),
+                draft: false,
+                login: Some(contributor_login.to_owned()),
+                association: Some("FIRST_TIME_CONTRIBUTOR".to_owned()),
+                fork: Some(format!("{contributor_login}/contrib-demo")),
+            },
+        )?;
+        self.github.set_issue_body(REPOSITORY, number, body)?;
+        let refspec = format!("{sha}:refs/pull/{number}/head");
+        self.repo
+            .git(["push", "--quiet", "--force", "origin", &refspec]);
+        Ok((number, sha))
+    }
+
+    /// Pushes a replacement head commit onto an existing outside PR's
+    /// `refs/pull/<number>/head`, updates `FakeGitHub`'s branch and PR body,
+    /// and returns the new head SHA.
+    pub fn push_replacement_head(
+        &self,
+        number: u64,
+        branch: &str,
+        files: &[(&str, &str)],
+        commit_message: &str,
+        new_body: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        self.repo.git(["checkout", "--quiet", "-B", branch, "main"]);
+        for (path, content) in files {
+            self.repo.write(path, content);
+        }
+        let sha = self.repo.commit(commit_message);
+        self.repo.git(["checkout", "--quiet", "main"]);
+
+        self.github.set_branch(REPOSITORY, branch, &sha)?;
+        self.github.set_issue_body(REPOSITORY, number, new_body)?;
+        let refspec = format!("{sha}:refs/pull/{number}/head");
+        self.repo
+            .git(["push", "--quiet", "--force", "origin", &refspec]);
+        Ok(sha)
+    }
+
+    pub fn tick(&self) -> Assert {
+        let run = self.env.run(self.env.home(), ["tick"]);
+        let output = run.get_output();
+        assert!(
+            output.status.success(),
+            "tick failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        run
+    }
+
+    pub fn tick_at(&mut self, at: jiff::Timestamp) -> Assert {
+        self.env.set_env("INSTRUKT_NOW", &at.to_string());
+        let run = self.tick();
+        self.env.remove_env("INSTRUKT_NOW");
+        run
+    }
+}
