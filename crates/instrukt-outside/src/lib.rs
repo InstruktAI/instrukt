@@ -22,7 +22,10 @@ mod _meter;
 mod _report;
 mod _runtime;
 
-pub use _gate::{Backoff, BackoffError, CallerWait, Clock, Gate, Monotonic, Settings, Wait};
+pub use _gate::{
+    Backoff, BackoffError, CallerWait, Clock, Gate, Monotonic, Ordered, OrderedBudget,
+    OrderedDecision, OrderedFailure, Settings, Wait,
+};
 pub use _judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
 pub use _key::Key;
 pub use _meter::{
@@ -34,10 +37,10 @@ pub use _report::{Episode, Record, Report};
 pub mod http {
     pub use crate::_http::{
         BodyReadError, ClientConfig, HttpAnswer, Judgment, Rule, TransportFailure, build_client,
-        ensure_crypto_provider, error_chain_reached_wire, execute_metered, judge,
-        judge_reqwest_error, judge_response, octocrab_error_reached_wire, origin_scope,
-        read_bounded_body, redact_text, redact_url, reqwest_error_reached_wire, retry_after,
-        send_metered, shared_no_redirect_client,
+        build_single_send_client, ensure_crypto_provider, error_chain_reached_wire,
+        execute_metered, judge, judge_reqwest_error, judge_response, octocrab_error_reached_wire,
+        origin_scope, read_bounded_body, redact_text, redact_url, reqwest_error_reached_wire,
+        retry_after, send_metered, shared_no_redirect_client,
     };
 }
 

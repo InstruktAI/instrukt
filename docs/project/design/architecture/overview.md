@@ -46,7 +46,7 @@ runtime adapter and consumed as facts by publication.
 | `history` | runner history extraction, retained search and merged queries; runtime cold text source | `modules.history` (global-only, default on) | runtime non-live `ColdTextSource` for extraction; the cluster NATS endpoint for merged search only |
 | `events` | runner sources, scoped transport, independent consumers and procedure activation; runtime | always active when `runner.runtime` is configured (or receive-only ingress) | the local NATS server and the cluster messaging endpoint; selected runtime adapter for agent reactions; opt-in ingress for declared webhooks |
 | `conversations` | company: connectors, conversation sessions, explicit replies, curated working status and company hosting; runtime | a company home's declared connector | selected runtime adapter; the long-lived runner, kept running by an owned service |
-| `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | an OpenAI-compatible model endpoint |
+| `screening` | screening: internal capability-free calls and stateless `instrukt is-safe` screening | global `llm.screening` settings | one or more OpenAI-compatible model endpoints |
 
 Evaluation evidence has no module or switch. Every home records its governed
 actions whatever `modules.todos`, `modules.history` or `runner.runtime`; the
@@ -471,7 +471,7 @@ the command-line parser's own text and exit status 2.
 | Configured runtime | runtime (consumed by runner, company, publication, configuration, work, workflow) | vendor-neutral `RuntimeAdapter` trait in `instrukt-runtime` with concrete adapter crates wired solely by `instrukt-cli`; `instrukt-runtime-t3` implements all live start, send, state, turn-correlation, and start/send/input/assignment observation over authenticated T3 RPC (`orchestration.launchThread`, `orchestration.dispatchCommand`, `orchestration.getThreadProjection`) and supported T3 CLI/HTTP surfaces with **zero live reads of T3's `statev2.sqlite`**; internal projection-database reads stay isolated inside `instrukt-runtime-t3` strictly for non-live `ColdTextSource` (`history`) and guarded purge/reconciliation (`thread-retention`); `runner.runtime` selects among compiled declarations, never detected |
 | Configured graph engine | blueprint | an adapter emitting the node-link contract |
 | Declared MCP servers | runner | `instrukt mcp`: a connection per call over the network, carrying the login `project/instrukt/spec/feature/runner/mcp-access` selects |
-| Configured model endpoint | screening | one OpenAI-compatible `POST {url}/chat/completions` request per capability-free call (omitting `tools`, no redirects, 1 MiB body cap) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.screening` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
+| Configured model endpoints | screening | Each attempt sends one tool-free chat-completions request to one admitted destination through the host's outside gate (`project/instrukt/spec/domain/screening`). |
 | Configured transcription endpoint | company | one OpenAI-compatible `POST {url}/audio/transcriptions` `multipart/form-data` request per voice message (no redirects, code-owned upload and response body caps) over `reqwest` through the host-supplied `instrukt-outside::Gate`, to the admitted global `llm.transcription` endpoint (`https` or loopback `http`, optional `${NAME}` key) |
 | OS scheduler | runner | `instrukt tick` each minute; when global `backup` is validly configured, one owned daily timer invoking `instrukt backup run` at the configured local time (`project/instrukt/spec/feature/runner/module-installation`) |
 | S3-compatible object storage | runner | one-shot CLI commands (`instrukt backup run\|list\|restore`) speaking provider-neutral S3 APIs directly through the S3 client with plain upload framing (without `aws-chunked` streaming-trailer checksums), built-in bounded retries, and single-object and multipart upload and server-side copy over credential-free `https` (or loopback `http` for local verification); never wrapped through `instrukt-outside` (`project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/home-backup`) |
@@ -1336,13 +1336,8 @@ reading runner's files or contacting remote storage.
   `project/instrukt/spec/domain/configuration`. Runner consumes these contracts
   without interpreting workspace metadata.
 
-- **The configured `llm.screening` endpoint is temporarily unavailable:** a
-  capability-free call or `instrukt is-safe` waits and retries through the
-  host-supplied outside gate without producing an `answered`, `safe` or
-  `unsafe` outcome (unbounded callers wait until the endpoint answers;
-  bounded-wait callers receive the gate's wait when their bound expires); the
-  outside gate reports the wait once per episode to the command's log and, for
-  foreground `instrukt is-safe`, standard error
-  (`project/instrukt/spec/domain/screening`,
-  `project/instrukt/design/architecture/outside-gate`). Non-temporary endpoint
-  defects fail at once without retrying.
+- **A screening endpoint cannot answer.** Screening tries the remaining
+  ready destinations before waiting. The host shares endpoint waits through
+  `project/instrukt/design/architecture/outside-gate`. Callers distinguish
+  an outstanding wait, a refusal and an operational failure under
+  `project/instrukt/spec/domain/screening`.

@@ -152,7 +152,7 @@ fn write_global_layer(
         String::new()
     };
     let llm = if !extra.contains("llm:") {
-        "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+        "llm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n"
     } else {
         ""
     };

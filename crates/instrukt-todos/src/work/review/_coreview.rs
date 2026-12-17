@@ -13,7 +13,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use instrukt_core::config::{Configuration, LlmAdmission, REVIEW_ROLE, inspect_global_screening};
+use instrukt_core::config::{
+    Configuration, LlmAdmission, LlmEndpoints, REVIEW_ROLE, inspect_global_screening,
+};
 use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
@@ -1209,7 +1211,7 @@ pub fn confirm_coreview_handovers(
 struct ContextAssembly<'a> {
     gh: &'a GitHub,
     configured_app_logins: &'a [String],
-    screening_admission: &'a LlmAdmission,
+    screening_admission: &'a LlmAdmission<LlmEndpoints>,
     screening_gate: &'a instrukt_outside::Gate,
     meter: &'a instrukt_outside::CallMeter,
 }
@@ -1348,10 +1350,15 @@ fn assemble_and_screen_context(
 
 /// Live read-only fetch of admitted co-review input on `pull_request`
 /// (`instrukt review read --pull <n> [--comment <key>]`). Writes zero state.
+///
+/// Takes the host-lifetime `screening_gate` directly so endpoint cooldowns are
+/// shared across co-review calls without tying screening waits to reloadable
+/// GitHub App clients.
 pub fn read_review_inputs(
     home: &Home,
     project: &ReviewProject,
     access: &GitHubAccess,
+    screening_gate: &instrukt_outside::Gate,
     pull_request: u64,
     comment_key_raw: Option<&str>,
     clock: &dyn Fn() -> Timestamp,
@@ -1372,13 +1379,12 @@ pub fn read_review_inputs(
 
     let screening_admission =
         inspect_global_screening(home).map_err(|err| refused(err.to_string()))?;
-    let screening_gate = access.gate().map_err(|err| refused(err.to_string()))?;
     let meter = access.meter();
     let context_cx = ContextAssembly {
         gh: &gh,
         configured_app_logins: &ctx.configured_app_logins,
         screening_admission: &screening_admission,
-        screening_gate: &screening_gate,
+        screening_gate,
         meter: &meter,
     };
     let mut role_cache: BTreeMap<String, CollaboratorRole> = BTreeMap::new();

@@ -719,7 +719,7 @@ fn todos_on_from_the_machine_for_code_hosted_elsewhere_refuse_and_validation_say
     std::fs::write(
         &global,
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n"
         ),
     )
     .unwrap();
@@ -3595,6 +3595,7 @@ enum StubScreeningMode {
     Benign,
     Flagged(String),
     ServiceUnavailable,
+    MixedExhaustion,
 }
 
 impl MentionScreeningStub {
@@ -3671,6 +3672,15 @@ impl MentionScreeningStub {
                                         tiny_http::Header::from_bytes(b"Retry-After", b"1")
                                             .unwrap(),
                                     )
+                            }
+                            StubScreeningMode::MixedExhaustion => {
+                                if req.url().starts_with("/primary/") {
+                                    tiny_http::Response::from_string("too large")
+                                        .with_status_code(413)
+                                } else {
+                                    tiny_http::Response::from_string("unauthorized")
+                                        .with_status_code(401)
+                                }
                             }
                         };
                         let _ = req.respond(resp);
@@ -5055,6 +5065,119 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     insta::assert_snapshot!(
         "gr18-own-configured-apps-bypass-screening-delivered",
         redact_delivered_mention(&latest_delivered_mention())
+    );
+}
+
+#[test]
+fn mixed_exhaustion_screening_defect_holds_mention_closed_without_public_escalation() {
+    use crate::fixtures::flavor::{REPOSITORY as FLAVOR_REPO, Tracked};
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let stub = MentionScreeningStub::start(StubScreeningMode::MixedExhaustion);
+    let project = Tracked::new(true);
+
+    // Point global config at two ordered endpoints backed by the stub:
+    // `/primary` returns 413 (post-call refusal), `/fallback` returns 401 (operational defect).
+    let cfg_path = project.env.instrukt_home().join("instrukt.yaml");
+    let mut cfg: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+    cfg["llm"] = serde_yaml_ng::from_str(&format!(
+        "screening:\n  - url: http://127.0.0.1:{}/primary\n    model: m0\n  - url: http://127.0.0.1:{}/fallback\n    model: m1\n",
+        stub.port, stub.port
+    ))
+    .unwrap();
+    std::fs::write(&cfg_path, serde_yaml_ng::to_string(&cfg).unwrap()).unwrap();
+
+    project
+        .github
+        .set_collaborator_permission(FLAVOR_REPO, "alice", "admin")
+        .unwrap();
+    project
+        .github
+        .set_collaborator_permission(FLAVOR_REPO, "outsider1", "none")
+        .unwrap();
+
+    project.todo([
+        "create",
+        "mixed-defect-hold",
+        "Verify mixed screening exhaustion holds closed without public escalation.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.tick_sweep();
+    assert_eq!(project.rt.started_count(), 1);
+    let native_s1 = project.rt.native_id("s1");
+    let issue_num = project.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
+        .as_u64()
+        .unwrap();
+    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db")).unwrap();
+
+    // Seed an untrusted outside comment followed by a collaborator mention so screening runs.
+    project
+        .github
+        .seed_comment(
+            FLAVOR_REPO,
+            issue_num,
+            "outsider1",
+            "NONE",
+            "Outside context comment requiring safety screening.",
+        )
+        .unwrap();
+    project
+        .github
+        .seed_comment(
+            FLAVOR_REPO,
+            issue_num,
+            "alice",
+            "OWNER",
+            "@instruktai-author Please review the outside comment above.",
+        )
+        .unwrap();
+    let comments_before = project
+        .github
+        .comments(FLAVOR_REPO, issue_num)
+        .unwrap()
+        .len();
+    project.tick_sweep();
+
+    // Mention MUST be held closed (never delivered unscreened) AND ZERO public escalation
+    // comments may be posted (mixed operational exhaustion is a CallDefect, NOT Unsafe).
+    let delivered: i64 = db
+        .query_row(
+            "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention'",
+            [&native_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        delivered, 0,
+        "mixed operational exhaustion must hold mention closed without delivering unscreened text"
+    );
+    let comments_after = project.github.comments(FLAVOR_REPO, issue_num).unwrap();
+    assert_eq!(
+        comments_after.len(),
+        comments_before,
+        "mixed operational exhaustion must NOT post a public unsafe escalation notice: {comments_after:?}"
+    );
+    assert!(
+        stub.request_count() >= 2,
+        "both primary (413) and fallback (401) must have been attempted"
+    );
+
+    // Once endpoints recover to benign, the held mention delivers cleanly.
+    stub.set_mode(StubScreeningMode::Benign);
+    project.tick_sweep();
+    let delivered_after: i64 = db
+        .query_row(
+            "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention'",
+            [&native_s1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        delivered_after, 1,
+        "held mention must deliver once screening endpoints recover"
     );
 }
 

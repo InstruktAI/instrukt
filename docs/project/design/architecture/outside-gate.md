@@ -18,20 +18,17 @@ defect — holds shared in-process cooldowns across callers of the same scope or
 key, decides when the next try may happen, and tells the operator once per
 outage episode.
 
-The gate governs availability for long-lived daemon loops, not transport and
-not one-shot CLI invocations. Each caller talks to its service through an
-established off-the-shelf SDK, protocol client, or CLI
-(`sdlc/policy/substrate-anchoring`) and never wraps or fights an SDK just to
-route through the gate. One-shot CLI commands exit immediately (so an
-in-process wait table carries no cross-call value) and use their client
-directly with ordinary error handling. HTTP status semantics are one adapter of
-the gate.
+Each caller keeps its established SDK, protocol client or CLI without
+wrapping or fighting an SDK to route through the gate
+(`sdlc/policy/substrate-anchoring`). A one-shot command normally uses its
+client directly. A command that can make repeated attempts during one
+invocation, such as `instrukt is-safe`, shares a command-scoped gate across
+them (`project/instrukt/spec/domain/screening`). Its waits end with the
+process.
 
-The crate also counts. Every request to an outside service, a one-shot
-command's included, is counted by the host's call meter where the request
-leaves its client, whether or not the request goes through the gate
-(Counting calls, `sdlc/policy/outside-call-cost`). Counting holds no wait, so
-a one-shot command uses the meter and not the waits.
+The crate also counts. The host meters outside requests where they leave
+their client, including one-shot commands whether or not they use waits
+(Counting calls, `sdlc/policy/outside-call-cost`).
 
 The term is always "the outside gate". "Gate" alone refers to an entry or
 integrity check that refuses with its door (`general/principle/trust-and-guardrails`).
@@ -62,6 +59,15 @@ scope or its own key is inside a wait, and a wait on one key never delays
 another key of the same scope. A failure of the call holds back no other call;
 the part that made it receives a wait whose moment follows its key's backoff
 and paces its own next try by it.
+
+### Independent destinations
+
+For ordered alternatives, the adapter gives each destination its own scope.
+A scope-wide outage can then hold only that destination. A shared service
+name or network host does not imply a shared wait. The adapter supplies the
+service-specific extent and a safe display identity. The gate keeps the same
+host-owned wait table across calls, independent of how the caller groups
+requests for metering (`project/instrukt/principle/one-home-per-concern`).
 
 ### The judgment a part's adapter gives
 
@@ -109,6 +115,38 @@ once and reported once.
 The wait a part receives renders as the operator sees it: the service, the
 reason and the moment of the next try. A part that records a cause records
 that rendering.
+
+### An ordered call
+
+For a repeatable operation with alternatives the part supplies ordered keys,
+a single try per key and a decision on each completed result. The part
+chooses whether a result satisfies the operation and interprets terminal
+failures. The gate owns the timing of the entire operation
+(`sdlc/principle/architectural-defaults`).
+
+A pass visits each remaining key once in order through the non-pausing
+attempt path. A wait leaves the key eligible for another pass. A defect or
+a completed result retires that key for this operation. An accepted result
+ends the operation immediately. With no remaining keys, control returns to
+the part for its exhaustion decision.
+
+Only between passes can the gate pause. It respects call-only waits as well
+as active scope and key waits, taking
+the earliest eligibility across keys, with supplied order breaking ties.
+A key already due starts another pass immediately. Each attempt rechecks
+its own scope and key, including waits extended by concurrent calls.
+The gate observes stop during pauses and before dispatch.
+
+A zero wait allows one pass and returns the earliest outstanding wait if
+work remains. A positive budget uses one monotonic deadline
+across passes, pauses and in-flight work, including when a caller shares
+the deadline across operations. A next try outside the budget returns the
+earliest wait immediately. If time runs out before a ready key completes
+or starts, that key is due now. The gate returns an immediately eligible,
+call-only timeout for unfinished work unless all remaining keys are held,
+in which case it returns the earliest of their waits.
+Budget expiry leaves shared cooldowns and failure counts intact. A stopped
+operation sends nothing further.
 
 ### The HTTP adapter
 

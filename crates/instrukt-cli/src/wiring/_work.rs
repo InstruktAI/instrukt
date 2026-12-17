@@ -184,7 +184,8 @@ pub(crate) fn work(ctx: &Ctx) -> anyhow::Result<Work> {
         ctx.clock.shared(),
         crate::runtimes::registry(),
     )
-    .with_github(ctx.github.clone()))
+    .with_github(ctx.github.clone())
+    .with_screening_gate(ctx.screening_gate.clone()))
 }
 
 /// Whether `modules.todos` is on where the caller stands.

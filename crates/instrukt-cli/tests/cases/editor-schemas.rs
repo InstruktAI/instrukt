@@ -67,7 +67,7 @@ fn validation_context(env: &TestEnv, repo: &Repo) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -388,4 +388,45 @@ fn a_refresh_that_cannot_write_fails_the_sync_and_the_next_sync_tries_again() {
         .map(|name| std::fs::read(elsewhere.join(name)).unwrap())
         .collect();
     assert_eq!(after, kept);
+}
+
+#[test]
+fn global_config_schema_projects_ordered_screening_array_and_keeps_project_schema_global_free() {
+    let env = TestEnv::new();
+    let repo = authored(&env, "demo");
+    validation_context(&env, &repo);
+    env.run(repo.path(), ["init"]).success();
+
+    // Repository-generated project schema excludes global-only `llm`.
+    let project_schema: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repo.path().join(".instrukt/schemas/instrukt.schema.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(project_schema["properties"].get("llm").is_none());
+
+    // Global JSON schema describes `llm.screening` as a non-empty array of endpoint objects
+    // while keeping `llm.transcription` as a single endpoint object.
+    let out = env
+        .run(env.home(), ["config", "schema", "--global", "--json"])
+        .success();
+    let global_schema: serde_json::Value =
+        serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let screening = &global_schema["properties"]["llm"]["properties"]["screening"];
+    assert_eq!(screening["type"], "array");
+    assert_eq!(screening["minItems"], 1);
+    assert_eq!(screening["items"]["type"], "object");
+    assert_eq!(screening["items"]["additionalProperties"], false);
+    assert!(screening["items"]["properties"].get("url").is_some());
+    assert!(screening["items"]["properties"].get("model").is_some());
+    assert!(screening["items"]["properties"].get("api_key").is_some());
+    assert_eq!(
+        screening["items"]["properties"]["timeout"]["default"],
+        instrukt_core::config::DEFAULT_LLM_TIMEOUT_SECS
+    );
+    let transcription = &global_schema["properties"]["llm"]["properties"]["transcription"];
+    assert_eq!(transcription["type"], "object");
+    assert_eq!(
+        transcription["properties"]["timeout"]["default"],
+        instrukt_core::config::DEFAULT_TRANSCRIPTION_TIMEOUT_SECS
+    );
 }

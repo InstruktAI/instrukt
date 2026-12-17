@@ -1017,3 +1017,137 @@ fn home_backup_prunes_unvalidated_before_validated_and_leaves_other_machines_unt
     assert!(!st.uploads.contains_key("u-own-stale"));
     assert!(st.uploads.contains_key("u-other-stale"));
 }
+
+#[test]
+fn home_backup_restore_migrates_v16_screening_mapping_on_live_home_and_keeps_alternative_dir_inert()
+{
+    let mut fx = BackupFixture::new(5, Some("hosts")).unwrap();
+    fx.env.set_env("INSTRUKT_NOW", "2030-01-06T03:00:00Z");
+    let home = fx.env.instrukt_home();
+    let mid = "22223333444455556666777788889999";
+    std::fs::write(home.join("state/machine-id"), format!("{mid}\n")).unwrap();
+
+    // Craft a validated backup archive carrying a v16 global instrukt.yaml with bare-mapping
+    // `llm.screening` alongside `secrets.env`.
+    let v16_yaml = "\
+schema_version: 16
+runner:
+  runtime: t3
+llm:
+  screening:
+    url: http://127.0.0.1:11434/v1
+    model: legacy-restored
+    api_key: '${RESTORE_KEY}'
+    timeout: 25
+";
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        for (name, data) in [
+            ("instrukt.yaml", v16_yaml.as_bytes()),
+            ("secrets.env", b"RESTORE_KEY=sk-restored-synth\n".as_slice()),
+        ] {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(0o600);
+            hdr.set_cksum();
+            builder.append_data(&mut hdr, name, data).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let mut cipher = Vec::new();
+    {
+        let rec = fx.identity.to_public();
+        let enc =
+            age::Encryptor::with_recipients(std::iter::once(&rec as &dyn age::Recipient)).unwrap();
+        let w = enc.wrap_output(&mut cipher).unwrap();
+        let mut zw = zstd::stream::write::Encoder::new(w, 3).unwrap();
+        zw.write_all(&tar_bytes).unwrap();
+        zw.finish().unwrap().finish().unwrap();
+    }
+    let key = format!("hosts/{mid}/instrukt-home.20300105T030000Z.tar.zst.age");
+    fx.s3.put_object(&key, cipher, "2030-01-05T03:00:00Z");
+    fx.s3.put_object(
+        &format!("_validated/{key}"),
+        Vec::new(),
+        "2030-01-05T03:00:00Z",
+    );
+
+    // 1. Alternative-directory restore (`--into`) stays inert: extracted file keeps v16 bare mapping.
+    let alt_dir = fx.env.path("restored-v16-alt");
+    fx.env
+        .run(
+            fx.env.home(),
+            [
+                "backup",
+                "restore",
+                "--from",
+                &key,
+                "--into",
+                alt_dir.to_str().unwrap(),
+                "--identity",
+                fx.identity_file.to_str().unwrap(),
+                "--yes",
+            ],
+        )
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(alt_dir.join("instrukt.yaml")).unwrap(),
+        v16_yaml
+    );
+
+    // 2. Live-home restore backs up the restored v16 file before converting it to the current ordered-list shape.
+    let restored = fx
+        .env
+        .run(
+            fx.env.home(),
+            [
+                "backup",
+                "restore",
+                "--from",
+                &key,
+                "--identity",
+                fx.identity_file.to_str().unwrap(),
+                "--yes",
+            ],
+        )
+        .success();
+    let backups: Vec<_> = std::fs::read_dir(home.join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(backups.len(), 1, "backups={backups:?}");
+    let normalized_stdout = String::from_utf8_lossy(&restored.get_output().stdout)
+        .replace(backups[0].to_str().unwrap(), "[BACKUP]")
+        .replace(home.to_str().unwrap(), "[HOME]")
+        .replace(&key, "[KEY]");
+    insta::assert_snapshot!(normalized_stdout, @"
+    restored [KEY] into [HOME] (2 files, 0 SQLite databases verified)
+    notice: pre-migration backup written to [BACKUP]
+    notice: migrated [HOME]/instrukt.yaml from schema_version 16 to 18
+    ");
+    assert_eq!(
+        std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
+        v16_yaml
+    );
+
+    let migrated_text = std::fs::read_to_string(home.join("instrukt.yaml")).unwrap();
+    let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
+    assert_eq!(migrated["schema_version"].as_u64(), Some(18));
+    let entries = migrated["llm"]["screening"].as_sequence().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["model"].as_str(), Some("legacy-restored"));
+    assert_eq!(entries[0]["api_key"].as_str(), Some("${RESTORE_KEY}"));
+    assert_eq!(entries[0]["timeout"].as_u64(), Some(25));
+
+    // Subsequent `install` does not re-migrate or add a second backup.
+    fx.env
+        .run(fx.env.home(), ["install", "--module", "conversations"])
+        .success();
+    let backups_after: Vec<_> = std::fs::read_dir(home.join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(backups_after.len(), 1);
+}

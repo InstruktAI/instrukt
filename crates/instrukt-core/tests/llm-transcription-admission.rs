@@ -24,7 +24,7 @@ fn admitted_load_isolates_invalid_transcription_from_screening_and_todos()
     fsx::write(
         home.global_config(),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:1234/v1\n    model: plain\n  transcription:\n    url: http://remote.example.com/v1\n    model: whisper\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:1234/v1\n      model: plain\n  transcription:\n    url: http://remote.example.com/v1\n    model: whisper\n",
         ),
     )?;
     fsx::write(
@@ -75,7 +75,7 @@ fn admitted_load_isolates_invalid_screening_from_valid_transcription()
     fsx::write(
         home.global_config(),
         format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://remote.example.com/v1\n    model: plain\n  transcription:\n    url: http://127.0.0.1:8000/v1\n    model: whisper-1\n",
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://remote.example.com/v1\n      model: plain\n  transcription:\n    url: http://127.0.0.1:8000/v1\n    model: whisper-1\n",
         ),
     )?;
 

@@ -306,7 +306,7 @@ fn an_unset_runtime_is_the_compiled_one() {
     let p = Tracked::new(false);
     std::fs::write(
         p.env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 17\n",
+        "schema_version: 18\n",
     )
     .unwrap();
     p.env

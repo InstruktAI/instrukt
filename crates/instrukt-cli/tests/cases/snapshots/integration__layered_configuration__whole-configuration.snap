@@ -55,7 +55,7 @@ schema_version: 9
 agents: {}
 llm:
   screening:
-    url: http://127.0.0.1:1/v1
+  - url: http://127.0.0.1:1/v1
     model: test-screener
 board: false
 ci:

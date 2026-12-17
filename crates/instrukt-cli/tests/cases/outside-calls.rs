@@ -271,7 +271,7 @@ fn one_shot_is_safe_hands_over_exact_llm_count_to_status() -> anyhow::Result<()>
     let global_path = reviewed.env.instrukt_home().join("instrukt.yaml");
     let mut cfg: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&std::fs::read(&global_path)?)?;
     cfg["llm"] = serde_yaml_ng::from_str(&format!(
-        "screening:\n  url: {}\n  model: stub-model\n",
+        "screening:\n  - url: {}\n    model: stub-model\n",
         llm.base_url
     ))?;
     std::fs::write(&global_path, serde_yaml_ng::to_string(&cfg)?)?;
@@ -493,6 +493,181 @@ fn unchanged_ci_sweep_304_records_zero_charged_calls() -> anyhow::Result<()> {
         ci_uncharged_after - ci_uncharged_before,
         6,
         "unchanged 304 CI sweep must record all 6 conditional 304 responses as uncharged: {after}"
+    );
+    Ok(())
+}
+
+#[test]
+fn is_safe_failover_counts_match_loopback_requests_on_repeated_rejection_and_skipped_cooldown()
+-> anyhow::Result<()> {
+    // 1. Repeated primary rejection (413) -> fallback benign across both checks: 4 sent requests.
+    let mut reviewed_rej = Reviewed::opted_in();
+    let server_rej =
+        tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow!("bind rejection stub: {e}"))?;
+    let port_rej = server_rej
+        .server_addr()
+        .to_ip()
+        .ok_or_else(|| anyhow!("missing port"))?
+        .port();
+    let seen_rej = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_rej_c = std::sync::Arc::clone(&seen_rej);
+    let h_rej = std::thread::spawn(move || {
+        let benign = serde_json::json!({
+            "choices": [{ "finish_reason": "stop", "message": { "role": "assistant", "content": r#"{"verdict":"benign"}"# } }]
+        })
+        .to_string();
+        for _ in 0..4 {
+            let Ok(req) = server_rej.recv() else { break };
+            let url = req.url().to_owned();
+            seen_rej_c.lock().unwrap().push(url.clone());
+            let resp = if url.starts_with("/primary/") {
+                tiny_http::Response::from_string("too large").with_status_code(413)
+            } else {
+                tiny_http::Response::from_string(benign.clone()).with_status_code(200)
+            };
+            let _ = req.respond(resp);
+        }
+    });
+    let global_rej = reviewed_rej.env.instrukt_home().join("instrukt.yaml");
+    let mut cfg_rej: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&global_rej)?)?;
+    cfg_rej["llm"] = serde_yaml_ng::from_str(&format!(
+        "screening:\n  - url: http://127.0.0.1:{port_rej}/primary\n    model: m0\n  - url: http://127.0.0.1:{port_rej}/fallback\n    model: m1\n"
+    ))?;
+    std::fs::write(&global_rej, serde_yaml_ng::to_string(&cfg_rej)?)?;
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
+    reviewed_rej.tick_at(t0).success();
+    let t1 = t0 + jiff::SignedDuration::from_mins(1);
+    reviewed_rej
+        .env
+        .instrukt(reviewed_rej.repo.path())
+        .env("INSTRUKT_NOW", t1.to_string())
+        .args(["is-safe", "--json"])
+        .write_stdin("Repeated primary rejection text checked twice across ordered endpoints")
+        .assert()
+        .success();
+    h_rej.join().map_err(|_| anyhow!("rej server panicked"))?;
+    let paths_rej = seen_rej.lock().unwrap().clone();
+    assert_eq!(
+        paths_rej,
+        vec![
+            "/primary/chat/completions",
+            "/fallback/chat/completions",
+            "/primary/chat/completions",
+            "/fallback/chat/completions",
+        ]
+    );
+    let rep_rej = status_json_at(&reviewed_rej, t1)?;
+    let llm_rej_entries: Vec<&Value> = rep_rej["outside_calls"]["services"]
+        .as_array()
+        .ok_or_else(|| anyhow!("missing outside_calls.services: {rep_rej}"))?
+        .iter()
+        .filter(|e| e["service"].as_str() == Some("llm"))
+        .collect();
+    let total_rej_charged: u64 = llm_rej_entries
+        .iter()
+        .filter_map(|e| e["last_hour_charged"].as_u64())
+        .sum();
+    let total_rej_uncharged: u64 = llm_rej_entries
+        .iter()
+        .filter_map(|e| e["last_hour_uncharged"].as_u64())
+        .sum();
+    let total_rej_caller: u64 = llm_rej_entries
+        .iter()
+        .map(|e| caller_charged(e, "is-safe"))
+        .sum();
+    assert_eq!(total_rej_charged, 4, "entries={llm_rej_entries:?}");
+    assert_eq!(total_rej_uncharged, 0, "entries={llm_rej_entries:?}");
+    assert_eq!(total_rej_caller, 4, "entries={llm_rej_entries:?}");
+    assert_eq!(
+        llm_rej_entries.len(),
+        2,
+        "primary + fallback scopes: {llm_rej_entries:?}"
+    );
+
+    // 2. Primary returns 503 with Retry-After on check 1 -> fallback benign; check 2 skips cooling
+    //    primary -> 3 sent requests total, matching operator-reported consumption.
+    let mut reviewed_cool = Reviewed::opted_in();
+    let server_cool =
+        tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow!("bind cooldown stub: {e}"))?;
+    let port_cool = server_cool
+        .server_addr()
+        .to_ip()
+        .ok_or_else(|| anyhow!("missing port"))?
+        .port();
+    let seen_cool = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_cool_c = std::sync::Arc::clone(&seen_cool);
+    let h_cool = std::thread::spawn(move || {
+        let benign = serde_json::json!({
+            "choices": [{ "finish_reason": "stop", "message": { "role": "assistant", "content": r#"{"verdict":"benign"}"# } }]
+        })
+        .to_string();
+        for _ in 0..3 {
+            let Ok(req) = server_cool.recv() else { break };
+            let url = req.url().to_owned();
+            seen_cool_c.lock().unwrap().push(url.clone());
+            let resp = if url.starts_with("/primary/") {
+                tiny_http::Response::from_string("unavailable")
+                    .with_status_code(503)
+                    .with_header(tiny_http::Header::from_bytes(b"Retry-After", b"60").unwrap())
+            } else {
+                tiny_http::Response::from_string(benign.clone()).with_status_code(200)
+            };
+            let _ = req.respond(resp);
+        }
+    });
+    let global_cool = reviewed_cool.env.instrukt_home().join("instrukt.yaml");
+    let mut cfg_cool: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&global_cool)?)?;
+    cfg_cool["llm"] = serde_yaml_ng::from_str(&format!(
+        "screening:\n  - url: http://127.0.0.1:{port_cool}/primary\n    model: m0\n  - url: http://127.0.0.1:{port_cool}/fallback\n    model: m1\n"
+    ))?;
+    std::fs::write(&global_cool, serde_yaml_ng::to_string(&cfg_cool)?)?;
+    reviewed_cool.tick_at(t0).success();
+    reviewed_cool
+        .env
+        .instrukt(reviewed_cool.repo.path())
+        .env("INSTRUKT_NOW", t1.to_string())
+        .args(["is-safe", "--json"])
+        .write_stdin("Cooling primary entry skipped on second check within the same invocation")
+        .assert()
+        .success();
+    h_cool.join().map_err(|_| anyhow!("cool server panicked"))?;
+    let paths_cool = seen_cool.lock().unwrap().clone();
+    assert_eq!(
+        paths_cool,
+        vec![
+            "/primary/chat/completions",
+            "/fallback/chat/completions",
+            "/fallback/chat/completions",
+        ]
+    );
+    let rep_cool = status_json_at(&reviewed_cool, t1)?;
+    let llm_cool_entries: Vec<&Value> = rep_cool["outside_calls"]["services"]
+        .as_array()
+        .ok_or_else(|| anyhow!("missing outside_calls.services: {rep_cool}"))?
+        .iter()
+        .filter(|e| e["service"].as_str() == Some("llm"))
+        .collect();
+    let total_cool_charged: u64 = llm_cool_entries
+        .iter()
+        .filter_map(|e| e["last_hour_charged"].as_u64())
+        .sum();
+    let total_cool_uncharged: u64 = llm_cool_entries
+        .iter()
+        .filter_map(|e| e["last_hour_uncharged"].as_u64())
+        .sum();
+    let total_cool_caller: u64 = llm_cool_entries
+        .iter()
+        .map(|e| caller_charged(e, "is-safe"))
+        .sum();
+    assert_eq!(total_cool_charged, 3, "entries={llm_cool_entries:?}");
+    assert_eq!(total_cool_uncharged, 0, "entries={llm_cool_entries:?}");
+    assert_eq!(total_cool_caller, 3, "entries={llm_cool_entries:?}");
+    assert_eq!(
+        llm_cool_entries.len(),
+        2,
+        "primary (1) + fallback (2): {llm_cool_entries:?}"
     );
     Ok(())
 }
