@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use crate::common::github::{FakeGitHub, PullSeed};
 use crate::common::{Repo, TestEnv};
-use crate::fixtures::documented::sync;
+use crate::fixtures::documented::{snippet, sync};
 use crate::fixtures::runtime::FakeRuntime;
+use crate::fixtures::t3::FakeT3;
 
 pub const REPOSITORY: &str = "acme/contrib-demo";
 pub const PROJECT_APP: u64 = 1;
@@ -251,9 +252,107 @@ impl ContributionProject {
         })
     }
 
-    /// Commits `files` onto a temporary branch from `main`, pushes it directly
-    /// to `refs/pull/<number>/head` on bare `origin`, seeds the outside PR on
-    /// `FakeGitHub`, and returns `(pr_number, head_sha)`.
+    /// Creates an opted-in project with the `acme` workflow flavor, `FakeT3`,
+    /// configured agent order, and `runner.autostart.enabled = autostart` for
+    /// adoption/placement/lifecycle integration scenarios (`UC-CA1`, `UC-CA2`,
+    /// `UC-CA3`).
+    pub fn opted_in_for_adoption(
+        autostart: bool,
+        max_changed_bytes: u64,
+    ) -> Result<(Self, FakeT3), Box<dyn std::error::Error>> {
+        let mut project = Self::opted_in(true, max_changed_bytes)?;
+        let t3 = FakeT3::create(&project.env);
+        t3.add_project(project.repo.path());
+
+        let project_yaml = format!(
+            concat!(
+                "schema_version: {schema}\n",
+                "project: demo\n",
+                "modules:\n",
+                "  todos: true\n",
+                "workflow:\n",
+                "  domain: acme\n",
+                "runner:\n",
+                "  autostart:\n",
+                "    enabled: {autostart}\n",
+                "github:\n",
+                "  repository: {repo_name}\n",
+                "  contribution_bar:\n",
+                "    max_changed_bytes: {max_bytes}\n",
+                "    required_headings:\n",
+                "      - \"## Problem\"\n",
+                "      - \"## Verification\"\n",
+                "    protected_paths:\n",
+                "      - .github/workflows/\n",
+                "      - instrukt.yaml\n",
+                "    judged_requirements:\n",
+                "      - Problem statement matches the change\n",
+                "      - Verification evidence is concrete\n",
+                "    dependency_bots: []\n",
+            ),
+            schema = PROJECT_SCHEMA_VERSION,
+            autostart = autostart,
+            repo_name = REPOSITORY,
+            max_bytes = max_changed_bytes,
+        );
+        project.repo.write("instrukt.yaml", &project_yaml);
+        project.repo.write(
+            "docs/domain/acme/workflow/workflow.yaml",
+            concat!(
+                "orchestrator: todo-orchestrator\n",
+                "requires: []\n",
+                "roles:\n",
+                "  - todo-orchestrator\n",
+                "  - planner\n",
+                "  - task-preparer\n",
+                "  - integrator\n",
+                "  - builder\n",
+                "  - finalizer\n",
+                "  - build-reviewer\n",
+                "  - verifier\n",
+            ),
+        );
+        for (name, role) in [
+            ("overview", "todo-orchestrator"),
+            ("plan", "planner"),
+            ("build", "builder"),
+            ("finalize", "finalizer"),
+            ("review-build", "build-reviewer"),
+            ("verify", "verifier"),
+        ] {
+            let extra = format!("role: {role}\nparameters:\n  - name: slug\n    required: true\n");
+            let text = snippet(
+                "procedure",
+                name,
+                &format!("The {role}'s procedure."),
+                &extra,
+                &[],
+                "Do the work.\n",
+            );
+            project
+                .repo
+                .write(&format!("docs/domain/acme/procedure/{name}.md"), &text);
+        }
+        project.repo.commit("docs: add acme workflow flavor");
+        sync(&project.env, &project.repo);
+        if !project.repo.git(["status", "--porcelain"]).is_empty() {
+            project
+                .repo
+                .commit("fixture: include generated publication files");
+        }
+        project.repo.git(["push", "--quiet", "origin", "main"]);
+        let main_head = project.repo.head();
+        project.github.set_branch(REPOSITORY, "main", &main_head)?;
+        project.env.set_env("GITHUB_TOKEN", "test-token");
+
+        Ok((project, t3))
+    }
+
+    /// Commits `files` onto a temporary branch from `main` with a distinct
+    /// contributor author identity, pushes it directly to
+    /// `refs/pull/<number>/head` on bare `origin`, removes the temporary local
+    /// branch, seeds the outside PR on `FakeGitHub`, and returns
+    /// `(pr_number, head_sha)`.
     pub fn open_outside_pr(
         &self,
         branch: &str,
@@ -267,8 +366,20 @@ impl ContributionProject {
         for (path, content) in files {
             self.repo.write(path, content);
         }
-        let sha = self.repo.commit(commit_message);
+        let author =
+            format!("{contributor_login} <{contributor_login}@users.noreply.example.test>");
+        self.repo.git(["add", "-A"]);
+        self.repo.git([
+            "commit",
+            "--quiet",
+            "--author",
+            &author,
+            "-m",
+            commit_message,
+        ]);
+        let sha = self.repo.head();
         self.repo.git(["checkout", "--quiet", "main"]);
+        self.repo.git(["branch", "-D", branch]);
 
         self.github.set_branch(REPOSITORY, branch, &sha)?;
         let number = self.github.seed_pull(
@@ -301,12 +412,44 @@ impl ContributionProject {
         commit_message: &str,
         new_body: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.push_replacement_head_as(
+            number,
+            branch,
+            files,
+            commit_message,
+            new_body,
+            "outsider-dev",
+        )
+    }
+
+    /// Pushes a replacement head commit authored by `contributor_login`.
+    pub fn push_replacement_head_as(
+        &self,
+        number: u64,
+        branch: &str,
+        files: &[(&str, &str)],
+        commit_message: &str,
+        new_body: &str,
+        contributor_login: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         self.repo.git(["checkout", "--quiet", "-B", branch, "main"]);
         for (path, content) in files {
             self.repo.write(path, content);
         }
-        let sha = self.repo.commit(commit_message);
+        let author =
+            format!("{contributor_login} <{contributor_login}@users.noreply.example.test>");
+        self.repo.git(["add", "-A"]);
+        self.repo.git([
+            "commit",
+            "--quiet",
+            "--author",
+            &author,
+            "-m",
+            commit_message,
+        ]);
+        let sha = self.repo.head();
         self.repo.git(["checkout", "--quiet", "main"]);
+        self.repo.git(["branch", "-D", branch]);
 
         self.github.set_branch(REPOSITORY, branch, &sha)?;
         self.github.set_issue_body(REPOSITORY, number, new_body)?;

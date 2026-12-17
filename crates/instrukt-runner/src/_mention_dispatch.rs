@@ -444,6 +444,10 @@ fn wake_approval_wait_orchestrator(
         key: Some(&dispatch_key),
         base: placement.as_ref().map(|p| p.base.as_str()),
         from: placement.as_ref().map(|p| p.from.as_str()),
+        resolution: placement
+            .as_ref()
+            .map(|p| p.resolution)
+            .unwrap_or(crate::runtime::WorktreeResolution::Unspecified),
     };
     let started = match existing {
         Some(binding) => env.sessions.followup(

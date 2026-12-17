@@ -209,6 +209,7 @@ pub struct StartRequest<'a> {
     pub key: Option<&'a str>,
     pub base: Option<&'a str>,
     pub from: Option<&'a str>,
+    pub resolution: crate::runtime::WorktreeResolution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,7 +375,7 @@ impl<'c> Sessions<'c> {
                     from,
                     base,
                     branch: branch.to_owned(),
-                    resolution: crate::runtime::WorktreeResolution::Unspecified,
+                    resolution: request.resolution,
                 })
             })
             .transpose()?;

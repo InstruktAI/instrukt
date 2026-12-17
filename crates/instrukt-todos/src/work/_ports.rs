@@ -552,6 +552,16 @@ impl SessionBindings for Work {
                     "todo branch `{branch}` already exists; no replacement worktree is created"
                 )));
             }
+            if let Some(adopted_placement) =
+                super::_contributions::select_adopted_placement(s.home(), project, record, &branch)?
+            {
+                return Ok(Some(instrukt_runner::runtime::WorktreeRequest {
+                    branch,
+                    base: adopted_placement.base.to_string(),
+                    from: adopted_placement.from,
+                    resolution: adopted_placement.resolution,
+                }));
+            }
             let (from, base) = super::_attempts::phase_base(&project.root, &branch)?;
             Ok(Some(instrukt_runner::runtime::WorktreeRequest {
                 branch,
@@ -845,6 +855,7 @@ impl SessionBindings for Work {
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
+        let mut accepted_branch: Option<String> = None;
         s.commit("dispatch accepted", |s| {
             let record = &mut s.items[index].record;
             let binding = record
@@ -871,6 +882,16 @@ impl SessionBindings for Work {
                     "the reserved assignment was released or bound elsewhere",
                 ));
             }
+            if record.adopted_contribution.is_some()
+                && binding.attempt.placement_resolution
+                    == Some(instrukt_runner::runtime::WorktreeResolution::LocalCommit)
+                && dispatch.binding.worktree.is_none()
+            {
+                return Err(WorkError::refused(
+                    "adopted local-commit dispatch acceptance requires a registered worktree path",
+                ));
+            }
+            accepted_branch = binding.attempt.branch.clone();
             binding.session = Some(dispatch.binding.session.clone());
             binding.worktree = dispatch.binding.worktree.clone();
             let claim = record.claim.as_mut().ok_or_else(|| {
@@ -889,6 +910,16 @@ impl SessionBindings for Work {
             claim.session = Some(dispatch.binding.session.clone());
             Ok(())
         })?;
+        if let Some(branch) = accepted_branch.as_deref() {
+            super::_contributions::release_adopted_pin_if_confirmed(
+                s.home(),
+                project,
+                &s.items[index].record,
+                branch,
+                dispatch.binding.worktree.as_deref(),
+                s.now,
+            )?;
+        }
         Ok(())
     }
 

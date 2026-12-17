@@ -16,11 +16,13 @@ use std::path::Path;
 
 use instrukt_core::config::ContributionBar;
 use instrukt_core::git::{self, ComparisonError, ComparisonLimits};
+use instrukt_core::home::Home;
 use instrukt_core::ids::CommitSha;
 use instrukt_core::machine;
 use instrukt_core::state_db::StateDb;
 use instrukt_runner::contributions::{ComparisonDigestInput, comparison_digest};
-use instrukt_runner::interfaces::{ReflectionScope, TodoKind};
+use instrukt_runner::interfaces::{ProjectRef, ReflectionScope, TodoKind};
+use instrukt_runner::runtime::WorktreeResolution;
 use instrukt_runner::state::{
     ContributionObservationRecord, RunnerState, current_contribution_offer_in_tx,
     load_project_contribution_observations,
@@ -34,14 +36,15 @@ use super::_github::GitHubError;
 use super::_github_surfaces::{
     CommentKey, ConditionalList, compare_entry_timestamps, is_project_owner,
 };
-use super::_model::{TodoId, digest_of};
+use super::_model::{TodoId, TodoRecord, digest_of};
 use super::_ops::{NewRecordInit, build_new_record, pick_free_contribution_slug};
 use super::_reflection_session::ReflectionSession;
 use super::_store::LocalItem;
 use super::_store_contributions::{
     ActionCursor, DeclineSettlementInput, FinalizeAdoptionInput, finalize_adoption_in_tx,
     insert_decline_settlement_in_tx, load_action_cursor, load_action_validator,
-    load_settlement_for_source, save_action_cursor_and_validator,
+    load_settlement_for_source, load_settlement_for_todo, mark_pin_released,
+    save_action_cursor_and_validator,
 };
 use crate::evidence::{Actor, AdoptedContribution, ContentDigest, TodoStatus};
 
@@ -966,6 +969,189 @@ fn advance_cursor(cursor: &mut Option<ActionCursor>, comment_key: &str, updated_
             last_comment_at: updated_at.to_owned(),
         });
     }
+}
+
+/// Initial local-commit placement selected for an adopted contribution todo
+/// before `phase_base` (`project/instrukt/spec/domain/work`, "Outside contributions").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AdoptedPlacement {
+    pub from: String,
+    pub base: CommitSha,
+    pub resolution: WorktreeResolution,
+}
+
+/// Selects initial `WorktreeResolution::LocalCommit` placement from an adopted
+/// todo's provenance and custody pin before `phase_base` runs.
+///
+/// Returns `Ok(None)` for ordinary non-adopted todos, or when placement was
+/// already confirmed (`pin_released_at` recorded) and a published remote work
+/// branch `refs/remotes/origin/<branch>` is present to continue from.
+pub(super) fn select_adopted_placement(
+    home: &Home,
+    project: &ProjectRef,
+    record: &TodoRecord,
+    branch: &str,
+) -> Result<Option<AdoptedPlacement>, WorkError> {
+    let Some(adopted) = &record.adopted_contribution else {
+        return Ok(None);
+    };
+    let settlement = load_settlement_for_todo(home, record.id.as_str())?;
+    let already_confirmed = settlement
+        .as_ref()
+        .is_some_and(|row| row.pin_released_at.is_some());
+    if already_confirmed
+        && git::succeeds(
+            &project.root,
+            [
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/origin/{branch}"),
+            ],
+        )?
+    {
+        return Ok(None);
+    }
+    let resolved = git::run(
+        &project.root,
+        [
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", adopted.head),
+        ],
+    )
+    .map_err(|err| {
+        WorkError::refused(format!(
+            "adopted commit `{}` is not reachable in {}: {err}",
+            adopted.head,
+            project.root.display()
+        ))
+    })?;
+    if resolved.trim() != adopted.head.as_str() {
+        return Err(WorkError::refused(format!(
+            "adopted commit `{}` resolved unexpectedly to `{}`",
+            adopted.head,
+            resolved.trim()
+        )));
+    }
+    if let Some(pin_ref) = settlement
+        .as_ref()
+        .filter(|row| row.pin_released_at.is_none())
+        .and_then(|row| row.pin_ref.as_deref())
+    {
+        let pinned = git::run(&project.root, ["rev-parse", "--verify", pin_ref]).map_err(|_| {
+            WorkError::refused(format!(
+                "adopted custody pin `{pin_ref}` is missing before initial placement"
+            ))
+        })?;
+        if pinned.trim() != adopted.head.as_str() {
+            return Err(WorkError::refused(format!(
+                "adopted custody pin `{pin_ref}` points to `{}` instead of `{}`",
+                pinned.trim(),
+                adopted.head
+            )));
+        }
+    }
+    Ok(Some(AdoptedPlacement {
+        from: adopted.head.to_string(),
+        base: adopted.head.clone(),
+        resolution: WorktreeResolution::LocalCommit,
+    }))
+}
+
+/// Independently verifies that a deliberate initial placement worktree sits on
+/// the exact clean adopted commit (`HEAD == branch == expected`, clean working
+/// tree, registered worktree of `project_root`).
+pub(super) fn verify_adopted_worktree_exact(
+    project_root: &Path,
+    worktree: &Path,
+    branch: &str,
+    expected: &CommitSha,
+) -> Result<(), WorkError> {
+    if !git::registered_worktree(project_root, worktree, branch)? {
+        return Err(WorkError::refused(format!(
+            "worktree `{}` is not a registered checkout of branch `{branch}`",
+            worktree.display()
+        )));
+    }
+    let wt_head = git::run(worktree, ["rev-parse", "--verify", "HEAD^{commit}"])?;
+    if wt_head.trim() != expected.as_str() {
+        return Err(WorkError::refused(format!(
+            "initial adopted placement requires exact commit `{expected}`, found `{}`",
+            wt_head.trim()
+        )));
+    }
+    let branch_head = git::run(
+        project_root,
+        [
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )?;
+    if branch_head.trim() != expected.as_str() {
+        return Err(WorkError::refused(format!(
+            "branch `{branch}` points to `{}` instead of adopted commit `{expected}`",
+            branch_head.trim()
+        )));
+    }
+    if !git::run(worktree, ["status", "--porcelain=v1"])?.is_empty() {
+        return Err(WorkError::refused(
+            "initial adopted placement requires a clean worktree",
+        ));
+    }
+    Ok(())
+}
+
+/// Releases the private custody pin `refs/instrukt/adopted/<todo-id>` only
+/// after durable confirmation that `<branch>` (and `worktree`, when supplied)
+/// preserves the adopted commit. Safe to call repeatedly to reconcile
+/// interrupted cleanup.
+pub(super) fn release_adopted_pin_if_confirmed(
+    home: &Home,
+    project: &ProjectRef,
+    record: &TodoRecord,
+    branch: &str,
+    worktree: Option<&Path>,
+    now: Timestamp,
+) -> Result<(), WorkError> {
+    let Some(adopted) = &record.adopted_contribution else {
+        return Ok(());
+    };
+    let Some(settlement) = load_settlement_for_todo(home, record.id.as_str())? else {
+        return Ok(());
+    };
+    if settlement.pin_released_at.is_some() {
+        return Ok(());
+    }
+    if let Some(wt) = worktree
+        && !git::registered_worktree(&project.root, wt, branch)?
+    {
+        return Ok(());
+    }
+    let branch_ref = format!("refs/heads/{branch}");
+    if !git::succeeds(
+        &project.root,
+        [
+            "merge-base",
+            "--is-ancestor",
+            adopted.head.as_str(),
+            branch_ref.as_str(),
+        ],
+    )? {
+        return Ok(());
+    }
+    if let Some(pin_ref) = settlement.pin_ref.as_deref() {
+        git::delete_pin_ref_if_matching(
+            &project.root,
+            pin_ref,
+            &adopted.head,
+            std::time::Duration::from_secs(30),
+        )
+        .map_err(|err| WorkError::refused(err.to_string()))?;
+    }
+    mark_pin_released(home, record.id.as_str(), now)?;
+    Ok(())
 }
 
 #[cfg(test)]

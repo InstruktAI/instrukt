@@ -7,6 +7,7 @@ use instrukt_core::state_db::StateRead;
 use instrukt_runner::contributions::parse_offer_marker;
 
 use crate::fixtures::contributions::{ContributionProject, ModelReply, REPOSITORY};
+use crate::fixtures::runtime as runtime_fixture;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -62,7 +63,7 @@ fn list_stored_todos(
 // spec: project/instrukt/spec/feature/work/contribution-adoption UC-CA1
 #[test]
 fn owner_adopts_only_the_current_offer() -> TestResult {
-    let mut project = ContributionProject::opted_in(true, 500)?;
+    let (mut project, t3) = ContributionProject::opted_in_for_adoption(true, 500)?;
     project
         .github
         .set_collaborator_permission(REPOSITORY, "owner-alice", "admin")?;
@@ -89,6 +90,10 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
     let offer1 = parse_offer_marker(comments0[0]["body"].as_str().ok_or("missing offer1 body")?)
         .ok_or("missing offer1 marker")?;
     assert_eq!(offer1.head_sha, head1);
+    assert!(
+        t3.threads().is_empty(),
+        "no orchestrator thread may run before adoption"
+    );
 
     // 1. Non-owner collaborator posts `adopt <head1> <offer1>` -> ignored, no todo.
     project.github.seed_comment(
@@ -119,6 +124,7 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         list_stored_todos(&project)?.is_empty(),
         "non-owner or non-owner-edited adopt must create no todo"
     );
+    assert!(t3.threads().is_empty());
 
     // 3. Contributor pushes newer `head2` while owner tries to adopt stale `head1`/`offer1`.
     let head2 = project.push_replacement_head(
@@ -143,6 +149,7 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         list_stored_todos(&project)?.is_empty(),
         "stale owner adopt on head1 after head2 push must create no todo"
     );
+    assert!(t3.threads().is_empty());
 
     // Runner published a fresh offer for `head2`.
     let comments2 = project.github.comments(REPOSITORY, pr_number)?;
@@ -163,11 +170,13 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         &format!("adopt {head2} {}", offer2.offer_id),
     )?;
 
-    let t3 = t2 + jiff::SignedDuration::from_mins(31);
-    project.tick_at(t3);
+    let t3_tick = t2 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t3_tick);
 
-    // Verify exactly one adopted `change` todo exists with attributed input and
-    // private Git custody pin on `head2`, while the source PR stays open.
+    // Verify exactly one adopted `change` todo exists with attributed input,
+    // automatic pickup landed on the clean original commit `head2` preserving
+    // contributor authorship, custody pin was released after durable
+    // confirmation, and the source PR stays open.
     let todos = list_stored_todos(&project)?;
     assert_eq!(
         todos.len(),
@@ -178,8 +187,6 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
     assert_eq!(todos[0].kind, "change");
     let todo_id = &todos[0].id;
 
-    // Verify `instrukt todo show <slug>` succeeds and `input` artifact carries
-    // attributed intent with PR title, URL, and owner adoption decision.
     let show_run = project.env.run(project.repo.path(), ["todo", "show", slug]);
     assert!(show_run.get_output().status.success());
     let input_run = project.env.run(
@@ -193,15 +200,58 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         "adopted input must carry owner decision and PR title: {input_text}"
     );
 
-    // Check private Git custody pin retains exact `head2`.
-    let pin_ref = format!("refs/instrukt/adopted/{todo_id}");
-    let pinned_sha = project
-        .repo
-        .git(["rev-parse", "--verify", &format!("{pin_ref}^{{commit}}")]);
+    // Automatic pickup launched one T3 orchestrator thread onto `<slug>/work`
+    // at exact clean `head2`, preserving contributor author identity.
+    let threads = t3.threads();
     assert_eq!(
-        pinned_sha.trim(),
+        threads.len(),
+        1,
+        "expected automatic pickup to launch one orchestrator thread: {threads:?}"
+    );
+    let worktree = t3.worktree(&threads[0]);
+    assert_eq!(
+        project.env.git(&worktree, ["rev-parse", "HEAD"]),
         head2,
-        "private Git pin must point to adopted head2"
+        "automatic pickup must place worktree at exact adopted head2"
+    );
+    assert!(
+        project
+            .env
+            .git(&worktree, ["status", "--porcelain"])
+            .is_empty(),
+        "initial adopted worktree must be clean"
+    );
+    assert_eq!(
+        project.env.git(&worktree, ["log", "-1", "--format=%an"]),
+        "outsider-dev",
+        "adopted commit must preserve contributor author identity"
+    );
+    assert_eq!(
+        project.env.git(&worktree, ["branch", "--show-current"]),
+        format!("{slug}/work")
+    );
+
+    // Custody pin is released only after durable placement confirmation.
+    let pin_ref = format!("refs/instrukt/adopted/{todo_id}");
+    let pin_check = project
+        .env
+        .command(std::path::Path::new("git"), project.repo.path())
+        .args(["show-ref", "--verify", "--quiet", &pin_ref])
+        .output()?;
+    assert!(
+        !pin_check.status.success(),
+        "custody pin `{pin_ref}` should be released after confirmed placement"
+    );
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let db = StateRead::open(&home)?.ok_or("missing state db")?;
+    let pin_released_at: Option<String> = db.conn().query_row(
+        "SELECT pin_released_at FROM contribution_settlements WHERE todo_id = ?1",
+        [todo_id],
+        |r| r.get(0),
+    )?;
+    assert!(
+        pin_released_at.is_some(),
+        "pin_released_at must be recorded after confirmed placement"
     );
 
     // Check source PR remains open (not closed on adoption).
@@ -298,6 +348,269 @@ fn owner_declines_without_creating_work() -> TestResult {
     )?;
     assert_eq!(decision, "decline");
     assert_eq!(todo_id, None);
+
+    Ok(())
+}
+
+#[test]
+fn deliberate_todo_work_rejects_unrelated_branch_and_descendant_before_acceptance_while_resuming_later_fix()
+-> TestResult {
+    let (mut project, t3) = ContributionProject::opted_in_for_adoption(false, 500)?;
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "owner-alice", "admin")?;
+
+    let (pr_number, head1) = project.open_outside_pr(
+        "contrib-deliberate",
+        &[("src.txt", "baseline line\ndeliberate change\n")],
+        "feat: deliberate adoption commit",
+        "Deliberate placement check",
+        "## Problem\nNeeds deliberate placement.\n\n## Verification\nUnit tested.\n",
+        "outsider-delib",
+    )?;
+    enqueue_benign_assessment(&project, "adopt");
+
+    let t0: jiff::Timestamp = "2026-12-17T14:00:00Z".parse()?;
+    project.tick_at(t0);
+    let comments = project.github.comments(REPOSITORY, pr_number)?;
+    let offer = parse_offer_marker(comments[0]["body"].as_str().ok_or("missing offer")?)
+        .ok_or("missing offer marker")?;
+    project.github.seed_comment(
+        REPOSITORY,
+        pr_number,
+        "owner-alice",
+        "OWNER",
+        &format!("adopt {head1} {}", offer.offer_id),
+    )?;
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+
+    let todos = list_stored_todos(&project)?;
+    assert_eq!(todos.len(), 1);
+    let slug = &todos[0].slug;
+    let todo_id = &todos[0].id;
+    let branch = format!("{slug}/work");
+    let pin_ref = format!("refs/instrukt/adopted/{todo_id}");
+
+    // 1. Deliberate `todo work` from canonical checkout describes local_commit
+    //    placement targeting exact `head1`.
+    let describe = project.env.run(project.repo.path(), ["todo", "work", slug]);
+    assert!(describe.get_output().status.success());
+    let described: serde_json::Value = serde_json::from_slice(&describe.get_output().stdout)?;
+    assert_eq!(described["placement"]["admitted"], false);
+    assert_eq!(described["placement"]["from"], head1);
+    assert_eq!(described["placement"]["base"], head1);
+    assert_eq!(described["placement"]["resolution"], "local_commit");
+    assert_eq!(described["placement"]["branch"], branch);
+
+    // Prepare a synthetic T3 session we drive deliberately.
+    let start = project
+        .env
+        .command(std::path::Path::new("t3"), project.repo.path())
+        .args([
+            "thread",
+            "start",
+            "--title",
+            described["placement"]["title"]
+                .as_str()
+                .ok_or("missing title")?,
+            "--",
+            project.repo.path().to_str().ok_or("utf8")?,
+            "Deliberate session",
+        ])
+        .output()?;
+    assert!(start.status.success());
+    let session_id = String::from_utf8(start.stdout)?.trim().to_owned();
+
+    // 2. Unrelated clean branch (from `main`, not `head1`) must be REJECTED
+    //    even with matching `--placement-evidence`, leaving custody pin intact.
+    let wrong_wt = project.env.path("delib-wrong-main");
+    project.repo.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        &branch,
+        wrong_wt.to_str().ok_or("utf8")?,
+        "main",
+    ]);
+    t3.change(
+        &session_id,
+        "worktreePath",
+        wrong_wt.to_str().ok_or("utf8")?.into(),
+    );
+    t3.change(&session_id, "branch", branch.clone().into());
+    let wrong_proof = runtime_fixture::placement_evidence(
+        &project.env,
+        &runtime_fixture::NativePlacement {
+            cwd: &wrong_wt,
+            slug,
+            role: "todo-orchestrator",
+            session: &session_id,
+        },
+    );
+    let wrong_out = project
+        .env
+        .instrukt(&wrong_wt)
+        .env("T3CODE_THREAD_ID", &session_id)
+        .args(["todo", "work", slug, "--placement-evidence", "-"])
+        .write_stdin(wrong_proof)
+        .output()?;
+    assert!(
+        !wrong_out.status.success(),
+        "unrelated clean branch from main must not establish initial adopted placement"
+    );
+    assert_eq!(
+        project
+            .repo
+            .git(["rev-parse", "--verify", &format!("{pin_ref}^{{commit}}")])
+            .trim(),
+        head1,
+        "rejected placement must retain custody pin"
+    );
+    project.repo.git([
+        "worktree",
+        "remove",
+        "--force",
+        wrong_wt.to_str().ok_or("utf8")?,
+    ]);
+    project.repo.git(["branch", "-D", &branch]);
+
+    // 3. Descendant commit on `<slug>/work` BEFORE initial acceptance must also
+    //    be REJECTED, leaving custody pin intact.
+    let desc_wt = project.env.path("delib-descendant");
+    project.repo.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        &branch,
+        desc_wt.to_str().ok_or("utf8")?,
+        &head1,
+    ]);
+    std::fs::write(desc_wt.join("src.txt"), "baseline line\npremature edit\n")?;
+    project.env.git(&desc_wt, ["add", "src.txt"]);
+    project
+        .env
+        .git(&desc_wt, ["commit", "--quiet", "-m", "premature fix"]);
+    t3.change(
+        &session_id,
+        "worktreePath",
+        desc_wt.to_str().ok_or("utf8")?.into(),
+    );
+    let desc_proof = runtime_fixture::placement_evidence(
+        &project.env,
+        &runtime_fixture::NativePlacement {
+            cwd: &desc_wt,
+            slug,
+            role: "todo-orchestrator",
+            session: &session_id,
+        },
+    );
+    let desc_out = project
+        .env
+        .instrukt(&desc_wt)
+        .env("T3CODE_THREAD_ID", &session_id)
+        .args(["todo", "work", slug, "--placement-evidence", "-"])
+        .write_stdin(desc_proof)
+        .output()?;
+    assert!(
+        !desc_out.status.success(),
+        "descendant commit must not establish initial adopted placement"
+    );
+    assert_eq!(
+        project
+            .repo
+            .git(["rev-parse", "--verify", &format!("{pin_ref}^{{commit}}")])
+            .trim(),
+        head1,
+        "rejected descendant placement must retain custody pin"
+    );
+    project.repo.git([
+        "worktree",
+        "remove",
+        "--force",
+        desc_wt.to_str().ok_or("utf8")?,
+    ]);
+    project.repo.git(["branch", "-D", &branch]);
+
+    // 4. Exact clean checkout of `head1` establishes initial placement and
+    //    releases the custody pin.
+    let exact_wt = project.env.path("delib-exact");
+    project.repo.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        &branch,
+        exact_wt.to_str().ok_or("utf8")?,
+        &head1,
+    ]);
+    t3.change(
+        &session_id,
+        "worktreePath",
+        exact_wt.to_str().ok_or("utf8")?.into(),
+    );
+    let exact_proof = runtime_fixture::placement_evidence(
+        &project.env,
+        &runtime_fixture::NativePlacement {
+            cwd: &exact_wt,
+            slug,
+            role: "todo-orchestrator",
+            session: &session_id,
+        },
+    );
+    let accepted = project
+        .env
+        .instrukt(&exact_wt)
+        .env("T3CODE_THREAD_ID", &session_id)
+        .args(["todo", "work", slug, "--placement-evidence", "-"])
+        .write_stdin(exact_proof)
+        .output()?;
+    assert!(
+        accepted.status.success(),
+        "exact clean adopted commit must establish placement: {}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert_eq!(
+        project.env.git(&exact_wt, ["log", "-1", "--format=%an"]),
+        "outsider-delib"
+    );
+    let pin_after = project
+        .env
+        .command(std::path::Path::new("git"), project.repo.path())
+        .args(["show-ref", "--verify", "--quiet", &pin_ref])
+        .output()?;
+    assert!(
+        !pin_after.status.success(),
+        "custody pin must be released after confirmed deliberate placement"
+    );
+
+    // 5. After acceptance, a follow-up fix commit (descendant of `head1`)
+    //    survives resumption by the recorded orchestrator.
+    std::fs::write(exact_wt.join("src.txt"), "baseline line\nfollow-up fix\n")?;
+    project.env.git(&exact_wt, ["add", "src.txt"]);
+    project
+        .env
+        .git(&exact_wt, ["commit", "--quiet", "-m", "fix: follow-up"]);
+    let unclaim = project
+        .env
+        .instrukt(&exact_wt)
+        .env("T3CODE_THREAD_ID", &session_id)
+        .args(["todo", "update", slug, "--unclaim"])
+        .output()?;
+    assert!(unclaim.status.success());
+    let resumed = project
+        .env
+        .instrukt(&exact_wt)
+        .env("T3CODE_THREAD_ID", &session_id)
+        .args(["todo", "work", slug])
+        .output()?;
+    assert!(
+        resumed.status.success(),
+        "recorded orchestrator must resume after follow-up fix commit: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
 
     Ok(())
 }

@@ -436,6 +436,56 @@ pub(crate) fn insert_decline_settlement_in_tx(
     Ok(())
 }
 
+/// Lock-free read of the adoption settlement row bound to one `todo_id`.
+pub(crate) fn load_settlement_for_todo(
+    home: &Home,
+    todo_id: &str,
+) -> Result<Option<ContributionSettlementRecord>, WorkError> {
+    let Some(db) = StateRead::open(home)? else {
+        return Ok(None);
+    };
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    db.conn()
+        .query_row(
+            "SELECT project, repository, pull_request, decision, offer_id, comparison_digest,
+                    head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
+                    owner_actor, decision_comment_key, decision_comment_url, decision_writers,
+                    decided_at, todo_id, input_digest, pin_ref, pin_released_at,
+                    disposition_state, notice_comment_id, notice_comment_url, delivery_commit,
+                    delivery_comment_id, closed_at, updated_at
+             FROM contribution_settlements
+             WHERE todo_id = ?1 AND decision = 'adopt'",
+            params![todo_id],
+            |r| Ok(decode_settlement_row(&path, r)),
+        )
+        .optional()
+        .map_err(&on_sql)?
+        .transpose()
+}
+
+/// Records that the local Git custody pin for `todo_id` has been released after
+/// durable placement confirmation.
+pub(crate) fn mark_pin_released(
+    home: &Home,
+    todo_id: &str,
+    now: Timestamp,
+) -> Result<(), WorkError> {
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE contribution_settlements
+         SET pin_released_at = ?2, updated_at = ?2
+         WHERE todo_id = ?1 AND decision = 'adopt' AND pin_released_at IS NULL",
+        params![todo_id, now.to_string()],
+    )
+    .map_err(&on_sql)?;
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
 /// Lock-free read of the settlement row for one `(project, repository, pull_request)`.
 pub(crate) fn load_settlement_for_source(
     home: &Home,
