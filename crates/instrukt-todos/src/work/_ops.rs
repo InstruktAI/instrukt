@@ -2212,13 +2212,17 @@ fn view(s: &Session<'_>, index: usize) -> TodoView {
         })
         .collect();
     let expanded_prerequisites = super::_ports::expand(s, &record);
-    let children: Vec<TodoRef> = s
+    let mut children: Vec<TodoRef> = s
         .items
         .iter()
         .map(|it| &it.record)
-        .filter(|r| r.group.as_ref().is_some_and(|g| g.id == record.id) && r.is_live())
+        .filter(|r| {
+            r.group.as_ref().is_some_and(|g| g.id == record.id)
+                && super::_graph::counts_as_member(r.status)
+        })
         .map(TodoRecord::reference)
         .collect();
+    children.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
     TodoView {
         record_status: super::_envelope::record_status(&record).as_str(),
         reflection: s.status(index),

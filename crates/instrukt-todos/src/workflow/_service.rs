@@ -512,11 +512,23 @@ pub fn related_evidence(
     let mut out = Vec::new();
     let mut ids = BTreeSet::new();
     for prereq in &evidence.prerequisites {
-        if let crate::evidence::Prerequisite::Todo(slug) = prereq
-            && let Some(other) = store.evidence(project, slug)?
-            && ids.insert(other.id.clone())
-        {
-            out.push(other);
+        match prereq {
+            crate::evidence::Prerequisite::Todo(slug) => {
+                if let Some(other) = store.evidence(project, slug)?
+                    && ids.insert(other.id.clone())
+                {
+                    out.push(other);
+                }
+            }
+            crate::evidence::Prerequisite::DeliveredHolder { id, .. } => {
+                if !ids.contains(id)
+                    && let Some(other) = store.evidence_by_id(project, id)?
+                    && ids.insert(other.id.clone())
+                {
+                    out.push(other);
+                }
+            }
+            crate::evidence::Prerequisite::EmptyHolder(_) => {}
         }
     }
     for version in evidence.artifacts.iter().filter_map(|a| a.versions.last()) {
@@ -896,5 +908,36 @@ mod tests {
         let wf = Workflow::new(home, Arc::new(MemStore(map)), Env::default());
         let woken = wf.assignment(&project, &waiting.slug).unwrap().unwrap();
         assert_eq!(woken.lane, Lane::Work);
+    }
+
+    #[test]
+    fn related_evidence_resolves_delivered_holder_by_id_despite_slug_reuse() {
+        let shared = TodoSlug::parse("shared-group").unwrap();
+        let mut completed = todo(TodoKind::Change).status(TodoStatus::Delivered).build();
+        completed.id = crate::work::TodoId::parse(&"11".repeat(16)).unwrap();
+        completed.slug = shared.clone();
+
+        let mut reused = todo(TodoKind::Change).build();
+        reused.id = crate::work::TodoId::parse(&"22".repeat(16)).unwrap();
+        reused.slug = shared.clone();
+
+        let mut subject = todo(TodoKind::Change).build();
+        subject.prerequisites = vec![crate::evidence::Prerequisite::DeliveredHolder {
+            id: completed.id.clone(),
+            slug: shared,
+        }];
+
+        let mut map = BTreeMap::new();
+        map.insert(reused.id.clone(), reused);
+        map.insert(completed.id.clone(), completed.clone());
+        let store = MemStore(map);
+        let project = ProjectRef {
+            slug: ProjectSlug::parse("demo").unwrap(),
+            root: PathBuf::from("/tmp/demo"),
+        };
+
+        let related = related_evidence(&store, &project, &subject).unwrap();
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].id, completed.id);
     }
 }

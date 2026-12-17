@@ -15,10 +15,14 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug}
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
 use instrukt_core::state_db::StateDb;
 use instrukt_runner::interfaces::{
-    CatchUp, CronExpr, ProjectRef, SessionBindings as _, TaskFirings as _,
+    AcceptedDispatch, CatchUp, Claimant, Claims as _, CronExpr, DeliveredRemains,
+    DispatchReservation, Lane, ProjectRef, SessionBinding, SessionBindings as _, TaskFirings as _,
     TaskRunReservationRequest, TaskSchedule, TaskTimingBasis, TodoKind,
+    TodoWorkspaceOwnership as _, TodoWorktree, WorktreeReclamation as _, WorktreeStanding,
 };
-use instrukt_todos::evidence::{ApprovalGate, TaskResult, TodoStatus, artifact_names};
+use instrukt_todos::evidence::{
+    ApprovalGate, ListedResources, TaskResult, TodoStatus, WorkEvidence as _, artifact_names,
+};
 use instrukt_todos::work::{
     CreateRequest, StampRequest, TodoAddress, TodoId, TodoRecord, UpdateRequest, Work,
 };
@@ -96,6 +100,14 @@ impl Fixture {
         )?;
         git::run(&root, ["add", "instrukt.yaml"])?;
         git::run(&root, ["commit", "-qm", "initial project"])?;
+        let origin = dir.path().join("origin.git");
+        fsx::create_dir_all(&origin)?;
+        git::run(&origin, ["init", "--bare", "-q", "-b", "main"])?;
+        git::run(
+            &root,
+            ["remote", "add", "origin", origin.to_string_lossy().as_ref()],
+        )?;
+        git::run(&root, ["push", "-qu", "origin", "main"])?;
         let head = CommitSha::parse(git::run(&root, ["rev-parse", "HEAD"])?.trim())?;
         let project = ProjectRef {
             slug: ProjectSlug::parse("demo")?,
@@ -546,5 +558,118 @@ fn one_off_and_recurring_task_outcomes_propagate_group_completion()
     )?;
     assert_eq!(recurring_task.status, TodoStatus::Active);
     assert_eq!(recurring_holder.status, TodoStatus::StructuralHolder);
+    Ok(())
+}
+
+#[test]
+fn completed_holder_retains_workspace_exclusion_across_ownership_evidence_and_release()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
+    let holder_wt = f._dir.path().join("holder-ws-wt");
+    let regular_wt = f._dir.path().join("regular-done-wt");
+    fsx::create_dir_all(&holder_wt)?;
+    fsx::create_dir_all(&regular_wt)?;
+
+    let holder = f.create(&work, "holder-ws", TodoKind::Change, None, &[])?;
+    let regular = f.create(&work, "regular-done", TodoKind::Change, None, &[])?;
+
+    let orch_role = RoleName::parse("todo-orchestrator")?;
+    let bind_driver = |slug: &TodoSlug,
+                       session_id: &str,
+                       wt: &std::path::Path|
+     -> Result<(), Box<dyn std::error::Error>> {
+        work.record_claim(&f.project, slug, &Claimant::Runner)?;
+        let key = match work.reserve_dispatch(&f.project, slug, &orch_role, &Lane::Work)? {
+            DispatchReservation::Start { key, .. } => key,
+            _ => return Err("expected start reservation".into()),
+        };
+        let session: SessionRef = session_id.parse()?;
+        work.record_dispatch(
+            &f.project,
+            slug,
+            &AcceptedDispatch {
+                role: orch_role.clone(),
+                key: key.clone(),
+                binding: SessionBinding {
+                    session,
+                    key,
+                    worktree: Some(wt.to_path_buf()),
+                    title: None,
+                },
+            },
+        )?;
+        Ok(())
+    };
+    bind_driver(&holder.slug, "t3:holder-orch-1", &holder_wt)?;
+    bind_driver(&regular.slug, "t3:regular-orch-1", &regular_wt)?;
+
+    // Also populate `todos.branch` on the holder before splitting to verify both
+    // `owns_branch` arms exclude a completed holder.
+    {
+        let db = StateDb::open(&f.home)?;
+        db.conn().execute(
+            "UPDATE todos SET branch = 'holder-ws/row-branch' WHERE id = ?1",
+            [holder.id.as_str()],
+        )?;
+        db.conn().execute(
+            "UPDATE todos SET branch = 'regular-done/row-branch' WHERE id = ?1",
+            [regular.id.as_str()],
+        )?;
+    }
+
+    // Split `holder-ws` into a child, then deliver both the child and `regular-done`.
+    let child = f.create(&work, "ws-child", TodoKind::Change, Some("holder-ws"), &[])?;
+    work.deliver(&f.project, &child.slug, &f.head)?;
+    work.deliver(&f.project, &regular.slug, &f.head)?;
+
+    let holder_after = f.record_by_id(&work, &holder.id)?;
+    let regular_after = f.record_by_id(&work, &regular.id)?;
+    assert_eq!(holder_after.status, TodoStatus::Delivered);
+    assert_eq!(regular_after.status, TodoStatus::Delivered);
+    assert!(!holder_after.bindings.is_empty());
+
+    // Completed holder gains no workspace ownership, while genuine delivered work keeps it.
+    assert!(!work.owns_worktree(&f.project.slug, &holder_wt)?);
+    assert!(!work.owns_branch(&f.project.slug, "holder-ws/work")?);
+    assert!(!work.owns_branch(&f.project.slug, "holder-ws/row-branch")?);
+    assert!(work.owns_worktree(&f.project.slug, &regular_wt)?);
+    assert!(work.owns_branch(&f.project.slug, "regular-done/work")?);
+    assert!(work.owns_branch(&f.project.slug, "regular-done/row-branch")?);
+
+    // `local_evidence` excludes completed holders and keeps genuinely delivered work.
+    let listed = ListedResources {
+        worktrees: vec![holder_wt.clone(), regular_wt.clone()],
+        branches: vec![
+            "holder-ws/work".to_owned(),
+            "holder-ws/row-branch".to_owned(),
+            "regular-done/work".to_owned(),
+            "regular-done/row-branch".to_owned(),
+        ],
+    };
+    let evidence = work.local_evidence(&f.project, &listed)?;
+    let returned_ids: Vec<&TodoId> = evidence.iter().map(|e| &e.id).collect();
+    assert!(!returned_ids.contains(&&holder.id));
+    assert!(returned_ids.contains(&&regular.id));
+
+    // `release_delivered` refuses a completed structural holder at its final eligibility read.
+    let release = work.release_delivered(
+        &f.project,
+        &TodoWorktree {
+            identity: holder.id.clone(),
+            todo: holder.slug.clone(),
+            revision: holder_after.revision,
+            worktree: Some(holder_wt.clone()),
+            branch: Some("holder-ws/work".to_owned()),
+            standing: WorktreeStanding::Delivered(DeliveredRemains {
+                worktree: true,
+                local_branch: true,
+                origin_branch: false,
+            }),
+        },
+    );
+    assert!(release.is_err());
+    assert!(holder_wt.exists());
     Ok(())
 }

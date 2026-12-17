@@ -598,3 +598,239 @@ fn only_the_recorded_orchestrator_resumes_without_placement_evidence() {
         .failure();
     assert_eq!(before, p.todo(["show", "parser"]));
 }
+
+// spec: project/instrukt/spec/feature/work/dependencies-and-holds UC-DH8
+#[test]
+fn finishing_the_last_piece_completes_nested_groups() {
+    let crew = Crew::new();
+    let project = &crew.project;
+    let head = project.env.git(project.repo.path(), ["rev-parse", "HEAD"]);
+
+    project.create("outer-group", "change", "Coordinate the nested work.");
+    project.ok([
+        "create",
+        "inner-group",
+        "Hold the inner pieces.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "outer-group",
+    ]);
+    project.ok([
+        "create",
+        "piece-done",
+        "First inner piece.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "inner-group",
+    ]);
+    project.ok([
+        "create",
+        "piece-last",
+        "Last inner piece.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "inner-group",
+    ]);
+    project.ok([
+        "create",
+        "downstream",
+        "Waits on the outer group.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "outer-group",
+    ]);
+    project.create("stray", "change", "Unrelated active work.");
+
+    let show_json = |addr: &str| -> serde_json::Value {
+        serde_json::from_str(&project.ok(["show", "--json", addr])).unwrap()
+    };
+    let outer_id = show_json("outer-group")["record"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let inner_id = show_json("inner-group")["record"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let piece_last_id = show_json("piece-last")["record"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let outer_addr = format!("outer-group@{}", &outer_id[..8]);
+    let inner_addr = format!("inner-group@{}", &inner_id[..8]);
+    let piece_last_addr = format!("piece-last@{}", &piece_last_id[..8]);
+
+    // Deliver the first piece; both groups stay open and downstream stays blocked.
+    project.ok(["deliver", "piece-done", "--commit", &head]);
+    let downstream_before = show_json("downstream");
+    assert_eq!(
+        downstream_before["ledger"]["prerequisites_satisfied"],
+        false
+    );
+    let prereqs_before: BTreeMap<String, String> = downstream_before["ledger"]["prerequisites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["slug"].as_str().unwrap().to_owned(),
+                p["standing"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        prereqs_before,
+        BTreeMap::from([
+            ("piece-done".to_owned(), "delivered".to_owned()),
+            ("piece-last".to_owned(), "undelivered".to_owned()),
+        ])
+    );
+
+    // Deliver the last piece (before any runner tick): both nested groups leave
+    // active work and join delivered history alongside their children.
+    project.ok(["deliver", "piece-last", "--commit", &head]);
+
+    let active_after = project.ok(["list"]);
+    let delivered_after = project.ok(["list", "--delivered"]);
+    insta::assert_snapshot!(
+        redact(&format!("{active_after}---\n{delivered_after}")),
+        @r"
+    downstream · change · active · reflection pending
+    stray · change · active · reflection pending
+    ---
+    outer-group · change · delivered · reflection pending
+    inner-group · change · delivered · reflection pending
+    piece-done · change · delivered · reflection pending
+    piece-last · change · delivered · reflection pending
+    "
+    );
+
+    let outer_json = show_json(&outer_addr);
+    let inner_json = show_json(&inner_addr);
+    assert_eq!(outer_json["record"]["status"], "delivered");
+    assert_eq!(inner_json["record"]["status"], "delivered");
+    assert!(outer_json["ledger"]["delivery_commit"].is_null());
+    assert!(inner_json["ledger"]["delivery_commit"].is_null());
+
+    // Exact retained records preserve group and child membership evidence.
+    let outer_show = project.ok(["show", &outer_addr]);
+    let inner_show = project.ok(["show", &inner_addr]);
+    let piece_last_show = project.ok(["show", &piece_last_addr]);
+
+    // Work waiting on the outer group sees its prerequisite delivered immediately.
+    let downstream_after = show_json("downstream");
+    assert_eq!(downstream_after["ledger"]["prerequisites_satisfied"], true);
+    assert_eq!(
+        downstream_after["ledger"]["prerequisites"],
+        serde_json::json!([{"slug": "outer-group", "standing": "delivered"}])
+    );
+
+    // Refusing both new filing and moving existing work into the completed group
+    // leaves the completed group and existing work intact.
+    let stray_before = project.ok(["show", "stray"]);
+    let file_refused = project
+        .todo([
+            "create",
+            "extra-piece",
+            "Should not attach to completed group.",
+            "--kind",
+            "change",
+            "--approved",
+            "--group",
+            "outer-group",
+        ])
+        .failure();
+    project.todo(["show", "extra-piece"]).failure();
+    assert_eq!(project.ok(["show", &outer_addr]), outer_show);
+
+    let move_refused = refused_unchanged(project, "stray", &["--group", "outer-group"]);
+    assert_eq!(project.ok(["show", "stray"]), stray_before);
+    assert_eq!(project.ok(["show", &outer_addr]), outer_show);
+
+    // Reusing the completed group's slug for new active work preserves
+    // downstream's satisfied prerequisite on the original group identity.
+    project.create(
+        "outer-group",
+        "change",
+        "Fresh unrelated work reusing the slug.",
+    );
+    let downstream_reused = show_json("downstream");
+    assert_eq!(downstream_reused["ledger"]["prerequisites_satisfied"], true);
+    assert_eq!(
+        downstream_reused["ledger"]["prerequisites"],
+        serde_json::json!([{"slug": "outer-group", "standing": "delivered"}])
+    );
+
+    insta::assert_snapshot!(
+        redact(&format!(
+            "{outer_show}---\n{inner_show}---\n{piece_last_show}---\n{}\n---\n{move_refused}",
+            told(project, &file_refused)
+        )),
+        @r"
+    outer-group · change · delivered
+    identity: <id 1>
+    record status: delivered
+    created: <time> by session t3:lead-1
+    revision: 3
+    intent:
+      Coordinate the nested work.
+    reflection: pending: not yet reflected
+    claim: not held
+    hold: none
+    children: inner-group
+    artifacts:
+      input (1 version)
+        <digest 1> by session t3:lead-1 at <time>
+    stamps:
+      none
+    ---
+    inner-group · change · delivered
+    identity: <id 2>
+    record status: delivered
+    created: <time> by session t3:lead-1
+    revision: 3
+    intent:
+      Hold the inner pieces.
+    reflection: pending: not yet reflected
+    claim: not held
+    hold: none
+    group: outer-group
+    children: piece-done, piece-last
+    artifacts:
+      input (1 version)
+        <digest 2> by session t3:lead-1 at <time>
+    stamps:
+      none
+    ---
+    piece-last · change · delivered
+    identity: <id 3>
+    record status: delivered
+    created: <time> by session t3:lead-1
+    revision: 2
+    intent:
+      Last inner piece.
+    reflection: pending: not yet reflected
+    claim: not held
+    hold: none
+    group: inner-group
+    delivered: <commit 1> at <time> by session t3:lead-1
+    artifacts:
+      input (1 version)
+        <digest 3> by session t3:lead-1 at <time>
+    stamps:
+      none
+    ---
+    instrukt: demo has no todo `outer-group`; list the project's work with `instrukt todo list`
+    ---
+    instrukt: demo has no todo `outer-group`; list the project's work with `instrukt todo list`
+    "
+    );
+}
