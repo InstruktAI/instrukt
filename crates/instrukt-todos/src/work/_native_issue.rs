@@ -1526,7 +1526,7 @@ mod tests {
     use super::*;
     use crate::evidence::{Actor, TodoStatus};
     use crate::work::_model::{SCHEMA, TodoRef};
-    use crate::work::_session::{PendingReason, ReflectionStatus, status_of};
+    use crate::work::_session::{ReflectionStatus, status_of};
     use crate::work::_store::{LocalItem, ReflectionState};
     use instrukt_core::ids::ProjectSlug;
     use instrukt_runner::interfaces::CatchUp;
@@ -1621,11 +1621,15 @@ mod tests {
                 identity: "sha256:missing".into(),
                 detail: MISSING_TARGET_DETAIL.into(),
             });
-        assert_eq!(
+        insta::assert_debug_snapshot!(
             status_of(&item),
-            ReflectionStatus::Pending(PendingReason::Failed(format!(
-                "GitHub refused prerequisite link to `missing-prereq`: {MISSING_TARGET_DETAIL}"
-            )))
+            @r#"
+        Pending(
+            Failed(
+                "GitHub refused prerequisite link to `missing-prereq`: target has no GitHub issue in this repository",
+            ),
+        )
+        "#
         );
 
         item.record.after.clear();
