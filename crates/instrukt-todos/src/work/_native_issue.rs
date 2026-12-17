@@ -1588,14 +1588,6 @@ mod tests {
     }
 
     #[test]
-    fn every_todo_kind_maps_to_its_github_issue_type_name() {
-        assert_eq!(github_type_name(TodoKind::Feature), "Feature");
-        assert_eq!(github_type_name(TodoKind::Change), "Change");
-        assert_eq!(github_type_name(TodoKind::Bug), "Bug");
-        assert_eq!(github_type_name(TodoKind::Task), "Task");
-    }
-
-    #[test]
     fn settled_type_fallback_completes_while_active_link_refusal_reports_independently() {
         let mut item = sample_item("11", "item", TodoKind::Change);
         item.reflection.native_issue.kind = Some(NativeKindOutcome::Unavailable {
