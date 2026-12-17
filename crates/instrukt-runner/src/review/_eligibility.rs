@@ -7,7 +7,41 @@ use std::collections::BTreeSet;
 use instrukt_core::ids::CommitSha;
 use serde_json::Value;
 
+use super::_observation::{ObservedPull, PullObservation};
 use crate::interfaces::ReviewIdentities;
+
+/// One observed pull request together with its automatic-review eligibility.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ClassifiedPull {
+    pub pull: ObservedPull,
+    pub eligibility: Result<Eligible, Ineligible>,
+}
+
+/// Complete per-pull observation carrying identity and eligibility before
+/// automatic review groups eligible pull requests by head commit.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ClassifiedObservation {
+    pub pulls: Vec<ClassifiedPull>,
+}
+
+/// Classifies every pull request in `observation` once, keeping per-pull
+/// identity and eligibility separate from head-commit grouping.
+pub(crate) fn classify(
+    observation: PullObservation,
+    repository: &str,
+    identities: &ReviewIdentities,
+    todo_pulls: &BTreeSet<u64>,
+) -> ClassifiedObservation {
+    let pulls = observation
+        .pulls
+        .into_iter()
+        .map(|pull| {
+            let eligibility = eligibility(&pull.raw, repository, identities, todo_pulls);
+            ClassifiedPull { pull, eligibility }
+        })
+        .collect();
+    ClassifiedObservation { pulls }
+}
 
 /// The kind of trusted GitHub author who opened an eligible pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

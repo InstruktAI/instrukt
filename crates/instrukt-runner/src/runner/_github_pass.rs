@@ -228,8 +228,7 @@ pub(super) fn github_pass(
                 log,
                 considered,
                 observed.candidate.as_ref(),
-                "",
-                &api_url,
+                crate::review::PassObservation::default(),
                 &repository,
                 prepared,
                 trigger,
@@ -284,15 +283,69 @@ pub(super) fn github_pass(
     let review_ok = match readiness {
         Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
             trigger.owed.review_readiness_unmet = false;
-            if let Some(prepared) = prepared_review {
+            if let Some(mut prepared) = prepared_review {
+                let pass_inputs = crate::review::PassInputs {
+                    cx,
+                    state,
+                    log,
+                    considered,
+                    candidate: observed.candidate.as_ref(),
+                    repository: &repository,
+                    clock,
+                };
+                let opened = match crate::review::open_proposals(
+                    &pass_inputs,
+                    &mut prepared,
+                    trigger,
+                ) {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        trigger
+                            .owed
+                            .retain_review_notices(trigger.notices, trigger.sweep);
+                        tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
+                        return false;
+                    }
+                };
+                let obs_request = crate::review::ObservationRequest {
+                    state,
+                    project: &project.slug,
+                    api_url: &api_url,
+                    repository: &repository,
+                    token: observation.token(),
+                    now,
+                    meter: cx.meter,
+                    credentials: cx.wiring.github_credentials.as_deref(),
+                };
+                let pulls = if crate::review::needs_live_listing(trigger, opened.pulls_changed)
+                    || !prepared.has_classified()
+                {
+                    let cached = prepared.take_cached_observation();
+                    match crate::review::observe_pulls(
+                        &obs_request,
+                        cached,
+                        opened.pulls_changed,
+                        trigger,
+                    ) {
+                        Ok(pulls) => Some(pulls),
+                        Err(error) => {
+                            trigger
+                                .owed
+                                .retain_review_notices(trigger.notices, trigger.sweep);
+                            tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
+                            return false;
+                        }
+                    }
+                } else {
+                    None
+                };
                 crate::review::pass(
                     cx,
                     state,
                     log,
                     considered,
                     observed.candidate.as_ref(),
-                    observation.token(),
-                    &api_url,
+                    crate::review::PassObservation { pulls, opened },
                     &repository,
                     prepared,
                     trigger,

@@ -13,7 +13,8 @@ pub(crate) struct PreparedReview {
     pub(crate) github_owed: bool,
     pub(super) is_company_repo: bool,
     pub(super) proposal_plan: Option<Result<_proposals::ProposalPlan, String>>,
-    pub(super) cached_pulls: Option<Vec<serde_json::Value>>,
+    pub(super) observation: Option<_observation::PullObservation>,
+    pub(super) classified: Option<_eligibility::ClassifiedObservation>,
     pub(super) identities: Option<crate::interfaces::ReviewIdentities>,
     pub(super) todo_pulls: Option<BTreeSet<u64>>,
 }
@@ -28,29 +29,41 @@ impl PreparedReview {
             github_owed,
             is_company_repo,
             proposal_plan,
-            cached_pulls: None,
+            observation: None,
+            classified: None,
             identities: None,
             todo_pulls: None,
         }
+    }
+
+    pub(crate) fn has_classified(&self) -> bool {
+        self.classified.is_some()
+    }
+
+    pub(crate) fn take_cached_observation(&mut self) -> Option<_observation::PullObservation> {
+        self.observation.take().or_else(|| {
+            self.classified
+                .take()
+                .map(|classified| _observation::PullObservation {
+                    pulls: classified.pulls.into_iter().map(|c| c.pull).collect(),
+                })
+        })
     }
 }
 
 pub(crate) fn classify_eligible_heads(
     project: &ProjectSlug,
-    pulls: &[serde_json::Value],
-    repository: &str,
-    identities: &crate::interfaces::ReviewIdentities,
-    todo_pulls: &BTreeSet<u64>,
+    classified: &_eligibility::ClassifiedObservation,
 ) -> BTreeMap<CommitSha, Vec<_eligibility::Eligible>> {
     let mut heads: BTreeMap<CommitSha, Vec<_eligibility::Eligible>> = BTreeMap::new();
-    for pull in pulls {
-        match _eligibility::eligibility(pull, repository, identities, todo_pulls) {
+    for entry in &classified.pulls {
+        match &entry.eligibility {
             Ok(eligible) => heads
                 .entry(eligible.head.clone())
                 .or_default()
-                .push(eligible),
+                .push(eligible.clone()),
             Err(reason) => {
-                tracing::debug!(event = "review_pull_ineligible", project = %project, pull = pull["number"].as_u64(), reason = ?reason);
+                tracing::debug!(event = "review_pull_ineligible", project = %project, pull = entry.pull.number, reason = ?reason);
             }
         }
     }
@@ -119,8 +132,8 @@ pub(crate) fn prepare(
         return PreparedReview::from_parts(true, is_company_repo, proposal_plan);
     }
 
-    let cached_pulls = match _observation::load_cached_open_pulls(state, &project.slug) {
-        Ok(pulls) => pulls,
+    let cached_observation = match _observation::load_cached(state, &project.slug) {
+        Ok(observation) => observation,
         Err(error) => {
             tracing::warn!(event = "review_cached_pulls_unreadable", project = %project.slug, error = %error);
             return PreparedReview::from_parts(true, is_company_repo, proposal_plan);
@@ -131,7 +144,7 @@ pub(crate) fn prepare(
         Err(error) => {
             tracing::warn!(event = "review_identities_unreadable", project = %project.slug, error = %error);
             return PreparedReview {
-                cached_pulls: Some(cached_pulls),
+                observation: Some(cached_observation),
                 ..PreparedReview::from_parts(true, is_company_repo, proposal_plan)
             };
         }
@@ -141,19 +154,15 @@ pub(crate) fn prepare(
         Err(error) => {
             tracing::warn!(event = "review_todo_pulls_unreadable", project = %project.slug, error = %error);
             return PreparedReview {
-                cached_pulls: Some(cached_pulls),
+                observation: Some(cached_observation),
                 identities: Some(identities),
                 ..PreparedReview::from_parts(true, is_company_repo, proposal_plan)
             };
         }
     };
-    let heads = classify_eligible_heads(
-        &project.slug,
-        &cached_pulls,
-        repository,
-        &identities,
-        &todo_pulls,
-    );
+    let classified =
+        _eligibility::classify(cached_observation, repository, &identities, &todo_pulls);
+    let heads = classify_eligible_heads(&project.slug, &classified);
     let eligible: Vec<(u64, CommitSha)> = heads
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
@@ -175,7 +184,8 @@ pub(crate) fn prepare(
         github_owed,
         is_company_repo,
         proposal_plan,
-        cached_pulls: Some(cached_pulls),
+        observation: None,
+        classified: Some(classified),
         identities: Some(identities),
         todo_pulls: Some(todo_pulls),
     }

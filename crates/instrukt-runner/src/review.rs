@@ -25,10 +25,30 @@ use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
+pub(crate) use _observation::{
+    ObservationRequest, PullObservation, needs_live_listing, observe as observe_pulls,
+};
 pub(crate) use _prepare::{PreparedReview, classify_eligible_heads, prepare, publish_trigger_from};
 pub use _presence::RuntimePresence;
 pub use _proposals::ProposalReports;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
+
+/// Proposal opening output handed from `_github_pass` into `review::pass`
+/// when a company home opens proposal pull requests before the shared listing.
+#[derive(Default)]
+pub(crate) struct OpenedProposals {
+    obs: Option<_proposals::ProposalPassObservations>,
+    pub(crate) pulls_changed: bool,
+    fetched: bool,
+}
+
+/// Shared pull-request observation and company proposal opening output handed
+/// into `review::pass` by `_github_pass`.
+#[derive(Default)]
+pub(crate) struct PassObservation {
+    pub(crate) pulls: Option<PullObservation>,
+    pub(crate) opened: OpenedProposals,
+}
 
 /// A review answer could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -48,9 +68,7 @@ pub(crate) struct ReviewPass<'a> {
     pub state: &'a RunnerState,
     pub log: &'a DbEventLog,
     pub project: &'a ProjectRef,
-    pub api_url: &'a str,
     pub repository: &'a str,
-    pub token: &'a str,
     pub port: &'a dyn AutomaticReview,
     /// Work's session bindings, as input delivery passes them: whose
     /// threads delivery sends nothing.
@@ -69,17 +87,74 @@ pub(crate) struct ReviewPass<'a> {
     pub config: &'a instrukt_core::config::Configuration,
     pub env: &'a instrukt_core::config::Env,
     pub runtimes: &'a crate::runtime::RuntimeRegistry,
-    pub meter: &'a instrukt_outside::CallMeter,
-    pub credentials: Option<&'a dyn crate::interfaces::GitHubCredentials>,
 }
 
 /// The remote the project's checkout is fetched from.
 const REMOTE: &str = "origin";
 
+/// Resolved GitHub pass inputs shared across proposal opening and review pass.
+pub(crate) struct PassInputs<'a> {
+    pub cx: &'a crate::runner::RunnerContext<'a>,
+    pub state: &'a RunnerState,
+    pub log: &'a DbEventLog,
+    pub considered: &'a crate::runner::Considered,
+    pub candidate: Option<&'a CommitSha>,
+    pub repository: &'a str,
+    pub clock: &'a dyn Fn() -> Timestamp,
+}
+
+/// Opens admitted company-home proposals before the shared pull-request
+/// listing runs so newly opened proposal PRs appear in the same observation.
+pub(crate) fn open_proposals(
+    inputs: &PassInputs<'_>,
+    prepared: &mut PreparedReview,
+    trigger: &mut crate::runner::RoundTrigger<'_>,
+) -> Result<OpenedProposals, String> {
+    if !prepared.is_company_repo || inputs.cx.wiring.company.is_none() {
+        return Ok(OpenedProposals::default());
+    }
+    let Some(plan_result) = prepared.proposal_plan.take() else {
+        return Ok(OpenedProposals::default());
+    };
+    let Some(port) = &inputs.cx.wiring.review else {
+        return Err("work's automatic review capability unavailable".into());
+    };
+    let pass = ReviewPass {
+        home: inputs.cx.home,
+        candidate: inputs.candidate,
+        state: inputs.state,
+        log: inputs.log,
+        project: &inputs.considered.project,
+        repository: inputs.repository,
+        port: port.as_ref(),
+        work: inputs
+            .cx
+            .wiring
+            .work
+            .as_ref()
+            .map(|work| work.bindings.as_ref()),
+        now: inputs.log.now(),
+        clock: inputs.clock,
+        company: inputs.cx.wiring.company.as_deref(),
+        reports: inputs.cx.reports,
+        config: &inputs.considered.config,
+        env: inputs.cx.env,
+        runtimes: &inputs.cx.wiring.runtimes,
+    };
+    let plan = plan_result?;
+    let (obs, pulls_changed) = _proposals::open(&pass, plan, trigger)?;
+    Ok(OpenedProposals {
+        obs: Some(obs),
+        pulls_changed,
+        fetched: true,
+    })
+}
+
 /// Automatic review's part of the GitHub pass, on a project this pass
-/// admitted: consumes [`PreparedReview`] without repeating Git fetches or
-/// local reads. Returns `true` when the pass completed without a transient
-/// failure that leaves sweep/notice reads unfinished.
+/// admitted: consumes [`PreparedReview`] and the shared [`PassObservation`]
+/// without repeating Git fetches, HTTP listings, or local reads. Returns
+/// `true` when the pass completed without a transient failure that leaves
+/// sweep/notice reads unfinished.
 #[allow(
     clippy::too_many_arguments,
     reason = "one pass over the project's resolved GitHub source"
@@ -90,8 +165,7 @@ pub(crate) fn pass(
     log: &DbEventLog,
     considered: &crate::runner::Considered,
     candidate: Option<&CommitSha>,
-    token: &str,
-    api_url: &str,
+    observed: PassObservation,
     repository: &str,
     prepared: PreparedReview,
     trigger: &mut crate::runner::RoundTrigger<'_>,
@@ -110,9 +184,7 @@ pub(crate) fn pass(
         state,
         log,
         project,
-        api_url,
         repository,
-        token,
         port: port.as_ref(),
         work: cx.wiring.work.as_ref().map(|work| work.bindings.as_ref()),
         now: log.now(),
@@ -122,10 +194,8 @@ pub(crate) fn pass(
         config: &considered.config,
         env: cx.env,
         runtimes: &cx.wiring.runtimes,
-        meter: cx.meter,
-        credentials: cx.wiring.github_credentials.as_deref(),
     };
-    match observe(&pass, prepared, trigger) {
+    match observe(&pass, prepared, observed, trigger) {
         Ok(completed) => completed,
         Err(error) => {
             trigger
@@ -143,88 +213,53 @@ pub(crate) fn pass(
 pub(crate) fn observe(
     pass: &ReviewPass<'_>,
     prepared: PreparedReview,
+    observed: PassObservation,
     trigger: &mut crate::runner::RoundTrigger<'_>,
 ) -> Result<bool, String> {
     let project = &pass.project.slug;
     let proposals = pass.company.filter(|_| prepared.is_company_repo);
-    let mut fetched = false;
-    let mut proposal_obs = None;
-    let mut pulls_changed = false;
+    let mut fetched = observed.opened.fetched;
+    let mut proposal_obs = observed.opened.obs;
     if proposals.is_some()
+        && proposal_obs.is_none()
         && let Some(plan_result) = prepared.proposal_plan
     {
         let plan = plan_result?;
-        let (obs, changed) = _proposals::open(pass, plan, trigger)?;
+        let (obs, _) = _proposals::open(pass, plan, trigger)?;
         proposal_obs = Some(obs);
-        pulls_changed = changed;
         fetched = true;
     }
-    let need_listing = trigger.sweep
-        || !trigger.notices.pull_requests.is_empty()
-        || pulls_changed
-        || trigger.owed.review_listing;
-    let pulls = if need_listing {
-        let mut interval = None;
-        let listed = _observation::open_pulls(
-            pass.state,
-            project,
-            pass.api_url,
-            pass.repository,
-            pass.token,
-            &mut interval,
-            pass.meter,
-        );
-        if let Some(seconds) = interval
-            && let Err(error) = crate::ci::defer_polling(pass.state, project, seconds, pass.now)
-        {
-            tracing::warn!(event = "ci_observation_state_failed", error = %error);
+    let classified = match (observed.pulls, prepared.classified) {
+        (None, Some(classified)) => classified,
+        (Some(pulls), _) => {
+            let identities = match prepared.identities {
+                Some(identities) => identities,
+                None => pass.port.identities()?,
+            };
+            let todo_pulls = match prepared.todo_pulls {
+                Some(todo_pulls) => todo_pulls,
+                None => pass.port.todo_pulls(project)?,
+            };
+            _eligibility::classify(pulls, pass.repository, &identities, &todo_pulls)
         }
-        match listed {
-            Ok(pulls) => {
-                trigger.owed.review_listing = false;
-                pulls
-            }
-            Err(error) => {
-                if let Some(credentials) = pass.credentials {
-                    match error {
-                        crate::ci::CiError::Status { status, .. } => {
-                            credentials.observe_http_status(
-                                pass.repository,
-                                instrukt_core::github::Operation::ReviewObserve,
-                                status,
-                                false,
-                            );
-                        }
-                        crate::ci::CiError::RateLimited { status, .. } => {
-                            credentials.observe_http_status(
-                                pass.repository,
-                                instrukt_core::github::Operation::ReviewObserve,
-                                status,
-                                true,
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                trigger.owed.review_listing = true;
-                return Err(error.to_string());
-            }
+        (None, None) => {
+            let pulls = match prepared.observation {
+                Some(pulls) => pulls,
+                None => _observation::load_cached(pass.state, project)
+                    .map_err(|error| error.to_string())?,
+            };
+            let identities = match prepared.identities {
+                Some(identities) => identities,
+                None => pass.port.identities()?,
+            };
+            let todo_pulls = match prepared.todo_pulls {
+                Some(todo_pulls) => todo_pulls,
+                None => pass.port.todo_pulls(project)?,
+            };
+            _eligibility::classify(pulls, pass.repository, &identities, &todo_pulls)
         }
-    } else if let Some(cached) = prepared.cached_pulls {
-        cached
-    } else {
-        _observation::load_cached_open_pulls(pass.state, project)
-            .map_err(|error| error.to_string())?
     };
-    let identities = match prepared.identities {
-        Some(identities) => identities,
-        None => pass.port.identities()?,
-    };
-    let todo_pulls = match prepared.todo_pulls {
-        Some(todo_pulls) => todo_pulls,
-        None => pass.port.todo_pulls(project)?,
-    };
-    let heads = classify_eligible_heads(project, &pulls, pass.repository, &identities, &todo_pulls);
+    let heads = classify_eligible_heads(project, &classified);
     let eligible: Vec<(u64, CommitSha)> = heads
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
