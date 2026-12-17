@@ -2428,7 +2428,6 @@ dependencies = [
 name = "instrukt-screening"
 version = "0.1.0"
 dependencies = [
- "insta",
  "instrukt-core",
  "instrukt-outside",
  "jiff 0.2.39",
