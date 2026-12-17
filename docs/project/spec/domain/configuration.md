@@ -255,10 +255,16 @@ Adding a company extends this boundary
 <!-- planned:llm-endpoint-failover -->
 ### Model endpoint admission
 
+Before admitting any model purpose, configuration checks the global
+document under the caller's home opening
+(`project/instrukt/spec/feature/configuration/owned-files`). A schema
+refusal propagates as a document error before purpose lookup or secret
+resolution. When the opening permits conversion, the global migration
+wraps an older screening mapping in a one-entry list before admission.
+
 Configuration admits a purpose as one unit. For a capability-free purpose,
 the admitted value is a non-empty, ordered sequence of endpoint configurations.
-It preserves each occurrence, including repeated addresses and models. The
-global schema migration wraps the earlier screening mapping before admission.
+It preserves each occurrence, including repeated addresses and models.
 The two forms of `LlmAdmission` distinguish this sequence from the single
 transcription endpoint by type. Both use the
 endpoint fields and per-purpose defaults of
