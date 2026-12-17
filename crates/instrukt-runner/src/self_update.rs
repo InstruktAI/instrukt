@@ -762,126 +762,132 @@ fn execute_pass_on_target(
                     target.asset_updated_at.clone(),
                 );
             }
-            state.pending_convergence = Some(PendingConvergence {
-                target_release: target.expected_release.clone(),
-                installed_at: now,
-                stage: ConvergenceStage::Converge,
-            });
-            state.assessment = Some(UpdateAssessment::Pending);
-            record_state(home, &state, "pending_converge");
+            converge_and_assess_installed_binary(
+                cx,
+                &mut state,
+                target_binary,
+                &target.expected_release,
+                from_service,
+            )
+        }
+    }
+}
 
-            if from_service {
-                match _install::invoke_install(target_binary, home, true) {
-                    Ok(()) => {
-                        state.pending_convergence = Some(PendingConvergence {
-                            target_release: target.expected_release.clone(),
-                            installed_at: now,
-                            stage: ConvergenceStage::Assess,
-                        });
-                        state.assessment = Some(UpdateAssessment::Pending);
-                        if persist_state(home, &state, "pending_assess") {
-                            tracing::info!(
-                                event = "self_update_restart_requested",
-                                target = %target.expected_release,
-                            );
-                            return true;
-                        }
-                        tracing::error!(
-                            event = "self_update_restart_withheld",
-                            target = %target.expected_release,
-                            reason = "failed to persist pending_convergence checkpoint",
-                        );
-                        return false;
-                    }
-                    Err(reason) => {
-                        let redacted = _state::redact_error(&reason);
-                        state.last_outcome = Some(UpdateOutcome::Failed);
-                        state.failure_stage = Some(UpdateFailureStage::Converge);
-                        state.assessment = Some(UpdateAssessment::Unhealthy);
-                        state.last_error = Some(redacted.clone());
-                        state.pending_convergence = None;
-                        notify_failure(
-                            cx,
-                            &mut state,
-                            UpdateFailureStage::Converge,
-                            &target.expected_release,
-                        );
-                        let persisted = persist_state(home, &state, "converge_failed");
-                        tracing::error!(
-                            event = "self_update_converge_failed",
-                            target = %target.expected_release,
-                            reason = %redacted,
-                        );
-                        return persisted;
-                    }
+/// Persists the post-swap convergence checkpoint, runs `instrukt install`
+/// (returning `true` when the owned service should restart onto the newly
+/// installed binary), and assesses the converged installation on non-service
+/// passes.
+fn converge_and_assess_installed_binary(
+    cx: &PassContext<'_>,
+    state: &mut SelfUpdateState,
+    target_binary: &Path,
+    installed_release: &str,
+    from_service: bool,
+) -> bool {
+    let PassContext { home, now, .. } = *cx;
+    state.pending_convergence = Some(PendingConvergence {
+        target_release: installed_release.to_owned(),
+        installed_at: now,
+        stage: ConvergenceStage::Converge,
+    });
+    state.assessment = Some(UpdateAssessment::Pending);
+    record_state(home, state, "pending_converge");
+
+    if from_service {
+        match _install::invoke_install(target_binary, home, true) {
+            Ok(()) => {
+                state.pending_convergence = Some(PendingConvergence {
+                    target_release: installed_release.to_owned(),
+                    installed_at: now,
+                    stage: ConvergenceStage::Assess,
+                });
+                state.assessment = Some(UpdateAssessment::Pending);
+                if persist_state(home, state, "pending_assess") {
+                    tracing::info!(
+                        event = "self_update_restart_requested",
+                        target = %installed_release,
+                    );
+                    return true;
                 }
+                tracing::error!(
+                    event = "self_update_restart_withheld",
+                    target = %installed_release,
+                    reason = "failed to persist pending_convergence checkpoint",
+                );
+                return false;
             }
-
-            if let Err(reason) = _install::invoke_install(target_binary, home, false) {
+            Err(reason) => {
                 let redacted = _state::redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);
                 state.failure_stage = Some(UpdateFailureStage::Converge);
                 state.assessment = Some(UpdateAssessment::Unhealthy);
                 state.last_error = Some(redacted.clone());
                 state.pending_convergence = None;
-                notify_failure(
-                    cx,
-                    &mut state,
-                    UpdateFailureStage::Converge,
-                    &target.expected_release,
-                );
-                record_state(home, &state, "converge_failed");
+                notify_failure(cx, state, UpdateFailureStage::Converge, installed_release);
+                let persisted = persist_state(home, state, "converge_failed");
                 tracing::error!(
                     event = "self_update_converge_failed",
-                    target = %target.expected_release,
+                    target = %installed_release,
                     reason = %redacted,
                 );
-                return false;
+                return persisted;
             }
-
-            match _install::assess_installed_binary(target_binary, home, &target.expected_release) {
-                Ok(()) => {
-                    state.last_outcome = Some(UpdateOutcome::Ok);
-                    state.assessment = Some(UpdateAssessment::Healthy);
-                    state.assessed_release = Some(target.expected_release.clone());
-                    state.last_assessed_at = Some(now);
-                    state.last_success_at = Some(now);
-                    state.failure_stage = None;
-                    state.last_error = None;
-                    state.notified_failure_episode = None;
-                    state.pending_convergence = None;
-                    clear_superseded_hold(&mut state, &target.expected_release);
-                    tracing::info!(
-                        event = "self_update_applied",
-                        target = %target.expected_release,
-                    );
-                }
-                Err(reason) => {
-                    let redacted = _state::redact_error(&reason);
-                    state.last_outcome = Some(UpdateOutcome::Failed);
-                    state.failure_stage = Some(UpdateFailureStage::Assessment);
-                    state.assessment = Some(UpdateAssessment::Unhealthy);
-                    state.assessed_release = Some(target.expected_release.clone());
-                    state.last_assessed_at = Some(now);
-                    state.last_error = Some(redacted.clone());
-                    state.pending_convergence = None;
-                    notify_failure(
-                        cx,
-                        &mut state,
-                        UpdateFailureStage::Assessment,
-                        &target.expected_release,
-                    );
-                    tracing::error!(
-                        event = "self_update_assessment_failed",
-                        target = %target.expected_release,
-                        reason = %redacted,
-                    );
-                }
-            }
-            record_state(home, &state, "install_settled");
-            false
         }
     }
+
+    if let Err(reason) = _install::invoke_install(target_binary, home, false) {
+        let redacted = _state::redact_error(&reason);
+        state.last_outcome = Some(UpdateOutcome::Failed);
+        state.failure_stage = Some(UpdateFailureStage::Converge);
+        state.assessment = Some(UpdateAssessment::Unhealthy);
+        state.last_error = Some(redacted.clone());
+        state.pending_convergence = None;
+        notify_failure(cx, state, UpdateFailureStage::Converge, installed_release);
+        record_state(home, state, "converge_failed");
+        tracing::error!(
+            event = "self_update_converge_failed",
+            target = %installed_release,
+            reason = %redacted,
+        );
+        return false;
+    }
+
+    match _install::assess_installed_binary(target_binary, home, installed_release) {
+        Ok(()) => {
+            state.last_outcome = Some(UpdateOutcome::Ok);
+            state.assessment = Some(UpdateAssessment::Healthy);
+            state.assessed_release = Some(installed_release.to_owned());
+            state.last_assessed_at = Some(now);
+            state.last_success_at = Some(now);
+            state.failure_stage = None;
+            state.last_error = None;
+            state.notified_failure_episode = None;
+            state.pending_convergence = None;
+            clear_superseded_hold(state, installed_release);
+            tracing::info!(
+                event = "self_update_applied",
+                target = %installed_release,
+            );
+        }
+        Err(reason) => {
+            let redacted = _state::redact_error(&reason);
+            state.last_outcome = Some(UpdateOutcome::Failed);
+            state.failure_stage = Some(UpdateFailureStage::Assessment);
+            state.assessment = Some(UpdateAssessment::Unhealthy);
+            state.assessed_release = Some(installed_release.to_owned());
+            state.last_assessed_at = Some(now);
+            state.last_error = Some(redacted.clone());
+            state.pending_convergence = None;
+            notify_failure(cx, state, UpdateFailureStage::Assessment, installed_release);
+            tracing::error!(
+                event = "self_update_assessment_failed",
+                target = %installed_release,
+                reason = %redacted,
+            );
+        }
+    }
+    record_state(home, state, "install_settled");
+    false
 }
 
 fn notify_failure(

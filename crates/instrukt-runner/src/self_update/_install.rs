@@ -347,18 +347,35 @@ pub(crate) fn download_and_install_binary(
     }
 
     let staged_binary = staging.path().join(root_name).join("instrukt");
-    let meta = std::fs::symlink_metadata(&staged_binary)
-        .map_err(|err| format!("extracted binary missing: {err}"))?;
+    verify_and_install_staged_binary(
+        &staged_binary,
+        target_path,
+        &install_target.expected_release,
+    )?;
+
+    drop(staging);
+    Ok(())
+}
+
+/// Verifies a staged regular executable against `expected_release` and
+/// atomically installs its verified bytes onto `target_path`.
+pub(crate) fn verify_and_install_staged_binary(
+    staged_binary: &Path,
+    target_path: &Path,
+    expected_release: &str,
+) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(staged_binary)
+        .map_err(|err| format!("staged binary missing: {err}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("extracted instrukt binary is not a regular file".into());
+        return Err("staged instrukt binary is not a regular file".into());
     }
-    fsx::set_permissions(&staged_binary, std::fs::Permissions::from_mode(0o755))
+    fsx::set_permissions(staged_binary, std::fs::Permissions::from_mode(0o755))
         .map_err(|err| format!("cannot mark staged binary executable: {err}"))?;
 
-    verify_binary_version(&staged_binary, &install_target.expected_release)?;
+    verify_binary_version(staged_binary, expected_release)?;
     verify_target_path(target_path)?;
 
-    let binary_bytes = std::fs::read(&staged_binary)
+    let binary_bytes = std::fs::read(staged_binary)
         .map_err(|err| format!("cannot read verified staged binary: {err}"))?;
     fsx::atomic_write_with_permissions(
         target_path,
@@ -367,7 +384,6 @@ pub(crate) fn download_and_install_binary(
     )
     .map_err(|err| format!("atomic binary replacement failed: {err}"))?;
 
-    drop(staging);
     Ok(())
 }
 
