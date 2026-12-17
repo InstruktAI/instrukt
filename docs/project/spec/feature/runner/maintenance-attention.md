@@ -122,6 +122,16 @@ When an outside system is temporarily unavailable to upkeep, however long that l
 Then no maintenance event is produced and no agent is started or woken for it
 ```
 
+### UC-MA4: A developer learns why a clean checkout cannot advance
+
+```gherkin
+Given the runner is keeping a developer's published project current and its standing owner subscribes to checkout obstructions
+And Git stops recognising the clean canonical checkout as a working tree
+When the runner observes a newer remote main that the checkout could otherwise fast-forward to
+Then the standing owner receives one checkout obstruction identifying the project and the failed working-tree check
+And further attempts while that refusal persists leave the checkout unchanged and send no repeat
+```
+
 ## Known caveats
 
 - A project kept on more than one computer has its upkeep obstructions answered
