@@ -848,7 +848,11 @@ pub(crate) fn reconcile_native(
     }
 
     retire_obsolete_refusals(record, state, catalog);
-    reconcile_kind(gh, record.kind, state, source_issue, source_snapshot)?;
+    let source = SourceRef {
+        todo: &record.id,
+        issue: source_issue,
+    };
+    reconcile_kind(gh, source, record.kind, state, source_snapshot)?;
     if state.uncertain_parent {
         resolve_uncertain_parent(gh, record, state, source_issue, catalog)?;
     }
@@ -860,16 +864,40 @@ pub(crate) fn reconcile_native(
     if !plan.has_work() {
         return Ok(());
     }
-    reconcile_parent(gh, state, source_issue, plan.parent, validated)?;
+    reconcile_parent(gh, source, state, plan.parent, validated)?;
     reconcile_blockers(
         gh,
+        source,
         state,
-        source_issue,
         plan.blocker_detaches,
         plan.blocker_attaches,
         plan.blocker_missing,
         validated,
     )
+}
+
+#[derive(Clone, Copy)]
+struct SourceRef<'a> {
+    todo: &'a TodoId,
+    issue: IssueRef,
+}
+
+fn record_link_refusal(
+    state: &mut NativeIssueState,
+    source: SourceRef<'_>,
+    refusal: NativeLinkRefusal,
+) {
+    tracing::warn!(
+        event = "work_native_link_refused",
+        todo = %source.todo,
+        issue = source.issue.number,
+        relation = ?refusal.relation,
+        op = ?refusal.op,
+        target_todo = %refusal.target_id,
+        target_issue = refusal.target_issue.map(|i| i.number),
+        "GitHub refused native relationship operation; retaining per-link refusal"
+    );
+    state.set_refusal(refusal);
 }
 
 fn retire_obsolete_refusals(
@@ -910,11 +938,12 @@ fn retire_obsolete_refusals(
 
 fn reconcile_kind(
     gh: &GitHub,
+    source: SourceRef<'_>,
     kind: TodoKind,
     state: &mut NativeIssueState,
-    source_issue: IssueRef,
     source_snapshot: &Value,
 ) -> Result<(), GitHubError> {
+    let source_issue = source.issue;
     let wanted = github_type_name(kind);
     if source_snapshot["type"]["name"].as_str() == Some(wanted) {
         state.kind = Some(NativeKindOutcome::Applied { kind });
@@ -943,12 +972,28 @@ fn reconcile_kind(
                 NativeKindOutcome::Applied { kind }
             } else {
                 // GitHub silently omitted the unsupported type on a valid issue.
+                tracing::warn!(
+                    event = "work_native_type_unavailable",
+                    todo = %source.todo,
+                    issue = source_issue.number,
+                    kind = %kind,
+                    reason = "silent_omission",
+                    "GitHub omitted unsupported native Issue Type; falling back to kind label"
+                );
                 NativeKindOutcome::Unavailable { kind }
             });
             Ok(())
         }
         Err(GitHubError::Invalid { .. }) => {
             // Source issue was verified present above; 400/422 on type-only PATCH settles fallback.
+            tracing::warn!(
+                event = "work_native_type_unavailable",
+                todo = %source.todo,
+                issue = source_issue.number,
+                kind = %kind,
+                reason = "refused",
+                "GitHub refused native Issue Type; falling back to kind label"
+            );
             state.kind = Some(NativeKindOutcome::Unavailable { kind });
             Ok(())
         }
@@ -1025,6 +1070,7 @@ fn list_blocker_refs(
 
 fn validate_endpoint(
     gh: &GitHub,
+    source: SourceRef<'_>,
     expected: IssueRef,
     already_verified: bool,
     validated: &mut HashMap<u64, EndpointCheck>,
@@ -1032,6 +1078,16 @@ fn validate_endpoint(
     if already_verified {
         return Ok(EndpointCheck::Valid(expected));
     }
+    let log_rejected = |reason: &str| {
+        tracing::warn!(
+            event = "work_native_endpoint_rejected",
+            todo = %source.todo,
+            issue = source.issue.number,
+            target_issue = expected.number,
+            reason,
+            "rejecting native relationship write against invalid GitHub endpoint"
+        );
+    };
     let mismatch = || {
         format!(
             "issue #{} does not match recorded issue identity in this repository",
@@ -1041,9 +1097,18 @@ fn validate_endpoint(
     if let Some(cached) = validated.get(&expected.number) {
         return Ok(match cached {
             EndpointCheck::Valid(found) if *found == expected => EndpointCheck::Valid(expected),
-            EndpointCheck::Valid(_) => EndpointCheck::WrongObject(mismatch()),
-            EndpointCheck::NotFound(r) => EndpointCheck::NotFound(r.clone()),
-            EndpointCheck::WrongObject(r) => EndpointCheck::WrongObject(r.clone()),
+            EndpointCheck::Valid(_) => {
+                log_rejected("identity_mismatch");
+                EndpointCheck::WrongObject(mismatch())
+            }
+            EndpointCheck::NotFound(r) => {
+                log_rejected("not_found");
+                EndpointCheck::NotFound(r.clone())
+            }
+            EndpointCheck::WrongObject(r) => {
+                log_rejected("wrong_object");
+                EndpointCheck::WrongObject(r.clone())
+            }
         });
     }
     let path = format!("/issues/{}", expected.number);
@@ -1051,6 +1116,7 @@ fn validate_endpoint(
         Ok(value) => {
             if value.get("pull_request").is_some_and(|pr| !pr.is_null()) {
                 let reason = format!("issue #{} is a pull request, not an issue", expected.number);
+                log_rejected("pull_request");
                 validated.insert(expected.number, EndpointCheck::WrongObject(reason.clone()));
                 return Ok(EndpointCheck::WrongObject(reason));
             }
@@ -1059,6 +1125,7 @@ fn validate_endpoint(
             Ok(if actual == expected {
                 EndpointCheck::Valid(actual)
             } else {
+                log_rejected("identity_mismatch");
                 EndpointCheck::WrongObject(mismatch())
             })
         }
@@ -1067,6 +1134,7 @@ fn validate_endpoint(
                 "issue #{} was not found in this repository",
                 expected.number
             );
+            log_rejected("not_found");
             validated.insert(expected.number, EndpointCheck::NotFound(reason.clone()));
             Ok(EndpointCheck::NotFound(reason))
         }
@@ -1084,35 +1152,40 @@ struct ParentRefusal {
 
 fn reconcile_parent(
     gh: &GitHub,
+    source: SourceRef<'_>,
     state: &mut NativeIssueState,
-    source_issue: IssueRef,
     action: ParentAction,
     validated: &mut HashMap<u64, EndpointCheck>,
 ) -> Result<(), GitHubError> {
+    let source_issue = source.issue;
     match action {
         ParentAction::None | ParentAction::ReconcileUncertain => Ok(()),
         ParentAction::Detach {
             confirmed,
             target_slug,
-        } => detach_parent(gh, state, source_issue, &confirmed, &target_slug, validated),
+        } => detach_parent(gh, source, state, &confirmed, &target_slug, validated),
         ParentAction::RecordMissing {
             target_id,
             target_slug,
             detach_old,
         } => {
             if let Some((old, old_slug)) = detach_old {
-                detach_parent(gh, state, source_issue, &old, &old_slug, validated)?;
+                detach_parent(gh, source, state, &old, &old_slug, validated)?;
             }
             let identity = missing_id(NativeRelation::Group, source_issue, &target_id);
-            state.set_refusal(NativeLinkRefusal {
-                relation: NativeRelation::Group,
-                op: NativeLinkOp::Attach,
-                target_id,
-                target_slug,
-                target_issue: None,
-                identity,
-                detail: MISSING_TARGET_DETAIL.to_owned(),
-            });
+            record_link_refusal(
+                state,
+                source,
+                NativeLinkRefusal {
+                    relation: NativeRelation::Group,
+                    op: NativeLinkOp::Attach,
+                    target_id,
+                    target_slug,
+                    target_issue: None,
+                    identity,
+                    detail: MISSING_TARGET_DETAIL.to_owned(),
+                },
+            );
             Ok(())
         }
         ParentAction::Attach {
@@ -1123,13 +1196,13 @@ fn reconcile_parent(
             replace_parent,
         } => {
             let identity = parent_attach_id(target_issue, source_issue, replace_parent);
-            match validate_endpoint(gh, target_issue, verified, validated)? {
+            match validate_endpoint(gh, source, target_issue, verified, validated)? {
                 EndpointCheck::Valid(_) => {}
                 EndpointCheck::NotFound(detail) | EndpointCheck::WrongObject(detail) => {
                     return record_parent_attach_refusal(
                         gh,
+                        source,
                         state,
-                        source_issue,
                         ParentRefusal {
                             target_id,
                             target_slug,
@@ -1160,8 +1233,8 @@ fn reconcile_parent(
                 }
                 Err(err) if is_definitive_link_refusal(&err) => record_parent_attach_refusal(
                     gh,
+                    source,
                     state,
-                    source_issue,
                     ParentRefusal {
                         target_id,
                         target_slug,
@@ -1184,8 +1257,8 @@ fn reconcile_parent(
 
 fn record_parent_attach_refusal(
     gh: &GitHub,
+    source: SourceRef<'_>,
     state: &mut NativeIssueState,
-    source_issue: IssueRef,
     refusal: ParentRefusal,
     validated: &mut HashMap<u64, EndpointCheck>,
 ) -> Result<(), GitHubError> {
@@ -1200,17 +1273,21 @@ fn record_parent_attach_refusal(
             .iter()
             .find(|r| r.target_id == old.target_id)
             .map_or_else(|| refusal.target_slug.clone(), |r| r.target_slug.clone());
-        detach_parent(gh, state, source_issue, &old, &old_slug, validated)?;
+        detach_parent(gh, source, state, &old, &old_slug, validated)?;
     }
-    state.set_refusal(NativeLinkRefusal {
-        relation: NativeRelation::Group,
-        op: NativeLinkOp::Attach,
-        target_id: refusal.target_id,
-        target_slug: refusal.target_slug,
-        target_issue: Some(refusal.target_issue),
-        identity: refusal.identity,
-        detail: refusal.detail,
-    });
+    record_link_refusal(
+        state,
+        source,
+        NativeLinkRefusal {
+            relation: NativeRelation::Group,
+            op: NativeLinkOp::Attach,
+            target_id: refusal.target_id,
+            target_slug: refusal.target_slug,
+            target_issue: Some(refusal.target_issue),
+            identity: refusal.identity,
+            detail: refusal.detail,
+        },
+    );
     Ok(())
 }
 
@@ -1229,23 +1306,28 @@ fn parent_is_already(
 
 fn detach_parent(
     gh: &GitHub,
+    source: SourceRef<'_>,
     state: &mut NativeIssueState,
-    source_issue: IssueRef,
     confirmed: &ConfirmedLink,
     target_slug: &TodoSlug,
     validated: &mut HashMap<u64, EndpointCheck>,
 ) -> Result<(), GitHubError> {
+    let source_issue = source.issue;
     let identity = parent_detach_id(confirmed.issue, source_issue);
     let keep_refusal = |state: &mut NativeIssueState, detail: String| {
-        state.set_refusal(NativeLinkRefusal {
-            relation: NativeRelation::Group,
-            op: NativeLinkOp::Detach,
-            target_id: confirmed.target_id.clone(),
-            target_slug: target_slug.clone(),
-            target_issue: Some(confirmed.issue),
-            identity: identity.clone(),
-            detail,
-        });
+        record_link_refusal(
+            state,
+            source,
+            NativeLinkRefusal {
+                relation: NativeRelation::Group,
+                op: NativeLinkOp::Detach,
+                target_id: confirmed.target_id.clone(),
+                target_slug: target_slug.clone(),
+                target_issue: Some(confirmed.issue),
+                identity: identity.clone(),
+                detail,
+            },
+        );
     };
     let settle_missing =
         |state: &mut NativeIssueState, reason: String| -> Result<(), GitHubError> {
@@ -1256,7 +1338,7 @@ fn detach_parent(
             }
             Ok(())
         };
-    match validate_endpoint(gh, confirmed.issue, false, validated)? {
+    match validate_endpoint(gh, source, confirmed.issue, false, validated)? {
         EndpointCheck::Valid(_) => {}
         EndpointCheck::WrongObject(reason) => {
             // Never detach from an old parent number now identifying another object.
@@ -1290,13 +1372,14 @@ fn detach_parent(
 
 fn reconcile_blockers(
     gh: &GitHub,
+    source: SourceRef<'_>,
     state: &mut NativeIssueState,
-    source_issue: IssueRef,
     detaches: Vec<(ConfirmedLink, TodoSlug)>,
     attaches: Vec<(TodoId, TodoSlug, IssueRef, bool)>,
     missing: Vec<(TodoId, TodoSlug)>,
     validated: &mut HashMap<u64, EndpointCheck>,
 ) -> Result<(), GitHubError> {
+    let source_issue = source.issue;
     // Remove dropped managed blockers before adding replacements.
     for (confirmed, target_slug) in detaches {
         let identity = blocker_detach_id(source_issue, confirmed.issue);
@@ -1312,15 +1395,19 @@ fn reconcile_blockers(
                 state.clear_blocker(&confirmed);
             }
             Err(err) if is_definitive_link_refusal(&err) => {
-                state.set_refusal(NativeLinkRefusal {
-                    relation: NativeRelation::Prerequisite,
-                    op: NativeLinkOp::Detach,
-                    target_id: confirmed.target_id,
-                    target_slug,
-                    target_issue: Some(confirmed.issue),
-                    identity,
-                    detail: safe_refusal_detail(&err),
-                });
+                record_link_refusal(
+                    state,
+                    source,
+                    NativeLinkRefusal {
+                        relation: NativeRelation::Prerequisite,
+                        op: NativeLinkOp::Detach,
+                        target_id: confirmed.target_id,
+                        target_slug,
+                        target_issue: Some(confirmed.issue),
+                        identity,
+                        detail: safe_refusal_detail(&err),
+                    },
+                );
             }
             Err(err) => {
                 if err.write_outcome_unknown() {
@@ -1333,18 +1420,22 @@ fn reconcile_blockers(
 
     for (target_id, target_slug, target_issue, verified) in attaches {
         let identity = blocker_attach_id(source_issue, target_issue);
-        match validate_endpoint(gh, target_issue, verified, validated)? {
+        match validate_endpoint(gh, source, target_issue, verified, validated)? {
             EndpointCheck::Valid(_) => {}
             EndpointCheck::NotFound(detail) | EndpointCheck::WrongObject(detail) => {
-                state.set_refusal(NativeLinkRefusal {
-                    relation: NativeRelation::Prerequisite,
-                    op: NativeLinkOp::Attach,
-                    target_id,
-                    target_slug,
-                    target_issue: Some(target_issue),
-                    identity,
-                    detail,
-                });
+                record_link_refusal(
+                    state,
+                    source,
+                    NativeLinkRefusal {
+                        relation: NativeRelation::Prerequisite,
+                        op: NativeLinkOp::Attach,
+                        target_id,
+                        target_slug,
+                        target_issue: Some(target_issue),
+                        identity,
+                        detail,
+                    },
+                );
                 continue;
             }
         }
@@ -1357,15 +1448,19 @@ fn reconcile_blockers(
                 state.confirm_blocker(target_id, target_issue);
             }
             Err(err) if is_definitive_link_refusal(&err) => {
-                state.set_refusal(NativeLinkRefusal {
-                    relation: NativeRelation::Prerequisite,
-                    op: NativeLinkOp::Attach,
-                    target_id,
-                    target_slug,
-                    target_issue: Some(target_issue),
-                    identity,
-                    detail: safe_refusal_detail(&err),
-                });
+                record_link_refusal(
+                    state,
+                    source,
+                    NativeLinkRefusal {
+                        relation: NativeRelation::Prerequisite,
+                        op: NativeLinkOp::Attach,
+                        target_id,
+                        target_slug,
+                        target_issue: Some(target_issue),
+                        identity,
+                        detail: safe_refusal_detail(&err),
+                    },
+                );
             }
             Err(err) => {
                 if err.write_outcome_unknown() {
@@ -1378,15 +1473,19 @@ fn reconcile_blockers(
 
     for (target_id, target_slug) in missing {
         let identity = missing_id(NativeRelation::Prerequisite, source_issue, &target_id);
-        state.set_refusal(NativeLinkRefusal {
-            relation: NativeRelation::Prerequisite,
-            op: NativeLinkOp::Attach,
-            target_id,
-            target_slug,
-            target_issue: None,
-            identity,
-            detail: MISSING_TARGET_DETAIL.to_owned(),
-        });
+        record_link_refusal(
+            state,
+            source,
+            NativeLinkRefusal {
+                relation: NativeRelation::Prerequisite,
+                op: NativeLinkOp::Attach,
+                target_id,
+                target_slug,
+                target_issue: None,
+                identity,
+                detail: MISSING_TARGET_DETAIL.to_owned(),
+            },
+        );
     }
     Ok(())
 }
