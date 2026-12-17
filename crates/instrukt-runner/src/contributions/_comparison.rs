@@ -9,7 +9,7 @@ use instrukt_core::git::{
     compare_pull_isolated,
 };
 use instrukt_core::github::Bot;
-use instrukt_core::ids::CommitSha;
+use instrukt_core::ids::{CommitSha, ComparisonDigest};
 use serde_json::Value;
 
 use super::_bar::{self, BarEvaluation};
@@ -203,7 +203,7 @@ pub fn classify_pull(
 pub struct ComparedContribution {
     pub candidate: OutsidePullCandidate,
     pub comparison: IsolatedComparison,
-    pub comparison_digest: String,
+    pub comparison_digest: ComparisonDigest,
     pub evaluation: BarEvaluation,
 }
 

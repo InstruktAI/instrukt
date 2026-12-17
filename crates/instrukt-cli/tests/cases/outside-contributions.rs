@@ -200,13 +200,13 @@ fn owners_receive_advice_then_a_fresh_flag() -> TestResult {
         .as_str()
         .ok_or("missing offer comment body")?;
     let marker1 = parse_offer_marker(body1).ok_or("missing offer marker in comment 1")?;
-    assert_eq!(marker1.head_sha, head1);
+    assert_eq!(marker1.head_sha.as_str(), head1);
     let normalized1 = normalize_offer_body(
         body1,
         &head1,
         &main_base,
-        &marker1.comparison_digest,
-        &marker1.offer_id,
+        marker1.comparison_digest.as_str(),
+        marker1.offer_id.as_str(),
     );
     insta::assert_snapshot!(
         normalized1,
@@ -296,7 +296,7 @@ fn owners_receive_advice_then_a_fresh_flag() -> TestResult {
         .as_str()
         .ok_or("missing flagged comment body")?;
     let marker2 = parse_offer_marker(body2).ok_or("missing offer marker in comment 2")?;
-    assert_eq!(marker2.head_sha, head2);
+    assert_eq!(marker2.head_sha.as_str(), head2);
     assert_ne!(marker2.offer_id, marker1.offer_id);
     assert!(
         !body2.contains("#### Summary"),
@@ -306,8 +306,8 @@ fn owners_receive_advice_then_a_fresh_flag() -> TestResult {
         body2,
         &head2,
         &main_base,
-        &marker2.comparison_digest,
-        &marker2.offer_id,
+        marker2.comparison_digest.as_str(),
+        marker2.offer_id.as_str(),
     );
     insta::assert_snapshot!(
         normalized2,

@@ -19,7 +19,7 @@ use icu_properties::CodePointSetData;
 use icu_properties::props::{BidiControl, DefaultIgnorableCodePoint, GeneralCategory};
 use instrukt_core::config::ContributionBar;
 use instrukt_core::git::{ChangedEntry, EntryContent, IsolatedComparison};
-use instrukt_core::ids::CommitSha;
+use instrukt_core::ids::{CommitSha, ComparisonDigest};
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -158,7 +158,7 @@ pub struct ComparisonDigestInput<'a> {
 /// Computes the deterministic SHA-256 digest covering repository, PR number,
 /// head SHA, target branch, unique merge base, PR title, PR description, and
 /// the committed contribution bar.
-pub fn comparison_digest(input: &ComparisonDigestInput<'_>) -> String {
+pub fn comparison_digest(input: &ComparisonDigestInput<'_>) -> ComparisonDigest {
     #[derive(Serialize)]
     struct CanonicalDigestInput<'a> {
         repository: &'a str,
@@ -181,8 +181,8 @@ pub fn comparison_digest(input: &ComparisonDigestInput<'_>) -> String {
         bar: input.bar,
     };
     let encoded = serde_json::to_vec(&payload).unwrap_or_default();
-    let digest = Sha256::digest(&encoded);
-    format!("sha256:{}", hex::encode(digest))
+    let digest: [u8; 32] = Sha256::digest(&encoded).into();
+    ComparisonDigest::from_sha256(digest)
 }
 
 /// Evaluates all mechanical contribution-bar requirements over `comparison`,

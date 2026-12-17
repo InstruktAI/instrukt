@@ -357,8 +357,6 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
         "DROP TABLE IF EXISTS contribution_settlements;
-         DROP TABLE IF EXISTS contribution_action_cursors;
-         DROP TABLE IF EXISTS contribution_observations;
          DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
@@ -527,8 +525,6 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
         "DROP TABLE IF EXISTS contribution_settlements;
-         DROP TABLE IF EXISTS contribution_action_cursors;
-         DROP TABLE IF EXISTS contribution_observations;
          DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
@@ -686,8 +682,6 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         .unwrap();
     db.execute_batch(
         "DROP TABLE IF EXISTS contribution_settlements;
-         DROP TABLE IF EXISTS contribution_action_cursors;
-         DROP TABLE IF EXISTS contribution_observations;
          DROP TABLE IF EXISTS read_heads;
          CREATE TABLE read_heads (
              project      TEXT NOT NULL,

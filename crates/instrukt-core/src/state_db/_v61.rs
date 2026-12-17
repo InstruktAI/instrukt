@@ -28,8 +28,8 @@ fn valid_resolution(value: &str) -> bool {
 }
 
 /// Applies schema version 61 inside the migration transaction:
-/// 1. Work-owned `contribution_settlements` and `contribution_action_cursors`.
-/// 2. Runner-owned `read_heads` rebuild (`contribution`) and `contribution_observations`.
+/// 1. Work-owned `contribution_settlements`.
+/// 2. Runner-owned `read_heads` rebuild (`contribution` subject kind + `contribution_coordinates`).
 /// 3. Work `session_bindings` evidence conversion for `placement_resolution`.
 /// 4. Runtime `request` JSON conversion for `worktree.resolution` across all six tables.
 pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
@@ -72,49 +72,21 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
          CREATE INDEX contribution_settlements_outstanding
              ON contribution_settlements (project, disposition_state)
              WHERE disposition_state NOT IN ('closed', 'delivered');
-         CREATE TABLE contribution_action_cursors (
-             project          TEXT NOT NULL,
-             repository       TEXT NOT NULL,
-             pull_request     INTEGER NOT NULL CHECK (pull_request > 0),
-             last_comment_key TEXT NOT NULL,
-             last_comment_at  TEXT NOT NULL,
-             PRIMARY KEY (project, repository, pull_request)
-         );
          CREATE TABLE read_heads_v61 (
-             project      TEXT NOT NULL,
-             subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal', 'contribution')),
-             subject_key  TEXT NOT NULL,
-             head         TEXT NOT NULL,
-             observed_at  TEXT NOT NULL,
-             PRIMARY KEY (project, subject_kind, subject_key)
+             project                  TEXT NOT NULL,
+             subject_kind             TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal', 'contribution')),
+             subject_key              TEXT NOT NULL,
+             head                     TEXT NOT NULL,
+             observed_at              TEXT NOT NULL,
+             contribution_coordinates TEXT,
+             PRIMARY KEY (project, subject_kind, subject_key),
+             CHECK (contribution_coordinates IS NULL OR subject_kind = 'contribution')
          );
-         INSERT INTO read_heads_v61 (project, subject_kind, subject_key, head, observed_at)
-         SELECT project, subject_kind, subject_key, head, observed_at
+         INSERT INTO read_heads_v61 (project, subject_kind, subject_key, head, observed_at, contribution_coordinates)
+         SELECT project, subject_kind, subject_key, head, observed_at, NULL
          FROM read_heads;
          DROP TABLE read_heads;
-         ALTER TABLE read_heads_v61 RENAME TO read_heads;
-         CREATE TABLE contribution_observations (
-             project             TEXT NOT NULL,
-             repository          TEXT NOT NULL,
-             pull_request        INTEGER NOT NULL CHECK (pull_request > 0),
-             comparison_digest   TEXT NOT NULL,
-             head_sha            TEXT NOT NULL,
-             comparison_base_sha TEXT NOT NULL,
-             target_branch       TEXT NOT NULL,
-             source_url          TEXT NOT NULL,
-             contributor_login   TEXT NOT NULL,
-             bar_passed          INTEGER NOT NULL CHECK (bar_passed IN (0, 1)),
-             check_run_id        INTEGER,
-             offer_id            TEXT,
-             offer_comment_id    INTEGER,
-             offer_comment_key   TEXT,
-             offer_comment_url   TEXT,
-             offer_published_at  TEXT,
-             updated_at          TEXT NOT NULL,
-             PRIMARY KEY (project, repository, pull_request)
-         );
-         CREATE INDEX contribution_observations_head
-             ON contribution_observations (project, repository, head_sha);",
+         ALTER TABLE read_heads_v61 RENAME TO read_heads;",
     )?;
     migrate_session_bindings(tx)?;
     migrate_runtime_requests(tx)?;

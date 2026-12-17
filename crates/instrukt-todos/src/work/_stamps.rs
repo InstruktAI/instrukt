@@ -1271,8 +1271,10 @@ mod tests {
             repository: "acme/demo".into(),
             pull_request: 12,
             source_url: "https://github.com/acme/demo/pull/12".into(),
-            offer_id: "offer-12".into(),
-            comparison_digest: ContentDigest::of("cmp-12"),
+            offer_id: instrukt_core::ids::OfferId::parse("0000000000000012")?,
+            comparison_digest: instrukt_core::ids::ComparisonDigest::parse(
+                "sha256:1212121212121212121212121212121212121212121212121212121212121212",
+            )?,
             head: adopted_head.clone(),
             comparison_base: comparison_base.clone(),
             target_branch: "main".into(),

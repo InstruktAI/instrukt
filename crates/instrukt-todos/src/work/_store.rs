@@ -3001,8 +3001,6 @@ mod tests {
                      'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
                      't3', 't3:legacy-task-1', '{old_evidence}');
              DROP TABLE IF EXISTS contribution_settlements;
-             DROP TABLE IF EXISTS contribution_action_cursors;
-             DROP TABLE IF EXISTS contribution_observations;
              DROP TABLE IF EXISTS read_heads;
              CREATE TABLE read_heads (
                  project      TEXT NOT NULL,

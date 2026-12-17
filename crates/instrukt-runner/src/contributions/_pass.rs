@@ -4,7 +4,6 @@
 //! coordinate updates (`project/instrukt/spec/feature/runner/outside-contributions`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use instrukt_core::config::ContributionBar;
 use instrukt_core::git::{self, ComparisonLimits};
@@ -22,9 +21,9 @@ use crate::interfaces::{ContributionGitHub, ContributionScreening};
 use crate::review::PullObservation;
 use crate::runner::{Considered, RoundTrigger, RunnerContext};
 use crate::state::{
-    ContributionObservationRecord, ReadSubjectKind, RunnerState, delete_contribution_observation,
-    load_project_contribution_observations, load_read_heads, prune_read_heads,
-    read_heads_need_prune, record_read_heads, upsert_contribution_observation,
+    ContributionObservationRecord, ReadSubjectKind, RunnerState, contribution_observation_key,
+    delete_contribution_observation, load_project_contribution_observations, load_read_heads,
+    prune_read_heads, read_heads_need_prune, upsert_contribution_observation,
 };
 
 /// Local preparation result for one project's outside-contribution pass,
@@ -252,7 +251,7 @@ fn cached_needs_work(
                 let existing = persisted.get(&candidate.number);
                 if !observation_matches_candidate(existing, repository, &candidate, bar)
                     || existing.is_none_or(|rec| {
-                        rec.check_run_id.is_none() || (rec.bar_passed && rec.offer_id.is_none())
+                        rec.check_run_id.is_none() || (rec.bar_passed && rec.offer.is_none())
                     })
                 {
                     return true;
@@ -305,28 +304,6 @@ fn observation_matches_candidate(
         bar,
     });
     existing.comparison_digest == expected_digest
-}
-
-/// Resolves the remote URL for checkout-free isolated comparison: uses local
-/// paths/file URLs and HTTP(S) origin URLs directly, and converts SSH GitHub
-/// origins to HTTPS so isolated Git never inherits user SSH credentials.
-pub(crate) fn comparison_remote_url(
-    project_root: &Path,
-    repository: &str,
-) -> Result<String, String> {
-    let raw = git::run(project_root, ["remote", "get-url", "origin"])
-        .map_err(|error| format!("cannot read origin remote URL: {error}"))?;
-    let trimmed = raw.trim();
-    if trimmed.starts_with("file://")
-        || trimmed.starts_with('/')
-        || Path::new(trimmed).is_dir()
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("http://")
-    {
-        Ok(trimmed.to_owned())
-    } else {
-        Ok(format!("https://github.com/{repository}.git"))
-    }
 }
 
 /// Inputs for one outside-contribution observation, comparison, check, and
@@ -487,8 +464,11 @@ pub(crate) fn pass(
         trigger.owed.contribution_pulls.remove(&stale_pr);
     }
 
-    // Build live `read_heads` keys (both active outside PRs and active neutral heads).
-    let mut live_keys: BTreeSet<String> = active_outside.keys().map(u64::to_string).collect();
+    // Build live `read_heads` keys (both active outside PR coordinates and active neutral heads).
+    let mut live_keys: BTreeSet<String> = active_outside
+        .keys()
+        .map(|pr| contribution_observation_key(repository, *pr))
+        .collect();
     for sha in &result.non_outside_heads {
         live_keys.insert(format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}"));
     }
@@ -521,7 +501,7 @@ pub(crate) fn pass(
         let missing_check_for_fail =
             existing.is_some_and(|rec| !rec.bar_passed && rec.check_run_id.is_none());
         let missing_offer_for_pass =
-            existing.is_some_and(|rec| rec.bar_passed && rec.offer_id.is_none());
+            existing.is_some_and(|rec| rec.bar_passed && rec.offer.is_none());
         if explicitly_owed
             || missing_check_for_fail
             || missing_offer_for_pass
@@ -545,7 +525,7 @@ pub(crate) fn pass(
     let remote_url = if needs_compare.is_empty() {
         None
     } else {
-        match comparison_remote_url(&considered.project.root, repository) {
+        match git::comparison_remote_url(&considered.project.root, repository) {
             Ok(url) => Some(url),
             Err(error) => {
                 tracing::warn!(
@@ -567,7 +547,6 @@ pub(crate) fn pass(
         }
     };
 
-    let mut head_records: Vec<(String, CommitSha)> = Vec::new();
     let mut current_records = prepared.persisted;
     for (pull_number, cand_pr) in active_outside {
         if !needs_compare.contains(&pull_number) {
@@ -610,28 +589,8 @@ pub(crate) fn pass(
                     } else {
                         None
                     },
-                    offer_id: if same_digest {
-                        existing.and_then(|prev| prev.offer_id.clone())
-                    } else {
-                        None
-                    },
-                    offer_comment_id: if same_digest {
-                        existing.and_then(|prev| prev.offer_comment_id)
-                    } else {
-                        None
-                    },
-                    offer_comment_key: if same_digest {
-                        existing.and_then(|prev| prev.offer_comment_key.clone())
-                    } else {
-                        None
-                    },
-                    offer_comment_url: if same_digest {
-                        existing.and_then(|prev| prev.offer_comment_url.clone())
-                    } else {
-                        None
-                    },
-                    offer_published_at: if same_digest {
-                        existing.and_then(|prev| prev.offer_published_at)
+                    offer: if same_digest {
+                        existing.and_then(|prev| prev.offer.clone())
                     } else {
                         None
                     },
@@ -649,7 +608,6 @@ pub(crate) fn pass(
                     result.completed = false;
                     continue;
                 }
-                head_records.push((pull_number.to_string(), compared.comparison.head.clone()));
                 current_records.insert(pull_number, record);
                 trigger.owed.contribution_pulls.remove(&pull_number);
                 result.compared.push(compared);
@@ -665,20 +623,6 @@ pub(crate) fn pass(
                 result.incomplete_pull_shas.insert(pull_number, cand_head);
                 result.completed = false;
             }
-        }
-    }
-
-    if !head_records.is_empty() {
-        let refs: Vec<(ReadSubjectKind, &str, &CommitSha)> = head_records
-            .iter()
-            .map(|(key, sha)| (ReadSubjectKind::Contribution, key.as_str(), sha))
-            .collect();
-        if let Err(error) = record_read_heads(state, project, &refs, now) {
-            tracing::warn!(
-                event = "contribution_read_heads_record_failed",
-                project = %project,
-                error = %error
-            );
         }
     }
 

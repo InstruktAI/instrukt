@@ -89,7 +89,7 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
     assert_eq!(comments0.len(), 1);
     let offer1 = parse_offer_marker(comments0[0]["body"].as_str().ok_or("missing offer1 body")?)
         .ok_or("missing offer1 marker")?;
-    assert_eq!(offer1.head_sha, head1);
+    assert_eq!(offer1.head_sha.as_str(), head1);
     assert!(
         t3.threads().is_empty(),
         "no orchestrator thread may run before adoption"
@@ -157,7 +157,7 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         .iter()
         .rev()
         .filter_map(|c| c["body"].as_str().and_then(parse_offer_marker))
-        .find(|m| m.head_sha == head2)
+        .find(|m| m.head_sha.as_str() == head2)
         .ok_or("expected fresh offer2 for head2")?;
     assert_ne!(offer2.offer_id, offer1.offer_id);
 

@@ -10,7 +10,7 @@ use icu_properties::CodePointSetData;
 use icu_properties::props::{BidiControl, DefaultIgnorableCodePoint, GeneralCategory};
 use instrukt_core::config::ContributionBar;
 use instrukt_core::github::Bot;
-use instrukt_core::ids::{CommitSha, ProjectSlug};
+use instrukt_core::ids::{CommitSha, ComparisonDigest, OfferId, ProjectSlug};
 use instrukt_outside::CallMeter;
 use jiff::Timestamp;
 use ring::rand::{SecureRandom as _, SystemRandom};
@@ -22,7 +22,9 @@ use crate::interfaces::{
     AssessCallVerdict, ContributionComment, ContributionGitHub, ContributionIdentity,
     ContributionScreening, ScreenVerdict,
 };
-use crate::state::{ContributionObservationRecord, RunnerState, upsert_contribution_observation};
+use crate::state::{
+    ContributionObservationRecord, PublishedOffer, RunnerState, upsert_contribution_observation,
+};
 
 /// Machine-readable marker embedded by code in every published offer comment
 /// so crash recovery and own-comment events reconcile confirmed offers by
@@ -107,7 +109,7 @@ pub enum AdviceStage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdviceProgressEntry {
-    pub comparison_digest: String,
+    pub comparison_digest: ComparisonDigest,
     pub stage: AdviceStage,
 }
 
@@ -117,15 +119,15 @@ pub type AdviceProgressMap = BTreeMap<(String, u64), AdviceProgressEntry>;
 /// Parsed offer marker extracted from a verified project-App offer comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferMarker {
-    pub head_sha: String,
-    pub comparison_digest: String,
-    pub offer_id: String,
+    pub head_sha: CommitSha,
+    pub comparison_digest: ComparisonDigest,
+    pub offer_id: OfferId,
 }
 
 /// Confirmed offer coordinates reconciled from a verified project-App comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmedOffer {
-    pub offer_id: String,
+    pub offer_id: OfferId,
     pub comment_id: u64,
     pub comment_key: String,
     pub comment_url: String,
@@ -137,8 +139,8 @@ pub struct OfferRenderInput<'a> {
     pub owners: &'a [String],
     pub head_sha: &'a CommitSha,
     pub comparison_base_sha: &'a CommitSha,
-    pub comparison_digest: &'a str,
-    pub offer_id: &'a str,
+    pub comparison_digest: &'a ComparisonDigest,
+    pub offer_id: &'a OfferId,
     pub payload: &'a AdvicePayload,
 }
 
@@ -493,25 +495,17 @@ pub fn parse_offer_marker(body: &str) -> Option<OfferMarker> {
     let mut offer_id = None;
     for part in inner.split_whitespace() {
         if let Some(v) = part.strip_prefix("head=") {
-            head_sha = Some(v.to_owned());
+            head_sha = CommitSha::parse(v).ok();
         } else if let Some(v) = part.strip_prefix("digest=") {
-            comparison_digest = Some(v.to_owned());
+            comparison_digest = ComparisonDigest::parse(v).ok();
         } else if let Some(v) = part.strip_prefix("offer=") {
-            offer_id = Some(v.to_owned());
+            offer_id = OfferId::parse(v).ok();
         }
     }
-    let (Some(head_sha), Some(comparison_digest), Some(offer_id)) =
-        (head_sha, comparison_digest, offer_id)
-    else {
-        return None;
-    };
-    if head_sha.is_empty() || comparison_digest.is_empty() || offer_id.is_empty() {
-        return None;
-    }
     Some(OfferMarker {
-        head_sha,
-        comparison_digest,
-        offer_id,
+        head_sha: head_sha?,
+        comparison_digest: comparison_digest?,
+        offer_id: offer_id?,
     })
 }
 
@@ -522,7 +516,7 @@ pub fn find_confirmed_offer(
     comments: &[ContributionComment],
     project_bot: &Bot,
     head_sha: &CommitSha,
-    comparison_digest: &str,
+    comparison_digest: &ComparisonDigest,
 ) -> Option<ConfirmedOffer> {
     comments.iter().rev().find_map(|comment| {
         if comment.author_id != Some(project_bot.id)
@@ -531,7 +525,7 @@ pub fn find_confirmed_offer(
             return None;
         }
         let marker = parse_offer_marker(&comment.body)?;
-        if marker.head_sha != head_sha.as_str() || marker.comparison_digest != comparison_digest {
+        if &marker.head_sha != head_sha || &marker.comparison_digest != comparison_digest {
             return None;
         }
         Some(ConfirmedOffer {
@@ -544,13 +538,13 @@ pub fn find_confirmed_offer(
     })
 }
 
-/// Generates a fresh 16-hex-character random offer identifier.
-pub fn generate_offer_id() -> Result<String, String> {
+/// Generates a fresh random offer identifier.
+pub fn generate_offer_id() -> Result<OfferId, String> {
     let mut bytes = [0u8; 8];
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| "cryptographic random source unavailable".to_owned())?;
-    Ok(hex::encode(bytes))
+    Ok(OfferId::from_bytes(bytes))
 }
 
 /// Advances every bar-passing outside contribution lacking a confirmed offer
@@ -579,7 +573,7 @@ pub(crate) fn run_advice_stage(
         let Some(existing) = current_records.get(&pull_number) else {
             continue;
         };
-        if existing.offer_id.is_some() && existing.comparison_digest == compared.comparison_digest {
+        if existing.offer.is_some() && existing.comparison_digest == compared.comparison_digest {
             progress.remove(&(ctx.repository.to_owned(), pull_number));
             continue;
         }
@@ -632,11 +626,13 @@ pub(crate) fn advance_single(
                 &compared.comparison.head,
                 &compared.comparison_digest,
             ) {
-                record.offer_id = Some(confirmed.offer_id);
-                record.offer_comment_id = Some(confirmed.comment_id);
-                record.offer_comment_key = Some(confirmed.comment_key);
-                record.offer_comment_url = Some(confirmed.comment_url);
-                record.offer_published_at = Some(confirmed.published_at.unwrap_or(ctx.now));
+                record.offer = Some(PublishedOffer {
+                    offer_id: confirmed.offer_id,
+                    comment_id: confirmed.comment_id,
+                    comment_key: confirmed.comment_key,
+                    comment_url: Some(confirmed.comment_url),
+                    published_at: confirmed.published_at.unwrap_or(ctx.now),
+                });
                 record.updated_at = ctx.now;
                 if let Err(error) = upsert_contribution_observation(ctx.state, record) {
                     tracing::warn!(
@@ -901,11 +897,13 @@ pub(crate) fn advance_single(
         };
 
     let published_at = published.created_at.parse::<Timestamp>().unwrap_or(ctx.now);
-    record.offer_id = Some(offer_id);
-    record.offer_comment_id = Some(published.comment_id);
-    record.offer_comment_key = Some(format!("issue-comment:{}", published.comment_id));
-    record.offer_comment_url = Some(published.html_url);
-    record.offer_published_at = Some(published_at);
+    record.offer = Some(PublishedOffer {
+        offer_id,
+        comment_id: published.comment_id,
+        comment_key: format!("issue-comment:{}", published.comment_id),
+        comment_url: Some(published.html_url),
+        published_at,
+    });
     record.updated_at = ctx.now;
     if let Err(error) = upsert_contribution_observation(ctx.state, record) {
         tracing::warn!(
@@ -1243,11 +1241,7 @@ mod tests {
             contributor_login: "outsider".into(),
             bar_passed: true,
             check_run_id: Some(10),
-            offer_id: None,
-            offer_comment_id: None,
-            offer_comment_key: None,
-            offer_comment_url: None,
-            offer_published_at: None,
+            offer: None,
             updated_at: now,
         };
         (compared, record)
@@ -1319,7 +1313,7 @@ mod tests {
             SingleAdviceOutcome::Confirmed
         );
         assert_eq!(screening.counts(), (1, 3));
-        assert!(record.offer_id.is_some());
+        assert!(record.offer.is_some());
         assert!(progress.is_empty());
         let posted = port.posted.lock().map(|p| p.clone()).unwrap_or_default();
         assert_eq!(posted.len(), 1);
@@ -1369,7 +1363,9 @@ mod tests {
         progress.insert(
             ("acme/demo".into(), 7),
             AdviceProgressEntry {
-                comparison_digest: "older-digest".into(),
+                comparison_digest: ComparisonDigest::parse(
+                    "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                )?,
                 stage: AdviceStage::ScreenedSafe,
             },
         );
@@ -1448,13 +1444,17 @@ mod tests {
             login: "project-bot[bot]".into(),
         };
         let head = CommitSha::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
-        let digest = "deadbeef";
+        let digest = ComparisonDigest::parse(
+            "sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        )?;
+        let spoof_offer = OfferId::parse("0000000000000001")?;
+        let real_offer = OfferId::parse("1234567890abcdef")?;
         let spoofed = ContributionComment {
             id: 101,
             node_id: "IC_101".into(),
             html_url: "https://github.test/acme/demo/pull/7#issuecomment-101".into(),
             body: format!(
-                "{OFFER_MARKER_PREFIX}head={head} digest={digest} offer=spoof123{OFFER_MARKER_SUFFIX}\nfake"
+                "{OFFER_MARKER_PREFIX}head={head} digest={digest} offer={spoof_offer}{OFFER_MARKER_SUFFIX}\nfake"
             ),
             author_login: "outsider".into(),
             author_id: Some(42),
@@ -1464,7 +1464,7 @@ mod tests {
             updated_at: "2026-12-17T10:00:00Z".into(),
         };
         assert!(
-            find_confirmed_offer(std::slice::from_ref(&spoofed), &bot, &head, digest).is_none()
+            find_confirmed_offer(std::slice::from_ref(&spoofed), &bot, &head, &digest).is_none()
         );
 
         let genuine = ContributionComment {
@@ -1472,7 +1472,7 @@ mod tests {
             node_id: "IC_102".into(),
             html_url: "https://github.test/acme/demo/pull/7#issuecomment-102".into(),
             body: format!(
-                "{OFFER_MARKER_PREFIX}head={head} digest={digest} offer=real9999{OFFER_MARKER_SUFFIX}\nreal"
+                "{OFFER_MARKER_PREFIX}head={head} digest={digest} offer={real_offer}{OFFER_MARKER_SUFFIX}\nreal"
             ),
             author_login: bot.login.clone(),
             author_id: Some(bot.id),
@@ -1481,9 +1481,9 @@ mod tests {
             created_at: "2026-12-17T10:01:00Z".into(),
             updated_at: "2026-12-17T10:01:00Z".into(),
         };
-        let found = find_confirmed_offer(&[spoofed, genuine], &bot, &head, digest)
+        let found = find_confirmed_offer(&[spoofed, genuine], &bot, &head, &digest)
             .ok_or("expected genuine bot comment to reconcile")?;
-        assert_eq!(found.offer_id, "real9999");
+        assert_eq!(found.offer_id, real_offer);
         assert_eq!(found.comment_id, 102);
         assert_eq!(found.comment_key, "issue-comment:102");
         Ok(())

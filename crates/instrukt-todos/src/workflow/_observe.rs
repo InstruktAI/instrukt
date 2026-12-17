@@ -850,8 +850,10 @@ mod tests {
             repository: "acme/demo".into(),
             pull_request: 9,
             source_url: "https://github.com/acme/demo/pull/9".into(),
-            offer_id: "offer-9".into(),
-            comparison_digest: ContentDigest::of("cmp-9"),
+            offer_id: instrukt_core::ids::OfferId::parse("0000000000000009")?,
+            comparison_digest: instrukt_core::ids::ComparisonDigest::parse(
+                "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            )?,
             head: adopted_head.clone(),
             comparison_base: base_sha,
             target_branch: "main".into(),

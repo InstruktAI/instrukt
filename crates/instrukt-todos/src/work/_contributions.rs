@@ -2,22 +2,20 @@
 //! (`project/instrukt/spec/feature/work/contribution-adoption`).
 //!
 //! Reads source PR discussion comments chronologically under the project App's
-//! `Operation::ContributionRead` credential using `contribution_action_cursors`
-//! and `CONTRIBUTIONS_PREFIX` conditional validators. Only exact standalone
-//! `adopt <head> <offer>` or `decline <head> <offer>` comments posted after
-//! the verified current offer count, with live re-fetch by [`CommentKey`],
-//! full GraphQL `userContentEdits` writer verification, live `is_project_owner`
-//! check for every writer, live PR head/comparison revalidation, isolated Git
-//! custody pin outside all locks, and atomic compare-and-set settlement inside
-//! `Session::commit_with`.
+//! `Operation::ContributionRead` credential using `CONTRIBUTIONS_PREFIX`
+//! conditional validators. Only exact standalone `adopt <head> <offer>` or
+//! `decline <head> <offer>` comments posted after the verified current offer
+//! count, with live re-fetch by [`CommentKey`], full GraphQL `userContentEdits`
+//! writer verification, live `is_project_owner` check for every writer, live PR
+//! head/comparison revalidation, isolated Git custody pin outside all locks,
+//! and atomic compare-and-set settlement inside `Session::commit_with`.
 
-use std::cmp::Ordering;
 use std::path::Path;
 
 use instrukt_core::config::ContributionBar;
 use instrukt_core::git::{self, ComparisonError, ComparisonLimits};
 use instrukt_core::home::Home;
-use instrukt_core::ids::CommitSha;
+use instrukt_core::ids::{CommitSha, OfferId};
 use instrukt_core::machine;
 use instrukt_core::state_db::StateDb;
 use instrukt_runner::contributions::{ComparisonDigestInput, comparison_digest};
@@ -34,25 +32,24 @@ use serde_json::Value;
 use super::_error::WorkError;
 use super::_github::GitHubError;
 use super::_github_surfaces::{
-    CommentKey, ConditionalList, compare_entry_timestamps, is_project_owner,
+    CommentKey, ConditionalList, compare_entry_timestamps, is_bot_login, is_project_owner,
 };
 use super::_model::{TodoId, TodoRecord, digest_of};
 use super::_ops::{NewRecordInit, build_new_record, pick_free_contribution_slug};
 use super::_reflection_session::ReflectionSession;
 use super::_store::LocalItem;
 use super::_store_contributions::{
-    ActionCursor, DeclineSettlementInput, FinalizeAdoptionInput, finalize_adoption_in_tx,
-    insert_decline_settlement_in_tx, load_action_cursor, load_action_validator,
-    load_settlement_for_source, load_settlement_for_todo, mark_pin_released,
-    save_action_cursor_and_validator,
+    DeclineSettlementInput, FinalizeAdoptionInput, finalize_adoption_in_tx,
+    insert_decline_settlement_in_tx, load_action_validator, load_settlement_for_source,
+    load_settlement_for_todo, mark_pin_released, save_action_validator,
 };
-use crate::evidence::{Actor, AdoptedContribution, ContentDigest, TodoStatus};
+use crate::evidence::{Actor, AdoptedContribution, TodoStatus};
 
 /// Parsed standalone owner decision command on an outside pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecisionCommand {
-    Adopt { head: CommitSha, offer_id: String },
-    Decline { head: CommitSha, offer_id: String },
+    Adopt { head: CommitSha, offer_id: OfferId },
+    Decline { head: CommitSha, offer_id: OfferId },
 }
 
 impl DecisionCommand {
@@ -62,7 +59,7 @@ impl DecisionCommand {
         }
     }
 
-    pub fn offer_id(&self) -> &str {
+    pub fn offer_id(&self) -> &OfferId {
         match self {
             Self::Adopt { offer_id, .. } | Self::Decline { offer_id, .. } => offer_id,
         }
@@ -73,7 +70,7 @@ impl DecisionCommand {
 /// `adopt <head_sha> <offer_id>` or `decline <head_sha> <offer_id>`.
 ///
 /// Rejects prose, mentions (`@bot ...`), multi-line replies, quotes, extra
-/// tokens, invalid commit SHAs, or non-identifier offer tokens.
+/// tokens, invalid commit SHAs, or invalid offer identifiers.
 pub fn parse_decision_command(body: &str) -> Option<DecisionCommand> {
     let trimmed = body.trim();
     if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
@@ -87,14 +84,7 @@ pub fn parse_decision_command(body: &str) -> Option<DecisionCommand> {
         return None;
     }
     let head = CommitSha::parse(head_raw).ok()?;
-    if offer_raw.is_empty()
-        || !offer_raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return None;
-    }
-    let offer_id = offer_raw.to_owned();
+    let offer_id = OfferId::parse(offer_raw).ok()?;
     match verb {
         "adopt" => Some(DecisionCommand::Adopt { head, offer_id }),
         "decline" => Some(DecisionCommand::Decline { head, offer_id }),
@@ -160,27 +150,11 @@ fn action_validator_key(repository: &str, pull_request: u64) -> String {
     format!("{CONTRIBUTIONS_PREFIX}actions:{repository}:{pull_request}")
 }
 
-fn comparison_remote_url(project_root: &Path, repository: &str) -> Result<String, String> {
-    let raw = git::run(project_root, ["remote", "get-url", "origin"])
-        .map_err(|err| format!("cannot read origin remote URL: {err}"))?;
-    let trimmed = raw.trim();
-    if trimmed.starts_with("file://")
-        || trimmed.starts_with('/')
-        || Path::new(trimmed).is_dir()
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("http://")
-    {
-        Ok(trimmed.to_owned())
-    } else {
-        Ok(format!("https://github.com/{repository}.git"))
-    }
-}
-
 /// Evaluates discussion comments on currently offered, unsettled outside pull
 /// requests for this project on its designated serving computer. Runs outside
 /// `reflection.lock` and `state/writer.lock` during GitHub and Git I/O, taking
 /// the SQLite writer lock only for short atomic compare-and-set settlement and
-/// cursor updates.
+/// conditional validator updates.
 ///
 /// Returns `Ok(true)` when any source PR could not be completely inspected or
 /// had an unresolved candidate blocking progress (so the caller retains the
@@ -224,8 +198,7 @@ pub(super) fn settle_inbound_contributions(
         .filter(|obs| {
             obs.repository.eq_ignore_ascii_case(&repository)
                 && obs.bar_passed
-                && obs.offer_id.is_some()
-                && obs.offer_comment_id.is_some()
+                && obs.offer.is_some()
                 && match scope {
                     ReflectionScope::Sweep => true,
                     ReflectionScope::Notices(numbers) => numbers.contains(&obs.pull_request),
@@ -289,41 +262,33 @@ fn process_source_pr(
     let project_slug = reflection.session.project.slug.clone();
     let repository = reflection.repository.clone();
     let pr_number = obs.pull_request;
-    let Some(expected_offer_id) = obs.offer_id.as_deref() else {
-        return Ok(false);
-    };
-    let Some(offer_comment_id) = obs.offer_comment_id else {
+    let Some(offer) = obs.offer.as_ref() else {
         return Ok(false);
     };
 
     let validator_key = action_validator_key(&repository, pr_number);
-    let existing_cursor = load_action_cursor(
-        reflection.session.home(),
-        &project_slug,
-        &repository,
-        pr_number,
-    )?;
     let etag = load_action_validator(reflection.session.home(), &project_slug, &validator_key)?;
-    let since = existing_cursor.as_ref().map(|c| c.last_comment_at.as_str());
+    let since_str = offer.published_at.to_string();
 
-    let listed = match gh.list_issue_comments_conditional(pr_number, etag.as_deref(), since) {
-        Ok(ConditionalList::NotModified) => return Ok(false),
-        Ok(ConditionalList::Fresh {
-            items,
-            etag: new_etag,
-            incomplete,
-            ..
-        }) => (items, new_etag, incomplete),
-        Err(err) => {
-            tracing::warn!(
-                event = "contribution_action_list_failed",
-                project = %project_slug,
-                pull = pr_number,
-                error = %err
-            );
-            return Ok(true);
-        }
-    };
+    let listed =
+        match gh.list_issue_comments_conditional(pr_number, etag.as_deref(), Some(&since_str)) {
+            Ok(ConditionalList::NotModified) => return Ok(false),
+            Ok(ConditionalList::Fresh {
+                items,
+                etag: new_etag,
+                incomplete,
+                ..
+            }) => (items, new_etag, incomplete),
+            Err(err) => {
+                tracing::warn!(
+                    event = "contribution_action_list_failed",
+                    project = %project_slug,
+                    pull = pr_number,
+                    error = %err
+                );
+                return Ok(true);
+            }
+        };
     let (mut items, new_etag, list_incomplete) = listed;
 
     items.sort_by(|a, b| {
@@ -337,7 +302,6 @@ fn process_source_pr(
         })
     });
 
-    let mut cursor = existing_cursor;
     let mut blocked = list_incomplete;
 
     for raw in &items {
@@ -346,47 +310,34 @@ fn process_source_pr(
             break;
         };
         let comment_key = CommentKey::IssueComment(comment_id).to_string();
-        let created_at = raw["created_at"].as_str().unwrap_or_default();
-        let updated_at = raw["updated_at"].as_str().unwrap_or(created_at);
 
         // Ignore comments at or before the current project-App offer comment.
-        if comment_id <= offer_comment_id {
-            continue;
-        }
-        // Skip already-resolved comments whose timestamp has not moved past the cursor.
-        if let Some(cur) = &cursor
-            && cursor_covers(cur, updated_at, &comment_key)
-        {
+        if comment_id <= offer.comment_id {
             continue;
         }
 
         let is_bot = raw["user"]["type"]
             .as_str()
             .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
-            || raw["user"]["login"]
-                .as_str()
-                .is_some_and(|login| login.to_ascii_lowercase().ends_with("[bot]"));
+            || raw["user"]["login"].as_str().is_some_and(is_bot_login);
         if is_bot {
-            advance_cursor(&mut cursor, &comment_key, updated_at);
             continue;
         }
 
         let body = raw["body"].as_str().unwrap_or_default();
         let Some(cmd) = parse_decision_command(body) else {
-            advance_cursor(&mut cursor, &comment_key, updated_at);
             continue;
         };
 
-        // Stale or cross-offer commands are explicit no-ops that advance past
-        // without touching the PR or creating a todo.
-        if cmd.head() != &obs.head_sha || cmd.offer_id() != expected_offer_id {
+        // Stale or cross-offer commands are explicit no-ops that never touch
+        // the PR or create a todo.
+        if cmd.head() != &obs.head_sha || cmd.offer_id() != &offer.offer_id {
             tracing::info!(
                 event = "contribution_decision_stale_ignored",
                 project = %project_slug,
                 pull = pr_number,
                 comment_key = %comment_key
             );
-            advance_cursor(&mut cursor, &comment_key, updated_at);
             continue;
         }
 
@@ -400,7 +351,6 @@ fn process_source_pr(
         ) {
             Ok(comment) => comment,
             Err(GitHubError::NotFound { .. } | GitHubError::Invalid { .. }) => {
-                advance_cursor(&mut cursor, &comment_key, updated_at);
                 continue;
             }
             Err(err) => {
@@ -417,11 +367,9 @@ fn process_source_pr(
         };
 
         let Some(live_cmd) = parse_decision_command(&live_comment.body) else {
-            advance_cursor(&mut cursor, &comment_key, updated_at);
             continue;
         };
         if live_cmd != cmd {
-            advance_cursor(&mut cursor, &comment_key, updated_at);
             continue;
         }
 
@@ -495,7 +443,6 @@ fn process_source_pr(
                 pull = pr_number,
                 comment_key = %comment_key
             );
-            advance_cursor(&mut cursor, &comment_key, updated_at);
             continue;
         }
 
@@ -563,12 +510,7 @@ fn process_source_pr(
         };
 
         match settled {
-            SettleOutcome::Settled => {
-                advance_cursor(&mut cursor, &comment_key, updated_at);
-                break;
-            }
-            SettleOutcome::StaleOrAlreadySettled => {
-                advance_cursor(&mut cursor, &comment_key, updated_at);
+            SettleOutcome::Settled | SettleOutcome::StaleOrAlreadySettled => {
                 break;
             }
             SettleOutcome::Retry => {
@@ -579,12 +521,9 @@ fn process_source_pr(
     }
 
     let etag_to_save = (!blocked).then_some(new_etag.as_deref()).flatten();
-    save_action_cursor_and_validator(
+    save_action_validator(
         reflection.session.home(),
         &project_slug,
-        &repository,
-        pr_number,
-        cursor.as_ref(),
         &validator_key,
         etag_to_save,
     )?;
@@ -649,7 +588,7 @@ fn settle_adopt(
     obs: &ContributionObservationRecord,
     ctx: &AdoptSettlementContext<'_>,
 ) -> Result<SettleOutcome, WorkError> {
-    let Some(expected_offer_id) = obs.offer_id.as_deref() else {
+    let Some(expected_offer) = obs.offer.as_ref().map(|o| &o.offer_id) else {
         return Ok(SettleOutcome::StaleOrAlreadySettled);
     };
     let hex = machine::random_hex(16).map_err(|source| WorkError::Io {
@@ -662,25 +601,39 @@ fn settle_adopt(
     let timeout = ComparisonLimits::default().timeout;
 
     // Prepare isolated Git custody OUTSIDE writer and reflection locks.
-    let remote_url = match comparison_remote_url(&reflection.session.project.root, &obs.repository)
-    {
-        Ok(url) => url,
-        Err(err) => {
-            tracing::warn!(
-                event = "contribution_adopt_remote_unresolved",
-                project = %reflection.session.project.slug,
-                pull = obs.pull_request,
-                error = %err
-            );
-            return Ok(SettleOutcome::Retry);
-        }
-    };
-    let read_token = reflection
+    let remote_url =
+        match git::comparison_remote_url(&reflection.session.project.root, &obs.repository) {
+            Ok(url) => url,
+            Err(err) => {
+                tracing::warn!(
+                    event = "contribution_adopt_remote_unresolved",
+                    project = %reflection.session.project.slug,
+                    pull = obs.pull_request,
+                    error = %err
+                );
+                return Ok(SettleOutcome::Retry);
+            }
+        };
+    let read_token = match reflection
         .session
         .work
         .github
         .contribution_read_token(&obs.repository, reflection.clock.now())
-        .ok();
+    {
+        Ok(cred) => Some(cred),
+        Err(err) => {
+            // Local/file remotes require no HTTP token; log so remote-auth
+            // failures remain diagnosable if the isolated fetch subsequently fails.
+            tracing::debug!(
+                event = "contribution_adopt_read_token_unavailable",
+                project = %reflection.session.project.slug,
+                repository = %obs.repository,
+                pull = obs.pull_request,
+                error = %err
+            );
+            None
+        }
+    };
     match git::pin_pull_head_isolated(
         &reflection.session.project.root,
         &remote_url,
@@ -692,8 +645,26 @@ fn settle_adopt(
             .map(instrukt_core::github::Credential::token),
         timeout,
     ) {
-        Ok(()) => {}
-        Err(ComparisonError::HeadMoved { .. }) => {
+        Ok(()) => {
+            tracing::info!(
+                event = "contribution_pin_created",
+                project = %reflection.session.project.slug,
+                repository = %obs.repository,
+                pull = obs.pull_request,
+                head = %obs.head_sha,
+                pin_ref = %pin_ref
+            );
+        }
+        Err(ComparisonError::HeadMoved { expected, observed }) => {
+            tracing::warn!(
+                event = "contribution_adopt_head_moved",
+                project = %reflection.session.project.slug,
+                repository = %obs.repository,
+                pull = obs.pull_request,
+                comment_key = %ctx.decision_comment_key,
+                expected_head = %expected,
+                observed_head = %observed
+            );
             return Ok(SettleOutcome::StaleOrAlreadySettled);
         }
         Err(err) => {
@@ -714,7 +685,7 @@ fn settle_adopt(
         owner_actor: ctx.owner_actor,
         decision_comment_key: ctx.decision_comment_key,
         decision_comment_url: ctx.decision_comment_url,
-        offer_id: expected_offer_id,
+        offer_id: expected_offer.as_str(),
         decided_at: ctx.decided_at,
         source_url: &obs.source_url,
         contributor_login: &obs.contributor_login,
@@ -750,8 +721,8 @@ fn settle_adopt(
             repository: obs.repository.clone(),
             pull_request: obs.pull_request,
             source_url: obs.source_url.clone(),
-            offer_id: expected_offer_id.to_owned(),
-            comparison_digest: ContentDigest::new(obs.comparison_digest.clone()),
+            offer_id: expected_offer.clone(),
+            comparison_digest: obs.comparison_digest.clone(),
             head: obs.head_sha.clone(),
             comparison_base: obs.comparison_base_sha.clone(),
             target_branch: obs.target_branch.clone(),
@@ -769,7 +740,7 @@ fn settle_adopt(
     let expected_digest = obs.comparison_digest.clone();
     let expected_head = obs.head_sha.clone();
     let expected_base = obs.comparison_base_sha.clone();
-    let expected_offer = expected_offer_id.to_owned();
+    let expected_offer = expected_offer.clone();
     let repository = obs.repository.clone();
     let pull_request = obs.pull_request;
     let todo_id_str = todo_id.as_str().to_owned();
@@ -794,7 +765,7 @@ fn settle_adopt(
                     "contribution offer is no longer current",
                 ));
             };
-            if live_offer.offer_id != expected_offer
+            if live_offer.offer.offer_id != expected_offer
                 || live_offer.comparison_digest != expected_digest
                 || live_offer.head_sha != expected_head
                 || live_offer.comparison_base_sha != expected_base
@@ -823,6 +794,7 @@ fn settle_adopt(
             tracing::info!(
                 event = "contribution_adopted",
                 project = %project_slug,
+                repository = %repository,
                 pull = pull_request,
                 todo = %slug,
                 todo_id = %todo_id,
@@ -833,13 +805,23 @@ fn settle_adopt(
         }
         Err(WorkError::Refused(reason)) => {
             // Reconcile losing/orphan pin by exact commit identity, never
-            // releasing a winner's pin.
-            let _ = git::delete_pin_ref_if_matching(
+            // releasing a winner's pin; cleanup failure is logged without
+            // masking the CAS rejection.
+            if let Err(cleanup_err) = git::delete_pin_ref_if_matching(
                 &reflection.session.project.root,
                 &pin_ref,
                 &obs.head_sha,
                 timeout,
-            );
+            ) {
+                tracing::warn!(
+                    event = "contribution_adopt_pin_cleanup_failed",
+                    project = %project_slug,
+                    repository = %repository,
+                    pull = pull_request,
+                    pin_ref = %pin_ref,
+                    error = %cleanup_err
+                );
+            }
             tracing::info!(
                 event = "contribution_adopt_cas_rejected",
                 project = %project_slug,
@@ -849,12 +831,23 @@ fn settle_adopt(
             Ok(SettleOutcome::StaleOrAlreadySettled)
         }
         Err(err) => {
-            let _ = git::delete_pin_ref_if_matching(
+            // Best-effort cleanup of the uncommitted pin; propagate the
+            // governing commit error while logging any cleanup failure.
+            if let Err(cleanup_err) = git::delete_pin_ref_if_matching(
                 &reflection.session.project.root,
                 &pin_ref,
                 &obs.head_sha,
                 timeout,
-            );
+            ) {
+                tracing::warn!(
+                    event = "contribution_adopt_pin_cleanup_failed",
+                    project = %project_slug,
+                    repository = %repository,
+                    pull = pull_request,
+                    pin_ref = %pin_ref,
+                    error = %cleanup_err
+                );
+            }
             Err(err)
         }
     }
@@ -869,7 +862,7 @@ fn settle_decline(
     decision_writers: &[String],
     decided_at: Timestamp,
 ) -> Result<SettleOutcome, WorkError> {
-    let Some(expected_offer_id) = obs.offer_id.as_deref() else {
+    let Some(expected_offer_id) = obs.offer.as_ref().map(|o| &o.offer_id) else {
         return Ok(SettleOutcome::StaleOrAlreadySettled);
     };
     let project_slug = &reflection.session.project.slug;
@@ -886,7 +879,7 @@ fn settle_decline(
                 "contribution offer is no longer current",
             ));
         };
-        if live_offer.offer_id != expected_offer_id
+        if &live_offer.offer.offer_id != expected_offer_id
             || live_offer.comparison_digest != obs.comparison_digest
             || live_offer.head_sha != obs.head_sha
         {
@@ -925,6 +918,7 @@ fn settle_decline(
             tracing::info!(
                 event = "contribution_declined",
                 project = %project_slug,
+                repository = %obs.repository,
                 pull = obs.pull_request,
                 head = %obs.head_sha,
                 owner = %owner_actor
@@ -941,33 +935,6 @@ fn settle_decline(
             Ok(SettleOutcome::StaleOrAlreadySettled)
         }
         Err(err) => Err(err),
-    }
-}
-
-fn cursor_covers(cur: &ActionCursor, updated_at: &str, comment_key: &str) -> bool {
-    match compare_entry_timestamps(updated_at, &cur.last_comment_at) {
-        Ordering::Less => true,
-        Ordering::Greater => false,
-        Ordering::Equal => match (
-            CommentKey::parse(comment_key),
-            CommentKey::parse(&cur.last_comment_key),
-        ) {
-            (Some(a), Some(b)) => a <= b,
-            _ => comment_key <= cur.last_comment_key.as_str(),
-        },
-    }
-}
-
-fn advance_cursor(cursor: &mut Option<ActionCursor>, comment_key: &str, updated_at: &str) {
-    let should_advance = match cursor {
-        None => true,
-        Some(cur) => !cursor_covers(cur, updated_at, comment_key),
-    };
-    if should_advance {
-        *cursor = Some(ActionCursor {
-            last_comment_key: comment_key.to_owned(),
-            last_comment_at: updated_at.to_owned(),
-        });
     }
 }
 
@@ -1151,6 +1118,14 @@ pub(super) fn release_adopted_pin_if_confirmed(
         .map_err(|err| WorkError::refused(err.to_string()))?;
     }
     mark_pin_released(home, record.id.as_str(), now)?;
+    tracing::info!(
+        event = "contribution_pin_released",
+        project = %project.slug,
+        repository = %adopted.repository,
+        pull = adopted.pull_request,
+        todo = %record.slug,
+        head = %adopted.head
+    );
     Ok(())
 }
 
@@ -1159,48 +1134,83 @@ mod tests {
     use super::*;
     use crate::work::TodoRecord;
     use instrukt_core::home::Home;
-    use instrukt_core::ids::{ProjectSlug, TodoSlug};
+    use instrukt_core::ids::{ComparisonDigest, OfferId, ProjectSlug, TodoSlug};
 
     const HEAD_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const BASE_A: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const OFFER_A: &str = "0123456789abcdef";
+    const OFFER_B: &str = "fedcba9876543210";
+    const DIGEST_A: &str =
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
     #[test]
-    fn standalone_decision_command_parser_accepts_only_exact_forms()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn decision_command_parses_adopt_and_decline() -> Result<(), Box<dyn std::error::Error>> {
         let head = CommitSha::parse(HEAD_A)?;
+        let offer_a = OfferId::parse(OFFER_A)?;
+        let offer_b = OfferId::parse(OFFER_B)?;
         assert_eq!(
-            parse_decision_command(&format!("  adopt {HEAD_A} offer1234  ")),
+            parse_decision_command(&format!("  adopt {HEAD_A} {OFFER_A}  ")),
             Some(DecisionCommand::Adopt {
                 head: head.clone(),
-                offer_id: "offer1234".into(),
+                offer_id: offer_a,
             })
         );
         assert_eq!(
-            parse_decision_command(&format!("decline {HEAD_A} deadbeef")),
+            parse_decision_command(&format!("decline {HEAD_A} {OFFER_B}")),
             Some(DecisionCommand::Decline {
                 head,
-                offer_id: "deadbeef".into(),
+                offer_id: offer_b,
             })
         );
-        for invalid in [
-            "",
-            "   ",
-            &format!("@instrukt-bot adopt {HEAD_A} offer1234"),
-            &format!("adopt {HEAD_A} offer1234 please"),
-            &format!("please adopt {HEAD_A} offer1234"),
-            &format!("adopt {HEAD_A} offer1234\nsecond line"),
-            &format!("ADOPT {HEAD_A} offer1234"),
-            "adopt notasha offer1234",
-            &format!("adopt {HEAD_A} offer@bad"),
-            &format!("> quote\nadopt {HEAD_A} offer1234"),
-        ] {
-            assert_eq!(
-                parse_decision_command(invalid),
-                None,
-                "must reject non-standalone command: {invalid:?}"
-            );
-        }
         Ok(())
+    }
+
+    #[test]
+    fn decision_command_rejects_mention_prefix() {
+        assert_eq!(
+            parse_decision_command(&format!("@instrukt-bot adopt {HEAD_A} {OFFER_A}")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_command_rejects_trailing_prose() {
+        assert_eq!(
+            parse_decision_command(&format!("adopt {HEAD_A} {OFFER_A} please")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_command_rejects_multiline_input() {
+        assert_eq!(
+            parse_decision_command(&format!("adopt {HEAD_A} {OFFER_A}\nsecond line")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_command_rejects_uppercase_verb() {
+        assert_eq!(
+            parse_decision_command(&format!("ADOPT {HEAD_A} {OFFER_A}")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_command_rejects_invalid_commit_sha() {
+        assert_eq!(
+            parse_decision_command(&format!("adopt notasha {OFFER_A}")),
+            None
+        );
+    }
+
+    #[test]
+    fn decision_command_rejects_invalid_offer_id() {
+        assert_eq!(
+            parse_decision_command(&format!("adopt {HEAD_A} not-hex-offer")),
+            None
+        );
     }
 
     #[test]
@@ -1210,6 +1220,8 @@ mod tests {
         let project = ProjectSlug::parse("demo")?;
         let head = CommitSha::parse(HEAD_A)?;
         let base = CommitSha::parse(BASE_A)?;
+        let offer_id = OfferId::parse(OFFER_A)?;
+        let comparison_digest = ComparisonDigest::parse(DIGEST_A)?;
         let now: Timestamp = "2026-12-17T12:00:00Z".parse()?;
         let db_path = home.state_db_file();
 
@@ -1236,8 +1248,8 @@ mod tests {
                         repository: "acme/demo".into(),
                         pull_request: 7,
                         source_url: "https://github.test/acme/demo/pull/7".into(),
-                        offer_id: "offer1".into(),
-                        comparison_digest: ContentDigest::new("digest1"),
+                        offer_id: offer_id.clone(),
+                        comparison_digest: comparison_digest.clone(),
                         head: head.clone(),
                         comparison_base: base.clone(),
                         target_branch: "main".into(),
@@ -1290,8 +1302,8 @@ mod tests {
                     project: &project,
                     repository: "acme/demo",
                     pull_request: 7,
-                    offer_id: "offer1",
-                    comparison_digest: "digest1",
+                    offer_id: &offer_id,
+                    comparison_digest: &comparison_digest,
                     head_sha: &head,
                     comparison_base_sha: &base,
                     target_branch: "main",

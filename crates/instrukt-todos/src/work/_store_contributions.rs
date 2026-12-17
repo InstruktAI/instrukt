@@ -1,10 +1,10 @@
-//! Work-owned SQLite persistence helpers for `contribution_settlements` and
-//! `contribution_action_cursors` (`project/instrukt/spec/feature/work/state-database`).
+//! Work-owned SQLite persistence helpers for `contribution_settlements`
+//! (`project/instrukt/spec/feature/work/state-database`).
 
 use std::path::Path;
 
 use instrukt_core::home::Home;
-use instrukt_core::ids::{CommitSha, ProjectSlug};
+use instrukt_core::ids::{CommitSha, ComparisonDigest, OfferId, ProjectSlug};
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use instrukt_runner::state::{RunnerState, StateError};
@@ -34,13 +34,6 @@ fn map_runner_state_error(err: StateError) -> WorkError {
     }
 }
 
-/// Persisted chronological watermark for one outside PR's discussion action reader.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ActionCursor {
-    pub last_comment_key: String,
-    pub last_comment_at: String,
-}
-
 /// Settled decision recorded in `contribution_settlements`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettlementDecision {
@@ -49,6 +42,13 @@ pub(crate) enum SettlementDecision {
 }
 
 impl SettlementDecision {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Adopt => "adopt",
+            Self::Decline => "decline",
+        }
+    }
+
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw {
             "adopt" => Some(Self::Adopt),
@@ -68,6 +68,15 @@ pub(crate) enum DispositionState {
 }
 
 impl DispositionState {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Noticed => "noticed",
+            Self::Closed => "closed",
+            Self::Delivered => "delivered",
+        }
+    }
+
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw {
             "pending" => Some(Self::Pending),
@@ -86,8 +95,8 @@ pub(crate) struct ContributionSettlementRecord {
     pub repository: String,
     pub pull_request: u64,
     pub decision: SettlementDecision,
-    pub offer_id: String,
-    pub comparison_digest: String,
+    pub offer_id: OfferId,
+    pub comparison_digest: ComparisonDigest,
     pub head_sha: CommitSha,
     pub comparison_base_sha: CommitSha,
     pub target_branch: String,
@@ -116,8 +125,8 @@ pub(crate) struct DeclineSettlementInput<'a> {
     pub project: &'a ProjectSlug,
     pub repository: &'a str,
     pub pull_request: u64,
-    pub offer_id: &'a str,
-    pub comparison_digest: &'a str,
+    pub offer_id: &'a OfferId,
+    pub comparison_digest: &'a ComparisonDigest,
     pub head_sha: &'a CommitSha,
     pub comparison_base_sha: &'a CommitSha,
     pub target_branch: &'a str,
@@ -163,8 +172,8 @@ pub(super) fn load_adopted_contribution(
                     owner_actor, decision_comment_key, decision_comment_url,
                     decision_writers, decided_at, input_digest
              FROM contribution_settlements
-             WHERE todo_id = ?1 AND decision = 'adopt'",
-            params![todo_id],
+             WHERE todo_id = ?1 AND decision = ?2",
+            params![todo_id, SettlementDecision::Adopt.as_str()],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -191,8 +200,8 @@ pub(super) fn load_adopted_contribution(
         repository,
         pull_raw,
         source_url,
-        offer_id,
-        comparison_digest,
+        offer_id_raw,
+        comparison_digest_raw,
         head_raw,
         base_raw,
         target_branch,
@@ -209,6 +218,9 @@ pub(super) fn load_adopted_contribution(
     };
     let pull_request = u64::try_from(pull_raw)
         .map_err(|_| invalid(path, format!("invalid pull_request `{pull_raw}`")))?;
+    let offer_id = OfferId::parse(&offer_id_raw).map_err(|e| invalid(path, e.to_string()))?;
+    let comparison_digest = ComparisonDigest::parse(&comparison_digest_raw)
+        .map_err(|e| invalid(path, e.to_string()))?;
     let head = CommitSha::parse(&head_raw).map_err(|e| invalid(path, e.to_string()))?;
     let comparison_base = CommitSha::parse(&base_raw).map_err(|e| invalid(path, e.to_string()))?;
     let decision_writers: Vec<String> =
@@ -225,7 +237,7 @@ pub(super) fn load_adopted_contribution(
         pull_request,
         source_url,
         offer_id,
-        comparison_digest: ContentDigest::new(comparison_digest),
+        comparison_digest,
         head,
         comparison_base,
         target_branch,
@@ -267,8 +279,10 @@ pub(super) fn save_adopted_contribution(
         )
         .optional()
         .map_err(&on_sql)?;
-    if let Some((decision, todo_id)) = existing {
-        if decision == "adopt" && todo_id.as_deref() == Some(record.id.as_str()) {
+    if let Some((decision_raw, todo_id)) = existing {
+        if SettlementDecision::parse(&decision_raw) == Some(SettlementDecision::Adopt)
+            && todo_id.as_deref() == Some(record.id.as_str())
+        {
             return Ok(());
         }
         return Err(WorkError::refused(format!(
@@ -285,12 +299,13 @@ pub(super) fn save_adopted_contribution(
              head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
              owner_actor, decision_comment_key, decision_comment_url, decision_writers,
              decided_at, todo_id, input_digest, updated_at
-         ) VALUES (?1, ?2, ?3, 'adopt', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             record.project.as_str(),
             adopted.repository,
             pull_i64,
-            adopted.offer_id,
+            SettlementDecision::Adopt.as_str(),
+            adopted.offer_id.as_str(),
             adopted.comparison_digest.as_str(),
             adopted.head.as_str(),
             adopted.comparison_base.as_str(),
@@ -323,8 +338,7 @@ pub(crate) struct FinalizeAdoptionInput<'a> {
 }
 
 /// Records the local Git custody pin on an adoption settlement row inside the
-/// same transaction that created the adopted todo, and retires the spent
-/// runner observation row.
+/// same transaction that created the adopted todo.
 pub(crate) fn finalize_adoption_in_tx(
     tx: &Transaction<'_>,
     path: &Path,
@@ -342,13 +356,14 @@ pub(crate) fn finalize_adoption_in_tx(
             "UPDATE contribution_settlements
              SET pin_ref = ?4, updated_at = ?5
              WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
-               AND decision = 'adopt' AND todo_id = ?6",
+               AND decision = ?6 AND todo_id = ?7",
             params![
                 input.project.as_str(),
                 input.repository,
                 pull_i64,
                 input.pin_ref,
                 input.now.to_string(),
+                SettlementDecision::Adopt.as_str(),
                 input.todo_id,
             ],
         )
@@ -359,18 +374,12 @@ pub(crate) fn finalize_adoption_in_tx(
             input.pull_request, input.todo_id
         )));
     }
-    tx.execute(
-        "DELETE FROM contribution_observations
-         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
-        params![input.project.as_str(), input.repository, pull_i64],
-    )
-    .map_err(&on_sql)?;
     Ok(())
 }
 
 /// Atomically records a `decline` settlement (with `todo_id = NULL`) inside an
 /// active writer transaction, refusing any duplicate settlement for the source
-/// pull request and removing the spent runner observation row.
+/// pull request.
 pub(crate) fn insert_decline_settlement_in_tx(
     tx: &Transaction<'_>,
     path: &Path,
@@ -406,13 +415,14 @@ pub(crate) fn insert_decline_settlement_in_tx(
              head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
              owner_actor, decision_comment_key, decision_comment_url, decision_writers,
              decided_at, todo_id, input_digest, disposition_state, updated_at
-         ) VALUES (?1, ?2, ?3, 'decline', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, NULL, 'pending', ?16)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL, NULL, ?17, ?18)",
         params![
             input.project.as_str(),
             input.repository,
             pull_i64,
-            input.offer_id,
-            input.comparison_digest,
+            SettlementDecision::Decline.as_str(),
+            input.offer_id.as_str(),
+            input.comparison_digest.as_str(),
             input.head_sha.as_str(),
             input.comparison_base_sha.as_str(),
             input.target_branch,
@@ -423,22 +433,16 @@ pub(crate) fn insert_decline_settlement_in_tx(
             input.decision_comment_url,
             writers_json,
             input.decided_at.to_string(),
+            DispositionState::Pending.as_str(),
             input.now.to_string(),
         ],
-    )
-    .map_err(&on_sql)?;
-    tx.execute(
-        "DELETE FROM contribution_observations
-         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
-        params![input.project.as_str(), input.repository, pull_i64],
     )
     .map_err(&on_sql)?;
     Ok(())
 }
 
-/// Lock-free indexed query of outstanding contribution settlements for `project`
-/// (`disposition_state NOT IN ('closed', 'delivered')`), backed by
-/// `contribution_settlements_outstanding`.
+/// Lock-free indexed query of non-terminal contribution settlements for
+/// `project`, backed by `contribution_settlements_outstanding`.
 pub(crate) fn load_outstanding_settlements(
     home: &Home,
     project: &ProjectSlug,
@@ -458,14 +462,19 @@ pub(crate) fn load_outstanding_settlements(
                     disposition_state, notice_comment_id, notice_comment_url, delivery_commit,
                     delivery_comment_id, closed_at, updated_at
              FROM contribution_settlements
-             WHERE project = ?1 AND disposition_state NOT IN ('closed', 'delivered')
+             WHERE project = ?1 AND disposition_state NOT IN (?2, ?3)
              ORDER BY decided_at ASC, pull_request ASC",
         )
         .map_err(&on_sql)?;
     let rows = stmt
-        .query_map(params![project.as_str()], |r| {
-            Ok(decode_settlement_row(&path, r))
-        })
+        .query_map(
+            params![
+                project.as_str(),
+                DispositionState::Closed.as_str(),
+                DispositionState::Delivered.as_str(),
+            ],
+            |r| Ok(decode_settlement_row(&path, r)),
+        )
         .map_err(&on_sql)?;
     let mut out = Vec::new();
     for row in rows {
@@ -494,19 +503,21 @@ pub(crate) fn mark_settlement_noticed(
     let tx = db.transaction()?;
     tx.execute(
         "UPDATE contribution_settlements
-         SET disposition_state = 'noticed',
-             notice_comment_id = ?4,
-             notice_comment_url = ?5,
-             updated_at = ?6
+         SET disposition_state = ?4,
+             notice_comment_id = ?5,
+             notice_comment_url = ?6,
+             updated_at = ?7
          WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
-           AND disposition_state = 'pending'",
+           AND disposition_state = ?8",
         params![
             project.as_str(),
             repository,
             pull_i64,
+            DispositionState::Noticed.as_str(),
             comment_i64,
             comment_url,
             now.to_string(),
+            DispositionState::Pending.as_str(),
         ],
     )
     .map_err(&on_sql)?;
@@ -536,20 +547,22 @@ pub(crate) fn mark_settlement_closed(
     let tx = db.transaction()?;
     tx.execute(
         "UPDATE contribution_settlements
-         SET disposition_state = 'closed',
-             notice_comment_id = COALESCE(notice_comment_id, ?4),
-             notice_comment_url = COALESCE(notice_comment_url, ?5),
-             closed_at = COALESCE(closed_at, ?6),
-             updated_at = ?6
+         SET disposition_state = ?4,
+             notice_comment_id = COALESCE(notice_comment_id, ?5),
+             notice_comment_url = COALESCE(notice_comment_url, ?6),
+             closed_at = COALESCE(closed_at, ?7),
+             updated_at = ?7
          WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
-           AND decision = 'decline'",
+           AND decision = ?8",
         params![
             project.as_str(),
             repository,
             pull_i64,
+            DispositionState::Closed.as_str(),
             comment_i64,
             comment_url,
             now_str,
+            SettlementDecision::Decline.as_str(),
         ],
     )
     .map_err(&on_sql)?;
@@ -591,20 +604,22 @@ pub(crate) fn mark_settlement_delivered(
     let tx = db.transaction()?;
     tx.execute(
         "UPDATE contribution_settlements
-         SET disposition_state = 'delivered',
-             delivery_commit = ?4,
-             delivery_comment_id = ?5,
-             closed_at = COALESCE(closed_at, ?6),
-             updated_at = ?6
+         SET disposition_state = ?4,
+             delivery_commit = ?5,
+             delivery_comment_id = ?6,
+             closed_at = COALESCE(closed_at, ?7),
+             updated_at = ?7
          WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
-           AND decision = 'adopt'",
+           AND decision = ?8",
         params![
             update.project.as_str(),
             update.repository,
             pull_i64,
+            DispositionState::Delivered.as_str(),
             update.delivery_commit.as_str(),
             comment_i64,
             now_str,
+            SettlementDecision::Adopt.as_str(),
         ],
     )
     .map_err(&on_sql)?;
@@ -631,11 +646,12 @@ pub(crate) fn reopen_superseded_decline(
     tx.execute(
         "DELETE FROM contribution_settlements
          WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
-           AND decision = 'decline' AND head_sha = ?4",
+           AND decision = ?4 AND head_sha = ?5",
         params![
             project.as_str(),
             repository,
             pull_i64,
+            SettlementDecision::Decline.as_str(),
             expected_head.as_str()
         ],
     )
@@ -662,13 +678,14 @@ pub(crate) fn adopted_ranges_for_project(
         .prepare(
             "SELECT comparison_base_sha, head_sha
              FROM contribution_settlements
-             WHERE project = ?1 AND decision = 'adopt'",
+             WHERE project = ?1 AND decision = ?2",
         )
         .map_err(&on_sql)?;
     let rows = stmt
-        .query_map(params![project.as_str()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
+        .query_map(
+            params![project.as_str(), SettlementDecision::Adopt.as_str()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
         .map_err(&on_sql)?;
     let mut out = Vec::new();
     for row in rows {
@@ -699,8 +716,8 @@ pub(crate) fn load_settlement_for_todo(
                     disposition_state, notice_comment_id, notice_comment_url, delivery_commit,
                     delivery_comment_id, closed_at, updated_at
              FROM contribution_settlements
-             WHERE todo_id = ?1 AND decision = 'adopt'",
-            params![todo_id],
+             WHERE todo_id = ?1 AND decision = ?2",
+            params![todo_id, SettlementDecision::Adopt.as_str()],
             |r| Ok(decode_settlement_row(&path, r)),
         )
         .optional()
@@ -722,8 +739,8 @@ pub(crate) fn mark_pin_released(
     tx.execute(
         "UPDATE contribution_settlements
          SET pin_released_at = ?2, updated_at = ?2
-         WHERE todo_id = ?1 AND decision = 'adopt' AND pin_released_at IS NULL",
-        params![todo_id, now.to_string()],
+         WHERE todo_id = ?1 AND decision = ?3 AND pin_released_at IS NULL",
+        params![todo_id, now.to_string(), SettlementDecision::Adopt.as_str()],
     )
     .map_err(&on_sql)?;
     tx.commit().map_err(&on_sql)?;
@@ -762,79 +779,23 @@ pub(crate) fn load_settlement_for_source(
         .transpose()
 }
 
-/// Lock-free read of one source PR's action reader cursor.
-pub(crate) fn load_action_cursor(
+/// Persists a conditional ETag validator for one source PR's action comment
+/// stream in one short local writer transaction.
+pub(crate) fn save_action_validator(
     home: &Home,
     project: &ProjectSlug,
-    repository: &str,
-    pull_request: u64,
-) -> Result<Option<ActionCursor>, WorkError> {
-    let Some(db) = StateRead::open(home)? else {
-        return Ok(None);
-    };
-    let path = home.state_db_file();
-    let on_sql = StateDbError::sqlite(&path);
-    let pull_i64 = i64::try_from(pull_request)
-        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
-    let row: Option<(String, String)> = db
-        .conn()
-        .query_row(
-            "SELECT last_comment_key, last_comment_at
-             FROM contribution_action_cursors
-             WHERE project = ?1 AND repository = ?2 AND pull_request = ?3",
-            params![project.as_str(), repository, pull_i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(&on_sql)?;
-    Ok(row.map(|(last_comment_key, last_comment_at)| ActionCursor {
-        last_comment_key,
-        last_comment_at,
-    }))
-}
-
-/// Persists updated action cursor and optional conditional ETag validator in
-/// one short local writer transaction.
-pub(crate) fn save_action_cursor_and_validator(
-    home: &Home,
-    project: &ProjectSlug,
-    repository: &str,
-    pull_request: u64,
-    cursor: Option<&ActionCursor>,
     validator_key: &str,
     etag: Option<&str>,
 ) -> Result<(), WorkError> {
-    if cursor.is_none() && etag.is_none() {
+    let Some(etag) = etag else {
         return Ok(());
-    }
+    };
     let path = home.state_db_file();
-    let pull_i64 = i64::try_from(pull_request)
-        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
     let mut db = StateDb::open(home)?;
     let tx = db.transaction()?;
     let on_sql = StateDbError::sqlite(&path);
-    if let Some(cursor) = cursor {
-        tx.execute(
-            "INSERT INTO contribution_action_cursors (
-                 project, repository, pull_request, last_comment_key, last_comment_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (project, repository, pull_request) DO UPDATE SET
-                 last_comment_key = excluded.last_comment_key,
-                 last_comment_at = excluded.last_comment_at",
-            params![
-                project.as_str(),
-                repository,
-                pull_i64,
-                cursor.last_comment_key,
-                cursor.last_comment_at,
-            ],
-        )
-        .map_err(&on_sql)?;
-    }
-    if let Some(etag) = etag {
-        RequestValidators::put_etag_in_tx(&tx, project, validator_key, etag)
-            .map_err(map_runner_state_error)?;
-    }
+    RequestValidators::put_etag_in_tx(&tx, project, validator_key, etag)
+        .map_err(map_runner_state_error)?;
     tx.commit().map_err(&on_sql)?;
     Ok(())
 }
@@ -861,8 +822,8 @@ fn decode_settlement_row(
     let repository: String = r.get(1).map_err(&on_sql)?;
     let pull_raw: i64 = r.get(2).map_err(&on_sql)?;
     let decision_raw: String = r.get(3).map_err(&on_sql)?;
-    let offer_id: String = r.get(4).map_err(&on_sql)?;
-    let comparison_digest: String = r.get(5).map_err(&on_sql)?;
+    let offer_id_raw: String = r.get(4).map_err(&on_sql)?;
+    let comparison_digest_raw: String = r.get(5).map_err(&on_sql)?;
     let head_raw: String = r.get(6).map_err(&on_sql)?;
     let base_raw: String = r.get(7).map_err(&on_sql)?;
     let target_branch: String = r.get(8).map_err(&on_sql)?;
@@ -892,8 +853,9 @@ fn decode_settlement_row(
             .map_err(|_| invalid(path, format!("invalid pull_request `{pull_raw}`")))?,
         decision: SettlementDecision::parse(&decision_raw)
             .ok_or_else(|| invalid(path, format!("invalid decision `{decision_raw}`")))?,
-        offer_id,
-        comparison_digest,
+        offer_id: OfferId::parse(&offer_id_raw).map_err(|e| invalid(path, e.to_string()))?,
+        comparison_digest: ComparisonDigest::parse(&comparison_digest_raw)
+            .map_err(|e| invalid(path, e.to_string()))?,
         head_sha: CommitSha::parse(&head_raw).map_err(|e| invalid(path, e.to_string()))?,
         comparison_base_sha: CommitSha::parse(&base_raw)
             .map_err(|e| invalid(path, e.to_string()))?,

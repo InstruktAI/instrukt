@@ -13,8 +13,8 @@ use std::process::{Command, Output};
 
 pub use _comparison::{
     ChangedEntry, ComparisonError, ComparisonLimits, EntryContent, EntryMode, IsolatedComparison,
-    IsolatedComparisonRequest, compare_pull_isolated, delete_pin_ref_if_matching,
-    pin_pull_head_isolated,
+    IsolatedComparisonRequest, compare_pull_isolated, comparison_remote_url,
+    delete_pin_ref_if_matching, pin_pull_head_isolated,
 };
 pub use _worktrees::{
     MoveAsideKeep, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept,

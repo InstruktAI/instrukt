@@ -856,7 +856,7 @@ fn record_writer(
     }
 }
 
-fn is_bot_login(login: &str) -> bool {
+pub(super) fn is_bot_login(login: &str) -> bool {
     login.to_ascii_lowercase().ends_with("[bot]")
 }
 

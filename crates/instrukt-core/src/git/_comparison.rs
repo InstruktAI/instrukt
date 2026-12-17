@@ -344,7 +344,9 @@ pub fn compare_pull_isolated(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let _ = fsx::set_permissions(bare_dir.path(), std::fs::Permissions::from_mode(0o700));
+        fsx::set_permissions(bare_dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(
+            |err| ComparisonError::Incomplete(format!("restrict private bare dir mode: {err}")),
+        )?;
     }
 
     let timeout = request.limits.timeout;
@@ -657,11 +659,12 @@ fn read_commit_messages(
     }
     let mut messages = Vec::new();
     for chunk in raw.split(|&b| b == 0) {
-        if chunk.is_empty() {
+        // `git rev-list --format=%B%x00` emits `commit <sha>\n<body>\0\n`, so the
+        // chunk after the final NUL is a single trailing newline.
+        let trimmed = chunk.strip_prefix(b"\n").unwrap_or(chunk);
+        if trimmed.is_empty() {
             continue;
         }
-        // `git rev-list --format=%B%x00` prefixes each commit with `commit <sha>\n`.
-        let trimmed = chunk.strip_prefix(b"\n").unwrap_or(chunk);
         let body = if let Some(rest) = trimmed.strip_prefix(b"commit ") {
             match rest.iter().position(|&b| b == b'\n') {
                 Some(nl) => &rest[nl + 1..],
@@ -683,10 +686,28 @@ fn read_commit_messages(
     Ok(messages)
 }
 
+/// Resolves the remote URL for isolated comparison and custody fetch: keeps
+/// local paths, `file://` URLs, and HTTP(S) origins directly, and maps SSH
+/// origins to HTTPS so isolated Git never inherits user SSH credentials.
+pub fn comparison_remote_url(project_root: &Path, repository: &str) -> Result<String, String> {
+    let raw = super::run(project_root, ["remote", "get-url", "origin"])
+        .map_err(|error| format!("cannot read origin remote URL: {error}"))?;
+    let trimmed = raw.trim();
+    if trimmed.starts_with("file://")
+        || trimmed.starts_with('/')
+        || Path::new(trimmed).is_dir()
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+    {
+        Ok(trimmed.to_owned())
+    } else {
+        Ok(format!("https://github.com/{repository}.git"))
+    }
+}
+
 /// Fetches one exact pull-request head commit from `remote_url` into a private
 /// local pin ref (`pin_ref`) inside `repo_root` using isolated Git transport
-/// and verifies that the pinned commit matches `expected_head`. Used by Task 9
-/// before settling an owner's adoption decision.
+/// and verifies that the pinned commit matches `expected_head`.
 pub fn pin_pull_head_isolated(
     repo_root: &Path,
     remote_url: &str,
@@ -733,7 +754,17 @@ pub fn pin_pull_head_isolated(
         .map_err(|_| ComparisonError::Incomplete("pinned rev-parse output not UTF-8".into()))?;
     let pinned = parse_commit_oid(&pinned_str, "verify pinned commit")?;
     if &pinned != expected_head {
-        let _ = delete_pin_ref_if_matching(repo_root, pin_ref, &pinned, timeout);
+        // Best-effort cleanup of the mismatched private pin ref; returning
+        // `HeadMoved` remains the governing outcome even if cleanup fails.
+        if let Err(cleanup_err) = delete_pin_ref_if_matching(repo_root, pin_ref, &pinned, timeout) {
+            tracing::warn!(
+                event = "contribution_pin_cleanup_failed",
+                pin_ref,
+                expected = %expected_head,
+                observed = %pinned,
+                error = %cleanup_err
+            );
+        }
         return Err(ComparisonError::HeadMoved {
             expected: expected_head.clone(),
             observed: pinned,

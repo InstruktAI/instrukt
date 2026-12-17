@@ -36,11 +36,11 @@ use super::_store_contributions::{
 };
 use crate::evidence::TodoStatus;
 
-fn adopted_marker(todo_id: &str, offer_id: &str) -> String {
+fn adopted_marker(todo_id: &str, offer_id: &instrukt_core::ids::OfferId) -> String {
     format!("<!-- instrukt:contribution:adopted:{todo_id}:{offer_id} -->")
 }
 
-fn declined_marker(offer_id: &str, head: &CommitSha) -> String {
+fn declined_marker(offer_id: &instrukt_core::ids::OfferId, head: &CommitSha) -> String {
     format!("<!-- instrukt:contribution:declined:{offer_id}:{head} -->")
 }
 
@@ -629,6 +629,18 @@ mod tests {
         let now: Timestamp = "2026-12-17T12:00:00Z".parse()?;
         let clock = move || now;
 
+        let offer_10 = instrukt_core::ids::OfferId::parse("0000000000000010")?;
+        let offer_11 = instrukt_core::ids::OfferId::parse("0000000000000011")?;
+        let offer_12 = instrukt_core::ids::OfferId::parse("0000000000000012")?;
+        let cmp_10 = instrukt_core::ids::ComparisonDigest::parse(
+            "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+        )?;
+        let cmp_11 = instrukt_core::ids::ComparisonDigest::parse(
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        )?;
+        let cmp_12 = instrukt_core::ids::ComparisonDigest::parse(
+            "sha256:1212121212121212121212121212121212121212121212121212121212121212",
+        )?;
         // 1. Decline on an ALREADY-CLOSED source PR with pre-existing verified
         //    bot notice reconciles cleanly without duplicate comments or close call.
         {
@@ -641,8 +653,8 @@ mod tests {
                     project: &project,
                     repository: "acme/demo",
                     pull_request: 10,
-                    offer_id: "offer-10",
-                    comparison_digest: "cmp-10",
+                    offer_id: &offer_10,
+                    comparison_digest: &cmp_10,
                     head_sha: &head_a,
                     comparison_base_sha: &base_a,
                     target_branch: "main",
@@ -664,7 +676,7 @@ mod tests {
             comments.push(ContributionComment {
                 id: 500,
                 node_id: "IC_500".into(),
-                body: declined_marker("offer-10", &head_a),
+                body: declined_marker(&offer_10, &head_a),
                 html_url: "https://github.com/acme/demo/pull/10#issuecomment-500".into(),
                 author_login: "outsider".into(),
                 author_id: Some(99),
@@ -676,7 +688,7 @@ mod tests {
             comments.push(ContributionComment {
                 id: 501,
                 node_id: "IC_501".into(),
-                body: declined_marker("offer-10", &head_a),
+                body: declined_marker(&offer_10, &head_a),
                 html_url: "https://github.com/acme/demo/pull/10#issuecomment-501".into(),
                 author_login: port_closed.bot.login.clone(),
                 author_id: Some(port_closed.bot.id),
@@ -723,8 +735,8 @@ mod tests {
                     project: &project,
                     repository: "acme/demo",
                     pull_request: 11,
-                    offer_id: "offer-11",
-                    comparison_digest: "cmp-11",
+                    offer_id: &offer_11,
+                    comparison_digest: &cmp_11,
                     head_sha: &head_a,
                     comparison_base_sha: &base_a,
                     target_branch: "main",
@@ -755,11 +767,11 @@ mod tests {
             if let Ok(mut db) = StateDb::open(&home_for_hook)
                 && let Ok(tx) = db.transaction()
             {
-                let _ = tx.execute(
-                    "INSERT OR REPLACE INTO contribution_action_cursors
-                     (project, repository, pull_request, last_comment_key, last_comment_at)
-                     VALUES (?1, 'acme/demo', 99, 'issuecomment:99', '2026-12-17T12:00:00Z')",
-                    [project_for_hook.as_str()],
+                let _ = instrukt_runner::validators::RequestValidators::put_etag_in_tx(
+                    &tx,
+                    &project_for_hook,
+                    "contributions:concurrent-check",
+                    "\"etag-concurrent\"",
                 );
                 if tx.commit().is_ok()
                     && let Ok(mut flag) = wrote_flag.lock()
@@ -815,8 +827,8 @@ mod tests {
                 repository: "acme/demo".into(),
                 pull_request: 12,
                 source_url: "https://github.com/acme/demo/pull/12".into(),
-                offer_id: "offer-12".into(),
-                comparison_digest: ContentDigest::of("cmp-12"),
+                offer_id: offer_12,
+                comparison_digest: cmp_12,
                 head: head_a.clone(),
                 comparison_base: base_a.clone(),
                 target_branch: "main".into(),

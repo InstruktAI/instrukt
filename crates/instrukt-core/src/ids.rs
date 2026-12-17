@@ -125,6 +125,14 @@ identifier!(
 );
 
 identifier!(
+    /// SHA-256 digest identifying one compared outside-contribution state.
+    ComparisonDigest,
+    "comparison digest",
+    is_comparison_digest,
+    "`sha256:` followed by 64 lowercase hexadecimal characters"
+);
+
+identifier!(
     /// A published knowledge domain (`general`, `sdlc`, …), or `system`, which is
     /// addressed like one.
     DomainName,
@@ -243,6 +251,39 @@ fn is_offer_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn encode_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+impl OfferId {
+    /// Constructs a validated offer identifier directly from 8 random bytes.
+    pub fn from_bytes(bytes: [u8; 8]) -> Self {
+        Self(encode_lower_hex(&bytes))
+    }
+}
+
+fn is_comparison_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+impl ComparisonDigest {
+    /// Constructs a validated comparison digest directly from a 32-byte SHA-256 hash.
+    pub fn from_sha256(bytes: [u8; 32]) -> Self {
+        Self(format!("sha256:{}", encode_lower_hex(&bytes)))
+    }
 }
 
 /// One session of one runtime, written `{runtime}:{id}`: the form artifact

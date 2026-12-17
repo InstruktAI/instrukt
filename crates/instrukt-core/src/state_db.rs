@@ -2530,8 +2530,6 @@ mod tests {
         plain
             .execute_batch(
                 "DROP TABLE IF EXISTS contribution_settlements;
-        DROP TABLE IF EXISTS contribution_action_cursors;
-        DROP TABLE IF EXISTS contribution_observations;
         DROP TABLE IF EXISTS read_heads;
         CREATE TABLE read_heads (
             project      TEXT NOT NULL,

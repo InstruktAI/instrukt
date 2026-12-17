@@ -29,8 +29,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn rewind_to_v60(conn: &Connection) -> TestResult {
     conn.execute_batch(
         "DROP TABLE IF EXISTS contribution_settlements;
-         DROP TABLE IF EXISTS contribution_action_cursors;
-         DROP TABLE IF EXISTS contribution_observations;
          DROP TABLE IF EXISTS read_heads;
          CREATE TABLE read_heads (
              project      TEXT NOT NULL,
@@ -344,11 +342,15 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
 
     // 8. Verify runner's transaction-scoped current-offer query and settlement
     //    uniqueness constraints on real SQLite.
+    let cmp_digest = instrukt_core::ids::ComparisonDigest::parse(
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )?;
+    let offer_id = instrukt_core::ids::OfferId::parse("0123456789abcdef")?;
     let mut obs = ContributionObservationRecord {
         project: project.clone(),
         repository: "acme/demo".into(),
         pull_request: 7,
-        comparison_digest: "sha256:comp1".into(),
+        comparison_digest: cmp_digest.clone(),
         head_sha: CommitSha::parse(&sha_e)?,
         comparison_base_sha: CommitSha::parse(&sha_b)?,
         target_branch: "main".into(),
@@ -356,11 +358,7 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
         contributor_login: "outside-dev".into(),
         bar_passed: true,
         check_run_id: Some(900),
-        offer_id: None,
-        offer_comment_id: None,
-        offer_comment_key: None,
-        offer_comment_url: None,
-        offer_published_at: None,
+        offer: None,
         updated_at: now,
     };
     upsert_contribution_observation(&runner_state, &obs)?;
@@ -368,16 +366,18 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
         runner_state.write(|tx| current_contribution_offer_in_tx(tx, &project, "acme/demo", 7))?;
     assert!(none_yet.is_none());
 
-    obs.offer_id = Some("offer-abc".into());
-    obs.offer_comment_id = Some(501);
-    obs.offer_comment_key = Some("issue-comment:501".into());
-    obs.offer_comment_url = Some("https://github.com/acme/demo/pull/7#issuecomment-501".into());
-    obs.offer_published_at = Some(now);
+    obs.offer = Some(instrukt_runner::state::PublishedOffer {
+        offer_id: offer_id.clone(),
+        comment_id: 501,
+        comment_key: "issue-comment:501".into(),
+        comment_url: Some("https://github.com/acme/demo/pull/7#issuecomment-501".into()),
+        published_at: now,
+    });
     upsert_contribution_observation(&runner_state, &obs)?;
     let current_offer = runner_state
         .write(|tx| current_contribution_offer_in_tx(tx, &project, "acme/demo", 7))?
         .ok_or("expected confirmed current offer")?;
-    assert_eq!(current_offer.offer_id, "offer-abc");
+    assert_eq!(current_offer.offer.offer_id, offer_id);
     assert_eq!(current_offer.head_sha.as_str(), sha_e);
 
     drop(db);
@@ -389,12 +389,12 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
                  owner_actor, decision_comment_key, decision_writers, decided_at, todo_id,
                  input_digest, updated_at
              ) VALUES (
-                 'demo', 'acme/demo', 7, 'adopt', 'offer-abc', 'sha256:comp1',
+                 'demo', 'acme/demo', 7, 'adopt', ?3, ?4,
                  ?1, ?2, 'main', 'https://github.com/acme/demo/pull/7', 'outside-dev',
                  'owner-one', 'issue-comment:600', '[\"owner-one\"]', '2030-01-06T10:05:00Z',
                  '11111111111111111111111111111111', 'sha256:input1', '2030-01-06T10:05:00Z'
              )",
-            params![sha_e, sha_b],
+            params![sha_e, sha_b, offer_id.as_str(), cmp_digest.as_str()],
         )
         .map_err(|e| instrukt_core::state_db::StateDbError::Sqlite {
             path: db_store.file.clone(),
@@ -483,7 +483,7 @@ fn golden_v60_database_migrates_to_v61_preserving_prior_records_and_enforcing_se
         .ok_or("expected adopted_contribution hydrated on TodoRecord")?;
     assert_eq!(adopted.repository, "acme/demo");
     assert_eq!(adopted.pull_request, 7);
-    assert_eq!(adopted.offer_id, "offer-abc");
+    assert_eq!(adopted.offer_id, offer_id);
     assert_eq!(adopted.head.as_str(), sha_e);
     assert_eq!(adopted.comparison_base.as_str(), sha_b);
     assert_eq!(adopted.owner_actor, "owner-one");

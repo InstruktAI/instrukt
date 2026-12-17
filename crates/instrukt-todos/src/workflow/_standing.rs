@@ -385,8 +385,10 @@ mod tests {
             repository: "acme/demo".into(),
             pull_request: 7,
             source_url: "https://github.com/acme/demo/pull/7".into(),
-            offer_id: "offer-7".into(),
-            comparison_digest: digest("cmp-7"),
+            offer_id: instrukt_core::ids::OfferId::parse("0000000000000007")?,
+            comparison_digest: instrukt_core::ids::ComparisonDigest::parse(
+                "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+            )?,
             head: sha('b'),
             comparison_base: sha('a'),
             target_branch: "main".into(),
