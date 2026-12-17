@@ -26,7 +26,10 @@ use crate::state::RunnerState;
 use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
-pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _activation::{
+    ACTIVATION_CONSUMER, REPLACEABLE, contribution_raw_route_ready, end_replaceable,
+    raw_contribution_route_blocks, served_or_load, subscriptions,
+};
 pub(crate) use _change_notices::{
     ChangeNoticeBox, ProjectNotices, consumer as change_notices_consumer,
 };

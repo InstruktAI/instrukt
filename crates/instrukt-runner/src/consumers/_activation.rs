@@ -2,7 +2,11 @@
 
 use std::sync::Arc;
 
-use instrukt_core::config::Admitted;
+use instrukt_core::config::{
+    AdmissionError, Admitted, AdmittedProject, RawRouteReadiness, event_type_in_domains,
+    pattern_reaches_domain, raw_route_readiness_for_entries,
+};
+use instrukt_core::github;
 use instrukt_core::home::Home;
 use instrukt_core::index::{DroppedEntry, GlobalIndex, IndexEntries, IndexEntry, IndexScope};
 use instrukt_core::publication::PublishedRecord;
@@ -11,7 +15,7 @@ use instrukt_core::subscription::SubscriptionHome;
 use serde_json::json;
 
 use super::{Consumer, Interest, ReactionError};
-use crate::events::{EventHome, TypePattern};
+use crate::events::{EventEnvelope, EventHome, TypePattern};
 use crate::state::{self, RunnerState, StateError};
 use crate::transport::EventScope;
 
@@ -118,16 +122,19 @@ pub(crate) fn consumer(
                 return Ok(json!({"activations": 0}));
             }
             let subscriptions = subscriptions(&home)?.selected;
-            let admitted = match instrukt_core::config::served(&home) {
-                Some(admitted) => admitted,
-                None => Arc::new(
-                    Admitted::load(&home)
-                        .map_err(|error| failure(&error))?
-                        .generation,
-                ),
-            };
+            let admitted = served_or_load(&home).map_err(|error| failure(&error))?;
             if !events_admitted_for(&admitted, &event.home) {
                 return Ok(json!({"activations": 0}));
+            }
+            if raw_contribution_route_blocks(&admitted, event, None) {
+                tracing::warn!(
+                    event = "raw_contribution_event_withheld",
+                    event_id = %event.id,
+                    event_type = %event.event_type,
+                    home = ?event.home,
+                    "raw GitHub event withheld from procedure activation while outside contributions are declared"
+                );
+                return Ok(json!({"activations": 0, "withheld": true}));
             }
             let envelope = event.encode().map_err(|error| failure(&error))?;
             let mut accepted = 0;
@@ -250,6 +257,15 @@ pub(crate) fn end_replaceable(
     Ok(())
 }
 
+/// Returns the currently served admitted configuration generation, or loads
+/// one from disk when the caller is not running inside a served generation.
+pub(crate) fn served_or_load(home: &Home) -> Result<Arc<Admitted>, AdmissionError> {
+    match instrukt_core::config::served(home) {
+        Some(admitted) => Ok(admitted),
+        None => Ok(Arc::new(Admitted::load(home)?.generation)),
+    }
+}
+
 /// Whether `admitted` permits event activation for `event_home`: machine-level
 /// event responses must be admitted, and a project-homed event must not belong
 /// to a project whose events were withheld (for instance by `NoCompanyIdentity`).
@@ -264,6 +280,189 @@ fn events_admitted_for(admitted: &Admitted, event_home: &EventHome) -> bool {
             .any(|admitted| &admitted.slug == project && !admitted.events);
     }
     true
+}
+
+/// Whether `event` carries raw GitHub source material that must be withheld
+/// from session delivery under the served `admitted` generation
+/// (`project/instrukt/spec/feature/runner/outside-contributions`).
+///
+/// Treats both `Admitted` and `Withheld` declarations as active isolation
+/// boundaries (`is_declared`) so a configuration conflict never re-exposes raw
+/// GitHub payloads to sessions, and fails closed on unreadable webhook settings
+/// or ambiguous cross-home reach while preserving unrelated activations.
+pub(crate) fn raw_contribution_route_blocks(
+    admitted: &Admitted,
+    event: &EventEnvelope,
+    home_override: Option<&EventHome>,
+) -> bool {
+    let declared: Vec<&AdmittedProject> = admitted
+        .projects()
+        .iter()
+        .filter(|project| project.contributions.is_declared())
+        .collect();
+    if declared.is_empty() {
+        return false;
+    }
+    let effective_home = home_override.unwrap_or(&event.home);
+    match effective_home {
+        EventHome::Project(slug) => match admitted.projects().iter().find(|p| &p.slug == slug) {
+            Some(project) if project.contributions.is_declared() => {
+                project_matches_raw_github(project, event)
+            }
+            Some(_) => {
+                crate::webhooks::github_view(event).is_some()
+                    && payload_reaches_declared_repo(admitted, &declared, event)
+            }
+            None => event_is_github_shaped_for_any(admitted, &declared, event),
+        },
+        EventHome::None | EventHome::Company(_) | EventHome::Person(_) | EventHome::Unknown => {
+            event_is_github_shaped_for_any(admitted, &declared, event)
+                && payload_reaches_declared_repo(admitted, &declared, event)
+        }
+    }
+}
+
+fn project_matches_raw_github(project: &AdmittedProject, event: &EventEnvelope) -> bool {
+    if crate::webhooks::github_view(event).is_some() {
+        return true;
+    }
+    match project.config.github_webhook_domains() {
+        Ok(domains) => event_type_in_domains(&event.event_type, &domains),
+        Err(_) => true,
+    }
+}
+
+fn event_is_github_shaped_for_any(
+    admitted: &Admitted,
+    declared: &[&AdmittedProject],
+    event: &EventEnvelope,
+) -> bool {
+    if crate::webhooks::github_view(event).is_some() {
+        return true;
+    }
+    match admitted.global().github_webhook_domains() {
+        Ok(domains) if event_type_in_domains(&event.event_type, &domains) => return true,
+        Ok(_) => {}
+        Err(_) => return true,
+    }
+    for project in declared {
+        match project.config.github_webhook_domains() {
+            Ok(domains) if event_type_in_domains(&event.event_type, &domains) => return true,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+fn declared_project_repo(admitted: &Admitted, project: &AdmittedProject) -> Option<String> {
+    if let Some(repository) = project.contributions.repository() {
+        return Some(repository.to_owned());
+    }
+    let api_url = admitted.global().github_api_url().ok()?;
+    match github::code_host(&project.config, api_url, &project.checkout).ok()? {
+        github::CodeHost::GitHub { repository } => Some(repository),
+        github::CodeHost::Elsewhere { .. } => None,
+    }
+}
+
+fn payload_reaches_declared_repo(
+    admitted: &Admitted,
+    declared: &[&AdmittedProject],
+    event: &EventEnvelope,
+) -> bool {
+    let Some(event_repo) = crate::webhooks::github_view(event)
+        .and_then(|view| {
+            view.properties
+                .get("repo")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|repo| !repo.is_empty())
+    else {
+        return true;
+    };
+    for project in declared {
+        match declared_project_repo(admitted, project) {
+            None => return true,
+            Some(repo) if repo.eq_ignore_ascii_case(&event_repo) => return true,
+            Some(_) => {}
+        }
+    }
+    false
+}
+
+/// Verifies against the actual subscriptions selected by `_activation` that no
+/// active procedure subscription can deliver raw GitHub events for `project`
+/// before outside contribution intake runs.
+pub(crate) fn contribution_raw_route_ready(
+    home: &Home,
+    admitted: &Admitted,
+    project: &AdmittedProject,
+) -> Result<(), String> {
+    let domains = project.config.github_webhook_domains().map_err(|error| {
+        format!("project `webhooks` declaration cannot be parsed ({error}); repair `webhooks` in `instrukt.yaml`")
+    })?;
+    let global_domains = admitted.global().github_webhook_domains().map_err(|error| {
+        format!("global `webhooks` declaration cannot be parsed ({error}); repair `webhooks` in global `instrukt.yaml`")
+    })?;
+    if domains.is_empty() && global_domains.is_empty() {
+        return Ok(());
+    }
+    let subs = subscriptions(home).map_err(|error| {
+        format!("published subscriptions cannot be verified before outside contribution intake ({error})")
+    })?;
+    let entries: Vec<IndexEntry> = subs
+        .selected
+        .iter()
+        .map(|(entry, _)| entry.clone())
+        .collect();
+    match raw_route_readiness_for_entries(&domains, Some(&project.slug), &entries, &subs.dropped) {
+        RawRouteReadiness::Ready => {}
+        RawRouteReadiness::Conflict(conflicts) => {
+            let list = conflicts
+                .iter()
+                .map(|c| {
+                    format!(
+                        "`{}` (`{}` on domain `{}`)",
+                        c.procedure, c.pattern, c.domain
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "active procedure subscriptions would receive raw GitHub webhook events for `{}`: {list}",
+                project.slug
+            ));
+        }
+        RawRouteReadiness::Uncertain(reason) => return Err(reason),
+    }
+    if !global_domains.is_empty() {
+        if !subs.dropped.is_empty() {
+            return Err(
+                "published subscription set has unreadable or dropped entries; repair published procedures before outside contribution intake".to_owned(),
+            );
+        }
+        for (entry, patterns) in &subs.selected {
+            if matches!(
+                entry.subscription_home,
+                Some(SubscriptionHome::Platform) | None
+            ) {
+                for domain in &global_domains {
+                    for pattern in patterns {
+                        if pattern_reaches_domain(pattern, domain) {
+                            return Err(format!(
+                                "platform procedure `{}` (`{}`) would receive raw GitHub webhook events from global domain `{domain}`",
+                                entry.id,
+                                pattern.as_str()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -458,5 +657,274 @@ mod tests {
         let consumer = consumer(&home, &state, tx).unwrap();
         let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
         let _err = (consumer.reaction)(&event, now).unwrap_err();
+    }
+
+    fn signed_github_event(
+        id: &str,
+        event_type: &str,
+        home: &str,
+        repo: Option<&str>,
+    ) -> EventEnvelope {
+        let mut data = serde_json::Map::new();
+        data.insert("action".into(), json!("opened"));
+        data.insert("number".into(), json!(7));
+        data.insert(
+            "pull_request".into(),
+            json!({"number": 7, "body": "untrusted outside text"}),
+        );
+        if let Some(repo) = repo {
+            data.insert("repository".into(), json!({"full_name": repo}));
+        }
+        let domain = event_type.split('.').next().unwrap_or("github");
+        let payload = json!({
+            "id": id,
+            "type": event_type,
+            "source": "computer-one",
+            "subject": format!("inbound_source:{domain}:{home}"),
+            "time": "2026-12-06T12:00:00Z",
+            "data": data,
+            "home": home,
+            "home_owner": "unresolved",
+            "related": [],
+            "inbound_verify": "github"
+        });
+        EventEnvelope::decode(&payload.to_string()).unwrap()
+    }
+
+    #[test]
+    fn withheld_contribution_bar_still_blocks_raw_github_while_preserving_change_notices_and_unrelated_events()
+     {
+        let _guard = SERVED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        let machine = instrukt_core::machine::machine_id(&home).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                concat!(
+                    "schema_version: {v}\n",
+                    "runner:\n",
+                    "  runtime: t3\n",
+                    "  contribution_hosts:\n",
+                    "    demo: {machine}\n",
+                    "nats:\n",
+                    "  local:\n",
+                    "    url: 'nats://127.0.0.1:4222'\n",
+                    "llm:\n",
+                    "  screening:\n",
+                    "    url: 'http://127.0.0.1:1/v1'\n",
+                    "    model: 'test-model'\n",
+                ),
+                v = GLOBAL_SCHEMA_VERSION,
+                machine = machine
+            ),
+        )
+        .unwrap();
+
+        let checkout = dir.path().join("demo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(
+            checkout.join(instrukt_core::config::CONFIG_FILE_NAME),
+            format!(
+                concat!(
+                    "schema_version: {v}\n",
+                    "project: demo\n",
+                    "modules: {{todos: true}}\n",
+                    "github:\n",
+                    "  repository: acme/demo\n",
+                    "  contribution_bar:\n",
+                    "    max_changed_bytes: 1000\n",
+                    "    required_headings: ['## Problem']\n",
+                    "    protected_paths: ['.github/']\n",
+                    "    judged_requirements: ['Explain why']\n",
+                    "    dependency_bots: []\n",
+                    "webhooks:\n",
+                    "  gh:\n",
+                    "    verify: github\n",
+                    "    secret: '${{GH_SECRET}}'\n",
+                ),
+                v = PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        instrukt_core::git::run(&checkout, ["init", "--quiet", "--initial-branch=main"]).unwrap();
+        instrukt_core::git::run(&checkout, ["config", "user.email", "test@example.com"]).unwrap();
+        instrukt_core::git::run(&checkout, ["config", "user.name", "Test"]).unwrap();
+        instrukt_core::git::run(&checkout, ["add", instrukt_core::config::CONFIG_FILE_NAME])
+            .unwrap();
+        instrukt_core::git::run(&checkout, ["commit", "--quiet", "-m", "init demo"]).unwrap();
+        std::fs::write(
+            home.publication_state_dir().join("demo.yaml"),
+            format!(
+                "project: demo\ncommit: {}\ncheckout: {}\n",
+                "a".repeat(40),
+                checkout.display()
+            ),
+        )
+        .unwrap();
+
+        // Publish both a conflicting raw-GitHub subscriber (putting contributions
+        // in Withheld) and an unrelated subscriber, plus a platform subscriber.
+        let index_path = home.index_file();
+        std::fs::create_dir_all(index_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &index_path,
+            concat!(
+                "schema_version: 4\n",
+                "snippets:\n",
+                "  - id: acme/procedure/raw-gh\n",
+                "    description: Raw GitHub subscriber\n",
+                "    type: procedure\n",
+                "    scope: global\n",
+                "    domain: acme\n",
+                "    path: domain/acme/procedure/raw-gh.md\n",
+                "    source_project: demo\n",
+                "    role: responder\n",
+                "    subscriptions: ['gh.*']\n",
+                "    subscription_home: project\n",
+                "  - id: acme/procedure/respond\n",
+                "    description: Unrelated subscriber\n",
+                "    type: procedure\n",
+                "    scope: global\n",
+                "    domain: acme\n",
+                "    path: domain/acme/procedure/respond.md\n",
+                "    source_project: demo\n",
+                "    role: responder\n",
+                "    subscriptions: ['example.*']\n",
+                "    subscription_home: project\n",
+                "  - id: acme/procedure/platform-gh\n",
+                "    description: Platform wildcard subscriber\n",
+                "    type: procedure\n",
+                "    scope: global\n",
+                "    domain: acme\n",
+                "    path: domain/acme/procedure/platform-gh.md\n",
+                "    source_project: demo\n",
+                "    role: responder\n",
+                "    subscriptions: ['gh.*']\n",
+                "    subscription_home: platform\n",
+            ),
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        let demo = candidate
+            .generation
+            .projects()
+            .iter()
+            .find(|p| p.slug.as_str() == "demo")
+            .unwrap();
+        assert!(demo.contributions.is_declared());
+        assert!(!demo.contributions.is_admitted());
+        // Readiness also refuses intake while the conflicting subscription exists.
+        assert!(super::contribution_raw_route_ready(&home, &candidate.generation, demo).is_err());
+
+        let current = Current::new(candidate.generation);
+        serve(&home, &current);
+
+        let state = RunnerState::new(&home);
+        let raw_pr = signed_github_event(
+            "evt-pr",
+            "gh.pull_request",
+            "project:demo",
+            Some("acme/demo"),
+        );
+        let raw_comment = signed_github_event(
+            "evt-ic",
+            "gh.issue_comment",
+            "project:demo",
+            Some("acme/demo"),
+        );
+        let raw_check =
+            signed_github_event("evt-cr", "gh.check_run", "project:demo", Some("acme/demo"));
+        let platform_same_repo = signed_github_event(
+            "evt-plat-same",
+            "gh.pull_request",
+            "none",
+            Some("acme/demo"),
+        );
+        let platform_ambiguous =
+            signed_github_event("evt-plat-ambig", "gh.pull_request", "none", None);
+        let platform_other_repo = signed_github_event(
+            "evt-plat-other",
+            "gh.pull_request",
+            "none",
+            Some("acme/other"),
+        );
+        let unrelated = sample_event("evt-unrelated", "project:demo");
+
+        for (seq, evt) in [
+            (1, &raw_pr),
+            (2, &raw_comment),
+            (3, &raw_check),
+            (4, &platform_same_repo),
+            (5, &platform_ambiguous),
+            (6, &platform_other_repo),
+            (7, &unrelated),
+        ] {
+            seed_event(&state, seq, evt);
+        }
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let activation = consumer(&home, &state, tx).unwrap();
+        let notices = crate::consumers::ChangeNoticeBox::default();
+        let change_notices =
+            crate::consumers::change_notices_consumer(&home, notices.clone()).unwrap();
+        let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
+
+        for blocked in [
+            &raw_pr,
+            &raw_comment,
+            &raw_check,
+            &platform_same_repo,
+            &platform_ambiguous,
+        ] {
+            let out = (activation.reaction)(blocked, now).unwrap();
+            assert_eq!(
+                out["activations"],
+                json!(0),
+                "blocked event {} leaked",
+                blocked.id
+            );
+            assert_eq!(out["withheld"], json!(true));
+        }
+
+        // Signed machine reader (change-notices) still records the PR event.
+        let pr_for_notices = EventEnvelope::decode(
+            &json!({
+                "id": "evt-pr-notice",
+                "type": "github.pull_request",
+                "source": "computer-one",
+                "subject": "inbound_source:github:project:demo",
+                "time": "2026-12-06T12:00:00Z",
+                "data": {
+                    "action": "opened",
+                    "number": 7,
+                    "repository": {"full_name": "acme/demo"},
+                    "pull_request": {"number": 7}
+                },
+                "home": "project:demo",
+                "home_owner": "unresolved",
+                "related": [],
+                "inbound_verify": "github"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let noticed = (change_notices.reaction)(&pr_for_notices, now).unwrap();
+        assert_eq!(noticed["noted"], json!(1));
+        assert!(
+            notices
+                .take(&instrukt_core::ids::ProjectSlug::parse("demo").unwrap())
+                .pull_requests
+                .contains(&7)
+        );
+
+        // Unrelated platform repo and unrelated project event still activate.
+        let other_out = (activation.reaction)(&platform_other_repo, now).unwrap();
+        assert_eq!(other_out["activations"], json!(1));
+        let unrelated_out = (activation.reaction)(&unrelated, now).unwrap();
+        assert_eq!(unrelated_out["activations"], json!(1));
     }
 }

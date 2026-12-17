@@ -165,6 +165,8 @@ pub struct Considered {
     /// Admitted for automatic review here, as far as nothing but GitHub
     /// decides; readiness is asked once per pass.
     pub review: bool,
+    /// Outside contribution intake admission state for this project.
+    pub contributions: instrukt_core::config::ContributionAdmission,
     /// Worktree reclamation of the declared regenerable output admitted.
     pub reclamation: bool,
     /// The regenerable output the project declares, as admitted.
@@ -179,7 +181,7 @@ pub fn considered(admitted: &Admitted) -> Vec<Considered> {
     admitted
         .projects()
         .iter()
-        .filter(|project| project.switched)
+        .filter(|project| project.switched || project.contributions.is_admitted())
         .map(|project| {
             let regenerable = project
                 .reclamation
@@ -194,6 +196,7 @@ pub fn considered(admitted: &Admitted) -> Vec<Considered> {
                 todos: project.todos,
                 events: project.events,
                 review: project.review,
+                contributions: project.contributions.clone(),
                 reclamation: regenerable.is_some(),
                 regenerable: regenerable.unwrap_or_default(),
             }
@@ -1352,6 +1355,7 @@ fn wake(
                 state,
                 clock,
                 now,
+                admitted,
                 considered,
                 mains: &mains,
                 platform,
@@ -1494,6 +1498,7 @@ struct EventWake<'a, 'cx> {
     /// The operator's clock, read again where an answer's time matters.
     clock: &'a (dyn Fn() -> Timestamp + Sync),
     now: Timestamp,
+    admitted: &'a Admitted,
     considered: &'a [Considered],
     mains:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
@@ -1545,6 +1550,25 @@ impl EventWake<'_, '_> {
         let mut owed = self.owed.take_project(&considered.project.slug);
         let effective_sweep = self.sweep || std::mem::take(&mut owed.sweep);
         if let Some(observed) = self.mains.get(&considered.project.slug) {
+            if considered.contributions.is_admitted()
+                && let Some(admitted_project) = self
+                    .admitted
+                    .projects()
+                    .iter()
+                    .find(|project| project.slug == considered.project.slug)
+                && let Err(reason) = consumers::contribution_raw_route_ready(
+                    self.cx.home,
+                    self.admitted,
+                    admitted_project,
+                )
+            {
+                tracing::warn!(
+                    event = "contribution_intake_suspended_raw_route",
+                    project = %considered.project.slug,
+                    reason = %reason,
+                    "outside contribution intake suspended because active subscriptions would receive raw GitHub webhooks"
+                );
+            }
             let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
             let mut trigger = _github_pass::RoundTrigger {
                 sweep: effective_sweep,
