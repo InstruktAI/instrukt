@@ -35,6 +35,7 @@ pub(crate) mod _grounding;
 mod _mentions;
 mod _mentions_db;
 mod _model;
+mod _native_issue;
 mod _ops;
 pub(crate) mod _ports;
 mod _positions;

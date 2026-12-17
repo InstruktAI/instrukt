@@ -351,6 +351,11 @@ installation credentials under
   preparation and execution; delivered read-only, withdrawn with recovery, or
   converted into a structural holder before preparation completes.
 
+The Todo keeps the results of showing its kind and outgoing relationships
+on its issue. A change to another todo's issue address can leave a link
+owing even when the source revision is current. The project work graph
+remains the authority for membership and prerequisites.
+
 #### Project work graph
 
 - **Root entity:** a project's set of dependency and group relationships.

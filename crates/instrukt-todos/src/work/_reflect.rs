@@ -109,29 +109,35 @@ pub(crate) struct FlushOptions<'a> {
     pub irreversible_sign_off: bool,
     pub waiting_sign_off: bool,
     pub preserve_remote_bidirectional_labels: bool,
-    pub issue_sync_owed: bool,
+    pub sign_off_sync_owed: bool,
+    pub native_sync_owed: bool,
     pub orchestrator_link: Option<&'a str>,
+    pub native: super::_native_issue::NativeFlushContext<'a>,
 }
 
 /// Writes the item's pending changes to GitHub: its issue, any artifact
-/// versions not yet uploaded and the issue's visible fields; then the
-/// linked pull request and the board. No comment is read or written: the
-/// record lives on this computer only.
+/// versions not yet uploaded, native Issue Type and relationship links, and
+/// one final issue presentation update; then the linked pull request and the
+/// board. No comment is read or written: the record lives on this computer only.
 pub(crate) fn flush(
     gh: &GitHub,
     item: &mut LocalItem,
     root: &std::path::Path,
     base: &str,
-    opts: &FlushOptions<'_>,
+    opts: &mut FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
-    if item.reflection.pending || opts.issue_sync_owed {
-        let mut fields = _envelope::issue_with_orchestrator_link(
+    if item.reflection.pending || opts.sign_off_sync_owed || opts.native_sync_owed {
+        // Create new issues without speculative fallback kind labels or
+        // relationship lines; reconcile native state first, then compose one
+        // final presentation from the confirmed/refused outcomes.
+        let create_fields = _envelope::issue_with_orchestrator_link(
             &item.record,
             opts.irreversible_sign_off,
             opts.orchestrator_link,
+            &_envelope::NativePresentation::default(),
         );
         let issue_newly_bound = item.reflection.issue.is_none();
-        let Some(issue) = ensure_issue(gh, item, &fields)? else {
+        let Some(issue) = ensure_issue(gh, item, &create_fields)? else {
             // GitHub refused the issue itself: kept with its reason, and
             // not sent again until the record changes it.
             item.reflection.pending = false;
@@ -141,31 +147,66 @@ pub(crate) fn flush(
             upload_artifacts(gh, item, issue, issue_newly_bound)?;
         }
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
+        let native_result = super::_native_issue::reconcile_native(
+            gh,
+            &item.record,
+            &mut item.reflection.native_issue,
+            issue,
+            &snapshot,
+            opts.native.catalog,
+            opts.native.validated,
+        );
+        let presentation = super::_native_issue::presentation_for(
+            &item.record,
+            &item.reflection.native_issue,
+            opts.native.catalog,
+        );
+        let mut fields = _envelope::issue_with_orchestrator_link(
+            &item.record,
+            opts.irreversible_sign_off,
+            opts.orchestrator_link,
+            &presentation,
+        );
         fields.labels = merge_issue_labels(
             fields.labels,
             &snapshot,
             opts.preserve_remote_bidirectional_labels,
         );
-        let path = format!("/issues/{}", issue.number);
-        let body = fields.update_json();
-        send(
-            &mut item.reflection,
-            RefusedTarget::Issue,
-            request_identity("PATCH", &path, &body, None),
-            || gh.patch(&path, &body),
-        )?;
-        item.reflection.etag = None;
-        let deferred_artifacts = opts.preserve_remote_bidirectional_labels
-            && item
-                .record
-                .artifacts
-                .iter()
-                .any(|artifact| artifact.versions.iter().any(|v| v.remote.is_none()));
-        item.reflection.pending = deferred_artifacts;
-        item.reflection.failure = None;
-        item.reflection.remote_revision = Some(item.record.revision);
-        if !opts.preserve_remote_bidirectional_labels {
-            item.reflection.sign_off_reflected = opts.waiting_sign_off;
+        let presentation_differs = presentation_differs_from_snapshot(&fields, &snapshot);
+        // Set `pending` before propagating a partial native failure or running
+        // the final presentation PATCH so an interrupted presentation update
+        // stays owed even once all native effects have already converged.
+        if presentation_differs {
+            item.reflection.pending = true;
+        }
+        native_result?;
+        if item.reflection.pending || opts.sign_off_sync_owed || presentation_differs {
+            item.reflection.pending = true;
+            let path = format!("/issues/{}", issue.number);
+            let body = fields.update_json();
+            let sent = send(
+                &mut item.reflection,
+                RefusedTarget::Issue,
+                request_identity("PATCH", &path, &body, None),
+                || gh.patch(&path, &body),
+            )?;
+            item.reflection.etag = None;
+            let deferred_artifacts = opts.preserve_remote_bidirectional_labels
+                && item
+                    .record
+                    .artifacts
+                    .iter()
+                    .any(|artifact| artifact.versions.iter().any(|v| v.remote.is_none()));
+            item.reflection.pending = deferred_artifacts;
+            item.reflection.failure = None;
+            if matches!(sent, Sent::Accepted(_)) {
+                item.reflection.remote_revision = Some(item.record.revision);
+                if !opts.preserve_remote_bidirectional_labels {
+                    item.reflection.sign_off_reflected = opts.waiting_sign_off;
+                }
+            }
+        } else {
+            item.reflection.failure = None;
         }
         tracing::debug!(
             event = "work_reflected",
@@ -377,7 +418,12 @@ fn refused_before(refusals: &[KeptRefusal], target: &RefusedTarget, identity: &s
 
 /// The identity of a request: a digest of its method, path and body, and of
 /// the branch head it concerns when it concerns one.
-fn request_identity(method: &str, path: &str, body: &Value, head: Option<&str>) -> String {
+pub(super) fn request_identity(
+    method: &str,
+    path: &str,
+    body: &Value,
+    head: Option<&str>,
+) -> String {
     digest_of(&format!(
         "{method} {path}\n{}\n{}",
         head.unwrap_or_default(),
@@ -399,7 +445,7 @@ fn find_issue(gh: &GitHub, record: &TodoRecord) -> Result<Option<IssueRef>, GitH
     Ok(None)
 }
 
-fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
+pub(super) fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
     match (value["number"].as_u64(), value["id"].as_u64()) {
         (Some(number), Some(id)) => Ok(IssueRef { number, id }),
         _ => Err(GitHubError::Decode {
@@ -407,6 +453,18 @@ fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
             message: "an issue without number or id".to_owned(),
         }),
     }
+}
+
+/// Validates that `value` is a non-pull-request GitHub issue with both numeric
+/// `number` and REST `id`.
+pub(super) fn validated_issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
+    if value.get("pull_request").is_some_and(|pr| !pr.is_null()) {
+        return Err(GitHubError::Decode {
+            path: path.to_owned(),
+            message: "expected an issue, found a pull request".to_owned(),
+        });
+    }
+    issue_ref(value, path)
 }
 
 enum UploadError {
@@ -1034,6 +1092,24 @@ pub(super) fn encode(text: &str) -> String {
     out
 }
 
+fn presentation_differs_from_snapshot(fields: &_envelope::IssueFields, snapshot: &Value) -> bool {
+    let remote_title = snapshot["title"].as_str().unwrap_or_default();
+    let remote_body = snapshot["body"].as_str().unwrap_or_default();
+    let remote_closed = snapshot["state"].as_str() == Some("closed");
+    let remote_labels: std::collections::BTreeSet<&str> = snapshot["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label["name"].as_str())
+        .collect();
+    let desired_labels: std::collections::BTreeSet<&str> =
+        fields.labels.iter().map(String::as_str).collect();
+    remote_title != fields.title
+        || remote_body != fields.body
+        || remote_closed != fields.closed
+        || remote_labels != desired_labels
+}
+
 /// Combines locally derived output labels with collaborator-owned labels from
 /// `snapshot`. When `preserve_remote_bidirectional_labels` is true (inbound
 /// `on-hold` or `needs-sign-off` events remained unverified or unread on this
@@ -1071,11 +1147,7 @@ pub(crate) fn output_label(label: &str) -> bool {
         || label == "instrukt:todo"
         || label == "on-hold"
         || label == NEEDS_SIGN_OFF_LABEL
-        || label.strip_prefix("kind:").is_some_and(|k| {
-            instrukt_runner::interfaces::TodoKind::ALL
-                .iter()
-                .any(|kind| kind.as_str() == k)
-        })
+        || _envelope::is_kind_output_label(label)
         || label.strip_prefix("status:").is_some_and(|s| {
             _envelope::ALL_STATUSES
                 .iter()
@@ -1235,11 +1307,17 @@ mod tests {
                         delivery: None,
                         removal: None,
                     };
-                    for label in super::_envelope::issue(&record, true).labels {
-                        assert!(
-                            super::output_label(&label),
-                            "emitted label `{label}` for ({kind:?}, {status:?}, held={held}) must be an output label"
-                        );
+                    for waiting in [false, true] {
+                        for emit_kind in [false, true] {
+                            for label in
+                                super::_envelope::output_labels(&record, waiting, emit_kind)
+                            {
+                                assert!(
+                                    super::output_label(&label),
+                                    "emitted label `{label}` for ({kind:?}, {status:?}, held={held}, waiting={waiting}, emit_kind={emit_kind}) must be an output label"
+                                );
+                            }
+                        }
                     }
                 }
             }

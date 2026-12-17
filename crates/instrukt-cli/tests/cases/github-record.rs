@@ -5275,3 +5275,2085 @@ fn released_orchestrator_conversation_is_linked_once_from_the_issue_description(
         "
     );
 }
+
+fn issue_by_title(project: &Project, title: &str) -> Value {
+    project
+        .github
+        .issues(REPOSITORY)
+        .unwrap()
+        .into_iter()
+        .find(|issue| issue["title"].as_str() == Some(title))
+        .expect("expected reflected issue with requested title")
+}
+
+fn issue_label_set(issue: &Value) -> BTreeSet<String> {
+    issue["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn reflection_line(show_output: &str) -> String {
+    show_output
+        .lines()
+        .find(|line| line.starts_with("reflection:"))
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Clears `reflections.native_issue` (when present) to stage an upgraded
+/// pre-native reflection row without modifying todo revisions.
+fn clear_native_issue_bookkeeping(project: &Project) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let has_column: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('reflections') WHERE name = 'native_issue')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if has_column {
+        db.execute("UPDATE reflections SET native_issue = NULL", [])
+            .unwrap();
+    }
+}
+
+fn tick_at(project: &mut Project, at: jiff::Timestamp) {
+    project.env.set_env("INSTRUKT_NOW", &at.to_string());
+    project.tick();
+}
+
+fn charged_github_calls_at(project: &mut Project, at: jiff::Timestamp) -> u64 {
+    project.env.set_env("INSTRUKT_NOW", &at.to_string());
+    let out = project
+        .env
+        .run(project.repo.path(), ["status", "--json"])
+        .success();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    report["outside_calls"]["services"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["service"].as_str() == Some("github"))
+        .filter_map(|entry| entry["last_24h_charged"].as_u64())
+        .sum()
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR20
+#[test]
+fn follows_group_across_creation_move_and_removal() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+
+    // Reflect grouped-child first, then group it under parent-a before parent-a
+    // has a GitHub issue. Delay parent-a's issue creation on the first tick so
+    // grouped-child waits locally while parent-a still awaits creation.
+    project.create("grouped-child", "change", "Child work item.");
+    project.tick();
+    project.create("parent-a", "feature", "Parent group A.");
+    project.ok(["update", "grouped-child", "--group", "parent-a"]);
+
+    project
+        .github
+        .respond_once(
+            "POST",
+            "/issues",
+            CannedResponse {
+                status: 409,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "temporary conflict creating parent issue"}),
+            },
+        )
+        .unwrap();
+    project.tick();
+
+    let child_issue = issue_by_title(&project, "grouped-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project
+            .github
+            .issue_parent(REPOSITORY, child_issue)
+            .unwrap(),
+        None,
+        "child must wait locally while parent-a still awaits issue creation"
+    );
+    let waiting_body = project
+        .github
+        .issue(REPOSITORY, child_issue)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&waiting_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Child work item.
+        "
+    );
+
+    // Subsequent reflection creates parent-a and attaches grouped-child with no
+    // second edit to grouped-child (independent of flush iteration order).
+    project.tick();
+    if project
+        .github
+        .issue_parent(REPOSITORY, child_issue)
+        .unwrap()
+        .is_none()
+    {
+        project.tick();
+    }
+    let parent_a = issue_by_title(&project, "parent-a")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project
+            .github
+            .issue_parent(REPOSITORY, child_issue)
+            .unwrap(),
+        Some(parent_a)
+    );
+    assert_eq!(
+        project.github.sub_issues(REPOSITORY, parent_a).unwrap(),
+        vec![child_issue]
+    );
+    let linked_body = project
+        .github
+        .issue(REPOSITORY, child_issue)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&linked_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Child work item.
+        "
+    );
+
+    // Move grouped-child to parent-b: only parent-b lists it as a sub-issue.
+    project.create("parent-b", "feature", "Parent group B.");
+    project.tick();
+    project.ok(["update", "grouped-child", "--group", "parent-b"]);
+    project.tick();
+    let parent_b = issue_by_title(&project, "parent-b")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project
+            .github
+            .issue_parent(REPOSITORY, child_issue)
+            .unwrap(),
+        Some(parent_b)
+    );
+    assert!(
+        project
+            .github
+            .sub_issues(REPOSITORY, parent_a)
+            .unwrap()
+            .is_empty(),
+        "moving to parent-b must detach from parent-a"
+    );
+    assert_eq!(
+        project.github.sub_issues(REPOSITORY, parent_b).unwrap(),
+        vec![child_issue]
+    );
+
+    // Remove the grouping: neither parent nor group line remains.
+    project.ok(["update", "grouped-child", "--group", ""]);
+    project.tick();
+    assert_eq!(
+        project
+            .github
+            .issue_parent(REPOSITORY, child_issue)
+            .unwrap(),
+        None
+    );
+    assert!(
+        project
+            .github
+            .sub_issues(REPOSITORY, parent_b)
+            .unwrap()
+            .is_empty()
+    );
+    let ungrouped_body = project
+        .github
+        .issue(REPOSITORY, child_issue)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&ungrouped_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Child work item.
+        "
+    );
+
+    // When GitHub refuses a new grouping, the description names that group
+    // and the local reflection report names the refusal without retrying unchanged.
+    project.ok(["update", "grouped-child", "--group", "parent-a"]);
+    project
+        .github
+        .respond_once(
+            "POST",
+            &format!("/issues/{parent_a}/sub_issues"),
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Sub-issues disabled for this parent"}),
+            },
+        )
+        .unwrap();
+    project.tick();
+    assert_eq!(
+        project
+            .github
+            .issue_parent(REPOSITORY, child_issue)
+            .unwrap(),
+        None
+    );
+    let refused_body = project
+        .github
+        .issue(REPOSITORY, child_issue)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&refused_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Group:** parent-a
+
+        ## Intent
+
+        Child work item.
+        "
+    );
+    let show_refused = project.ok(["show", "grouped-child"]);
+    insta::assert_snapshot!(
+        reflection_line(&show_refused),
+        @"reflection: pending: GitHub refused group link to `parent-a`: Sub-issues disabled for this parent"
+    );
+    let sub_issue_posts_before = project
+        .github
+        .requests_to(
+            "POST",
+            &format!("/repos/{REPOSITORY}/issues/{parent_a}/sub_issues"),
+        )
+        .unwrap()
+        .len();
+    project.tick();
+    assert_eq!(
+        project
+            .github
+            .requests_to(
+                "POST",
+                &format!("/repos/{REPOSITORY}/issues/{parent_a}/sub_issues")
+            )
+            .unwrap()
+            .len(),
+        sub_issue_posts_before,
+        "an unchanged group refusal must not retry on the next tick"
+    );
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR21
+#[test]
+fn sees_native_and_unavailable_prerequisites() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+
+    project.create("prereq-ok", "change", "Available prerequisite.");
+    project.create("prereq-next", "change", "Replacement prerequisite.");
+    project.tick();
+    let prereq_ok = issue_by_title(&project, "prereq-ok")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq_next = issue_by_title(&project, "prereq-next")["number"]
+        .as_u64()
+        .unwrap();
+
+    // prereq-missing has no issue in this repository (its issue creation was refused).
+    project.create("prereq-missing", "change", "Missing prerequisite.");
+    project
+        .github
+        .respond_once(
+            "POST",
+            "/issues",
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Issue creation refused"}),
+            },
+        )
+        .unwrap();
+    project.tick();
+
+    project.ok([
+        "create",
+        "dependent",
+        "Depends on two prerequisites.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "prereq-ok,prereq-missing",
+    ]);
+    project.tick();
+    let dependent = issue_by_title(&project, "dependent")["number"]
+        .as_u64()
+        .unwrap();
+
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, dependent).unwrap(),
+        vec![prereq_ok],
+        "available prerequisite must block dependent natively"
+    );
+    let mixed_body = project
+        .github
+        .issue(REPOSITORY, dependent)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&mixed_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Prerequisites:** prereq-missing
+
+        ## Intent
+
+        Depends on two prerequisites.
+        "
+    );
+    let mixed_show = project.ok(["show", "dependent"]);
+    insta::assert_snapshot!(
+        reflection_line(&mixed_show),
+        @"reflection: pending: cannot reflect prerequisite link to `prereq-missing`: target has no GitHub issue in this repository"
+    );
+
+    // Replace both prerequisites with another reflected todo: only the replacement
+    // blocks the issue and the prerequisite line disappears.
+    project.ok(["update", "dependent", "--after", "prereq-next"]);
+    project.tick();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, dependent).unwrap(),
+        vec![prereq_next],
+        "replacing prerequisites must remove the dropped blocker and add the replacement"
+    );
+    let replaced_body = project
+        .github
+        .issue(REPOSITORY, dependent)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&replaced_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Depends on two prerequisites.
+        "
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "dependent"])),
+        @"reflection: reflected to GitHub"
+    );
+
+    // Clear prerequisites: neither a blocker nor a prerequisite line remains.
+    project.ok(["update", "dependent", "--after", ""]);
+    project.tick();
+    assert!(
+        project
+            .github
+            .blocked_by(REPOSITORY, dependent)
+            .unwrap()
+            .is_empty()
+    );
+    let cleared_body = project
+        .github
+        .issue(REPOSITORY, dependent)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&cleared_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Depends on two prerequisites.
+        "
+    );
+}
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR22
+#[test]
+fn finds_existing_work_by_issue_type() {
+    let mut project = Project::new();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+    // Reflect an existing change before native issue types exist, then add a
+    // collaborator label and reset native_issue to stage the upgrade boundary.
+    project.create("upgrade-change", "change", "Existing reflected change.");
+    tick_at(&mut project, t0);
+    let change_issue = issue_by_title(&project, "upgrade-change")["number"]
+        .as_u64()
+        .unwrap();
+    project
+        .github
+        .edit_issue(REPOSITORY, change_issue, |issue| {
+            issue.labels.push("team-owned".into());
+            if !issue.labels.iter().any(|l| l == "kind:change") {
+                issue.labels.push("kind:change".into());
+            }
+        })
+        .unwrap();
+    clear_native_issue_bookkeeping(&project);
+
+    // Organization supports Change (and Feature) but lacks Bug; default
+    // refuse_unsupported_issue_types=false exercises silent 200 omission.
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change", "Feature"])
+        .unwrap();
+
+    // Next reflection runs WITHOUT any local edit to upgrade-change.
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, change_issue).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, change_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+        "team-owned",
+    }
+    "#
+    );
+
+    // Another todo whose kind is unsupported (silently omitted on 200 PATCH)
+    // falls back to its kind label and completes.
+    project.create("unsupported-bug", "bug", "Bug when org lacks Bug type.");
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+    let bug_issue = issue_by_title(&project, "unsupported-bug")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, bug_issue).unwrap(),
+        None
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, bug_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "kind:bug",
+        "status:active",
+    }
+    "#
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "unsupported-bug"])),
+        @"reflection: reflected to GitHub"
+    );
+
+    // Advance past the 30-minute sweep interval so reflection actually reads
+    // both issues from GitHub: it keeps the native type without restoring
+    // kind:change and keeps the fallback kind:bug without re-patching.
+    let change_gets_before = project
+        .github
+        .requests_to("GET", &format!("/repos/{REPOSITORY}/issues/{change_issue}"))
+        .unwrap()
+        .len();
+    let change_patches = project
+        .github
+        .requests_to(
+            "PATCH",
+            &format!("/repos/{REPOSITORY}/issues/{change_issue}"),
+        )
+        .unwrap()
+        .len();
+    let bug_patches = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{bug_issue}"))
+        .unwrap()
+        .len();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(38));
+    assert_eq!(
+        project
+            .github
+            .requests_to("GET", &format!("/repos/{REPOSITORY}/issues/{change_issue}"))
+            .unwrap()
+            .len(),
+        change_gets_before + 1,
+        "sweep tick past the 30m interval must perform an actual issue GET"
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to(
+                "PATCH",
+                &format!("/repos/{REPOSITORY}/issues/{change_issue}")
+            )
+            .unwrap()
+            .len(),
+        change_patches,
+        "subsequent sweep read must not restore stale kind:change label"
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{bug_issue}"))
+            .unwrap()
+            .len(),
+        bug_patches,
+        "subsequent sweep read must not retry unsupported Bug type"
+    );
+}
+
+#[test]
+fn refused_issue_type_patch_settles_to_kind_label_fallback() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change"])
+        .unwrap();
+    project
+        .github
+        .set_refuse_unsupported_issue_types(REPOSITORY, true)
+        .unwrap();
+
+    project.create(
+        "refused-bug",
+        "bug",
+        "Bug when GitHub refuses unsupported Issue Type with 422.",
+    );
+    project.tick();
+
+    let bug_issue = issue_by_title(&project, "refused-bug")["number"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        project
+            .github
+            .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{bug_issue}"))
+            .unwrap()
+            .iter()
+            .any(|req| req.status == 422),
+        "unsupported Issue Type assignment must exercise GitHub 422 refusal"
+    );
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, bug_issue).unwrap(),
+        None
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, bug_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "kind:bug",
+        "status:active",
+    }
+    "#
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "refused-bug"])),
+        @"reflection: reflected to GitHub"
+    );
+}
+
+#[test]
+fn structural_holder_converges_issue_type_on_upgrade() {
+    let project = Project::new();
+    project.create("parent-holder", "feature", "Holder parent.");
+    project.ok([
+        "create",
+        "holder-child",
+        "Child in holder.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "parent-holder",
+    ]);
+    project.tick();
+    let holder_issue = issue_by_title(&project, "parent-holder")["number"]
+        .as_u64()
+        .unwrap();
+    project
+        .github
+        .edit_issue(REPOSITORY, holder_issue, |issue| {
+            issue.labels.push("team-owned".into());
+        })
+        .unwrap();
+    clear_native_issue_bookkeeping(&project);
+
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    // Fresh CLI tick process converges the existing structural holder with no local edit.
+    project.tick();
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, holder_issue).unwrap(),
+        @r#"
+    Some(
+        "Feature",
+    )
+    "#
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, holder_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:holder",
+        "team-owned",
+    }
+    "#
+    );
+
+    let patches_after = project
+        .github
+        .requests_to(
+            "PATCH",
+            &format!("/repos/{REPOSITORY}/issues/{holder_issue}"),
+        )
+        .unwrap()
+        .len();
+    // Second fresh process reuses persisted outcomes without re-patching.
+    project.tick();
+    assert_eq!(
+        project
+            .github
+            .requests_to(
+                "PATCH",
+                &format!("/repos/{REPOSITORY}/issues/{holder_issue}")
+            )
+            .unwrap()
+            .len(),
+        patches_after
+    );
+}
+
+#[test]
+fn interrupted_blocker_post_reconciles_via_get_without_duplicate_post() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    project.create("managed-blocker", "change", "Managed blocker.");
+    project.create("watched-item", "change", "Item with interrupted blocker.");
+    project.tick();
+
+    let managed = issue_by_title(&project, "managed-blocker")["number"]
+        .as_u64()
+        .unwrap();
+    let watched = issue_by_title(&project, "watched-item")["number"]
+        .as_u64()
+        .unwrap();
+
+    // Add managed-blocker locally, then drop the TCP connection after GitHub accepts POST.
+    project.ok(["update", "watched-item", "--after", "managed-blocker"]);
+    project
+        .github
+        .accept_then_drop_once(
+            "POST",
+            &format!("/issues/{watched}/dependencies/blocked_by"),
+        )
+        .unwrap();
+    project.tick();
+
+    // GitHub already has the blocker; next tick reconciles via GET without a second POST.
+    let posts_before = project
+        .github
+        .requests_to(
+            "POST",
+            &format!("/repos/{REPOSITORY}/issues/{watched}/dependencies/blocked_by"),
+        )
+        .unwrap()
+        .len();
+    project.tick();
+    assert_eq!(
+        project
+            .github
+            .requests_to(
+                "POST",
+                &format!("/repos/{REPOSITORY}/issues/{watched}/dependencies/blocked_by"),
+            )
+            .unwrap()
+            .len(),
+        posts_before,
+        "reconciliation after interrupted POST must detect already-present blocker via GET"
+    );
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, watched).unwrap(),
+        vec![managed]
+    );
+}
+
+#[test]
+fn clearing_managed_prerequisites_preserves_unowned_github_blockers() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    project.create("managed-blocker", "change", "Managed blocker.");
+    project.create("manual-blocker", "change", "Unowned manual blocker.");
+    project.create(
+        "watched-item",
+        "change",
+        "Item with managed and manual blockers.",
+    );
+    project.tick();
+
+    let managed = issue_by_title(&project, "managed-blocker")["number"]
+        .as_u64()
+        .unwrap();
+    let manual = issue_by_title(&project, "manual-blocker")["number"]
+        .as_u64()
+        .unwrap();
+    let watched = issue_by_title(&project, "watched-item")["number"]
+        .as_u64()
+        .unwrap();
+
+    project
+        .github
+        .seed_blocked_by(REPOSITORY, watched, manual)
+        .unwrap();
+    project.ok(["update", "watched-item", "--after", "managed-blocker"]);
+    project.tick();
+    let blockers: BTreeSet<u64> = project
+        .github
+        .blocked_by(REPOSITORY, watched)
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(blockers, BTreeSet::from([manual, managed]));
+
+    project.ok(["update", "watched-item", "--after", ""]);
+    project.tick();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, watched).unwrap(),
+        vec![manual],
+        "clearing managed prerequisites must preserve unowned blockers"
+    );
+}
+
+#[test]
+fn settled_native_state_spends_zero_calls_on_idle_pass() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+    project.create("cost-parent", "feature", "Parent.");
+    project.create("cost-prereq", "change", "Prereq.");
+    tick_at(&mut project, t0);
+
+    project.create("cost-missing", "change", "Missing.");
+    project
+        .github
+        .respond_once(
+            "POST",
+            "/issues",
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "refused"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+
+    project.ok([
+        "create",
+        "cost-child",
+        "Child with group, available prereq, and missing prereq.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "cost-parent",
+        "--after",
+        "cost-prereq,cost-missing",
+    ]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+
+    let child = issue_by_title(&project, "cost-child")["number"]
+        .as_u64()
+        .unwrap();
+    let parent = issue_by_title(&project, "cost-parent")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq = issue_by_title(&project, "cost-prereq")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child).unwrap(),
+        Some(parent)
+    );
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child).unwrap(),
+        vec![prereq]
+    );
+
+    // Between sweeps (5m < 30m default), an idle tick spends 0 GitHub requests
+    // and 0 charged outside calls, including with the standing missing-prereq refusal.
+    let t_idle = t0 + jiff::SignedDuration::from_mins(5);
+    let charged_before = charged_github_calls_at(&mut project, t_idle);
+    let reqs_before = project.github.requests().unwrap().len();
+    tick_at(&mut project, t_idle);
+    let charged_after = charged_github_calls_at(&mut project, t_idle);
+    let idle_reqs = &project.github.requests().unwrap()[reqs_before..];
+    assert_eq!(
+        charged_after - charged_before,
+        0,
+        "idle round between sweeps must charge 0 GitHub calls (reqs={idle_reqs:?})"
+    );
+    assert!(
+        idle_reqs.is_empty(),
+        "idle round between sweeps must send 0 GitHub HTTP requests: {idle_reqs:?}"
+    );
+}
+
+#[test]
+fn replacing_native_prerequisite_uses_bounded_native_calls() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+    project.create("cost-prereq", "change", "Prereq.");
+    project.create("cost-prereq-2", "change", "Second prereq.");
+    tick_at(&mut project, t0);
+
+    project.ok([
+        "create",
+        "cost-child",
+        "Child whose prerequisite will be replaced.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "cost-prereq",
+    ]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+
+    let child = issue_by_title(&project, "cost-child")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq = issue_by_title(&project, "cost-prereq")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq_2 = issue_by_title(&project, "cost-prereq-2")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child).unwrap(),
+        vec![prereq]
+    );
+
+    // A single prerequisite replacement makes only the bounded native calls
+    // (1 DELETE + 1 POST, zero idle inventory GET /parent or GET /blocked_by).
+    project.ok(["update", "cost-child", "--after", "cost-prereq-2"]);
+    let t_change = t0 + jiff::SignedDuration::from_mins(2);
+    let charged_before_change = charged_github_calls_at(&mut project, t_change);
+    let reqs_before_change = project.github.requests().unwrap().len();
+    tick_at(&mut project, t_change);
+    let charged_after_change = charged_github_calls_at(&mut project, t_change);
+    let change_reqs = &project.github.requests().unwrap()[reqs_before_change..];
+    let native_reqs: Vec<(&str, &str)> = change_reqs
+        .iter()
+        .filter(|r| {
+            r.path.contains("/sub_issue")
+                || r.path.contains("/parent")
+                || r.path.contains("/dependencies/blocked_by")
+        })
+        .map(|r| (r.method.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        native_reqs.iter().filter(|(m, _)| *m == "DELETE").count(),
+        1,
+        "replacing one blocker must send exactly 1 DELETE: {native_reqs:?}"
+    );
+    assert_eq!(
+        native_reqs.iter().filter(|(m, _)| *m == "POST").count(),
+        1,
+        "replacing one blocker must send exactly 1 POST: {native_reqs:?}"
+    );
+    assert_eq!(
+        native_reqs.iter().filter(|(m, _)| *m == "GET").count(),
+        0,
+        "normal blocker replacement must perform 0 inventory GETs: {native_reqs:?}"
+    );
+    assert_eq!(
+        charged_after_change - charged_before_change,
+        u64::try_from(change_reqs.iter().filter(|r| r.status != 304).count()).unwrap(),
+        "outside meter must match raw charged GitHub calls on the changed pass"
+    );
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child).unwrap(),
+        vec![prereq_2]
+    );
+}
+
+#[test]
+fn group_target_bound_to_pull_request_in_moved_repo_is_refused_without_mutating() {
+    const MOVED_REPO: &str = "acme/moved";
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    project.create(
+        "pr-bound-parent",
+        "feature",
+        "Parent reflected in old repo.",
+    );
+    project.tick();
+    let old_parent_num = issue_by_title(&project, "pr-bound-parent")["number"]
+        .as_u64()
+        .unwrap();
+
+    // Move the project's configured repository to acme/moved where the same
+    // issue number (#1) is a pull request, not an issue.
+    project.github.add_repo(MOVED_REPO).unwrap();
+    project
+        .github
+        .set_issue_types(MOVED_REPO, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let pr_number = project
+        .github
+        .seed_pull_request(
+            MOVED_REPO,
+            crate::common::github::IssueSeed {
+                title: "Existing PR in moved repo".into(),
+                body: String::new(),
+                labels: Vec::new(),
+                closed: false,
+                login: Some("alice".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(pr_number, old_parent_num);
+    let layer = project.repo.path().join("instrukt.yaml");
+    let moved_config = std::fs::read_to_string(&layer)
+        .unwrap()
+        .replace(REPOSITORY, MOVED_REPO);
+    std::fs::write(&layer, moved_config).unwrap();
+    project.repo.commit("config: move reflection repository");
+    project.env.run(project.repo.path(), ["sync"]).success();
+
+    project.ok([
+        "create",
+        "child-of-pr",
+        "Child grouped under a parent whose number is a PR in the moved repo.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "pr-bound-parent",
+    ]);
+    project.tick();
+    assert!(
+        project
+            .github
+            .requests_to(
+                "POST",
+                &format!("/repos/{MOVED_REPO}/issues/{pr_number}/sub_issues"),
+            )
+            .unwrap()
+            .is_empty(),
+        "wrong-object PR target must be rejected before POST /sub_issues"
+    );
+    let pr_child_show = project.ok(["show", "child-of-pr"]);
+    insta::assert_snapshot!(
+        reflection_line(&pr_child_show),
+        @"reflection: pending: GitHub refused group link to `pr-bound-parent`: issue #1 is a pull request, not an issue"
+    );
+}
+
+#[test]
+fn stale_parent_identity_mismatch_refuses_detach_without_mutating() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    project.create("old-parent", "feature", "Original parent.");
+    project.tick();
+    project.ok([
+        "create",
+        "detached-child",
+        "Child whose old parent identity changes on GitHub.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "old-parent",
+    ]);
+    project.tick();
+    let old_parent = issue_by_title(&project, "old-parent");
+    let old_parent_num = old_parent["number"].as_u64().unwrap();
+    let old_parent_id = old_parent["id"].as_u64().unwrap();
+
+    // Ungroup locally while GitHub's GET /issues/{old_parent_num} reports a
+    // different numeric REST id for that issue number.
+    project.ok(["update", "detached-child", "--group", ""]);
+    project
+        .github
+        .respond_once(
+            "GET",
+            &format!("/issues/{old_parent_num}"),
+            CannedResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "number": old_parent_num,
+                    "id": old_parent_id + 999,
+                    "title": "Different remote issue",
+                    "state": "open",
+                    "labels": []
+                }),
+            },
+        )
+        .unwrap();
+    project.tick();
+    assert!(
+        project
+            .github
+            .requests_to(
+                "DELETE",
+                &format!("/repos/{REPOSITORY}/issues/{old_parent_num}/sub_issue"),
+            )
+            .unwrap()
+            .is_empty(),
+        "stale old parent id mismatch must never send DELETE /sub_issue"
+    );
+    let detached_show = project.ok(["show", "detached-child"]);
+    insta::assert_snapshot!(
+        reflection_line(&detached_show),
+        @"reflection: pending: GitHub refused removing group link from `old-parent`: issue #1 does not match recorded issue identity in this repository"
+    );
+}
+
+#[test]
+fn rate_limited_type_patch_retries_without_settling_kind_label() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("rl-typed", "change", "Todo hit by rate limit on type.");
+    let reset_at = (t0 + jiff::SignedDuration::from_secs(60))
+        .as_second()
+        .to_string();
+    project
+        .github
+        .respond_once(
+            "PATCH",
+            "/issues/1",
+            CannedResponse {
+                status: 403,
+                headers: vec![
+                    ("x-ratelimit-remaining".into(), "0".into()),
+                    ("x-ratelimit-reset".into(), reset_at),
+                ],
+                body: serde_json::json!({"message": "API rate limit exceeded"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(5));
+    let issue_num = issue_by_title(&project, "rl-typed")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        None
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, issue_num)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+    }
+    "#
+    );
+
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(90));
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "rl-typed"])),
+        @"reflection: reflected to GitHub"
+    );
+}
+
+#[test]
+fn rate_limited_group_link_post_retries_without_settling_fallback_line() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+    project.create("rl-parent", "feature", "Parent.");
+    tick_at(&mut project, t0);
+    let parent_num = issue_by_title(&project, "rl-parent")["number"]
+        .as_u64()
+        .unwrap();
+
+    project.ok([
+        "create",
+        "rl-child",
+        "Child hit by rate limit on link.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "rl-parent",
+    ]);
+    let reset_at = (t0 + jiff::SignedDuration::from_secs(60))
+        .as_second()
+        .to_string();
+    project
+        .github
+        .respond_once(
+            "POST",
+            &format!("/issues/{parent_num}/sub_issues"),
+            CannedResponse {
+                status: 403,
+                headers: vec![
+                    ("x-ratelimit-remaining".into(), "0".into()),
+                    ("x-ratelimit-reset".into(), reset_at),
+                ],
+                body: serde_json::json!({"message": "API rate limit exceeded"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(5));
+    let child_num = issue_by_title(&project, "rl-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child_num).unwrap(),
+        None
+    );
+    let rl_body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&rl_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Child hit by rate limit on link.
+        "
+    );
+
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(90));
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child_num).unwrap(),
+        Some(parent_num)
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "rl-child"])),
+        @"reflection: reflected to GitHub"
+    );
+}
+
+#[test]
+fn interrupted_final_presentation_patch_stays_owed_after_native_links_converge() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("pres-prereq", "change", "Prerequisite.");
+    project
+        .github
+        .respond_once(
+            "POST",
+            "/issues",
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "temporarily refused"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0);
+    project.ok([
+        "create",
+        "pres-child",
+        "Child whose fallback line disappears on link.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "pres-prereq",
+    ]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(5));
+    let child_num = issue_by_title(&project, "pres-child")["number"]
+        .as_u64()
+        .unwrap();
+    let fallback_body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&fallback_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Prerequisites:** pres-prereq
+
+        ## Intent
+
+        Child whose fallback line disappears on link.
+        "
+    );
+
+    project.ok([
+        "artifacts",
+        "write",
+        "pres-prereq",
+        "input",
+        "Prerequisite ready to create.",
+    ]);
+    project
+        .github
+        .respond_once(
+            "PATCH",
+            &format!("/issues/{child_num}"),
+            CannedResponse {
+                status: 500,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "internal server error"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(10));
+    if project
+        .github
+        .blocked_by(REPOSITORY, child_num)
+        .unwrap()
+        .is_empty()
+    {
+        tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(15));
+    }
+    let prereq_num = issue_by_title(&project, "pres-prereq")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child_num).unwrap(),
+        vec![prereq_num],
+        "native blocked_by link must already be applied"
+    );
+    let stale_body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&stale_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Prerequisites:** pres-prereq
+
+        ## Intent
+
+        Child whose fallback line disappears on link.
+        "
+    );
+    // Next tick after backoff has NO remaining native work, yet pending=true keeps
+    // the presentation owed so the stale fallback line is cleared.
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(120));
+    let cleared_body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&cleared_body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+
+        ## Intent
+
+        Child whose fallback line disappears on link.
+        "
+    );
+}
+
+#[test]
+fn refused_group_link_survives_subsequent_body_update() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    project.create("refused-parent", "feature", "Refused parent.");
+    project.create("pres-child", "change", "Initial intent.");
+    project.tick();
+    let refused_parent = issue_by_title(&project, "refused-parent")["number"]
+        .as_u64()
+        .unwrap();
+    let child_num = issue_by_title(&project, "pres-child")["number"]
+        .as_u64()
+        .unwrap();
+    project.ok(["update", "pres-child", "--group", "refused-parent"]);
+    project
+        .github
+        .respond_once(
+            "POST",
+            &format!("/issues/{refused_parent}/sub_issues"),
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Sub-issues refused here"}),
+            },
+        )
+        .unwrap();
+    project.tick();
+
+    // Edit intent (a successful body PATCH): refused link must survive untouched.
+    project.ok([
+        "artifacts",
+        "write",
+        "pres-child",
+        "input",
+        "Updated intent while link remains refused.",
+    ]);
+    project.tick();
+    let body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Group:** refused-parent
+
+        ## Intent
+
+        Updated intent while link remains refused.
+        "
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "pres-child"])),
+        @"reflection: pending: GitHub refused group link to `refused-parent`: Sub-issues refused here"
+    );
+}
+
+#[test]
+fn sweep_reopens_cleared_remote_issue_type_without_body_patch() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("swept-change", "change", "Change with native type.");
+    tick_at(&mut project, t0);
+    let change_num = issue_by_title(&project, "swept-change")["number"]
+        .as_u64()
+        .unwrap();
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, change_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
+    );
+
+    // Collaborator clears the Issue Type on GitHub while leaving labels/body intact.
+    project
+        .github
+        .set_issue_type(REPOSITORY, change_num, None)
+        .unwrap();
+    let patches_before = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{change_num}"))
+        .unwrap()
+        .len();
+
+    // Sweep reopens and re-applies the native type in one type-only PATCH,
+    // sending zero extra body/labels PATCHes when presentation is unchanged.
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(35));
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, change_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{change_num}"))
+            .unwrap()
+            .len(),
+        patches_before + 1,
+        "restoring a cleared remote type with unchanged presentation must cost exactly 1 PATCH (no redundant body/labels PATCH)"
+    );
+}
+
+#[test]
+fn sweep_observing_matching_remote_type_supersedes_unavailable_and_strips_kind_label() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("swept-bug", "bug", "Bug initially unavailable.");
+    tick_at(&mut project, t0);
+    let bug_num = issue_by_title(&project, "swept-bug")["number"]
+        .as_u64()
+        .unwrap();
+    insta::assert_debug_snapshot!(
+        issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap()),
+        @r#"
+    {
+        "instrukt",
+        "kind:bug",
+        "status:active",
+    }
+    "#
+    );
+
+    // Organization adds Bug type and GitHub now reports Bug on the issue.
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change", "Bug"])
+        .unwrap();
+    project
+        .github
+        .set_issue_type(REPOSITORY, bug_num, Some("Bug"))
+        .unwrap();
+
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(35));
+    insta::assert_debug_snapshot!(
+        issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap()),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+    }
+    "#
+    );
+}
+
+#[test]
+fn concurrent_local_prerequisite_edit_during_native_flush_schedules_only_new_link() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("conc-parent", "change", "Parent for concurrent edit.");
+    project.create("conc-prereq", "change", "Prereq added mid-flush.");
+    tick_at(&mut project, t0);
+    let parent_num = issue_by_title(&project, "conc-parent")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq_num = issue_by_title(&project, "conc-prereq")["number"]
+        .as_u64()
+        .unwrap();
+
+    project.ok([
+        "create",
+        "conc-child",
+        "Concurrent child.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "conc-parent",
+    ]);
+    let t_conc = t0 + jiff::SignedDuration::from_mins(1);
+    project.env.set_env("INSTRUKT_NOW", &t_conc.to_string());
+    let paused = project
+        .github
+        .pause_once("POST", &format!("/issues/{parent_num}/sub_issues"))
+        .unwrap();
+    let first_tick = project
+        .tick_command()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        paused.wait_until_received(std::time::Duration::from_secs(30)),
+        "in-flight tick never reached POST /sub_issues"
+    );
+    let edit = exited_within(
+        project
+            .env
+            .instrukt_process(project.repo.path())
+            .args(["todo", "update", "conc-child", "--after", "conc-prereq"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+        std::time::Duration::from_secs(20),
+    )
+    .expect("local edit must not wait on in-flight GitHub reflection");
+    assert!(edit.status.success(), "{edit:?}");
+    drop(paused);
+    let first_out = first_tick.wait_with_output().unwrap();
+    assert!(first_out.status.success(), "{first_out:?}");
+
+    let conc_child = issue_by_title(&project, "conc-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, conc_child).unwrap(),
+        Some(parent_num)
+    );
+    assert!(
+        project
+            .github
+            .blocked_by(REPOSITORY, conc_child)
+            .unwrap()
+            .is_empty(),
+        "first tick must not have sent the concurrent prerequisite yet"
+    );
+    let sub_posts_before = project
+        .github
+        .requests_to(
+            "POST",
+            &format!("/repos/{REPOSITORY}/issues/{parent_num}/sub_issues"),
+        )
+        .unwrap()
+        .len();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, conc_child).unwrap(),
+        vec![prereq_num],
+        "second tick must apply the concurrent prerequisite"
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to(
+                "POST",
+                &format!("/repos/{REPOSITORY}/issues/{parent_num}/sub_issues"),
+            )
+            .unwrap()
+            .len(),
+        sub_posts_before,
+        "second tick must not re-send the already-confirmed parent link"
+    );
+}
+
+#[test]
+fn gone_prerequisite_target_settles_per_link_without_blocking_reflection() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("gone-prereq", "change", "Prerequisite later deleted.");
+    tick_at(&mut project, t0);
+    project.create("ok-prereq", "change", "Healthy prerequisite.");
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(10));
+    let gone_num = issue_by_title(&project, "gone-prereq")["number"]
+        .as_u64()
+        .unwrap();
+    let ok_num = issue_by_title(&project, "ok-prereq")["number"]
+        .as_u64()
+        .unwrap();
+
+    // Reflect gone-child with both prerequisites, withdraw gone-prereq so it is
+    // no longer live/pending, then stage the upgrade boundary where gone-prereq's
+    // GitHub issue has been deleted (HTTP 410 Gone on GET /issues/{gone_num}).
+    project.ok([
+        "create",
+        "gone-child",
+        "Child depending on a deleted issue and a live issue.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "gone-prereq,ok-prereq",
+    ]);
+    project.ok(["remove", "gone-prereq"]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+    clear_native_issue_bookkeeping(&project);
+
+    project
+        .github
+        .respond_once(
+            "GET",
+            &format!("/issues/{gone_num}"),
+            CannedResponse {
+                status: 410,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "This issue was deleted"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+
+    let child_num = issue_by_title(&project, "gone-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        project
+            .github
+            .blocked_by(REPOSITORY, child_num)
+            .unwrap()
+            .contains(&ok_num),
+        "410 Gone prerequisite must not block confirming healthy prerequisites"
+    );
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, child_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
+    );
+    let body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Prerequisites:** gone-prereq
+
+        ## Intent
+
+        Child depending on a deleted issue and a live issue.
+        "
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "gone-child"])),
+        @"reflection: pending: GitHub refused prerequisite link to `gone-prereq`: issue #1 was deleted from this repository"
+    );
+
+    // An unchanged 410 refusal costs zero repeat calls on the next pass.
+    let reqs_before = project.github.requests().unwrap().len();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(4));
+    let repeat_reqs = &project.github.requests().unwrap()[reqs_before..];
+    assert!(
+        repeat_reqs.is_empty(),
+        "settled 410 Gone target refusal must cost 0 repeat calls: {repeat_reqs:?}"
+    );
+}
+
+#[test]
+fn refused_group_move_detaches_old_parent_without_retrying_refused_target() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("move-group-a", "feature", "Original parent group.");
+    project.create("move-group-b", "feature", "Replacement parent group.");
+    tick_at(&mut project, t0);
+    let group_a = issue_by_title(&project, "move-group-a")["number"]
+        .as_u64()
+        .unwrap();
+    let group_b = issue_by_title(&project, "move-group-b")["number"]
+        .as_u64()
+        .unwrap();
+
+    project.ok([
+        "create",
+        "move-child",
+        "Child moved to a group that refuses sub-issues.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "move-group-a",
+    ]);
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
+    let child_num = issue_by_title(&project, "move-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child_num).unwrap(),
+        Some(group_a)
+    );
+
+    project.ok(["update", "move-child", "--group", "move-group-b"]);
+    project
+        .github
+        .respond_once(
+            "POST",
+            &format!("/issues/{group_b}/sub_issues"),
+            CannedResponse {
+                status: 422,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Sub-issues disabled on target"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
+
+    assert_eq!(
+        project.github.issue_parent(REPOSITORY, child_num).unwrap(),
+        None,
+        "refused group move must detach the old parent"
+    );
+    let body = project
+        .github
+        .issue(REPOSITORY, child_num)
+        .unwrap()
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    insta::assert_snapshot!(
+        redact(&body),
+        @"
+        <!-- instrukt:todo:<id 1> -->
+        **Kind:** change · **Status:** active
+        **Group:** move-group-b
+
+        ## Intent
+
+        Child moved to a group that refuses sub-issues.
+        "
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "move-child"])),
+        @"reflection: pending: GitHub refused group link to `move-group-b`: Sub-issues disabled on target"
+    );
+
+    // Next pass with no edits must NOT re-attempt the refused POST to move-group-b
+    // even though the old parent was detached while recording the refusal.
+    let reqs_before = project.github.requests().unwrap().len();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(4));
+    let repeat_reqs = &project.github.requests().unwrap()[reqs_before..];
+    assert!(
+        repeat_reqs.is_empty(),
+        "unchanged group-move refusal must send 0 repeat requests: {repeat_reqs:?}"
+    );
+}
+
+#[test]
+fn changing_kind_to_unsupported_type_clears_stale_remote_issue_type() {
+    let project = Project::new();
+    // Default GitHub organization types (Feature, Bug, Task) lack Change.
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Bug", "Task"])
+        .unwrap();
+
+    project.create("retyped-work", "feature", "Initially a feature.");
+    project.tick();
+    let issue_num = issue_by_title(&project, "retyped-work")["number"]
+        .as_u64()
+        .unwrap();
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        @r#"
+    Some(
+        "Feature",
+    )
+    "#
+    );
+
+    let patches_before = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{issue_num}"))
+        .unwrap()
+        .len();
+    project.ok(["update", "retyped-work", "--kind", "change"]);
+    project.tick();
+
+    let all_patches = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{issue_num}"))
+        .unwrap();
+    let new_patches = &all_patches[patches_before..];
+    let type_patches = new_patches
+        .iter()
+        .filter(|req| {
+            serde_json::from_str::<serde_json::Value>(&req.body)
+                .ok()
+                .and_then(|v| v.as_object().map(|o| o.contains_key("type")))
+                .unwrap_or(false)
+        })
+        .count();
+    assert_eq!(
+        type_patches, 2,
+        "fallback after stale remote type must cost 1 type assignment + 1 type clear"
+    );
+    assert_eq!(
+        new_patches.len(),
+        3,
+        "fallback kind change must cost 2 type PATCHes + 1 presentation PATCH"
+    );
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        None,
+        "falling back to kind:change must clear the stale Feature Issue Type"
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(&project.github.issue(REPOSITORY, issue_num).unwrap().unwrap()),
+        @r#"
+    {
+        "instrukt",
+        "kind:change",
+        "status:active",
+    }
+    "#
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "retyped-work"])),
+        @"reflection: reflected to GitHub"
+    );
+}
+
+#[test]
+fn clearing_multiple_absent_blockers_lists_blocked_by_once() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+
+    project.create("memo-p1", "change", "First prerequisite.");
+    project.create("memo-p2", "change", "Second prerequisite.");
+    project.tick();
+    let p1 = issue_by_title(&project, "memo-p1");
+    let p2 = issue_by_title(&project, "memo-p2");
+    let p1_num = p1["number"].as_u64().unwrap();
+    let p2_num = p2["number"].as_u64().unwrap();
+    let p1_id = p1["id"].as_u64().unwrap();
+    let p2_id = p2["id"].as_u64().unwrap();
+
+    project.ok([
+        "create",
+        "memo-child",
+        "Child with two prerequisites.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "memo-p1,memo-p2",
+    ]);
+    project.tick();
+    let child_num = issue_by_title(&project, "memo-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child_num).unwrap(),
+        vec![p1_num, p2_num]
+    );
+
+    // Simulate both blocker links already removed on GitHub (both DELETEs return 404
+    // and GET /blocked_by returns empty). Per-pass memoization must list blocked_by once.
+    project.ok(["update", "memo-child", "--after", ""]);
+    for blocker_id in [p1_id, p2_id] {
+        project
+            .github
+            .respond_once(
+                "DELETE",
+                &format!("/issues/{child_num}/dependencies/blocked_by/{blocker_id}"),
+                CannedResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: serde_json::json!({"message": "Not Found"}),
+                },
+            )
+            .unwrap();
+    }
+    project
+        .github
+        .respond_once(
+            "GET",
+            &format!("/issues/{child_num}/dependencies/blocked_by"),
+            CannedResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!([]),
+            },
+        )
+        .unwrap();
+    let lists_before = project
+        .github
+        .requests_to(
+            "GET",
+            &format!("/repos/{REPOSITORY}/issues/{child_num}/dependencies/blocked_by"),
+        )
+        .unwrap()
+        .len();
+    project.tick();
+
+    let lists_after = project
+        .github
+        .requests_to(
+            "GET",
+            &format!("/repos/{REPOSITORY}/issues/{child_num}/dependencies/blocked_by"),
+        )
+        .unwrap()
+        .len();
+    assert_eq!(
+        lists_after - lists_before,
+        1,
+        "settling two 404 blocker DELETEs in one pass must perform at most 1 GET /blocked_by"
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "memo-child"])),
+        @"reflection: reflected to GitHub"
+    );
+}

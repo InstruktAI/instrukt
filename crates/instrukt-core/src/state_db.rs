@@ -2530,7 +2530,8 @@ mod tests {
             .execute_batch(
                 "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
-        ALTER TABLE conversation_turns DROP COLUMN reply_reference;",
+        ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        ALTER TABLE reflections DROP COLUMN native_issue;",
             )
             .unwrap();
         plain.pragma_update(None, "user_version", 55).unwrap();
