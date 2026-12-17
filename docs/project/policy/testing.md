@@ -140,12 +140,15 @@ clears the child’s repository variables named by
 `git rev-parse --local-env-vars`. If it cannot obtain that list, the check
 fails before the child starts.
 
-In workspace integration tests that use `instrukt-test-support`, choose
-`TestRepo` for new standalone disposable repositories. It isolates Git
-configuration and supplies a synthetic commit identity. For a CLI test project, use
-`TestEnv::git_repo` so the checkout has the harness’s Git environment and
-its T3 runtime project. Existing `instrukt-core` unit tests use `crate::git`
-directly and keep core independent of the test-support crate.
+In every workspace test with access to `instrukt-test-support`, use
+`TestRepo` for new standalone disposable Git repositories. This applies
+to colocated unit tests and integration tests alike. The fixture isolates
+Git configuration and supplies a synthetic commit identity.
+
+For CLI harness projects, use `TestEnv::git_repo` so the checkout has the
+harness’s Git environment and its T3 runtime project. Tests in
+`instrukt-core` use core’s own Git helpers (`crate::git` in colocated
+tests) to keep core independent of the test-support crate.
 
 For an existing fixture such as a bare remote or linked worktree, use the
 owning harness’s Git operations, the shared fixture or `instrukt_core::git`
