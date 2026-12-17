@@ -320,3 +320,64 @@ pub trait ContributionGitHub: Send + Sync {
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<ObservedContributionPull, ContributionPortError>;
 }
+
+/// Result of stateless untrusted-text screening on outside contribution text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenVerdict {
+    /// Both independent screening checks returned `benign`.
+    Safe,
+    /// At least one screening check flagged or could not confirm benignity.
+    /// `flagged == true` means `reason` is model-authored untrusted text;
+    /// `flagged == false` means a fixed non-model reason (cutoff/invalid/rejected).
+    Unsafe { reason: String, flagged: bool },
+    /// Screening endpoint was transiently unavailable; leave owed and never
+    /// address owners unscreened.
+    Waiting(String),
+    /// Entry refusal (unconfigured or invalid endpoint / empty input); requires
+    /// operator repair and never addresses owners unscreened.
+    Refused(String),
+    /// Cancelled via stop signal; leave owed.
+    Stopped,
+    /// Protocol, transport, or runtime defect (distinct from wait and refusal);
+    /// requires repair and never addresses owners unscreened.
+    Defect(String),
+}
+
+/// Result of one bounded capability-free model call assessing a screened
+/// outside contribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssessCallVerdict {
+    /// Complete bounded answer (`finish_reason == "stop"`).
+    Answered(String),
+    /// Non-defect refusal (entry refusal, cutoff, endpoint rejection, or
+    /// malformed answer); leaves the head unassessed with fixed code-owned text.
+    Refused(String),
+    /// Endpoint transiently unavailable; leave owed while preserving completed
+    /// screening progress in memory.
+    Waiting(String),
+    /// Cancelled via stop signal; leave owed while preserving completed
+    /// screening progress in memory.
+    Stopped,
+    /// Non-transient protocol, transport, or runtime defect (distinct from
+    /// refusal); leave owed and emit a repair diagnostic.
+    Defect(String),
+}
+
+/// CLI-wired screening and capability-free call port for outside contribution
+/// intake (`project/instrukt/spec/feature/runner/outside-contributions`).
+pub trait ContributionScreening: Send + Sync {
+    fn screen(
+        &self,
+        text: &str,
+        meter: &instrukt_outside::CallMeter,
+        caller: &str,
+    ) -> ScreenVerdict;
+
+    fn assess(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+        meter: &instrukt_outside::CallMeter,
+        caller: &str,
+    ) -> AssessCallVerdict;
+}

@@ -11,13 +11,14 @@ use instrukt_core::git::{self, ComparisonLimits};
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use jiff::Timestamp;
 
+use super::_advice::{self, AdviceRunContext};
 use super::_bar::{ComparisonDigestInput, comparison_digest};
 use super::_checks::{self, CheckPublishContext, NEUTRAL_HEAD_KEY_PREFIX};
 use super::_comparison::{
     ClassificationContext, ComparedContribution, ContributionPullClass, OutsidePullCandidate,
     classify_pull, compare_candidate,
 };
-use crate::interfaces::ContributionGitHub;
+use crate::interfaces::{ContributionGitHub, ContributionScreening};
 use crate::review::PullObservation;
 use crate::runner::{Considered, RoundTrigger, RunnerContext};
 use crate::state::{
@@ -250,7 +251,9 @@ fn cached_needs_work(
                 active_outside.insert(candidate.number);
                 let existing = persisted.get(&candidate.number);
                 if !observation_matches_candidate(existing, repository, &candidate, bar)
-                    || existing.is_none_or(|rec| rec.check_run_id.is_none())
+                    || existing.is_none_or(|rec| {
+                        rec.check_run_id.is_none() || (rec.bar_passed && rec.offer_id.is_none())
+                    })
                 {
                     return true;
                 }
@@ -326,7 +329,8 @@ pub(crate) fn comparison_remote_url(
     }
 }
 
-/// Inputs for one outside-contribution observation, comparison, and check pass.
+/// Inputs for one outside-contribution observation, comparison, check, and
+/// owner-advice pass.
 pub(crate) struct ContributionPassInputs<'a> {
     pub(crate) state: &'a RunnerState,
     pub(crate) considered: &'a Considered,
@@ -334,16 +338,18 @@ pub(crate) struct ContributionPassInputs<'a> {
     pub(crate) repository: &'a str,
     pub(crate) pulls: &'a PullObservation,
     pub(crate) port: &'a dyn ContributionGitHub,
+    pub(crate) screening: Option<&'a dyn ContributionScreening>,
+    pub(crate) meter: &'a instrukt_outside::CallMeter,
     pub(crate) read_token: Option<&'a str>,
     pub(crate) now: Timestamp,
     pub(crate) clock: &'a dyn Fn() -> Timestamp,
 }
 
 /// Executes outside-contribution classification, checkout-free isolated
-/// comparison, and project-App check-run publication over the shared
-/// `PullObservation`, updating `contribution_observations` and `read_heads`
-/// (`ReadSubjectKind::Contribution`) and leaving unresolved or incomplete pull
-/// requests owed.
+/// comparison, project-App check-run publication, and owner-advice publication
+/// over the shared `PullObservation`, updating `contribution_observations` and
+/// `read_heads` (`ReadSubjectKind::Contribution`) and leaving unresolved or
+/// incomplete pull requests owed.
 pub(crate) fn pass(
     inputs: &ContributionPassInputs<'_>,
     mut prepared: PreparedContributions,
@@ -356,6 +362,8 @@ pub(crate) fn pass(
         repository,
         pulls,
         port,
+        screening,
+        meter,
         read_token,
         now,
         clock,
@@ -512,8 +520,11 @@ pub(crate) fn pass(
         let explicitly_owed = trigger.owed.contribution_pulls.contains(pull_number);
         let missing_check_for_fail =
             existing.is_some_and(|rec| !rec.bar_passed && rec.check_run_id.is_none());
+        let missing_offer_for_pass =
+            existing.is_some_and(|rec| rec.bar_passed && rec.offer_id.is_none());
         if explicitly_owed
             || missing_check_for_fail
+            || missing_offer_for_pass
             || !observation_matches_candidate(existing, repository, cand_pr, &bar)
         {
             needs_compare.insert(*pull_number);
@@ -686,6 +697,40 @@ pub(crate) fn pass(
     };
     let checks_ok = _checks::publish_checks(&check_ctx, &result, &mut current_records);
     result.completed &= checks_ok;
+
+    // Advance every bar-passing outside contribution without a confirmed offer
+    // through screening, optional capability-free assessment, currency recheck,
+    // and inert owner publication.
+    if let Some(screening) = screening {
+        let approvers: Vec<String> = considered
+            .config
+            .github_approvers()
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let advice_ctx = AdviceRunContext {
+            state,
+            project,
+            repository,
+            bar: &bar,
+            approvers: &approvers,
+            identity: &identity,
+            port,
+            screening,
+            meter,
+            now,
+            clock,
+        };
+        let advice_ok = _advice::run_advice_stage(
+            &advice_ctx,
+            &result.compared,
+            &mut current_records,
+            &mut trigger.owed.contribution_advice_progress,
+            &mut trigger.owed.contribution_pulls,
+        );
+        result.completed &= advice_ok;
+    }
 
     result
 }

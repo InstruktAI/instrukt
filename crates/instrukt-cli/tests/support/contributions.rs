@@ -5,6 +5,7 @@
 //! model server, `FakeRuntime`, bare Git remote (`origin`), and real `instrukt tick`
 //! execution without touching live `~/.instrukt` or the installed binary.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -21,10 +22,18 @@ use crate::fixtures::runtime::FakeRuntime;
 pub const REPOSITORY: &str = "acme/contrib-demo";
 pub const PROJECT_APP: u64 = 1;
 
-/// Loopback OpenAI-compatible model endpoint recording every received request.
+/// Queued reply served by [`StubModelServer`].
+#[derive(Debug, Clone)]
+pub enum ModelReply {
+    Stop(String),
+}
+
+/// Loopback OpenAI-compatible model endpoint recording every received request
+/// and serving queued responses (or HTTP 500 when the queue is empty).
 pub struct StubModelServer {
     port: u16,
     requests: Arc<Mutex<Vec<Value>>>,
+    replies: Arc<Mutex<VecDeque<ModelReply>>>,
     stop_tx: mpsc::Sender<()>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -41,7 +50,9 @@ impl StubModelServer {
             .ok_or("stub model server missing IP")?
             .port();
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let replies = Arc::new(Mutex::new(VecDeque::<ModelReply>::new()));
         let reqs_bg = Arc::clone(&requests);
+        let replies_bg = Arc::clone(&replies);
         let server_bg = Arc::clone(&server);
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
 
@@ -58,7 +69,23 @@ impl StubModelServer {
                         if let Ok(mut guard) = reqs_bg.lock() {
                             guard.push(body);
                         }
-                        let resp = tiny_http::Response::from_data(Vec::new()).with_status_code(500);
+                        let next = replies_bg.lock().ok().and_then(|mut q| q.pop_front());
+                        let resp = match next {
+                            Some(ModelReply::Stop(content)) => {
+                                let payload = json!({
+                                    "choices": [{
+                                        "finish_reason": "stop",
+                                        "message": { "role": "assistant", "content": content }
+                                    }]
+                                })
+                                .to_string()
+                                .into_bytes();
+                                tiny_http::Response::from_data(payload).with_status_code(200)
+                            }
+                            None => {
+                                tiny_http::Response::from_data(Vec::new()).with_status_code(500)
+                            }
+                        };
                         let _ = req.respond(resp);
                     }
                     Ok(None) => continue,
@@ -70,6 +97,7 @@ impl StubModelServer {
         Ok(Self {
             port,
             requests,
+            replies,
             stop_tx,
             handle: Some(handle),
         })
@@ -79,8 +107,18 @@ impl StubModelServer {
         format!("http://127.0.0.1:{}/v1", self.port)
     }
 
+    pub fn enqueue(&self, reply: ModelReply) {
+        if let Ok(mut guard) = self.replies.lock() {
+            guard.push_back(reply);
+        }
+    }
+
     pub fn request_count(&self) -> usize {
         self.requests.lock().map(|r| r.len()).unwrap_or(0)
+    }
+
+    pub fn requests(&self) -> Vec<Value> {
+        self.requests.lock().map(|r| r.clone()).unwrap_or_default()
     }
 }
 

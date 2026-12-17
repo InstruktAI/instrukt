@@ -32,9 +32,10 @@
 
 mod _contributions;
 pub use _contributions::{
-    CheckRunConclusion, CheckRunPublishRequest, CheckRunStatus, ContributionActorRole,
-    ContributionComment, ContributionGitHub, ContributionIdentity, ContributionPortError,
-    ObservedCheckRun, ObservedContributionPull, PublishedNotice, PullStateAction,
+    AssessCallVerdict, CheckRunConclusion, CheckRunPublishRequest, CheckRunStatus,
+    ContributionActorRole, ContributionComment, ContributionGitHub, ContributionIdentity,
+    ContributionPortError, ContributionScreening, ObservedCheckRun, ObservedContributionPull,
+    PublishedNotice, PullStateAction, ScreenVerdict,
 };
 mod _conversation_intake;
 pub use _conversation_intake::{
@@ -1319,6 +1320,9 @@ pub struct RunnerWiring {
     /// Work's scoped project-App operations for outside contribution intake
     /// and adoption, wired whether or not a project's todos module is on.
     pub contributions: Option<Arc<dyn ContributionGitHub>>,
+    /// CLI-wired untrusted-text screening and capability-free model call port
+    /// for outside contribution assessment.
+    pub contribution_screening: Option<Arc<dyn ContributionScreening>>,
     pub work: Option<WorkPorts>,
     /// Work's lock-free todo workspace/branch ownership lookup, wired
     /// unconditionally for ad-hoc submission and reclamation.
@@ -1628,6 +1632,10 @@ impl std::fmt::Debug for RunnerWiring {
             .field("github_credentials", &self.github_credentials.is_some())
             .field("review", &self.review.is_some())
             .field("contributions", &self.contributions.is_some())
+            .field(
+                "contribution_screening",
+                &self.contribution_screening.is_some(),
+            )
             .field("workflow", &self.workflow.is_some())
             .field("company", &self.company.is_some())
             .field("evaluation", &self.evaluation.is_some())

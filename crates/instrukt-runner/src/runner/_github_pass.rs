@@ -505,6 +505,8 @@ pub(super) fn github_pass(
                     repository: &repository,
                     pulls,
                     port,
+                    screening: cx.wiring.contribution_screening.as_deref(),
+                    meter: cx.meter,
                     read_token: contributions_read_token
                         .as_deref()
                         .map(instrukt_core::github::Credential::token),

@@ -1053,6 +1053,7 @@ pub(crate) struct ProjectOwedSources {
     pub(crate) contributions_listing: bool,
     pub(crate) contribution_pulls: std::collections::BTreeSet<u64>,
     pub(crate) contributions_readiness_unmet: bool,
+    pub(crate) contribution_advice_progress: crate::contributions::AdviceProgressMap,
 }
 
 impl ProjectOwedSources {
@@ -1066,6 +1067,7 @@ impl ProjectOwedSources {
             && !self.contributions_listing
             && self.contribution_pulls.is_empty()
             && !self.contributions_readiness_unmet
+            && self.contribution_advice_progress.is_empty()
     }
 
     pub(crate) fn retain_review_notices(
