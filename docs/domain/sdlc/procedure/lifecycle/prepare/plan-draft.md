@@ -259,6 +259,11 @@ work that will fail gate validation.
 Splitting into multiple children multiplies execution fan-out and delivery order.
 Apply the release boundary before filing any child (`general/policy/human-contract`):
 
+- **When `input` or `log` records an origin-settled single-todo decision:**
+  keep the work in one `implementation-plan` with durable task and phase
+  boundaries (`sdlc/policy/definition-of-ready`) unless grounded evidence shows
+  single-todo delivery cannot satisfy the gate, in which case stop and return
+  that concrete contradiction through the orchestrator.
 - **When a `change` or `bug` (no approved `prd`) needs a split and the human has
   not released that split in the originating conversation:** stop without
   creating children. Return the proposed partition — the slices, their
