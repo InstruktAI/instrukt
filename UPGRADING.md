@@ -6,7 +6,8 @@
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
 shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
-take the models the `intaker` entry named. Where its runtime can switch a
+take the models the `intaker` entry named, except that the Claude candidate is
+Claude Opus 5.5. Where its runtime can switch a
 conversation's model, the orchestrator steps down to its profile's candidate
 under `default` once intake is over.
 
