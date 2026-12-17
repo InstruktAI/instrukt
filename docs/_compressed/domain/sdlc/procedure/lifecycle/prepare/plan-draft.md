@@ -1,5 +1,5 @@
 ---
-source_sha256: cf54a0ea9f4fa3fe772fb6b32805c2de4e2e6ebfc259ff767b240c273d7561e4
+source_sha256: 0194da8eaee00a98a962c031a09bad956d84a312c92eb255d9a4e27137246f4d
 model: gemini-4-hydrogen
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
@@ -63,6 +63,7 @@ model: gemini-4-hydrogen
 ### 2. Atomicity
 
 - MUST apply scope/size gate `sdlc/policy/definition-of-ready` to grounded surface, record verdict before drafting; fail -> stop, no plan; pass -> continue.
+- MUST `input` | orchestrator brief carries origin-settled single-todo decision -> keep one `implementation-plan` with durable task/phase boundaries (`sdlc/policy/definition-of-ready`), unless grounded evidence shows single delivery cannot satisfy gate -> stop/return concrete contradiction through orchestrator.
 - MUST apply split release boundary (`general/policy/human-contract`) before children: `change`/`bug` without approved PRD and no human release in origin conversation -> stop without filing, return proposed slices/dependency order/why not coherent delivery via orchestrator for human release.
 - MUST feature approved `prd` | human-released split -> group parent: read full authorized scope and approved architecture context; each independently deliverable child via `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug>`, partition only parent's scope, no added functional/business scope; each child `input` copies human constraints and origin-conversation pointer verbatim alongside narrow scope (parent reference never substitutes); act only after confirmed local filing; dependencies via `instrukt todo update <child> --after <dep>`; parent now structural stateless holder, frozen input source, no follow-up writes/direct prepare/work; only children prepare/work targets.
 
