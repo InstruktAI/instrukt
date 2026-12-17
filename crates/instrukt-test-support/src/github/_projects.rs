@@ -588,7 +588,7 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Result<Reply> {
             .active_token
             .as_deref()
             .and_then(|t| state.tokens.get(t))
-            .is_none_or(|(_, _, has_repo)| *has_repo);
+            .is_none_or(|rec| rec.has_repo_access);
         if query.contains("repositoryId") && !has_repo_access {
             return Ok(graphql_error("Resource not accessible by integration"));
         }

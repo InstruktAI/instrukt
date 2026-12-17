@@ -552,6 +552,10 @@ pub(super) fn operation_caller(operation: instrukt_core::github::Operation) -> &
         Operation::ReviewRead => "work.review.read",
         Operation::CompanyRepository => "work.company_repo",
         Operation::ProposalOpen => "runner.proposal",
+        Operation::ContributionRead => "runner.contribution.read",
+        Operation::ContributionCheck => "runner.contribution.check",
+        Operation::ContributionNotice => "work.contribution.notice",
+        Operation::ContributionDisposition => "work.contribution.disposition",
     }
 }
 

@@ -1886,6 +1886,117 @@ fn github_readiness_is_outside_an_events_only_inspection() {
     assert!(github.requests().unwrap().is_empty());
 }
 
+#[test]
+fn contribution_readiness_reports_serving_computer_and_missing_check_grant_without_mutation() {
+    let (env, repo, github) = github_installation();
+    let computer = instrukt_core::machine::machine_id(&instrukt_core::home::Home::at_user_home(
+        env.instrukt_home().parent().unwrap().to_path_buf(),
+    ))
+    .unwrap();
+    let global_file = env.instrukt_home().join("instrukt.yaml");
+    let mut global_yaml: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global_file).unwrap()).unwrap();
+    let global_map = global_yaml.as_mapping_mut().unwrap();
+    let runner_map = global_map
+        .entry(serde_yaml_ng::Value::String("runner".into()))
+        .or_insert_with(|| serde_yaml_ng::Value::Mapping(Default::default()))
+        .as_mapping_mut()
+        .unwrap();
+    let mut hosts = serde_yaml_ng::Mapping::new();
+    hosts.insert(
+        serde_yaml_ng::Value::String("github-ready".into()),
+        serde_yaml_ng::Value::String(computer.as_str().to_owned()),
+    );
+    runner_map.insert(
+        serde_yaml_ng::Value::String("contribution_hosts".into()),
+        serde_yaml_ng::Value::Mapping(hosts),
+    );
+    global_map.insert(
+        serde_yaml_ng::Value::String("llm".into()),
+        serde_yaml_ng::from_str(
+            "screening:\n  url: http://127.0.0.1:1/v1\n  model: test-screener\n",
+        )
+        .unwrap(),
+    );
+    std::fs::write(
+        &global_file,
+        serde_yaml_ng::to_string(&global_yaml).unwrap(),
+    )
+    .unwrap();
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: github-ready\nmodules: {{history: false, todos: true}}\nrunner: {{runtime: t3}}\ngithub:\n  repository: fixture/project\n  contribution_bar:\n    max_changed_bytes: 2048\n    required_headings:\n      - Problem\n    protected_paths:\n      - .github/workflows/\n    judged_requirements:\n      - Explains the problem clearly\n    dependency_bots: []\n"
+        ),
+    );
+    repo.commit("declare contribution bar");
+    env.run(repo.path(), ["sync"]).success();
+
+    // Default test App permissions have `checks: read`, so only `check` is unmet.
+    let unmet = env
+        .instrukt(repo.path())
+        .args(["install", "--check", "--json"])
+        .assert()
+        .failure();
+    let report: serde_json::Value = serde_json::from_slice(&unmet.get_output().stdout).unwrap();
+    let notices = report["notices"].as_array().unwrap();
+    assert!(
+        notices.iter().any(|n| {
+            n.as_str().is_some_and(|s| {
+                s.contains("outside contributions (github-ready)") && s.contains(computer.as_str())
+            })
+        }),
+        "expected serving computer notice, got {notices:?}"
+    );
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| {
+            f.as_str().is_some_and(|s| {
+                s.contains("github.contribution_bar") && s.contains("checks: write")
+            })
+        }),
+        "expected checks: write finding, got {findings:?}"
+    );
+    assert!(
+        !github
+            .requests()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "POST" && r.path.contains("/check-runs")),
+        "inspection must never publish check runs"
+    );
+
+    // Granting `checks: write` clears every contribution App finding.
+    github
+        .set_installation_permissions(
+            1,
+            serde_json::json!({
+                "issues": "write",
+                "contents": "write",
+                "pull_requests": "write",
+                "checks": "write",
+                "statuses": "read",
+                "metadata": "read",
+                "organization_projects": "write",
+            }),
+        )
+        .unwrap();
+    let ok_output = env
+        .instrukt(repo.path())
+        .args(["install", "--check", "--json"])
+        .assert();
+    let ok_report: serde_json::Value =
+        serde_json::from_slice(&ok_output.get_output().stdout).unwrap();
+    let ok_findings = ok_report["findings"].as_array().unwrap();
+    assert!(
+        !ok_findings.iter().any(|f| {
+            f.as_str()
+                .is_some_and(|s| s.contains("github.contribution_bar"))
+        }),
+        "expected zero contribution findings once checks: write is granted, got {ok_findings:?}"
+    );
+}
+
 /// History alone, with the home's own NATS server declared: no event
 /// transport is asked of it.
 fn history_fixture() -> (TestEnv, Repo) {

@@ -21,6 +21,7 @@ mod _assignment;
 mod _attempts;
 mod _board;
 mod _company_repos;
+mod _contribution_github;
 mod _diff;
 mod _envelope;
 mod _error;
@@ -64,6 +65,7 @@ pub use _attempts::{
     AttemptRequest, AttemptResolution, DriverPlacement, NativeAssignment, NativeBinding,
     PriorSession, ReservedAttempt, StoppedChild, WorkspaceEntry, WorkspaceRequest,
 };
+pub use _contribution_github::WorkContributionGitHub;
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;

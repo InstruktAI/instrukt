@@ -132,6 +132,14 @@ pub(super) fn review(
     )))
 }
 
+/// Work's scoped project-App GitHub adapter for outside contribution intake
+/// and adoption, wired whether or not a project's todos module is on.
+pub(super) fn contributions(ctx: &Ctx) -> Arc<dyn instrukt_runner::interfaces::ContributionGitHub> {
+    Arc::new(instrukt_todos::work::WorkContributionGitHub::new(
+        ctx.github.clone(),
+    ))
+}
+
 /// Work's session-attribution sink for runner-started/woken/rolled-over sessions.
 pub(super) fn session_attribution(
     ctx: &Ctx,

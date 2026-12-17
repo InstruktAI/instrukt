@@ -508,6 +508,13 @@ impl FakeGitHub {
         Ok(self)
     }
 
+    /// Caps page size on `GET /repos/{owner}/{name}/collaborators` to test
+    /// multi-page admin enumeration.
+    pub fn set_collaborators_page_size(&self, repo: &str, cap: usize) -> Result<&Self> {
+        self.lock()?.repo(repo)?.collaborators_page_size = Some(cap.max(1));
+        Ok(self)
+    }
+
     /// Seeds a pull-request inline review comment (top-level or reply) and
     /// returns its id.
     pub fn seed_pull_comment(
@@ -765,9 +772,39 @@ impl FakeGitHub {
             .check_runs
             .entry(sha.to_owned())
             .or_default();
-        runs.retain(|(existing, _, _)| existing != name);
-        runs.push((name.to_owned(), id, run));
+        runs.retain(|existing| existing.name != name);
+        runs.push(super::_model::StoredCheckRun::from_seed(id, sha, name, run));
         Ok(self)
+    }
+
+    /// Seeds a check run attributed to a specific GitHub App (`app_id`,
+    /// `app_slug`) and optional `external_id`, without removing other runs of
+    /// the same name (for testing same-name/different-App isolation and
+    /// recovery).
+    pub fn add_check_run_from_app(
+        &self,
+        repo: &str,
+        sha: &str,
+        seed: super::AppCheckRunSeed<'_>,
+    ) -> Result<u64> {
+        let mut guard = self.lock()?;
+        let id = guard.next_id();
+        let mut stored = super::_model::StoredCheckRun::from_seed(id, sha, seed.name, seed.run);
+        stored.app_id = Some(seed.app_id);
+        stored.app_slug = Some(seed.app_slug.to_owned());
+        stored.external_id = seed.external_id.map(str::to_owned);
+        guard
+            .repo(repo)?
+            .check_runs
+            .entry(sha.to_owned())
+            .or_default()
+            .push(stored);
+        Ok(id)
+    }
+
+    /// Returns every stored check run JSON for `(repo, sha)`.
+    pub fn check_runs_for(&self, repo: &str, sha: &str) -> Result<Vec<Value>> {
+        Ok(self.lock()?.repo(repo)?.check_runs_filtered(sha, None))
     }
 
     /// Answers the next request with `method` whose path ends with

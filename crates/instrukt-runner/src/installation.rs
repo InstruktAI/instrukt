@@ -675,6 +675,47 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
             ),
         }
     }
+    for project in candidate.generation.projects() {
+        let instrukt_core::config::ContributionAdmission::Admitted {
+            serving_computer,
+            repository,
+            ..
+        } = &project.contributions
+        else {
+            continue;
+        };
+        report.notices.push(format!(
+            "outside contributions ({}): serving computer `{serving_computer}` on {repository}",
+            project.slug
+        ));
+        let label = format!(
+            "{} `{}`",
+            project
+                .checkout
+                .join(instrukt_core::config::CONFIG_FILE_NAME)
+                .display(),
+            instrukt_core::config::CONTRIBUTION_BAR_KEY
+        );
+        let readiness = request
+            .github
+            .contribution_readiness(repository, request.now);
+        for (operation, status) in readiness.operations() {
+            match status {
+                instrukt_core::interfaces::OperationReadiness::Met => {}
+                instrukt_core::interfaces::OperationReadiness::Unmet(message) => {
+                    report.finding(&label, format!("{operation}: {message}"));
+                }
+                instrukt_core::interfaces::OperationReadiness::CannotAsk(cause) => {
+                    report.finding(
+                        &label,
+                        format!(
+                            "GitHub cannot be asked whether the project App is ready for outside contribution {operation} on {repository}: {cause}"
+                        ),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// On Linux every owned unit is a systemd user unit that has to run without

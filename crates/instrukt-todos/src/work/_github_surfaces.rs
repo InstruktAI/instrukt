@@ -288,6 +288,78 @@ impl GitHub {
         parse_collaborator_role(login, &path, &answer)
     }
 
+    /// Complete paginated list of repository administrators from
+    /// `GET /collaborators?permission=admin&per_page=100`. Fails closed if
+    /// pagination is incomplete or any entry lacks a valid login so callers
+    /// never act on a partial owner set.
+    pub(crate) fn list_admin_collaborators(&self) -> Result<Vec<String>, GitHubError> {
+        let path = "/collaborators?permission=admin&per_page=100";
+        let ConditionalList::Fresh {
+            items, incomplete, ..
+        } = self.list_conditional(path, None)?
+        else {
+            return Err(GitHubError::Decode {
+                path: path.to_owned(),
+                message: "unexpected 304 Not Modified for unconditional collaborator list"
+                    .to_owned(),
+            });
+        };
+        if incomplete {
+            return Err(GitHubError::Decode {
+                path: path.to_owned(),
+                message: format!(
+                    "admin collaborator listing exceeded {MAX_PAGES} pages; incomplete owner set refused"
+                ),
+            });
+        }
+        let mut logins = Vec::with_capacity(items.len());
+        for item in &items {
+            let Some(login) = item["login"].as_str().filter(|s| !s.is_empty()) else {
+                return Err(GitHubError::Decode {
+                    path: path.to_owned(),
+                    message: "collaborator entry missing login".to_owned(),
+                });
+            };
+            logins.push(login.to_owned());
+        }
+        Ok(logins)
+    }
+
+    /// Resolves all project owners for the repository: every non-bot
+    /// administrator across all pages of `/collaborators?permission=admin`,
+    /// plus every login in `configured_approvers`, each verified through
+    /// [`Self::collaborator_role`] and [`is_project_owner`]. Deduplicates
+    /// case-insensitively and sorts deterministically. Never returns a
+    /// partial set if any page or permission lookup fails.
+    pub(crate) fn resolve_project_owners(
+        &self,
+        configured_approvers: &[String],
+    ) -> Result<Vec<String>, GitHubError> {
+        let admin_candidates = self.list_admin_collaborators()?;
+        let mut candidates: BTreeMap<String, String> = BTreeMap::new();
+        for login in admin_candidates
+            .into_iter()
+            .chain(configured_approvers.iter().cloned())
+        {
+            candidates
+                .entry(login.to_ascii_lowercase())
+                .or_insert(login);
+        }
+        let mut owners: BTreeMap<String, String> = BTreeMap::new();
+        for (lower, login) in candidates {
+            let role = self.collaborator_role(&login)?;
+            if is_project_owner(&role, &role.login, configured_approvers) {
+                let canonical = role.login;
+                owners
+                    .entry(canonical.to_ascii_lowercase())
+                    .or_insert(canonical);
+            } else {
+                let _ = lower;
+            }
+        }
+        Ok(owners.into_values().collect())
+    }
+
     /// Complete writer list (original author + every editor from paginated
     /// GraphQL `userContentEdits`). Fails closed on null/deleted (`Ghost`)
     /// authors or editors, missing node, or incomplete pagination.
@@ -716,12 +788,16 @@ fn parse_collaborator_role(
             message: "missing or unrecognized repository permission".to_owned(),
         });
     };
+    let canonical = user["login"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(login);
     let is_bot = user["type"]
         .as_str()
         .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
-        || is_bot_login(login);
+        || is_bot_login(canonical);
     Ok(CollaboratorRole {
-        login: login.to_owned(),
+        login: canonical.to_owned(),
         permission,
         is_bot,
     })
@@ -835,7 +911,7 @@ pub(crate) fn compare_entry_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn encode_query_value(value: &str) -> String {
+pub(super) fn encode_query_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -847,7 +923,7 @@ fn encode_query_value(value: &str) -> String {
     out
 }
 
-fn encode_path_segment(value: &str) -> String {
+pub(super) fn encode_path_segment(value: &str) -> String {
     encode_query_value(value)
 }
 

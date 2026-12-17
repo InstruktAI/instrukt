@@ -30,6 +30,12 @@
 //! runner implements [`crate::events::EventLog`] and the CLI hands it to
 //! work.
 
+mod _contributions;
+pub use _contributions::{
+    CheckRunConclusion, CheckRunPublishRequest, CheckRunStatus, ContributionActorRole,
+    ContributionComment, ContributionGitHub, ContributionIdentity, ContributionPortError,
+    ObservedCheckRun, ObservedContributionPull, PublishedNotice, PullStateAction,
+};
 mod _conversation_intake;
 pub use _conversation_intake::{
     AcceptedConversationSubmission, ConversationIngressRequest, ConversationIntake,
@@ -1310,6 +1316,9 @@ pub struct RunnerWiring {
     /// Work's answers for automatic review, wired whether or not a
     /// project's todos module is on.
     pub review: Option<Arc<dyn AutomaticReview>>,
+    /// Work's scoped project-App operations for outside contribution intake
+    /// and adoption, wired whether or not a project's todos module is on.
+    pub contributions: Option<Arc<dyn ContributionGitHub>>,
     pub work: Option<WorkPorts>,
     /// Work's lock-free todo workspace/branch ownership lookup, wired
     /// unconditionally for ad-hoc submission and reclamation.
@@ -1618,6 +1627,7 @@ impl std::fmt::Debug for RunnerWiring {
             .field("todo_ownership", &self.todo_ownership.is_some())
             .field("github_credentials", &self.github_credentials.is_some())
             .field("review", &self.review.is_some())
+            .field("contributions", &self.contributions.is_some())
             .field("workflow", &self.workflow.is_some())
             .field("company", &self.company.is_some())
             .field("evaluation", &self.evaluation.is_some())
@@ -1890,6 +1900,7 @@ pub trait GitHubReadiness:
     + Sync
     + instrukt_core::interfaces::AutomaticReviewReadiness
     + instrukt_core::interfaces::ProposalReadiness
+    + instrukt_core::interfaces::ContributionReadiness
 {
     fn reflection_ready(
         &self,

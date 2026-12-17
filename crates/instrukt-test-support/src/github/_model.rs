@@ -43,6 +43,73 @@ pub(super) struct PausedRequest {
     pub(super) released: Receiver<()>,
 }
 
+pub(super) struct TokenRecord {
+    pub(super) app_id: u64,
+    pub(super) expires: jiff::Timestamp,
+    pub(super) has_repo_access: bool,
+    pub(super) permissions: BTreeMap<String, String>,
+}
+
+pub(super) struct StoredCheckRun {
+    pub(super) id: u64,
+    pub(super) name: String,
+    pub(super) head_sha: String,
+    pub(super) status: String,
+    pub(super) conclusion: Option<String>,
+    pub(super) external_id: Option<String>,
+    pub(super) output_title: Option<String>,
+    pub(super) output_summary: Option<String>,
+    pub(super) output_text: Option<String>,
+    pub(super) app_id: Option<u64>,
+    pub(super) app_slug: Option<String>,
+}
+
+impl StoredCheckRun {
+    pub(super) fn from_seed(id: u64, sha: &str, name: &str, run: CheckRun) -> Self {
+        let (status, conclusion) = match run {
+            CheckRun::Queued => ("queued", None),
+            CheckRun::InProgress => ("in_progress", None),
+            CheckRun::Completed(c) => ("completed", Some(c.as_str().to_owned())),
+        };
+        Self {
+            id,
+            name: name.to_owned(),
+            head_sha: sha.to_owned(),
+            status: status.to_owned(),
+            conclusion,
+            external_id: None,
+            output_title: None,
+            output_summary: None,
+            output_text: None,
+            app_id: None,
+            app_slug: None,
+        }
+    }
+
+    pub(super) fn json(&self) -> Value {
+        let mut obj = json!({
+            "id": self.id,
+            "name": self.name,
+            "head_sha": self.head_sha,
+            "status": self.status,
+            "conclusion": self.conclusion,
+            "external_id": self.external_id,
+            "output": {
+                "title": self.output_title,
+                "summary": self.output_summary,
+                "text": self.output_text,
+            },
+        });
+        if let Some(app_id) = self.app_id {
+            obj["app"] = json!({
+                "id": app_id,
+                "slug": self.app_slug,
+            });
+        }
+        obj
+    }
+}
+
 pub(super) struct State {
     pub(super) base: String,
     pub(super) login: String,
@@ -59,7 +126,7 @@ pub(super) struct State {
     /// Whether GitHub refuses this viewer's project visibility changes.
     pub(super) project_visibility_refused: bool,
     pub(super) auth_clock: std::path::PathBuf,
-    pub(super) tokens: BTreeMap<String, (u64, jiff::Timestamp, bool)>,
+    pub(super) tokens: BTreeMap<String, TokenRecord>,
     pub(super) active_token: Option<String>,
     /// Each App's installation permissions a test set, by App id.
     pub(super) installation_permissions: BTreeMap<u64, Value>,
@@ -298,6 +365,8 @@ pub(super) struct Repo {
     pub(super) comment_edits: BTreeMap<String, Vec<Option<String>>>,
     /// Optional page size for GraphQL `userContentEdits` pagination tests.
     pub(super) comment_edits_page_size: Option<usize>,
+    /// Optional page size cap for `GET /collaborators` pagination tests.
+    pub(super) collaborators_page_size: Option<usize>,
     /// GraphQL `PullRequestReview.updatedAt` overrides recorded by `edit_review`
     /// without mutating REST `submitted_at` (matching GitHub's API behavior).
     pub(super) review_updated_at: BTreeMap<u64, String>,
@@ -305,7 +374,7 @@ pub(super) struct Repo {
     /// reach GitHub; `branches` answers for the ones it does not hold.
     pub(super) branch_source: Option<std::path::PathBuf>,
     statuses: BTreeMap<String, Vec<Status>>,
-    pub(super) check_runs: BTreeMap<String, Vec<(String, u64, CheckRun)>>,
+    pub(super) check_runs: BTreeMap<String, Vec<StoredCheckRun>>,
     pub(super) releases: BTreeMap<String, Release>,
 }
 
@@ -513,6 +582,7 @@ impl Repo {
             permissions: BTreeMap::new(),
             comment_edits: BTreeMap::new(),
             comment_edits_page_size: None,
+            collaborators_page_size: None,
             review_updated_at: BTreeMap::new(),
             branch_source: None,
             statuses: BTreeMap::new(),
@@ -686,29 +756,52 @@ impl Repo {
         })
     }
 
-    pub(super) fn check_runs_json(&self, sha: &str) -> Value {
-        let runs = self
-            .check_runs
+    pub(super) fn check_runs_filtered(&self, sha: &str, check_name: Option<&str>) -> Vec<Value> {
+        self.check_runs
             .get(sha)
             .map(Vec::as_slice)
-            .unwrap_or_default();
-        json!({
-            "total_count": runs.len(),
-            "check_runs": runs.iter().map(|(name, id, run)| {
-                let (status, conclusion) = match run {
-                    CheckRun::Queued => ("queued", None),
-                    CheckRun::InProgress => ("in_progress", None),
-                    CheckRun::Completed(c) => ("completed", Some(c.as_str())),
-                };
-                json!({
-                    "id": id,
-                    "name": name,
-                    "head_sha": sha,
-                    "status": status,
-                    "conclusion": conclusion,
-                })
-            }).collect::<Vec<_>>(),
-        })
+            .unwrap_or_default()
+            .iter()
+            .filter(|run| check_name.is_none_or(|wanted| run.name == wanted))
+            .map(StoredCheckRun::json)
+            .collect()
+    }
+
+    pub(super) fn collaborators_json(
+        &self,
+        permission_filter: Option<&str>,
+        accounts: &BTreeMap<String, String>,
+    ) -> Vec<Value> {
+        let mut combined: BTreeMap<String, String> = BTreeMap::new();
+        for (login, collab) in &self.collaborators {
+            let norm = match collab.as_str() {
+                "admin" => "admin",
+                "push" | "write" | "maintain" => "write",
+                "none" => "none",
+                _ => "read",
+            };
+            combined.insert(login.clone(), norm.to_owned());
+        }
+        for (login, perm) in &self.permissions {
+            combined.insert(login.clone(), perm.clone());
+        }
+        combined
+            .into_iter()
+            .filter(|(_, perm)| permission_filter.is_none_or(|wanted| perm == wanted))
+            .map(|(login, perm)| {
+                let mut user = actor(&login);
+                if let Some(kind) = accounts.get(&login) {
+                    user["type"] = kind.as_str().into();
+                }
+                user["role_name"] = perm.clone().into();
+                user["permissions"] = json!({
+                    "admin": perm == "admin",
+                    "push": matches!(perm.as_str(), "admin" | "write"),
+                    "pull": perm != "none",
+                });
+                user
+            })
+            .collect()
     }
 }
 

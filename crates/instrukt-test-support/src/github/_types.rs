@@ -139,6 +139,16 @@ pub enum CheckRun {
     Completed(Conclusion),
 }
 
+/// Seed for a check run attributed to a specific GitHub App.
+#[derive(Debug, Clone, Copy)]
+pub struct AppCheckRunSeed<'a> {
+    pub name: &'a str,
+    pub run: CheckRun,
+    pub app_id: u64,
+    pub app_slug: &'a str,
+    pub external_id: Option<&'a str>,
+}
+
 /// A completed check run's conclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conclusion {

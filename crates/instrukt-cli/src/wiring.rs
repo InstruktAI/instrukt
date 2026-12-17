@@ -178,6 +178,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
         runtimes: crate::runtimes::registry(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
+        contributions: Some(_work::contributions(ctx)),
         work: _work::ports(ctx)?,
         todo_ownership: Some(_work::todo_ownership(ctx)?),
         workflow: _workflow::assignments(ctx, evidence.clone())?,

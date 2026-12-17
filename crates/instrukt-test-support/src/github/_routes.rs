@@ -3,10 +3,13 @@
 use serde_json::{Value, json};
 
 use super::_apps::{app_login, auth_time};
-use super::_model::{ArtifactVersion, CLIENT_ASSOCIATION, Label, Pull, Repo, State, Status, actor};
+use super::_model::{
+    ArtifactVersion, CLIENT_ASSOCIATION, Label, Pull, Repo, State, Status, StoredCheckRun,
+    TokenRecord, actor,
+};
 use super::_projects::graphql;
 use super::_routes_pulls::pull_route;
-use super::_serve::{Reply, decode, paginate, query_param};
+use super::_serve::{Reply, decode, paginate, paginate_wrapped, query_param};
 use super::{Result, StatusState, failure};
 
 pub(super) fn route(
@@ -86,14 +89,24 @@ pub(super) fn route(
                 "The permissions requested are not granted to this installation.",
             ));
         }
-        let has_repo_access = input["permissions"].as_object().is_some_and(|perms| {
-            perms
-                .keys()
-                .any(|key| key != "organization_projects" && key != "members")
-        });
-        state
-            .tokens
-            .insert(token.clone(), (id, expires, has_repo_access));
+        let permissions: std::collections::BTreeMap<String, String> = input["permissions"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect();
+        let has_repo_access = permissions
+            .keys()
+            .any(|key| key != "organization_projects" && key != "members");
+        state.tokens.insert(
+            token.clone(),
+            TokenRecord {
+                app_id: id,
+                expires,
+                has_repo_access,
+                permissions,
+            },
+        );
         return Ok(Reply::created(
             json!({"token":token,"expires_at":expires.to_string(),"permissions":input["permissions"]}),
         ));
@@ -103,7 +116,7 @@ pub(super) fn route(
             .active_token
             .as_deref()
             .and_then(|t| state.tokens.get(t))
-            .is_none_or(|(_, _, has_repo)| *has_repo);
+            .is_none_or(|rec| rec.has_repo_access);
         let repositories: Vec<Value> = if has_repo_access {
             state.repos.values().map(Repo::json).collect()
         } else {
@@ -274,6 +287,29 @@ pub(super) fn route(
             }
             Reply::ok(state.repo(&full)?.json())
         }
+        ("GET", ["collaborators"]) => {
+            let perm_filter = query_param(query, "permission").map(decode);
+            let accounts = state.accounts.clone();
+            let repo = state.repo(&full)?;
+            let items = repo.collaborators_json(perm_filter.as_deref(), &accounts);
+            let effective_query = match repo.collaborators_page_size {
+                Some(cap) => {
+                    let requested = query_param(query, "per_page")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(30);
+                    let per_page = requested.min(cap).max(1);
+                    let mut params: Vec<String> = query
+                        .split('&')
+                        .filter(|p| !p.is_empty() && !p.starts_with("per_page="))
+                        .map(str::to_owned)
+                        .collect();
+                    params.push(format!("per_page={per_page}"));
+                    params.join("&")
+                }
+                None => query.to_owned(),
+            };
+            paginate(&base, path, &effective_query, items)
+        }
         ("PUT", ["collaborators", invited]) => {
             let permission = input["permission"].as_str().unwrap_or("push").to_owned();
             state
@@ -283,36 +319,58 @@ pub(super) fn route(
             Reply::created(json!({"invitee": actor(invited), "permissions": permission}))
         }
         ("GET", ["collaborators", login, "permission"]) => {
-            let permission = {
+            let (canonical_login, permission) = {
                 let repo = state.repo(&full)?;
-                if let Some(explicit) = repo.permissions.get(*login) {
-                    explicit.clone()
-                } else if let Some(collab) = repo.collaborators.get(*login) {
-                    match collab.as_str() {
+                if let Some((key, explicit)) = repo
+                    .permissions
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(login))
+                {
+                    (key.clone(), explicit.clone())
+                } else if let Some((key, collab)) = repo
+                    .collaborators
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(login))
+                {
+                    let norm = match collab.as_str() {
                         "admin" => "admin",
                         "push" | "write" | "maintain" => "write",
                         "none" => "none",
                         _ => "read",
                     }
-                    .to_owned()
+                    .to_owned();
+                    (key.clone(), norm)
                 } else {
                     let mut assoc: Option<&str> = None;
-                    for c in repo.comments.values().filter(|c| c.login == *login) {
+                    for c in repo
+                        .comments
+                        .values()
+                        .filter(|c| c.login.eq_ignore_ascii_case(login))
+                    {
                         assoc = Some(c.association.as_str());
                     }
-                    for c in repo.pull_comments.values().filter(|c| c.login == *login) {
+                    for c in repo
+                        .pull_comments
+                        .values()
+                        .filter(|c| c.login.eq_ignore_ascii_case(login))
+                    {
                         assoc = Some(c.association.as_str());
                     }
-                    match assoc {
+                    let norm = match assoc {
                         Some("OWNER") => "admin",
                         Some("MEMBER" | "COLLABORATOR") => "write",
                         _ => "read",
                     }
-                    .to_owned()
+                    .to_owned();
+                    ((*login).to_owned(), norm)
                 }
             };
-            let mut user = actor(login);
-            if let Some(kind) = state.accounts.get(*login) {
+            let mut user = actor(&canonical_login);
+            if let Some((_, kind)) = state
+                .accounts
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&canonical_login))
+            {
                 user["type"] = kind.as_str().into();
             }
             user["permissions"] = json!({
@@ -365,7 +423,121 @@ pub(super) fn route(
             paginate(&base, path, query, items)
         }
         ("GET", ["commits", sha, "check-runs"]) => {
-            Reply::ok(state.repo(&full)?.check_runs_json(sha))
+            let check_name = query_param(query, "check_name").map(decode);
+            let items = state
+                .repo(&full)?
+                .check_runs_filtered(sha, check_name.as_deref());
+            paginate_wrapped(&base, path, query, items, |total, slice| {
+                json!({
+                    "total_count": total,
+                    "check_runs": slice,
+                })
+            })
+        }
+        ("POST", ["check-runs"]) => {
+            let Some(token) = state
+                .active_token
+                .as_deref()
+                .and_then(|t| state.tokens.get(t))
+                .filter(|rec| rec.permissions.get("checks").map(String::as_str) == Some("write"))
+            else {
+                return Ok(Reply::json(
+                    403,
+                    json!({"message": "Resource not accessible by integration"}),
+                ));
+            };
+            let app_id = token.app_id;
+            let app_slug = app_login(app_id).trim_end_matches("[bot]").to_owned();
+            let Some(name) = input["name"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(Reply::invalid("name is required"));
+            };
+            let Some(head_sha) = input["head_sha"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(Reply::invalid("head_sha is required"));
+            };
+            let id = state.next_id();
+            let status = input["status"].as_str().unwrap_or("queued").to_owned();
+            let conclusion = input["conclusion"].as_str().map(str::to_owned);
+            let external_id = input["external_id"].as_str().map(str::to_owned);
+            let output_title = input["output"]["title"].as_str().map(str::to_owned);
+            let output_summary = input["output"]["summary"].as_str().map(str::to_owned);
+            let output_text = input["output"]["text"].as_str().map(str::to_owned);
+            let stored = StoredCheckRun {
+                id,
+                name: name.to_owned(),
+                head_sha: head_sha.to_owned(),
+                status,
+                conclusion,
+                external_id,
+                output_title,
+                output_summary,
+                output_text,
+                app_id: Some(app_id),
+                app_slug: Some(app_slug),
+            };
+            let response = stored.json();
+            state
+                .repo(&full)?
+                .check_runs
+                .entry(head_sha.to_owned())
+                .or_default()
+                .push(stored);
+            Reply::created(response)
+        }
+        ("PATCH", ["check-runs", id]) => {
+            let Some(token) = state
+                .active_token
+                .as_deref()
+                .and_then(|t| state.tokens.get(t))
+                .filter(|rec| rec.permissions.get("checks").map(String::as_str) == Some("write"))
+            else {
+                return Ok(Reply::json(
+                    403,
+                    json!({"message": "Resource not accessible by integration"}),
+                ));
+            };
+            let caller_app_id = token.app_id;
+            let Some(run_id) = number(id) else {
+                return Ok(Reply::not_found());
+            };
+            let repo = state.repo(&full)?;
+            let found = repo
+                .check_runs
+                .values_mut()
+                .flat_map(|runs| runs.iter_mut())
+                .find(|run| run.id == run_id);
+            let Some(run) = found else {
+                return Ok(Reply::not_found());
+            };
+            if run.app_id != Some(caller_app_id) {
+                return Ok(Reply::json(
+                    403,
+                    json!({"message": "Resource not accessible by integration"}),
+                ));
+            }
+            if let Some(name) = input["name"].as_str().filter(|s| !s.is_empty()) {
+                run.name = name.to_owned();
+            }
+            if let Some(status) = input["status"].as_str().filter(|s| !s.is_empty()) {
+                run.status = status.to_owned();
+            }
+            if let Some(conclusion) = input.get("conclusion") {
+                run.conclusion = conclusion.as_str().map(str::to_owned);
+            }
+            if let Some(external_id) = input.get("external_id") {
+                run.external_id = external_id.as_str().map(str::to_owned);
+            }
+            if let Some(output) = input.get("output").and_then(Value::as_object) {
+                if let Some(title) = output.get("title").and_then(Value::as_str) {
+                    run.output_title = Some(title.to_owned());
+                }
+                if let Some(summary) = output.get("summary").and_then(Value::as_str) {
+                    run.output_summary = Some(summary.to_owned());
+                }
+                if let Some(text) = output.get("text").and_then(Value::as_str) {
+                    run.output_text = Some(text.to_owned());
+                }
+            }
+            Reply::ok(run.json())
         }
         ("GET", ["commits", sha, "statuses"]) => {
             let items = state.repo(&full)?.statuses_json(sha);

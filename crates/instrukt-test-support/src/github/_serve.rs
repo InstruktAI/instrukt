@@ -148,8 +148,8 @@ pub(super) fn serve(
         guard
             .tokens
             .get(t)
-            .filter(|(_, expiry, _)| *expiry > now)
-            .map(|(id, _, _)| (*id, t.to_owned()))
+            .filter(|rec| rec.expires > now)
+            .map(|rec| (rec.app_id, t.to_owned()))
     });
     let app_id = jwt.or(token.as_ref().map(|(id, _)| *id));
     let jwt_endpoint = path == "/app"
@@ -382,6 +382,18 @@ pub(super) fn decode(segment: &str) -> String {
 
 /// Slices `items` by `per_page`/`page` and adds GitHub's `Link` header.
 pub(super) fn paginate(base: &str, path: &str, query: &str, items: Vec<Value>) -> Reply {
+    paginate_wrapped(base, path, query, items, |_, slice| Value::Array(slice))
+}
+
+/// Slices `items` by `per_page`/`page`, wraps the page with `wrap(total_count, slice)`,
+/// and adds GitHub's `Link` header when multiple pages exist.
+pub(super) fn paginate_wrapped(
+    base: &str,
+    path: &str,
+    query: &str,
+    items: Vec<Value>,
+    wrap: impl FnOnce(usize, Vec<Value>) -> Value,
+) -> Reply {
     let per_page = query_param(query, "per_page")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(30)
@@ -390,13 +402,14 @@ pub(super) fn paginate(base: &str, path: &str, query: &str, items: Vec<Value>) -
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1)
         .max(1);
-    let last = items.len().div_ceil(per_page).max(1);
+    let total = items.len();
+    let last = total.div_ceil(per_page).max(1);
     let slice: Vec<Value> = items
         .into_iter()
         .skip((page - 1) * per_page)
         .take(per_page)
         .collect();
-    let mut reply = Reply::ok(Value::Array(slice));
+    let mut reply = Reply::ok(wrap(total, slice));
     if last > 1 {
         let link_to = |n: usize| {
             let mut params: Vec<String> = query
