@@ -79,8 +79,9 @@ pub enum Ordered<A, R, E> {
 }
 
 enum Eligibility {
-    /// At least one remaining position's hold has elapsed.
-    Ready,
+    /// At least one remaining position's hold has elapsed; carries the first
+    /// ready position index.
+    Ready(usize),
     /// All remaining positions are held; carries the earliest hold.
     Held(Wait),
 }
@@ -130,7 +131,7 @@ impl Gate {
             if let OrderedBudget::Until(deadline) = budget {
                 let elapsed = deadline.is_none_or(|bound| self.monotonic() >= bound);
                 if elapsed {
-                    return Ordered::Wait(self.wait_on_expiry(keys, &remaining, &call_waits));
+                    return Ordered::Wait(self.wait_from_scan(keys, &remaining, &call_waits, None));
                 }
             }
 
@@ -166,10 +167,11 @@ impl Gate {
                             .unwrap_or(Duration::ZERO);
                         if remaining_time.is_zero() {
                             next_remaining.extend_from_slice(&remaining[pos..]);
-                            return Ordered::Wait(self.wait_on_expiry(
+                            return Ordered::Wait(self.wait_from_scan(
                                 keys,
                                 &next_remaining,
                                 &call_waits,
+                                None,
                             ));
                         }
                         let fut = self.call_async(
@@ -186,10 +188,11 @@ impl Gate {
                                     return Ordered::Stopped;
                                 }
                                 next_remaining.extend_from_slice(&remaining[pos..]);
-                                return Ordered::Wait(self.wait_on_expiry(
+                                return Ordered::Wait(self.wait_from_scan(
                                     keys,
                                     &next_remaining,
                                     &call_waits,
+                                    None,
                                 ));
                             }
                         }
@@ -245,19 +248,19 @@ impl Gate {
 
             match budget {
                 OrderedBudget::SinglePass => {
-                    return Ordered::Wait(self.earliest_after_single_pass(
+                    return Ordered::Wait(self.wait_from_scan(
                         keys,
                         &remaining,
                         &call_waits,
-                        &pass_waits,
+                        Some(&pass_waits),
                     ));
                 }
                 OrderedBudget::Until(deadline) => {
                     if stop() {
                         return Ordered::Stopped;
                     }
-                    match self.earliest_eligibility(keys, &remaining, &call_waits) {
-                        Eligibility::Ready => continue,
+                    match self.scan_holds(keys, &remaining, &call_waits, None) {
+                        Eligibility::Ready(_) => continue,
                         Eligibility::Held(wait) => {
                             let now = self.now();
                             let mono = self.monotonic();
@@ -277,8 +280,8 @@ impl Gate {
                     if stop() {
                         return Ordered::Stopped;
                     }
-                    match self.earliest_eligibility(keys, &remaining, &call_waits) {
-                        Eligibility::Ready => continue,
+                    match self.scan_holds(keys, &remaining, &call_waits, None) {
+                        Eligibility::Ready(_) => continue,
                         Eligibility::Held(wait) => {
                             if !self.pause_until_due(&wait, None, stop).await {
                                 return Ordered::Stopped;
@@ -319,21 +322,30 @@ impl Gate {
         }
     }
 
-    /// Resamples holds across `remaining` positions: returns the first ready
-    /// position in declared order, or the earliest active hold across all
-    /// positions (supplied order breaks ties).
-    fn earliest_eligibility(
+    /// Resamples holds across `remaining` at one `(now, mono)` instant, keeping
+    /// the earliest active hold (supplied order breaks ties). When `pass_waits`
+    /// is provided (single-pass mode), a position whose hold elapsed during the
+    /// pass falls back to its pass wait or a detached timeout.
+    fn scan_holds(
         &self,
         keys: &[Key],
         remaining: &[usize],
         call_waits: &HashMap<usize, Wait>,
+        pass_waits: Option<&HashMap<usize, Wait>>,
     ) -> Eligibility {
         let now = self.now();
         let mono = self.monotonic();
         let mut best: Option<(Wait, Instant)> = None;
         for &idx in remaining {
-            let Some(hold) = self.destination_hold(&keys[idx], idx, call_waits, now, mono) else {
-                return Eligibility::Ready;
+            let hold = match self.destination_hold(&keys[idx], idx, call_waits, now, mono) {
+                Some(h) => h,
+                None => match pass_waits {
+                    Some(pw) => pw
+                        .get(&idx)
+                        .cloned()
+                        .unwrap_or_else(|| Wait::detached_timeout(&keys[idx], now, mono)),
+                    None => return Eligibility::Ready(idx),
+                },
             };
             let until = hold.effective_until(now, mono);
             if best
@@ -345,69 +357,24 @@ impl Gate {
         }
         match best {
             Some((wait, _)) => Eligibility::Held(wait),
-            None => Eligibility::Ready,
+            None => Eligibility::Ready(remaining[0]),
         }
     }
 
-    /// Resolves the wait returned when a positive deadline expires: returns an
-    /// immediately due detached call-only timeout if any remaining destination
-    /// is ready, otherwise the earliest active hold across remaining positions.
-    fn wait_on_expiry(
+    /// Resolves a returned wait from [`Self::scan_holds`], constructing an
+    /// immediately due detached call-only timeout when a ready position exists.
+    fn wait_from_scan(
         &self,
         keys: &[Key],
         remaining: &[usize],
         call_waits: &HashMap<usize, Wait>,
+        pass_waits: Option<&HashMap<usize, Wait>>,
     ) -> Wait {
-        let now = self.now();
-        let mono = self.monotonic();
-        let mut best: Option<(Wait, Instant)> = None;
-        for &idx in remaining {
-            let Some(hold) = self.destination_hold(&keys[idx], idx, call_waits, now, mono) else {
-                return Wait::detached_timeout(&keys[idx], now, mono);
-            };
-            let until = hold.effective_until(now, mono);
-            if best
-                .as_ref()
-                .is_none_or(|(_, best_until)| until < *best_until)
-            {
-                best = Some((hold, until));
+        match self.scan_holds(keys, remaining, call_waits, pass_waits) {
+            Eligibility::Held(wait) => wait,
+            Eligibility::Ready(idx) => {
+                Wait::detached_timeout(&keys[idx], self.now(), self.monotonic())
             }
-        }
-        match best {
-            Some((wait, _)) => wait,
-            None => Wait::detached_timeout(&keys[remaining[0]], now, mono),
-        }
-    }
-
-    /// Resolves the earliest wait after a zero-budget single pass, preferring
-    /// resampled active holds and falling back to the pass's recorded wait when
-    /// an earlier hold elapsed during a later attempt.
-    fn earliest_after_single_pass(
-        &self,
-        keys: &[Key],
-        remaining: &[usize],
-        call_waits: &HashMap<usize, Wait>,
-        pass_waits: &HashMap<usize, Wait>,
-    ) -> Wait {
-        let now = self.now();
-        let mono = self.monotonic();
-        let mut best: Option<(Wait, Instant)> = None;
-        for &idx in remaining {
-            let candidate = self
-                .destination_hold(&keys[idx], idx, call_waits, now, mono)
-                .or_else(|| pass_waits.get(&idx).cloned())
-                .unwrap_or_else(|| Wait::detached_timeout(&keys[idx], now, mono));
-            let until = candidate.effective_until(now, mono);
-            if best
-                .as_ref()
-                .is_none_or(|(_, best_until)| until < *best_until)
-            {
-                best = Some((candidate, until));
-            }
-        }
-        match best {
-            Some((wait, _)) => wait,
-            None => Wait::detached_timeout(&keys[remaining[0]], now, mono),
         }
     }
 

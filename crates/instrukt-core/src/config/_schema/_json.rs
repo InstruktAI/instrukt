@@ -155,28 +155,7 @@ fn render_schema_text(
             }
         }));
     }
-    let req_list: Vec<&str> = schema
-        .get("required")
-        .and_then(|r| r.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
-        let mut keys: Vec<&String> = props.keys().collect();
-        keys.sort();
-        for key in keys {
-            let child_path = if prefix.is_empty() {
-                key.clone()
-            } else {
-                format!("{prefix}.{key}")
-            };
-            render_schema_text(
-                &child_path,
-                &props[key],
-                req_list.contains(&key.as_str()),
-                out,
-            );
-        }
-    }
+    render_object_properties(prefix, schema, out);
     if let Some(extra) = schema.get("additionalProperties").filter(|v| v.is_object()) {
         let child_path = if prefix.is_empty() {
             "<name>".to_owned()
@@ -185,27 +164,39 @@ fn render_schema_text(
         };
         render_schema_text(&child_path, extra, false, out);
     }
-    if prefix.starts_with("llm.")
+    if prefix
+        .strip_prefix(super::super::_llm::LLM_KEY)
+        .is_some_and(|rest| rest.starts_with('.'))
         && schema.get("type").and_then(|t| t.as_str()) == Some("array")
         && let Some(items) = schema.get("items")
-        && let Some(item_props) = items.get("properties").and_then(|p| p.as_object())
     {
-        let item_req: Vec<&str> = items
-            .get("required")
-            .and_then(|r| r.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-        let mut keys: Vec<&String> = item_props.keys().collect();
-        keys.sort();
-        for key in keys {
-            let child_path = format!("{prefix}.<index>.{key}");
-            render_schema_text(
-                &child_path,
-                &item_props[key],
-                item_req.contains(&key.as_str()),
-                out,
-            );
-        }
+        render_object_properties(&format!("{prefix}.<index>"), items, out);
+    }
+}
+
+fn render_object_properties(prefix: &str, schema: &serde_json::Value, out: &mut Vec<String>) {
+    let req_list: Vec<&str> = schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return;
+    };
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort();
+    for key in keys {
+        let child_path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        render_schema_text(
+            &child_path,
+            &props[key],
+            req_list.contains(&key.as_str()),
+            out,
+        );
     }
 }
 
