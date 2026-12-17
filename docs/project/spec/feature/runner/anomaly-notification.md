@@ -69,6 +69,24 @@ An explicit alert in the same session and run suppresses the automatic
 repeat. An alert grants no approval. The underlying decision stays in
 the conversation (`project/instrukt/spec/domain/runner`).
 
+<!-- planned:upstream-feedback-loop -->
+### Feedback digest attention
+
+For its own digest the focused curator uses the reference-only form
+`instrukt events alert --feedback-digest`. Runner derives the episode, fixed summary
+and session from the recorded curation assignment. This form accepts no
+caller text for onward delivery. The curator's grant covers only that
+form (`project/instrukt/spec/feature/configuration/roles-and-capabilities`,
+`system/policy/information-boundaries`).
+
+The request needs a valid runtime link for the calling session and an
+explicit notification route. If either is unavailable, the command reports
+the unmet prerequisite and leaves the episode open for the same thread to
+request again. A recorded request uses ordinary explicit operator attention
+and its retained delivery. Handoff of the feedback batch is independent
+of notification delivery (`project/instrukt/spec/domain/runner`).
+<!-- /planned:upstream-feedback-loop -->
+
 ### Configuration ownership
 
 For an unattended anomaly the notification carries a reference and an

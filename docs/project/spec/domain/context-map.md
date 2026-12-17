@@ -290,6 +290,18 @@ these crossings:
 | company → runner | Customer / Supplier | Operator alert delivery through `CompanyPorts::send_operator_alert` (reusing the target company home's declared connector credentials, `TargetSpec` resolution, and `direct_message` / `answer` posting), wired by the CLI without reversing the `instrukt-company → instrukt-runner` dependency |
 | runtime → runner | Customer / Supplier | Best-effort optional `RuntimeAdapter::thread_link` returning a clickable runtime deep link for a session reference when the runtime supplies one |
 
+<!-- planned:upstream-feedback-loop -->
+Product feedback adds these customer/supplier relationships
+(`project/instrukt/spec/feature/runner/product-feedback`).
+
+- Configuration supplies runner with independently admitted sending, receiving
+  and curation settings (`project/instrukt/spec/domain/configuration`).
+- Screening supplies runner with a decision on each outside observation
+  through the CLI composition root (`project/instrukt/spec/domain/screening`).
+  Runner translates the collector protocol at the HTTPS boundary and uses
+  the existing runtime and operator alert contracts.
+<!-- /planned:upstream-feedback-loop -->
+
 Thread retention adds these crossings; its contract is
 `project/instrukt/spec/feature/runner/thread-retention`.
 

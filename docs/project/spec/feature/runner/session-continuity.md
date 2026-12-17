@@ -92,6 +92,24 @@ instrukt-owned waiting slot. Recovery here concerns only instrukt-started
 orchestrators and task runs. A completed preparation attempt can supply
 the address for a run without reopening or watching the child attempt.
 
+<!-- planned:upstream-feedback-loop -->
+### Curation assignment
+
+Each screened feedback batch starts a separate unattended procedure at
+the platform execution root. Its semantic key has a distinct feedback
+kind and names the exact batch defined by `project/instrukt/spec/domain/runner`.
+The runner resolves that kind to the fixed curation procedure, role,
+platform home and own session from the captured native binding, including
+during startup. Conflicting or incomplete known assignment evidence fails
+closed (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+
+The captured opening separates trusted procedure instructions from the
+screened observations encoded as data. Observation text cannot supply
+frame boundaries, launch arguments, titles, identities or grants
+(`system/policy/information-boundaries`). The start uses ordinary keyed
+acceptance and thread retention. It creates no standing responsibility.
+<!-- /planned:upstream-feedback-loop -->
+
 ### Start keys, locks, and human-facing titles
 
 Every instrukt-owned start has a stable semantic object key independent of its

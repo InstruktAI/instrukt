@@ -44,6 +44,7 @@ retained facts are findings with the `instrukt install` door. An unreadable or
 invalid project's desired state is never proof that its shared resources are
 unused; withdrawal waits for a complete demand read.
 
+<!-- planned-change:upstream-feedback-loop -->
 | Effective demand | Infrastructure and prerequisites |
 | --- | --- |
 | Core, without `runner.runtime` configured (and not a receive-only ingress), with global `modules.history: false` and no project with `modules.todos` enabled | No periodic wake-up, NATS server, Graphify, or receiver installation. Documentation/configuration remain usable without a runtime. |
@@ -56,6 +57,20 @@ unused; withdrawal waits for a complete demand read.
 | `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with `runner.runtime` configured (or receive-only ingress) and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+<!-- change:upstream-feedback-loop -->
+| Effective demand | Infrastructure and prerequisites |
+| --- | --- |
+| Core, without `runner.runtime` configured (and not a receive-only ingress), with global `modules.history: false` and no project with `modules.todos` enabled | No periodic wake-up, NATS server, Graphify, or receiver installation. Documentation/configuration remain usable without a runtime. |
+| Global `backup` declared (`project/instrukt/spec/feature/runner/home-backup`) | One owned daily OS timer invoking `instrukt backup run` at the configured local time, with admitted global `backup` configuration (`project/instrukt/spec/feature/configuration/layered-configuration`). No minute wake-up, NATS server, receiver, or runtime solely for backup. |
+| History on an operator computer, a configured `runner.runtime` (or receive-only ingress), or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for history or sign-in. |
+| History enabled globally (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. Without `runner.runtime` configured, no event streams, event consumers or receiver solely for history. |
+| A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
+| Todos enabled in an adopted project (default; implicitly enables blueprint) | One shared minute wake-up unless `ticks: off`; release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>` (`uv` is an unmet prerequisite when installation is needed and `uv` is absent; non-blocking graceful fallback on plain CLI machines without `graphifyy`); selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured), the local NATS server and event streams/readers converge alongside it. Repositories with `modules.todos: false` demand no `graphifyy`. |
+| `runner.runtime` configured (or receive-only ingress), no receiver demand | Shared wake-up unless `ticks: off`; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; `Feature::StandingAgents` and runtime projects for adopted projects (including `modules.todos: false` repositories), company homes, and `~/.instrukt/platform/` when this computer activates standing procedures (excluding receive-only ingress computers). No receiver. |
+| `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
+| A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
+| The ingress computer with `runner.runtime` configured (or receive-only ingress) and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
+<!-- /planned-change:upstream-feedback-loop -->
 
 A brand-new local database is created on commands that need it under its own
 contract; an existing older one is upgraded only at the upgrade boundary
@@ -222,6 +237,7 @@ one rule whatever the root is:
 
 ### Installation and inspection commands
 
+<!-- planned-change:upstream-feedback-loop -->
 | Command | Result |
 | --- | --- |
 | `instrukt config init [--global]` | Initialize the addressed configuration without installing infrastructure. |
@@ -234,6 +250,20 @@ one rule whatever the root is:
 | `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, `github_sweep_only_projects` naming any GitHub-backed project relying solely on `runner.sweep`, and each connector's connection; masks credentials. |
 | `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
 | `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or with neither a valid declared source nor `ingress.url` set on a runner-enabled or receive-only ingress computer. |
+<!-- change:upstream-feedback-loop -->
+| Command | Result |
+| --- | --- |
+| `instrukt config init [--global]` | Initialize the addressed configuration without installing infrastructure. |
+| `instrukt config get [<path>] [--global] [--json]` and `instrukt config get --revision [--global]` | Read settings and revision with credentials redacted or references preserved. |
+| `instrukt config patch --revision <rev> [--global] --from-file <file>` | Validate and atomically record desired configuration; standard input and `--yaml` retain their existing alternatives. Installs nothing. |
+| `instrukt config validate [--global]` | Validate layer, effective module/runtime prerequisites and source references; names findings without exposing secret values. |
+| `instrukt install [--module todos\|events\|history\|conversations]` | Upgrade a home an earlier release left behind (above), read machine-wide demand, install/reuse/repair its resources and withdraw unneeded instrukt-owned units; report per-resource results, migration notices and remaining findings. `--module todos` converges todos work, wake-up, and blueprint's pinned `graphifyy`; `--module events` narrows convergence to the event infrastructure dependency set (NATS streams/readers, receiver, event runtime projects, wake-up). |
+| `instrukt install --check [--module todos\|events\|history\|conversations]` | Read-only comparison of desired and actual infrastructure, pending upgrades, capabilities, ownership and retained-reader readiness; nonzero for unmet demand, a pending upgrade or unsafe drift. Older configuration is inspected in memory. Creates no file, including logs, SQLite sidecars, locks or defaults; takes no lock and mutates no package, service, configuration, reader position or data. |
+| `instrukt ticks status` | Show registration mode, last wake and stale/missing wake findings. |
+| `instrukt events status` | Show this computer's machine ID and its `ingress.computer` and `ingress.reactions` as it reads them, enabled projects, each messaging endpoint's reachability, per-consumer stream positions/lag/pending and dead-letter counts, activation/delivery failures, set-aside inputs (including undeliverable session-addressed review events), receiver placement/health, the runner service's state, the last skipped wake with its time and cause until a wake that is not skipped, `github_sweep_only_projects` naming any GitHub-backed project relying solely on `runner.sweep`, and each connector's connection; masks credentials. |
+| `instrukt events dead-letters` | Inspect each dead-letter stream's records: dead-letter identity, original transport coordinate and failure facts. |
+| `instrukt webhooks serve` | Internal receiver entry point for owned service definitions; refuse before binding on non-ingress, or on a computer without receiver demand (Ingress receiver and coverage). |
+<!-- /planned-change:upstream-feedback-loop -->
 
 In both output formats of `instrukt events status`, `disk_headroom`
 identifies the latest local stall by occurrence, even after recovery.
@@ -552,6 +582,7 @@ NATS server above.
 
 ### Ingress receiver and coverage
 
+<!-- planned-change:upstream-feedback-loop -->
 Receiver demand exists only on the configured `ingress.computer`, identified
 by instrukt's stable machine ID, when `runner.runtime` is configured or the
 computer acts as a receive-only ingress, and only while an adopted project's or
@@ -572,6 +603,33 @@ configuration layer. The reacting computer, when it is not the ingress,
 installs no receiver and needs no signing values; procedures for external facts
 need the homes they run in and the chosen runtime there, and the ingress needs
 neither (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+<!-- change:upstream-feedback-loop -->
+Receiver demand exists only on the configured `ingress.computer`, identified
+by instrukt's stable machine ID, when `runner.runtime` is configured or the
+computer acts as a receive-only ingress, and at least one of these applies.
+
+- An adopted project or company home declares a nonempty valid `webhooks:` map.
+- `ingress.url` is set.
+- The computer has admitted the feedback receiver under
+  `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`.
+
+The sign-in return needs no company
+home on the ingress computer: the receiver knows no company, checks only the
+return's form and path, and writes its short-lived entry
+(`project/instrukt/spec/feature/runner/mcp-access`). Missing
+declaring homes or signing values fail with the home/reference named. Signing
+material resolves only on the ingress computer, from its owner-only
+`~/.instrukt/secrets.env` for a project source and from the company home's own
+secrets file for a company source; other computers need no signing values. Ticks and interactive paths use that same
+file for their required signing, NATS key and other instrukt secrets.
+All participants agree on ingress ID, reacting computer ID and the cluster NATS
+server; the local server, runtime and tick policy remain local.
+Configuration management distributes those facts; instrukt has no shared
+configuration layer. The reacting computer, when it is not the ingress,
+installs no receiver and needs no signing values; procedures for external facts
+need the homes they run in and the chosen runtime there, and the ingress needs
+neither (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+<!-- /planned-change:upstream-feedback-loop -->
 
 Conversation routes use the receiver demanded by the public ingress
 address. A remote route also needs the destination's running service to
@@ -586,6 +644,7 @@ daemon fallback. Cron can supply ticks but cannot meet receiver socket custody.
 Unsupported managers refuse receiver installation with the missing prerequisite.
 Non-ingress installations skip receiver creation; direct serving there refuses.
 
+<!-- planned-change:upstream-feedback-loop -->
 The socket and receiver agree on loopback and configured port. A receiver exits
 before serving after loss of ingress designation; a later convergence removes
 only its obsolete owned units. Valid source edits are read per request without
@@ -600,6 +659,22 @@ registers and checks the replacement listener before withdrawing the prior owned
 units, and reports the edge-route change for operator alignment without waiting
 for the operator. An interrupted replacement is completed by the next
 installation run.
+<!-- change:upstream-feedback-loop -->
+The socket and receiver agree on loopback and configured port. A receiver exits
+before serving after loss of ingress designation; a later convergence removes
+only its obsolete owned units. Valid source edits are read per request without
+restart. Invalid changes do not replace a working validated listener config.
+The receiver's invocation is written on every install and the receiver is
+restarted; the receiver validates the invocation it reads at its boundary.
+Same-port restarts retain the registered listening socket; health establishes
+the handler's own refusal of a request that cannot publish. See the
+[receiver activation implementation](../../../../../crates/instrukt-runner/src/installation/_launch.rs)
+for the concrete mechanism. A port change
+registers and checks the replacement listener before withdrawing the prior owned
+units, and reports the edge-route change for operator alignment without waiting
+for the operator. An interrupted replacement is completed by the next
+installation run.
+<!-- /planned-change:upstream-feedback-loop -->
 
 Prepare all new retained readers at the present before admitting relevant
 producers or enabling intake. Existing readers keep their own progress; startup
@@ -616,6 +691,17 @@ The operator owns TLS, edge filtering/abuse protection and provider registration
 Socket custody is bounded by the provider timeout; it is not a durable HTTP queue.
 While the cluster NATS endpoint cannot publish, requests fail rather than being accepted
 into a new local store-and-forward service.
+
+<!-- planned:upstream-feedback-loop -->
+Feedback uses the events installation scope. Convergence prepares the
+bounded stream and its durable reader before accepting submissions.
+The receiving service verifies readiness without resetting progress.
+On feedback-only ingress the health probe uses a disallowed method and
+checks the route's distinct refusal. Neither health nor inspection
+submits an observation. Disabling intake removes only its demand. Pending
+observations remain subject to `project/instrukt/spec/domain/runner`
+(`sdlc/policy/state-storage`).
+<!-- /planned:upstream-feedback-loop -->
 
 ### Owned units without a login
 

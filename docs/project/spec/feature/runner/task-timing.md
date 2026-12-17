@@ -85,6 +85,19 @@ Task execution records its result with
 `instrukt todo stamp <slug> --task-outcome success|error [--reason <text>]`,
 bound to the particular task execution; the reason records failure evidence.
 
+<!-- planned:upstream-feedback-loop -->
+### Scheduled intake
+
+For nightly product feedback, the shared wake-up selects the latest
+nightly occurrence since the preceding wake, catching up once. Without
+a preceding wake only the current minute is eligible. Both scheduled ticks
+and the running service use that decision. The due work is a bounded
+mechanical intake pass on the reacting computer. It has no prepared task
+or preparer to wake. The broker owns pending work across interruptions
+(`project/instrukt/principle/one-home-per-concern`,
+`project/instrukt/spec/domain/runner`).
+<!-- /planned:upstream-feedback-loop -->
+
 ### Scheduler locations and active wake-up
 
 Wake-up files, registration and generated environments follow the single

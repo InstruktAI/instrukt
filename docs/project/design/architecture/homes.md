@@ -32,6 +32,17 @@ for local acceptance (`project/instrukt/spec/domain/runner`). Retention starts
 at the local conversation stream. The connector supplies the translation at
 both ends (`project/instrukt/spec/domain/company`).
 
+<!-- planned:upstream-feedback-loop -->
+Product feedback crosses the company boundary by an explicit HTTPS submission.
+The ingress receiver hands it to the cluster stream `INSTRUKT_FEEDBACK`,
+a sibling of the sign-in return stream outside event activation. Task timing
+opens the reader on the separate reacting computer. Screening supplies the
+verdicts before the runner's keyed start, and the thread reaches its operator
+through existing operator attention
+(`project/instrukt/spec/feature/runner/product-feedback`,
+`project/instrukt/spec/domain/runner`).
+<!-- /planned:upstream-feedback-loop -->
+
 ### Homes
 
 | Concern | Home | Specified in |
