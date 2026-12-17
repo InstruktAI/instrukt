@@ -7357,3 +7357,159 @@ fn clearing_multiple_absent_blockers_lists_blocked_by_once() {
         @"reflection: reflected to GitHub"
     );
 }
+
+// spec: project/instrukt/spec/feature/work/github-record UC-GR23
+#[test]
+fn existing_finished_group_closes_on_the_next_pass() {
+    let mut project = Project::new();
+    let head = project.env.git(project.repo.path(), ["rev-parse", "HEAD"]);
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse().unwrap();
+    let at = |mins: i64| {
+        t0.checked_add(jiff::SignedDuration::from_mins(mins))
+            .unwrap()
+    };
+
+    // Establish a reflected group, linked children, and active board cards.
+    // Tick the parent first so its issue is bound before children link to it,
+    // regardless of random TodoId ordering.
+    project.create(
+        "prior-group",
+        "change",
+        "Finished before holder completion shipped.",
+    );
+    tick_at(&mut project, at(0));
+    project.ok([
+        "create",
+        "prior-a",
+        "First child of prior group.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "prior-group",
+    ]);
+    project.ok([
+        "create",
+        "prior-b",
+        "Second child of prior group.",
+        "--kind",
+        "change",
+        "--approved",
+        "--group",
+        "prior-group",
+    ]);
+    tick_at(&mut project, at(1));
+
+    let show_json = |project: &Project, addr: &str| -> Value {
+        serde_json::from_str(&project.ok(["show", "--json", addr])).unwrap()
+    };
+    let parent_before = show_json(&project, "prior-group");
+    let parent_id = parent_before["record"]["id"].as_str().unwrap().to_owned();
+    let parent_rev_before = parent_before["record"]["revision"].as_u64().unwrap();
+    let parent_addr = format!("prior-group@{}", &parent_id[..8]);
+
+    let parent_issue_before = issue_by_title(&project, "prior-group");
+    let parent_num = parent_issue_before["number"].as_u64().unwrap();
+    let parent_node = parent_issue_before["node_id"].as_str().unwrap().to_owned();
+    let child_a_num = issue_by_title(&project, "prior-a")["number"]
+        .as_u64()
+        .unwrap();
+    let child_b_num = issue_by_title(&project, "prior-b")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(parent_issue_before["state"], "open");
+    insta::assert_snapshot!(
+        record_status_on_board(&project.github, "acme", 1, &parent_node),
+        @"active"
+    );
+    let mut initial_subs = project.github.sub_issues(REPOSITORY, parent_num).unwrap();
+    initial_subs.sort();
+    let mut expected_subs = vec![child_a_num, child_b_num];
+    expected_subs.sort();
+    assert_eq!(initial_subs, expected_subs);
+
+    // Deliver both children locally, then restore the parent row to its saved
+    // prior-version open state and settled reflection without touching children.
+    project.ok(["deliver", "prior-a", "--commit", &head]);
+    project.ok(["deliver", "prior-b", "--commit", &head]);
+    {
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            project.env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE todos SET status = 'structural_holder', revision = ?2 WHERE id = ?1",
+            instrukt_core::state_db::rusqlite::params![parent_id, parent_rev_before as i64],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE reflections SET pending = 0, remote_revision = ?2 WHERE todo_id = ?1",
+            instrukt_core::state_db::rusqlite::params![parent_id, parent_rev_before as i64],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        show_json(&project, "prior-group")["record"]["status"],
+        "structural_holder"
+    );
+
+    // Next ordinary runner pass converges the already-finished group without
+    // another local edit.
+    tick_at(&mut project, at(5));
+
+    let parent_after = show_json(&project, &parent_addr);
+    assert_eq!(parent_after["record"]["status"], "delivered");
+    assert_eq!(
+        parent_after["record"]["revision"].as_u64().unwrap(),
+        parent_rev_before + 1
+    );
+    let parent_issue_after = issue_by_title(&project, "prior-group");
+    assert_eq!(parent_issue_after["state"], "closed");
+    assert_eq!(parent_issue_after["state_reason"], "completed");
+    assert!(issue_label_set(&parent_issue_after).contains("status:delivered"));
+    insta::assert_snapshot!(
+        record_status_on_board(&project.github, "acme", 1, &parent_node),
+        @"delivered"
+    );
+    let mut retained_subs = project.github.sub_issues(REPOSITORY, parent_num).unwrap();
+    retained_subs.sort();
+    assert_eq!(retained_subs, expected_subs);
+    let child_a_after = issue_by_title(&project, "prior-a");
+    assert_eq!(child_a_after["state"], "closed");
+    assert_eq!(child_a_after["state_reason"], "completed");
+    let child_b_after = issue_by_title(&project, "prior-b");
+    assert_eq!(child_b_after["state"], "closed");
+    assert_eq!(child_b_after["state_reason"], "completed");
+
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", &parent_addr])),
+        @"reflection: reflected to GitHub"
+    );
+
+    // Once converged, an idle sweep performs zero charged and zero HTTP calls
+    // and leaves the group's revision stable.
+    let prior_settled_rev = show_json(&project, &parent_addr)["record"]["revision"]
+        .as_u64()
+        .unwrap();
+    let charged_before = charged_github_calls_at(&mut project, at(10));
+    let reqs_before = project.github.requests().unwrap().len();
+
+    tick_at(&mut project, at(15));
+
+    assert_eq!(
+        charged_github_calls_at(&mut project, at(15)),
+        charged_before,
+        "idle sweep after group convergence must charge zero GitHub calls"
+    );
+    assert_eq!(
+        project.github.requests().unwrap().len(),
+        reqs_before,
+        "idle sweep after group convergence must issue zero HTTP requests"
+    );
+    assert_eq!(
+        show_json(&project, &parent_addr)["record"]["revision"]
+            .as_u64()
+            .unwrap(),
+        prior_settled_rev
+    );
+}

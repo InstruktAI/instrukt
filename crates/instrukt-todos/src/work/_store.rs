@@ -388,6 +388,18 @@ pub(crate) struct Store {
     project: ProjectSlug,
 }
 
+/// SQL predicate matching `_graph::is_completed_holder` for a `todos` row
+/// aliased as `t`: `Delivered` with at least one retained counted member
+/// (`!Removed`, matching `_graph::counts_as_member`).
+macro_rules! completed_holder_sql {
+    () => {
+        "(t.status = 'delivered' AND EXISTS (\
+            SELECT 1 FROM todos AS c \
+            WHERE c.project = t.project AND c.group_id = t.id AND c.status != 'removed'\
+         ))"
+    };
+}
+
 impl Store {
     pub fn new(home: &Home, project: &ProjectSlug) -> Self {
         Self {
@@ -458,23 +470,30 @@ impl Store {
             let sql = StateDbError::sqlite(path);
             let mut statement = conn
                 // Each arm starts from the listed values and reaches the
-                // matching rows by index; no other todo is visited.
-                .prepare_cached(
-                    "SELECT t.id FROM json_each(?3) AS r
-                     CROSS JOIN todos AS t ON t.branch = r.value
-                     WHERE t.project = ?1
-                     UNION
-                     SELECT t.id FROM json_each(?3) AS r
-                     CROSS JOIN session_bindings AS b ON b.branch = r.value
-                     CROSS JOIN todos AS t ON t.id = b.todo_id
-                     WHERE t.project = ?1
-                     UNION
-                     SELECT t.id FROM json_each(?2) AS r
-                     CROSS JOIN session_bindings AS b ON b.worktree = r.value
-                     CROSS JOIN todos AS t ON t.id = b.todo_id
-                     WHERE t.project = ?1
-                     ORDER BY 1",
-                )
+                // matching rows by index; no other todo is visited. Completed
+                // structural holders stay outside workspace reclamation even
+                // in delivered history (`todos`).
+                .prepare_cached(concat!(
+                    "SELECT matched.id FROM (\
+                         SELECT t.id FROM json_each(?3) AS r \
+                         CROSS JOIN todos AS t ON t.branch = r.value \
+                         WHERE t.project = ?1 \
+                         UNION \
+                         SELECT t.id FROM json_each(?3) AS r \
+                         CROSS JOIN session_bindings AS b ON b.branch = r.value \
+                         CROSS JOIN todos AS t ON t.id = b.todo_id \
+                         WHERE t.project = ?1 \
+                         UNION \
+                         SELECT t.id FROM json_each(?2) AS r \
+                         CROSS JOIN session_bindings AS b ON b.worktree = r.value \
+                         CROSS JOIN todos AS t ON t.id = b.todo_id \
+                         WHERE t.project = ?1\
+                     ) AS matched \
+                     JOIN todos AS t ON t.id = matched.id \
+                     WHERE NOT ",
+                    completed_holder_sql!(),
+                    " ORDER BY 1",
+                ))
                 .map_err(&sql)?;
             let ids = statement
                 .query_map(params![project.as_str(), worktrees, branches], |row| {
@@ -637,21 +656,24 @@ impl Store {
         })
     }
 
-    /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
-    /// records `worktree` (compared canonically) in its session bindings.
+    /// Whether any `active`, `iceboxed`, or genuinely `delivered` todo (never
+    /// a completed structural holder) of this project records `worktree`
+    /// (compared canonically) in its session bindings.
     /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
     pub fn owns_worktree(&self, worktree: &Path) -> Result<bool, WorkError> {
         let target = instrukt_core::git::canonical_path(worktree);
         self.read(false, |conn, path, project| {
             let sql = StateDbError::sqlite(path);
             let mut stmt = conn
-                .prepare_cached(
-                    "SELECT sb.worktree FROM session_bindings AS sb
-                     JOIN todos AS t ON t.id = sb.todo_id
-                     WHERE t.project = ?1
-                       AND t.status IN ('active', 'iceboxed', 'delivered')
-                       AND sb.worktree IS NOT NULL",
-                )
+                .prepare_cached(concat!(
+                    "SELECT sb.worktree FROM session_bindings AS sb \
+                     JOIN todos AS t ON t.id = sb.todo_id \
+                     WHERE t.project = ?1 \
+                       AND t.status IN ('active', 'iceboxed', 'delivered') \
+                       AND NOT ",
+                    completed_holder_sql!(),
+                    " AND sb.worktree IS NOT NULL",
+                ))
                 .map_err(&sql)?;
             let rows = stmt
                 .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
@@ -666,31 +688,60 @@ impl Store {
         })
     }
 
-    /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
-    /// owns `branch` on its todo row or in its session bindings.
+    /// Whether any `active`, `iceboxed`, or genuinely `delivered` todo (never
+    /// a completed structural holder) of this project owns `branch` on its
+    /// todo row or in its session bindings.
     /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
     pub fn owns_branch(&self, branch: &str) -> Result<bool, WorkError> {
         self.read(false, |conn, path, project| {
             let sql = StateDbError::sqlite(path);
             let found: Option<i64> = conn
                 .query_row(
-                    "SELECT 1 FROM todos
-                     WHERE project = ?1
-                       AND status IN ('active', 'iceboxed', 'delivered')
-                       AND branch = ?2
-                     UNION ALL
-                     SELECT 1 FROM session_bindings AS sb
-                     JOIN todos AS t ON t.id = sb.todo_id
-                     WHERE t.project = ?1
-                       AND t.status IN ('active', 'iceboxed', 'delivered')
-                       AND sb.branch = ?2
-                     LIMIT 1",
+                    concat!(
+                        "SELECT 1 FROM (\
+                             SELECT id FROM todos WHERE project = ?1 AND branch = ?2 \
+                             UNION ALL \
+                             SELECT todo_id AS id FROM session_bindings WHERE branch = ?2\
+                         ) AS m \
+                         JOIN todos AS t ON t.id = m.id \
+                         WHERE t.project = ?1 \
+                           AND t.status IN ('active', 'iceboxed', 'delivered') \
+                           AND NOT ",
+                        completed_holder_sql!(),
+                        " LIMIT 1",
+                    ),
                     params![project.as_str(), branch],
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(&sql)?;
             Ok(found.is_some())
+        })
+    }
+
+    /// The stored row of `id` when it is genuinely delivered work eligible for
+    /// delivered-workspace release: `Delivered` and not a completed structural
+    /// holder (`todos`, "Parking, withdrawal and delivery").
+    pub fn reclaimable_delivered(&self, id: &TodoId) -> Result<Option<LocalItem>, WorkError> {
+        self.read(None, |conn, path, project| {
+            let eligible: bool = conn
+                .query_row(
+                    concat!(
+                        "SELECT EXISTS (\
+                             SELECT 1 FROM todos AS t \
+                             WHERE t.project = ?1 AND t.id = ?2 AND t.status = 'delivered' \
+                               AND NOT ",
+                        completed_holder_sql!(),
+                        ")",
+                    ),
+                    params![project.as_str(), id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(StateDbError::sqlite(path))?;
+            if !eligible {
+                return Ok(None);
+            }
+            load_own(conn, path, project, id)
         })
     }
 
@@ -979,9 +1030,9 @@ impl Store {
         branch: Option<ReleasedBranch>,
         worktrees: Vec<PathBuf>,
     ) -> Result<Completed, WorkError> {
-        self.write(|tx, path, project| {
+        let (outcome, completed_holders) = self.write(|tx, path, project| {
             let Some(mut live) = load_own(tx, path, project, id)? else {
-                return Ok(Completed::Gone);
+                return Ok((Completed::Gone, Vec::new()));
             };
             tx.execute(
                 "DELETE FROM withdrawal_intents WHERE todo_id = ?1",
@@ -993,7 +1044,10 @@ impl Store {
             // the next pull, so that pull reads it unconditionally.
             forget_etag(tx, path, project, id)?;
             if !live.record.is_live() {
-                return Ok(Completed::NotLive(Box::new(written(tx, path, id)?)));
+                return Ok((
+                    Completed::NotLive(Box::new(written(tx, path, id)?)),
+                    Vec::new(),
+                ));
             }
             let before = live.record.clone();
             live.reflection.etag = None;
@@ -1002,17 +1056,83 @@ impl Store {
             live.reflection.pending = true;
             save_in(tx, path, &live)?;
             super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, id.as_str())?;
+            let completed_holders = if let Some(parent) = &before.group {
+                let nodes = load_project_nodes(tx, path, project)?;
+                complete_holders_in_tx(
+                    tx,
+                    path,
+                    project,
+                    &nodes,
+                    Some(std::slice::from_ref(&parent.id)),
+                    &[],
+                )?
+            } else {
+                Vec::new()
+            };
             fleet_record(
                 tx,
                 path,
                 project,
                 &self.home,
                 at,
-                [(Some(&before), &live.record)],
+                std::iter::once((Some(&before), &live.record)).chain(
+                    completed_holders
+                        .iter()
+                        .map(|(prior, after)| (Some(prior), &after.record)),
+                ),
             )?;
-            Ok(Completed::Withdrawn(Box::new(written(tx, path, id)?)))
-        })
+            let holders = completed_holders.into_iter().map(|(_, row)| row).collect();
+            Ok((
+                Completed::Withdrawn(Box::new(written(tx, path, id)?)),
+                holders,
+            ))
+        })?;
+        for holder in &completed_holders {
+            log_completed_holder(holder);
+        }
+        Ok(outcome)
     }
+
+    /// Re-evaluates all open structural holders of the project inside one
+    /// short writer transaction and transitions every qualifying non-protected
+    /// holder to `Delivered` (`dependencies-and-holds`, catch-up on runner pass).
+    pub fn complete_qualifying_holders(&self, now: Timestamp) -> Result<Vec<LocalItem>, WorkError> {
+        let completed = self.write(|tx, path, project| {
+            let nodes = load_project_nodes(tx, path, project)?;
+            let completed = complete_holders_in_tx(tx, path, project, &nodes, None, &[])?;
+            if !completed.is_empty() {
+                fleet_record(
+                    tx,
+                    path,
+                    project,
+                    &self.home,
+                    now,
+                    completed
+                        .iter()
+                        .map(|(prior, after)| (Some(prior), &after.record)),
+                )?;
+            }
+            Ok(completed.into_iter().map(|(_, row)| row).collect())
+        })?;
+        for holder in &completed {
+            log_completed_holder(holder);
+        }
+        Ok(completed)
+    }
+}
+
+/// Emits the standard `work_recorded` observability record after a holder
+/// completion transaction commits.
+pub(crate) fn log_completed_holder(item: &LocalItem) {
+    tracing::info!(
+        event = "work_recorded",
+        change = "completed_holder",
+        project = %item.record.project,
+        todo = %item.record.slug,
+        id = %item.record.id,
+        revision = item.record.revision,
+        "work record changed"
+    );
 }
 
 /// Commits the local change `mine` inside `tx`, computed from `base`, the
@@ -1082,51 +1202,165 @@ pub(crate) fn admit(
     })
 }
 
+/// Compact project row for waiting-graph and group-completion checks inside a
+/// transaction.
+pub(crate) struct ProjectNode {
+    pub id: TodoId,
+    pub slug: TodoSlug,
+    pub status: TodoStatus,
+    pub group: Option<TodoId>,
+}
+
+impl ProjectNode {
+    pub(crate) fn as_group_node(&self) -> super::_graph::GroupNode {
+        super::_graph::GroupNode {
+            id: self.id.clone(),
+            status: self.status,
+            group: self.group.clone(),
+        }
+    }
+}
+
+/// Compact project rows (`id`, `slug`, `status`, `group_id`) as `tx` holds
+/// them, in identity order.
+pub(crate) fn load_project_nodes(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<Vec<ProjectNode>, WorkError> {
+    let sql = StateDbError::sqlite(path);
+    let mut rows = tx
+        .prepare("SELECT id, slug, status, group_id FROM todos WHERE project = ?1 ORDER BY id")
+        .map_err(&sql)?;
+    let found = rows
+        .query_map(params![project.as_str()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(&sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(&sql)?;
+    let mut nodes = Vec::with_capacity(found.len());
+    for (id, slug, status, group) in found {
+        nodes.push(ProjectNode {
+            id: TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity"))?,
+            slug: TodoSlug::parse(&slug).map_err(|e| invalid(path, e.to_string()))?,
+            status: value_of::<TodoStatus>(path, &status)?,
+            group: group
+                .map(|g| TodoId::parse(&g).ok_or_else(|| invalid(path, "a todo identity")))
+                .transpose()?,
+        });
+    }
+    Ok(nodes)
+}
+
+/// Every todo identity of `project` with an open withdrawal intent in `tx`.
+pub(crate) fn load_withdrawing_ids(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<std::collections::BTreeSet<TodoId>, WorkError> {
+    let sql = StateDbError::sqlite(path);
+    let mut stmt = tx
+        .prepare(
+            "SELECT w.todo_id FROM withdrawal_intents w
+             JOIN todos t ON t.id = w.todo_id
+             WHERE t.project = ?1",
+        )
+        .map_err(&sql)?;
+    let ids = stmt
+        .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
+        .map_err(&sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(&sql)?;
+    ids.into_iter()
+        .map(|id| TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity")))
+        .collect()
+}
+
+/// Completes qualifying structural holders of `project` inside `tx` using the
+/// already-loaded compact `nodes`: when `seeds` is `Some`, only holders on the
+/// upward group chains of `seeds` are considered; when `None`, every open
+/// holder in the project is evaluated.
+///
+/// Holders in `already_advanced` had their revision bumped by the enclosing
+/// command and transition to `Delivered` without a second revision bump.
+/// Returns `(before, written)` for each transitioned holder.
+pub(crate) fn complete_holders_in_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    project: &ProjectSlug,
+    nodes: &[ProjectNode],
+    seeds: Option<&[TodoId]>,
+    already_advanced: &[TodoId],
+) -> Result<Vec<(TodoRecord, LocalItem)>, WorkError> {
+    let group_nodes: Vec<super::_graph::GroupNode> =
+        nodes.iter().map(ProjectNode::as_group_node).collect();
+    let scope = seeds.map(|s| super::_graph::ancestor_chains(&group_nodes, s));
+    if scope
+        .as_ref()
+        .is_some_and(std::collections::BTreeSet::is_empty)
+    {
+        return Ok(Vec::new());
+    }
+    let protected = load_withdrawing_ids(tx, path, project)?;
+    let to_complete = super::_graph::completable_holders(&group_nodes, &protected, scope.as_ref());
+    if to_complete.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut completed = Vec::with_capacity(to_complete.len());
+    for holder_id in to_complete {
+        let Some(mut live) = load_own(tx, path, project, &holder_id)? else {
+            continue;
+        };
+        if live.record.status != TodoStatus::StructuralHolder {
+            continue;
+        }
+        let before = live.record.clone();
+        live.record.status = TodoStatus::Delivered;
+        if !already_advanced.contains(&holder_id) {
+            live.record.revision += 1;
+        }
+        live.reflection.pending = true;
+        save_in(tx, path, &live)?;
+        super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, holder_id.as_str())?;
+        let row = written(tx, path, &holder_id)?;
+        completed.push((before, row));
+    }
+    Ok(completed)
+}
+
 /// A cycle of waiting through one of `through` in `project`'s graph as
-/// `tx` holds it: every local row and every listing copy of a todo that is
-/// not one. The slugs from the todo back to itself; `None` when the graph
-/// is acyclic through each of them.
+/// `tx` holds it, reusing compact `project_nodes`. The slugs from the todo
+/// back to itself; `None` when the graph is acyclic through each of them.
 pub(crate) fn cycle_in(
     tx: &Transaction<'_>,
     path: &Path,
     project: &ProjectSlug,
+    project_nodes: &[ProjectNode],
     through: &[TodoId],
 ) -> Result<Option<Vec<TodoSlug>>, WorkError> {
     let sql = StateDbError::sqlite(path);
-    let mut nodes: Vec<WaitNode> = Vec::new();
+    let mut nodes: Vec<WaitNode> = project_nodes
+        .iter()
+        .map(|node| WaitNode {
+            id: node.id.clone(),
+            slug: node.slug.clone(),
+            after: Vec::new(),
+            group: node.group.clone(),
+            holder: node.status == TodoStatus::StructuralHolder,
+            live: matches!(
+                node.status,
+                TodoStatus::Active | TodoStatus::Iceboxed | TodoStatus::StructuralHolder
+            ),
+            local: true,
+        })
+        .collect();
     {
-        let mut rows = tx
-            .prepare("SELECT id, slug, status, group_id FROM todos WHERE project = ?1 ORDER BY id")
-            .map_err(&sql)?;
-        let found = rows
-            .query_map(params![project.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            })
-            .map_err(&sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(&sql)?;
-        for (id, slug, status, group) in found {
-            let status = value_of::<TodoStatus>(path, &status)?;
-            nodes.push(WaitNode {
-                id: TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity"))?,
-                slug: TodoSlug::parse(&slug).map_err(|e| invalid(path, e.to_string()))?,
-                after: Vec::new(),
-                group: group
-                    .map(|g| TodoId::parse(&g).ok_or_else(|| invalid(path, "a todo identity")))
-                    .transpose()?,
-                holder: status == TodoStatus::StructuralHolder,
-                live: matches!(
-                    status,
-                    TodoStatus::Active | TodoStatus::Iceboxed | TodoStatus::StructuralHolder
-                ),
-                local: true,
-            });
-        }
         let mut edges = tx
             .prepare(
                 "SELECT p.todo_id, p.prerequisite_id FROM prerequisites p

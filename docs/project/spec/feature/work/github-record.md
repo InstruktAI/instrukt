@@ -221,6 +221,13 @@ type retired `/instrukt approve` commands). Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
 
+The local group completion in
+`project/instrukt/spec/feature/work/dependencies-and-holds` reaches the
+holder's issue and board card through ordinary delivery reflection.
+The issue closes as completed and the card shows `delivered`. Each child
+keeps its own issue and delivery evidence. Neither a pull request merge
+nor the state of GitHub sub-issues determines local completion.
+
 **Kind and relationships.** A developer can filter issues by the
 organization's Issue Type matching the todo kind (`Feature`, `Change`,
 `Bug` or `Task`). When GitHub applies the type, reflection removes stale
@@ -987,6 +994,15 @@ And the issue retains its collaborator labels and has no kind label
 But when the organization lacks the matching type for another todo
 Then the developer can find that issue by its kind label
 And reflection of that todo completes
+```
+
+### UC-GR23: See a finished group on GitHub
+
+```gherkin
+Given a developer still sees an open group issue and an active board card for a group whose children were all delivered locally
+When ordinary reflection runs without another edit
+Then the group issue closes as completed and its card shows delivered
+And the developer can still follow the group's links to its children
 ```
 
 ## Known caveats

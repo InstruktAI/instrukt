@@ -37,7 +37,7 @@ use super::_model::{Binding, TodoId, TodoRecord};
 use super::_store::Store;
 use super::_worktrees::{self, Kept, Worktree, ref_tip, worktrees};
 use super::Work;
-use crate::evidence::{StampFact, TodoStatus};
+use crate::evidence::StampFact;
 
 /// The prefix of a delivered release's staging location beside a worktree.
 const STAGING_PREFIX: &str = ".instrukt-dr-";
@@ -89,9 +89,8 @@ impl WorktreeReclamation for Work {
         };
         let store = Store::new(self.home(), &project.slug);
         let record = store
-            .item(todo)?
+            .reclaimable_delivered(todo)?
             .map(|item| item.record)
-            .filter(|record| record.status == TodoStatus::Delivered)
             .ok_or_else(|| WorkError::refused(format!("{todo} is not a delivered todo here")))?;
         let mut release = Release {
             root: &project.root,
