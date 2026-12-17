@@ -1604,11 +1604,13 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     New descendants do not invalidate work in progress. A candidate that
     leaves canonical history, loses eligibility or ceases to be newer
     before replacement is discarded.
-  - Source, dependencies, tests and build outputs use private staging under
-    the existing transient staging contract. Reserve room above the machine
-    floor and monitor it through the attempt. Refuse or stop work on
-    insufficient or unknown headroom. Reap subprocesses and remove scratch
-    on exit, reclaiming abandoned staging under the lock after interruption.
+  - Source, dependencies, tests and build outputs use a private temporary
+    directory outside the live home, install directory and developer
+    checkout. Runner owns this scratch for one attempt. Loss costs a fresh
+    build. Reserve room above the machine floor and monitor it throughout.
+    Refuse or stop work on insufficient or unknown headroom. Reap children
+    and remove scratch on exit. After interruption reclaim only abandoned
+    runner staging under the self-update lock.
   - Run the host workspace tests and doctests with development identity
     and isolated application roots. Build the installable binary only from
     the same clean committed sources with locked dependencies. Keep live
