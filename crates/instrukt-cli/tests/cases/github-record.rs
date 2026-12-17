@@ -6875,8 +6875,9 @@ fn gone_prerequisite_target_settles_per_link_without_blocking_reflection() {
     project.env.set_env("INSTRUKT_NOW", &t0.to_string());
 
     project.create("gone-prereq", "change", "Prerequisite later deleted.");
-    project.create("ok-prereq", "change", "Healthy prerequisite.");
     tick_at(&mut project, t0);
+    project.create("ok-prereq", "change", "Healthy prerequisite.");
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(10));
     let gone_num = issue_by_title(&project, "gone-prereq")["number"]
         .as_u64()
         .unwrap();
