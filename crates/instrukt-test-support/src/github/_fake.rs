@@ -247,29 +247,6 @@ impl FakeGitHub {
         Ok(())
     }
 
-    /// Seeds a parent/sub-issue relationship out of band.
-    pub fn seed_sub_issue(&self, repo: &str, parent: u64, child: u64) -> Result<()> {
-        let mut state = self.lock()?;
-        let r = state.repo(repo)?;
-        if !r.issues.contains_key(&parent) || !r.issues.contains_key(&child) {
-            return Err(FixtureError::Invalid("seed_sub_issue: missing issue"));
-        }
-        if let Some(old_parent) = r.issues[&child].parent
-            && let Some(old) = r.issues.get_mut(&old_parent)
-        {
-            old.sub_issues.retain(|c| *c != child);
-        }
-        if let Some(c) = r.issues.get_mut(&child) {
-            c.parent = Some(parent);
-        }
-        if let Some(p) = r.issues.get_mut(&parent)
-            && !p.sub_issues.contains(&child)
-        {
-            p.sub_issues.push(child);
-        }
-        Ok(())
-    }
-
     /// The login the client's own writes are attributed to.
     pub fn set_login(&self, login: &str) -> Result<&Self> {
         self.lock()?.login = login.to_owned();
