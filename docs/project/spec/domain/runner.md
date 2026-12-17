@@ -758,6 +758,17 @@ comparisons, model calls and outstanding reads stay in memory
 (`sdlc/policy/state-storage`).
 <!-- /planned:outside-pr-intake -->
 
+<!-- planned:outside-pr-intake -->
+#### Worktree placement on pickup
+
+The runner carries work's selected base and resolution mode through
+keyed start and recovery. It accepts a new placement only on runtime's
+verification of the requested starting point
+(`project/instrukt/spec/domain/runtime`). A replay before acceptance
+uses the captured placement. A successor attaching the accepted worktree
+uses its current state (`project/instrukt/spec/feature/runner/session-continuity`).
+<!-- /planned:outside-pr-intake -->
+
 #### Runner invocation
 
 - **Root entity:** The current invocation.

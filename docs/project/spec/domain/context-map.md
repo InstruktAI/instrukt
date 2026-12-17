@@ -178,6 +178,8 @@ The outside contribution path composes through the review gate in
 | work → runner | Customer / Supplier | GitHub identity, readiness, publication, source disposition and decision admission |
 | runner → work | Published language | Current contribution comparison and offer identity |
 | work → workflow | Customer / Supplier | Adopted head and attributed intent in the todo record |
+| work → runner | Customer / Supplier | Initial worktree base and resolution mode in the reservation |
+| runtime → runner | Customer / Supplier | Exact local commit placement and verification for a new worktree |
 <!-- /planned:outside-pr-intake -->
 
 The commit-time review-routing choice adds one crossing, whether or not the

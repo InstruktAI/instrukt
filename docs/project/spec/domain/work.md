@@ -370,9 +370,11 @@ intent and immutable Git starting point in one local transaction
 (`project/instrukt/spec/feature/work/contribution-adoption`). The work
 record separates the contributor's material from the owner's authorization.
 
-The initial workspace is based on the adopted commit itself. Work keeps
-the Git objects reachable until the todo's own workspace takes custody.
-An unavailable or conflicting starting point leaves placement unresolved.
+For both automatic and deliberate entry, work selects local commit
+placement (`project/instrukt/spec/domain/runtime`) with the adopted
+head as the starting point. It retains that choice in the reservation
+and keeps the Git objects reachable until placement is confirmed.
+
 The source pull request remains distinct from the todo's reflected pull
 request, including when both name the same commit. Work reflects the
 decision and delivery to the source from its record. Only the todo's own
