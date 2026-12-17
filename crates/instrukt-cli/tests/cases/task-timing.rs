@@ -661,15 +661,37 @@ fn confirmed_command_rejection_rotates_command_id_and_delivers_original_occurren
 #[test]
 fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
     let mut project = Tracked::new(true);
-    let preparer = project.authorized_task_in("unscheduled-report", None, &[]);
+    let slug = "unscheduled-report";
+    project.todo([
+        "create",
+        slug,
+        "Post the weekly status summary.",
+        "--kind",
+        "task",
+        "--approved",
+    ]);
+    // Preparation pickup binds the todo-orchestrator driver before a plan exists;
+    // unclaiming releases that Driver binding so the authorized Task occurrence
+    // later continues the same session in place.
+    project.tick_at("2030-01-06T08:00:00Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let preparer = project.rt.native_id("s1");
+    let plan = "Collect the week's merged work and post a summary.";
+    project.todo_as(&preparer, ["artifacts", "write", slug, "task-plan", plan]);
+    project.todo_as(&preparer, ["update", slug, "--unclaim"]);
+    project
+        .rt
+        .fake()
+        .settle_at(&preparer, "2030-01-06T08:05:00Z");
     assert!(project.rt.fake().settled(&preparer));
+    project.todo(["stamp", slug, "--task-approved", "--by", "human"]);
 
     // First eligible pickup wakes the settled preparing conversation in place.
     project.tick_at("2030-01-06T09:00:20Z");
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
     assert_eq!(project.rt.sent_count(&preparer), 1);
     insta::assert_snapshot!(
-        redact_wake(&project, "unscheduled-report", &project.rt.sent(&preparer, 1)),
+        redact_wake(&project, slug, &project.rt.sent(&preparer, 1)),
         @"
     [Instrukt Assignment]
     Run `instrukt docs get acme/procedure/prepare-task --closure` and execute that procedure.
@@ -685,25 +707,34 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
     "
     );
     let shown: serde_json::Value =
-        serde_json::from_str(&project.todo(["show", "unscheduled-report", "--json"])).unwrap();
+        serde_json::from_str(&project.todo(["show", slug, "--json"])).unwrap();
     assert_eq!(
         shown["ledger"]["claim_session"].as_str(),
         Some(format!("t3:{preparer}").as_str())
     );
     assert_eq!(
-        task_firing_occurrences(&project, "unscheduled-report"),
+        task_firing_occurrences(&project, slug),
+        vec!["2030-01-06T09:00:20Z"]
+    );
+
+    // Repeated pickup before outcome must neither launch another thread nor resend.
+    project.tick_at("2030-01-06T09:02:20Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(project.rt.sent_count(&preparer), 1);
+    assert_eq!(
+        task_firing_occurrences(&project, slug),
         vec!["2030-01-06T09:00:20Z"]
     );
 
     let todo_id = shown["record"]["id"].as_str().unwrap().to_owned();
-    let delivered_ref = format!("unscheduled-report@{todo_id}");
-    // Recording success delivers the one-off task with no repository commit.
-    project.todo_in_session(
-        &preparer,
-        ["stamp", "unscheduled-report", "--task-outcome", "success"],
-    );
-    let delivered: serde_json::Value =
-        serde_json::from_str(&project.todo(["show", &delivered_ref, "--json"])).unwrap();
+    let delivered_ref = format!("{slug}@{todo_id}");
+    // Recording success from the active Task session delivers the one-off task
+    // with no repository commit, and the same session resolves after release too.
+    project.todo_in_session(&preparer, ["stamp", slug, "--task-outcome", "success"]);
+    let delivered: serde_json::Value = serde_json::from_str(
+        &project.todo_in_session(&preparer, ["show", &delivered_ref, "--json"]),
+    )
+    .unwrap();
     assert_eq!(delivered["record"]["status"], "delivered");
     assert!(delivered["ledger"]["delivery_commit"].is_null());
     assert_eq!(delivered["ledger"]["claimed"], false);
