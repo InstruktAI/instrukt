@@ -10,7 +10,7 @@
 
 use instrukt_core::ids::{CommitSha, ComparisonDigest, OfferId, ProjectSlug};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::_read_heads::ReadSubjectKind;
@@ -20,6 +20,16 @@ use crate::interfaces::{CheckRunConclusion, CheckRunStatus};
 /// Prefix for per-SHA published check-run records stored in `read_heads` under
 /// [`ReadSubjectKind::Contribution`].
 pub(crate) const CONTRIBUTION_CHECK_KEY_PREFIX: &str = "check:";
+
+/// Retention window for per-SHA check records after a SHA is last seen as an
+/// observed head (`project/instrukt/spec/feature/work/state-database`).
+pub(crate) const CONTRIBUTION_CHECK_RETENTION: SignedDuration = SignedDuration::from_hours(30 * 24);
+
+/// Whether a per-SHA check record's `last_seen_at` is strictly older than the
+/// 30-day retention bound relative to `now`.
+pub(crate) fn check_record_expired(last_seen_at: Timestamp, now: Timestamp) -> bool {
+    now.duration_since(last_seen_at) > CONTRIBUTION_CHECK_RETENTION
+}
 
 /// Returns the `read_heads.subject_key` for one source PR's comparison and
 /// publication coordinates.
@@ -59,7 +69,7 @@ pub(crate) struct PublishedContributionCheck {
     pub(crate) repository: String,
     pub(crate) head_sha: CommitSha,
     pub(crate) state: PublishedCheckState,
-    pub(crate) updated_at: Timestamp,
+    pub(crate) last_seen_at: Timestamp,
 }
 
 impl PublishedContributionCheck {
@@ -351,7 +361,7 @@ fn decode_check_row(
     coords_json: &str,
 ) -> Result<PublishedContributionCheck, StateError> {
     let head_sha = CommitSha::parse(head_raw).map_err(|e| invalid(path, e))?;
-    let updated_at = observed_raw
+    let last_seen_at = observed_raw
         .parse::<Timestamp>()
         .map_err(|e| invalid(path, e))?;
     let coords: StoredCheckCoordinates =
@@ -361,7 +371,7 @@ fn decode_check_row(
         repository: coords.repository,
         head_sha,
         state: coords.state,
-        updated_at,
+        last_seen_at,
     })
 }
 
@@ -439,11 +449,71 @@ pub(crate) fn upsert_contribution_check(
                 ReadSubjectKind::Contribution.as_str(),
                 key,
                 record.head_sha.as_str(),
-                record.updated_at.to_string(),
+                record.last_seen_at.to_string(),
                 coords_json,
             ],
         )
         .map_err(&on_sql)?;
         Ok(())
     })
+}
+
+/// Refreshes `observed_at` (`last_seen_at`) in one short writer transaction for
+/// every currently observed per-SHA check record so the 30-day retention window
+/// is measured from when each SHA was last seen as an observed head.
+pub(crate) fn touch_contribution_checks_last_seen(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    repository: &str,
+    shas: &[CommitSha],
+    now: Timestamp,
+) -> Result<(), StateError> {
+    if shas.is_empty() {
+        return Ok(());
+    }
+    let observed_at = now.to_string();
+    state.write(|tx| {
+        let path = db_path(tx);
+        let on_sql = sql(&path);
+        let mut stmt = tx
+            .prepare(
+                "UPDATE read_heads
+                 SET observed_at = ?4
+                 WHERE project = ?1 AND subject_kind = ?2 AND subject_key = ?3",
+            )
+            .map_err(&on_sql)?;
+        for sha in shas {
+            let key = contribution_check_key(repository, sha);
+            stmt.execute(params![
+                project.as_str(),
+                ReadSubjectKind::Contribution.as_str(),
+                key,
+                &observed_at,
+            ])
+            .map_err(&on_sql)?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_record_at_exact_thirty_day_bound_is_retained() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let last_seen: Timestamp = "2026-12-17T10:00:00Z".parse()?;
+        let at_bound = last_seen + CONTRIBUTION_CHECK_RETENTION;
+        assert!(!check_record_expired(last_seen, at_bound));
+        Ok(())
+    }
+
+    #[test]
+    fn check_record_past_thirty_day_bound_is_expired() -> Result<(), Box<dyn std::error::Error>> {
+        let last_seen: Timestamp = "2026-12-17T10:00:00Z".parse()?;
+        let past_bound = last_seen + CONTRIBUTION_CHECK_RETENTION + SignedDuration::from_secs(1);
+        assert!(check_record_expired(last_seen, past_bound));
+        Ok(())
+    }
 }

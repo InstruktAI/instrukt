@@ -502,7 +502,7 @@ fn save_confirmed_check(
             title: desired.title.clone(),
             summary: desired.summary.clone(),
         },
-        updated_at: ctx.now,
+        last_seen_at: ctx.now,
     };
     if let Err(error) = upsert_contribution_check(ctx.state, &record) {
         tracing::warn!(
@@ -523,7 +523,7 @@ fn save_uncertain_check(ctx: &mut CheckPublishContext<'_>, sha: &CommitSha) {
         repository: ctx.repository.to_owned(),
         head_sha: sha.clone(),
         state: PublishedCheckState::Uncertain,
-        updated_at: ctx.now,
+        last_seen_at: ctx.now,
     };
     if let Err(error) = upsert_contribution_check(ctx.state, &record) {
         tracing::warn!(
@@ -769,7 +769,7 @@ mod tests {
                 title: desired.title.clone(),
                 summary: desired.summary.clone(),
             },
-            updated_at: "2026-12-17T10:00:00Z".parse()?,
+            last_seen_at: "2026-12-17T10:00:00Z".parse()?,
         })
     }
 
@@ -816,7 +816,7 @@ mod tests {
             repository: "acme/demo".into(),
             head_sha: CommitSha::parse(&"a".repeat(40))?,
             state: PublishedCheckState::Uncertain,
-            updated_at: "2026-12-17T10:00:00Z".parse()?,
+            last_seen_at: "2026-12-17T10:00:00Z".parse()?,
         };
         assert_eq!(
             decide_check_action(Some(&uncertain), None, &desired, false),

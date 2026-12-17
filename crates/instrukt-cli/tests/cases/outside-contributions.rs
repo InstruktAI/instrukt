@@ -731,3 +731,193 @@ fn lost_check_creation_outcome_recovers_existing_run_without_duplicate() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn close_and_reopen_without_push_reuses_existing_check_run_without_listing() -> TestResult {
+    let mut project = ContributionProject::opted_in(true, 500)?;
+
+    let (pr_number, head) = project.open_outside_pr(
+        "outside-close-reopen",
+        &[("src.txt", "baseline line\nclose reopen fix\n")],
+        "feat: close reopen fix",
+        "Close and reopen test",
+        "## Problem\nFixes an issue.\n\n## Verification\n<!-- TODO -->\n",
+        "outsider-reopen",
+    )?;
+
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse()?;
+    project.tick_at(t0);
+
+    let runs0 = project.github.check_runs_for(REPOSITORY, &head)?;
+    assert_eq!(runs0.len(), 1);
+    let original_id = runs0[0]["id"].as_u64().ok_or("missing original check id")?;
+    assert_eq!(runs0[0]["conclusion"].as_str(), Some("failure"));
+
+    // Close the PR (leaves the open listing), then reopen without pushing and
+    // fix the missing verification section within 30 days.
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_number, |view| view.closed = true)?;
+    let t1 = t0 + jiff::SignedDuration::from_hours(24);
+    project.tick_at(t1);
+
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_number, |view| view.closed = false)?;
+    project.github.set_issue_body(
+        REPOSITORY,
+        pr_number,
+        "## Problem\nFixes an issue.\n\n## Verification\nRan unit tests.\n",
+    )?;
+    let t2 = t1 + jiff::SignedDuration::from_hours(24);
+    project.tick_at(t2);
+
+    let runs2 = project.github.check_runs_for(REPOSITORY, &head)?;
+    assert_eq!(
+        runs2.len(),
+        1,
+        "reopening a PR without pushing within 30 days must update its existing check run in place"
+    );
+    assert_eq!(runs2[0]["id"].as_u64(), Some(original_id));
+    assert_eq!(runs2[0]["conclusion"].as_str(), Some("success"));
+
+    let check_lists = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.path.contains(&format!("/commits/{head}/check-runs")))
+        .count();
+    assert_eq!(
+        check_lists, 0,
+        "close and reopen within 30 days must reuse the retained check record with zero check-runs listings"
+    );
+    Ok(())
+}
+
+#[test]
+fn force_push_back_to_earlier_sha_reuses_existing_check_run_without_listing() -> TestResult {
+    let mut project = ContributionProject::opted_in(true, 500)?;
+
+    let (pr_number, head1) = project.open_outside_pr(
+        "outside-force-back",
+        &[("src.txt", "baseline line\nfirst head\n")],
+        "feat: first head",
+        "Force-push back test",
+        "## Problem\nFixes an issue.\n\n## Verification\n<!-- TODO -->\n",
+        "outsider-force",
+    )?;
+
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse()?;
+    project.tick_at(t0);
+
+    let runs_head1_0 = project.github.check_runs_for(REPOSITORY, &head1)?;
+    assert_eq!(runs_head1_0.len(), 1);
+    let head1_run_id = runs_head1_0[0]["id"]
+        .as_u64()
+        .ok_or("missing head1 check id")?;
+    assert_eq!(runs_head1_0[0]["conclusion"].as_str(), Some("failure"));
+
+    // Move PR to a different head2 so head1 leaves the open listing.
+    let head2 = project.push_replacement_head(
+        pr_number,
+        "outside-force-back",
+        &[("src.txt", "baseline line\nsecond head\n")],
+        "feat: second head",
+        "## Problem\nFixes an issue.\n\n## Verification\n<!-- TODO -->\n",
+    )?;
+    assert_ne!(head1, head2);
+    let t1 = t0 + jiff::SignedDuration::from_hours(24);
+    project.tick_at(t1);
+    assert_eq!(project.github.check_runs_for(REPOSITORY, &head2)?.len(), 1);
+
+    // Force-push back to head1 within 30 days with a passing description.
+    project
+        .github
+        .set_branch(REPOSITORY, "outside-force-back", &head1)?;
+    project.github.set_issue_body(
+        REPOSITORY,
+        pr_number,
+        "## Problem\nFixes an issue.\n\n## Verification\nRan unit tests.\n",
+    )?;
+    let refspec = format!("{head1}:refs/pull/{pr_number}/head");
+    project
+        .repo
+        .git(["push", "--quiet", "--force", "origin", &refspec]);
+    let t2 = t1 + jiff::SignedDuration::from_hours(24);
+    project.tick_at(t2);
+
+    let runs_head1_2 = project.github.check_runs_for(REPOSITORY, &head1)?;
+    assert_eq!(
+        runs_head1_2.len(),
+        1,
+        "force-pushing back to an earlier SHA within 30 days must update its existing check run in place"
+    );
+    assert_eq!(runs_head1_2[0]["id"].as_u64(), Some(head1_run_id));
+    assert_eq!(runs_head1_2[0]["conclusion"].as_str(), Some("success"));
+
+    let check_lists = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.path.contains(&format!("/commits/{head1}/check-runs")))
+        .count();
+    assert_eq!(
+        check_lists, 0,
+        "force-pushing back to head1 within 30 days must reuse its retained check record with zero check-runs listings"
+    );
+    Ok(())
+}
+
+#[test]
+fn check_record_older_than_thirty_days_unseen_is_pruned() -> TestResult {
+    let mut project = ContributionProject::opted_in(true, 500)?;
+
+    let (pr_number, head) = project.open_outside_pr(
+        "outside-prune-expiry",
+        &[("src.txt", "baseline line\nexpiry test\n")],
+        "feat: expiry test",
+        "Check record retention expiry test",
+        "## Problem\nFixes an issue.\n\n## Verification\n<!-- TODO -->\n",
+        "outsider-expiry",
+    )?;
+
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse()?;
+    project.tick_at(t0);
+
+    let check_key = format!("check:{REPOSITORY}:{head}");
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let has_check_row = || -> Result<bool, Box<dyn std::error::Error>> {
+        let db = instrukt_core::state_db::StateRead::open(&home)?.ok_or("missing state db")?;
+        let count: i64 = db.conn().query_row(
+            "SELECT COUNT(*) FROM read_heads
+             WHERE subject_kind = 'contribution' AND subject_key = ?1",
+            [check_key.as_str()],
+            |r| r.get(0),
+        )?;
+        Ok(count == 1)
+    };
+    assert!(
+        has_check_row()?,
+        "initial check publication must persist its check record"
+    );
+
+    // Close the PR and advance 29 days: record must still be retained.
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_number, |view| view.closed = true)?;
+    let t1 = t0 + jiff::SignedDuration::from_hours(29 * 24);
+    project.tick_at(t1);
+    assert!(
+        has_check_row()?,
+        "check record unseen for 29 days must remain retained"
+    );
+
+    // Advance past 30 days since head was last seen (30 days + 1 hour): record must be pruned.
+    let t2 = t0 + jiff::SignedDuration::from_hours(30 * 24 + 1);
+    project.tick_at(t2);
+    assert!(
+        !has_check_row()?,
+        "check record unseen for more than 30 days must be pruned"
+    );
+    Ok(())
+}

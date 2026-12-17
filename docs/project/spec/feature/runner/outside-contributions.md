@@ -93,6 +93,14 @@ head passes independently.
 Outstanding comparisons prevent success. With no applicable comparison
 a project head receives a neutral result. The host being down leaves
 the result expected or unfinished.
+
+The runner records the check run it published per repository and head SHA,
+tracking when each SHA was last seen as an observed head, and prunes a check
+record only once more than 30 days have passed since that SHA was last seen.
+A head returning within 30 days (including after draft, close and reopen
+without a push, or a force-push back to an earlier SHA) updates its recorded
+run in place without listing check runs; a SHA returning after its record was
+pruned past 30 days may receive a second run, costing one creation.
 <!-- /planned:outside-pr-intake -->
 
 ### Stages of a head

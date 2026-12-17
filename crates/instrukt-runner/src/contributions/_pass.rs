@@ -22,10 +22,11 @@ use crate::review::PullObservation;
 use crate::runner::{Considered, RoundTrigger, RunnerContext};
 use crate::state::{
     ContributionObservationRecord, PublishedCheckState, PublishedContributionCheck,
-    ReadSubjectKind, RunnerState, contribution_check_key, contribution_observation_key,
-    delete_contribution_observation, load_project_contribution_checks,
-    load_project_contribution_observations, load_read_heads, prune_read_heads,
-    read_heads_need_prune, upsert_contribution_observation,
+    ReadSubjectKind, RunnerState, check_record_expired, contribution_check_key,
+    contribution_observation_key, delete_contribution_observation,
+    load_project_contribution_checks, load_project_contribution_observations, load_read_heads,
+    prune_read_heads, read_heads_need_prune, touch_contribution_checks_last_seen,
+    upsert_contribution_observation,
 };
 
 /// Local preparation result for one project's outside-contribution pass,
@@ -153,9 +154,6 @@ pub(crate) fn prepare(
                 .get(sha)
                 .is_some_and(PublishedContributionCheck::is_neutral)
     });
-    let uncertain_check_pending = published_checks
-        .values()
-        .any(|rec| matches!(rec.state, PublishedCheckState::Uncertain));
     let trigger_owed = trigger.sweep
         || !trigger.notices.pull_requests.is_empty()
         || trigger.owed.contributions_listing
@@ -163,7 +161,6 @@ pub(crate) fn prepare(
         || trigger.owed.contributions_readiness_unmet
         || read_heads_unreadable
         || checks_unreadable
-        || uncertain_check_pending
         || candidate_needs_neutral;
 
     if trigger_owed {
@@ -302,7 +299,11 @@ fn cached_needs_work(
             ContributionPullClass::Outside(candidate) => {
                 active_outside.insert(candidate.number);
                 let existing = persisted.get(&candidate.number);
+                let check_uncertain = published_checks
+                    .get(&candidate.head)
+                    .is_some_and(|rec| matches!(rec.state, PublishedCheckState::Uncertain));
                 if !observation_matches_candidate(existing, repository, &candidate, bar)
+                    || check_uncertain
                     || existing.is_none_or(|rec| {
                         rec.check_run_id.is_none() || (rec.bar_passed && rec.offer.is_none())
                     })
@@ -515,28 +516,69 @@ pub(crate) fn pass(
         trigger.owed.contribution_pulls.remove(&stale_pr);
     }
 
-    // Build live `read_heads` keys: active outside PR observation rows plus
-    // per-SHA check records for every open pull request (including draft and
-    // settled pull requests so draft/ready transitions keep their check ID)
-    // and the active integrate candidate.
+    // Record when each currently observed SHA (any open pull request or the
+    // active integrate candidate) was last seen, and retain per-SHA check
+    // records until more than 30 days after a SHA was last seen as an observed
+    // head so close/reopen and force-push-back transitions update in place.
+    let mut observed_shas: BTreeSet<CommitSha> = BTreeSet::new();
+    for pull in &pulls.pulls {
+        if let Some(sha) = &pull.head_sha {
+            observed_shas.insert(sha.clone());
+        }
+    }
+    if let Some(cand) = candidate {
+        observed_shas.insert(cand.clone());
+    }
+
+    let shas_to_touch: Vec<CommitSha> = observed_shas
+        .iter()
+        .filter(|sha| {
+            prepared
+                .published_checks
+                .get(*sha)
+                .is_some_and(|rec| rec.last_seen_at < now)
+        })
+        .cloned()
+        .collect();
+    if !shas_to_touch.is_empty() {
+        match touch_contribution_checks_last_seen(state, project, repository, &shas_to_touch, now) {
+            Ok(()) => {
+                for sha in &shas_to_touch {
+                    if let Some(rec) = prepared.published_checks.get_mut(sha) {
+                        rec.last_seen_at = now;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "contribution_check_last_seen_update_failed",
+                    project = %project,
+                    error = %error
+                );
+            }
+        }
+    }
+
     let mut live_keys: BTreeSet<String> = active_outside
         .keys()
         .map(|pr| contribution_observation_key(repository, *pr))
         .collect();
-    for pull in &pulls.pulls {
-        if let Some(sha) = &pull.head_sha {
+    for sha in &observed_shas {
+        live_keys.insert(contribution_check_key(repository, sha));
+    }
+    for (sha, rec) in &prepared.published_checks {
+        if !check_record_expired(rec.last_seen_at, now) {
             live_keys.insert(contribution_check_key(repository, sha));
         }
     }
-    if let Some(cand) = candidate {
-        live_keys.insert(contribution_check_key(repository, cand));
-    }
-    if read_heads_need_prune(
-        &prepared.read_heads,
-        ReadSubjectKind::Contribution,
-        &live_keys,
-    ) && let Err(error) =
-        prune_read_heads(state, project, ReadSubjectKind::Contribution, &live_keys)
+    if !prepared.checks_unreadable
+        && read_heads_need_prune(
+            &prepared.read_heads,
+            ReadSubjectKind::Contribution,
+            &live_keys,
+        )
+        && let Err(error) =
+            prune_read_heads(state, project, ReadSubjectKind::Contribution, &live_keys)
     {
         tracing::warn!(
             event = "contribution_read_heads_prune_failed",

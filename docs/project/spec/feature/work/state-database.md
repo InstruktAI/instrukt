@@ -1316,7 +1316,7 @@ Change notices and the sweep; added in schema migration 55). Key:
 | `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, `proposal` or `contribution`. |
 | `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull (`<repository>#<pull>`) or per-SHA check record (`check:<repository>:<sha>`) for `contribution`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
-| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished (for `check:<repository>:<sha>`, when that SHA was last seen as an observed head). |
 | `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for `<repository>#<pull>` subjects, or the confirmed check-run ID, typed status/conclusion, and output title/summary (or `uncertain` recovery state after an unknown-outcome creation failure) for `check:<repository>:<sha>` subjects (`NULL` for all other subject kinds). |
 <!-- /planned-change:outside-pr-intake -->
 
@@ -1334,13 +1334,17 @@ retain the current observation until superseded, moved to draft, or closed and
 settled. Per-SHA check records (`check:<repository>:<sha>`) are written only
 after GitHub confirms a check write (or after a creation fails with an unknown
 outcome, marking `uncertain` so the retry correlates via `list_check_runs`
-before creating), remain while any open pull request (including draft or
-settled) or the active integrate candidate carries that SHA, and are pruned
-once no open pull request or integrate candidate carries that SHA. Conditional
-reads use `request_validators`. Neither store archives proposal bodies or
-advice. For other subjects one row exists per subject Git observation currently
-finds; rows for subjects Git observation no longer finds (candidate promoted or
-replaced,
+before creating), record in `observed_at` when that SHA was last seen as an
+observed head (any open pull request, including draft or settled, or the active
+integrate candidate), and are pruned only once that SHA is no longer observed
+and more than 30 days have passed since it was last seen. A SHA returning within
+30 days (including after draft, close and reopen, or a force-push back to an
+earlier SHA) finds its record and updates in place with no check-run listing; a
+SHA returning after its record was pruned past 30 days has no local record and
+may receive a second check run, costing one creation. Conditional reads use
+`request_validators`. Neither store archives proposal bodies or advice. For
+other subjects one row exists per subject Git observation currently finds; rows
+for subjects Git observation no longer finds (candidate promoted or replaced,
 dependency branch deleted, proposal merged or closed) are removed.
 <!-- /planned-change:outside-pr-intake -->
 
