@@ -1616,6 +1616,17 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     Refuse or stop work on insufficient or unknown headroom. Reap children
     and remove scratch on exit. After interruption reclaim only abandoned
     runner staging under the self-update lock.
+  - Before checkout preparation, resolve Git, Python 3 and the host Rust
+    toolchain in the runner's execution environment. Supply the test suite
+    with a usable `nats-server` through installation's executable selection
+    (`project/instrukt/spec/feature/runner/module-installation`), including
+    its home pin when absent from the service path. Tests receive only the
+    executable and run their own servers. Verification never installs
+    machine tools or changes a live service.
+  - A missing Rust toolchain leaves the host on published updates. If
+    another required tool is unavailable, report the unmet prerequisite
+    as a local preflight refusal, keep the active binary and continue
+    published admission. Recheck availability on subsequent due passes.
   - Run the host workspace tests and doctests with development identity
     and isolated application roots. Build the installable binary only from
     the same clean committed sources with locked dependencies. Keep live
