@@ -56,10 +56,12 @@ capability-free model calls live in
 - **Command surface:** `instrukt feedback --text <text>` accepts a non-empty,
   tightly size-bounded plain-text observation and sends it as one direct HTTPS
   POST to the global configured feedback destination.
-- **Anonymity envelope:** An outbound submission carries only the submitted
-  plain-text observation and discloses no company, installation, computer,
-  user, or session identity to the collector
-  (`system/policy/public-surface-privacy`).
+- **Payload privacy boundary:** An outbound submission carries only the
+  submitted plain-text observation and includes no company, installation,
+  computer, user, or session identifier fields in its body or headers; because
+  delivery is a direct HTTPS POST, the sending host's network origin remains
+  inherently visible to the collector's edge proxy for transport and abuse
+  filtering (`system/policy/public-surface-privacy`).
 - **Destination pinning:** The destination is read exclusively from global
   machine configuration (never from committed `company.yaml`, rendered skills,
   or command-line URL overrides) so tenant repositories and untrusted prompts
@@ -160,7 +162,7 @@ Then the receiver rejects it without publishing
 
 ```gherkin
 Given pending feedback submissions are queued in the cluster feedback stream
-And the reacting computer is configured with a capability-free model endpoint and operator notification delivery
+And the reacting computer is configured with a capability-free model endpoint and a platform administrator digest delivery destination
 When the nightly feedback curation run executes
 Then it pulls the pending submissions, synthesizes them through a capability-free model call into one plain Markdown digest grouped by owning domain, distinguishing structural friction from human-approved donations, preserving original observations alongside synthesis, and including a short filtered-out tail
 And it delivers the digest to the platform administrator and acknowledges the consumed submissions only after delivery succeeds
