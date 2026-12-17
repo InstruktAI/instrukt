@@ -486,23 +486,6 @@ Work records retain sessions per todo, role, and attempt. Artifact writers and
 stamps retain `<runtime>:<id>` identity, and a step is complete only with its
 required artifact and stamp.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-A runner-owned execution lasts while its session holds the todo's execution
-claim (`project/instrukt/spec/feature/work/dependencies-and-holds`). Release or
-transfer of that claim ends the execution at the first observation that sees
-it, after which the former session receives no recovery send and raises no
-anomaly. While the todo waits on a person
-(`project/instrukt/spec/feature/work/github-record`), the session owes no
-evidence and an ended turn receives no recovery send and raises no anomaly.
-While the work record shows a live role attempt of the todo, a workspace or
-child attempt neither released nor declared not started, the claim holder owes
-no evidence, and an ended turn receives no recovery send and raises no anomaly.
-For a todo offered for pickup, the offer itself shows no session holds the
-claim. An observation that reads workflow's current assignment
-(`project/instrukt/spec/domain/workflow`) takes the claim holder, the person
-wait and the live role attempt from that one assignment and acts on what it
-read.
-<!-- change:hold-records-who-it-waits-on -->
 A runner-owned execution lasts while its session holds the todo's execution
 claim (`project/instrukt/spec/feature/work/dependencies-and-holds`). Release or
 transfer of that claim ends the execution at the first observation that sees
@@ -519,7 +502,6 @@ claim. An observation that reads workflow's current assignment
 (`project/instrukt/spec/domain/workflow`) takes the claim holder, the hold, the person
 wait and the live role attempt from that one assignment and acts on what it
 read.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 <!-- planned-change:restore-task-continuity -->
 For every other runner-owned execution, a present session ending `input-ready`
@@ -801,18 +783,6 @@ And no failed start is reported for the pickup
 - A legacy native admission whose original startup request is unknown remains
   pending after terminal presence until its owner supplies an authorized
   successor assignment; existing worktree attachment never invents its brief.
-<!-- planned-change:hold-records-who-it-waits-on -->
-- An observation that reads the claim holder and the person wait acts on what
-  it read. A release, transfer, or person wait landing after that reading is
-  taken up by the next observation; a recovery input already recorded can still
-  reach a session whose claim was released or whose todo began waiting on a
-  person after it was recorded, governed by
-  `project/instrukt/spec/feature/runner/procedure-event-delivery`.
-- An earlier recovery input that ended unconfirmed raises an anomaly where the
-  execution reaches the recovery decision with workflow state unmoved and
-  outside a person wait (`project/instrukt/spec/feature/runner/anomaly-notification`);
-  confirmed archive or deletion runs the successor transaction first.
-<!-- change:hold-records-who-it-waits-on -->
 - An observation that reads the claim holder, the hold and the person wait acts on what
   it read. A release, transfer, hold or person wait landing after that reading is
   taken up by the next observation; a recovery input already recorded can still
@@ -823,7 +793,6 @@ And no failed start is reported for the pickup
   execution reaches the recovery decision with workflow state unmoved and
   outside a hold and a person wait (`project/instrukt/spec/feature/runner/anomaly-notification`);
   confirmed archive or deletion runs the successor transaction first.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 - Searchable history belongs to `project/instrukt/spec/feature/runner/history`,
   and session ending belongs to the runtime.
 

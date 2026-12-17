@@ -38,7 +38,7 @@ pub enum TaskRunAuthorization {
         plan: AuthorizedTaskPlan,
         timing_basis: TaskTimingBasis,
     },
-    /// Pre-change `task-runner` binding migrated forward at schema version 58.
+    /// Pre-change `task-runner` binding migrated forward at schema version 59.
     PriorExecutor,
 }
 

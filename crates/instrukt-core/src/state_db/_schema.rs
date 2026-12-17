@@ -173,14 +173,15 @@ pub(super) const SCHEMA: Schema = Schema {
         ),
         Migration::StepWithContext(migrate_v56_encrypt_stored_credentials),
         Migration::Step(retire_task_preferences),
-        Migration::Step(migrate_v58_task_binding_authorization),
+        Migration::Step(migrate_v58_hold_needs_human),
+        Migration::Step(migrate_v59_task_binding_authorization),
     ],
 };
 
-/// Version 58: bring pre-change `assignment = 'task'` `session_bindings`
+/// Version 59: bring pre-change `assignment = 'task'` `session_bindings`
 /// evidence forward to the current `task_run` authorization shape
 /// (`{"kind":"prior_executor"}`) so domain code knows only the current shape.
-fn migrate_v58_task_binding_authorization(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+fn migrate_v59_task_binding_authorization(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE session_bindings
          SET evidence = json_set(evidence, '$.task_run', json('{\"kind\":\"prior_executor\"}'))
@@ -835,7 +836,6 @@ fn migrate_v54_mcp_issuer_proof(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
     )?;
     Ok(())
 }
-
 /// Version 56: encrypt stored MCP credentials (`mcp_logins.{access_token,refresh_token}`,
 /// `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`) in place
 /// under machine-local `INSTRUKT_STATE_KEY`. Databases with zero credential rows
@@ -873,4 +873,39 @@ fn migrate_v56_encrypt_stored_credentials(
     };
     super::_crypto::encrypt_stored_credentials_in_tx(tx, path, key).map_err(to_sqlite)?;
     Ok(())
+}
+
+/// Version 58: add `needs_human`, `needs_human_by`, and `needs_human_at` to
+/// `holds` as `NOT NULL` columns with no schema default, carrying over every
+/// existing row (current and released) as waiting on a person stated by
+/// `set_by` at `set_at` while preserving exact `rowid` order.
+fn migrate_v58_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE holds_v58 (
+             todo_id        TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+             source         TEXT NOT NULL,
+             reason         TEXT NOT NULL,
+             needs_human    INTEGER NOT NULL CHECK (needs_human IN (0, 1)),
+             needs_human_by TEXT NOT NULL,
+             needs_human_at TEXT NOT NULL,
+             set_by         TEXT NOT NULL,
+             set_at         TEXT NOT NULL,
+             released_at    TEXT,
+             released_by    TEXT
+         );
+         INSERT INTO holds_v58 (
+             rowid, todo_id, source, reason,
+             needs_human, needs_human_by, needs_human_at,
+             set_by, set_at, released_at, released_by
+         )
+         SELECT rowid, todo_id, source, reason,
+                1, set_by, set_at,
+                set_by, set_at, released_at, released_by
+         FROM holds
+         ORDER BY rowid;
+         DROP TABLE holds;
+         ALTER TABLE holds_v58 RENAME TO holds;
+         CREATE UNIQUE INDEX holds_current ON holds (todo_id) WHERE released_at IS NULL;
+         CREATE INDEX holds_todo ON holds (todo_id);",
+    )
 }

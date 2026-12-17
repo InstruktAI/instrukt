@@ -214,7 +214,7 @@ Concrete signals of leakage in `input` — each is a defect:
 - **Naming specific feature-spec, domain-spec, or design-doc paths.** Inputs
   that say "author `docs/project/spec/feature/<x>/<y>.md`" are prescribing
   doc routing the author may have classified wrong. Especially toxic when
-  the path contains the todo slug, because the intake worker takes the
+  the path contains the todo slug, because intake takes the
   string literally and creates a slug-named non-feature snippet — exactly
   the failure that
   `documentation-first-development` section 8a/8b exists to prevent.

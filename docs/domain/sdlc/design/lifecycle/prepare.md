@@ -1,5 +1,5 @@
 ---
-description: 'Prepare phase design: todo-orchestrator routes composable preparation primitives (intaker, architect, planner) in <slug>/work and submits each derived artifact to an independently dispatched reviewer. PRD is the human approval gate.'
+description: 'Prepare phase design: todo-orchestrator performs intake itself, routes the other preparation primitives (architect, planner) in <slug>/work and submits each derived artifact to an independently dispatched reviewer. PRD is the human approval gate.'
 ---
 
 # Prepare — Design
@@ -14,9 +14,10 @@ Define how preparation produces the aligned artifacts that downstream
 implementation consumes.
 
 Prepare exists to turn a problem impulse into build-ready truth. One unified
-`todo-orchestrator` routes preparation in prose from the factual ledger,
-dispatching focused role workers (`intaker`, optional `architect`, `planner`)
-in `<slug>/work` for the steps the todo needs. Each derived artifact is
+`todo-orchestrator` routes preparation in prose from the factual ledger. It
+performs intake itself, in the conversation the human reaches it in, and
+dispatches focused role workers (optional `architect`, `planner`)
+in `<slug>/work` for the other steps the todo needs. Each derived artifact is
 verified by an independently dispatched reviewer session. The PRD is verified
 by the human, who is the sole authority on intent.
 
@@ -45,10 +46,16 @@ by the human, who is the sole authority on intent.
   localized changes may fast-track directly to build and independent review;
   non-trivial changes and features run the appropriate preparation steps.
 
-- Each preparation primitive has its own focused role and procedure:
-  Intake (`intaker` → `sdlc/procedure/lifecycle/prepare/intake`),
-  Architecture (`architect` → `sdlc/procedure/lifecycle/prepare/architecture`),
-  and Plan (`planner` → `sdlc/procedure/lifecycle/prepare/plan-draft`).
+- Each preparation primitive has its own procedure. Intake
+  (`sdlc/procedure/lifecycle/prepare/intake`) is the orchestrator's own work,
+  so the Product Owner's words reach the PRD's author directly. Architecture
+  (`architect` → `sdlc/procedure/lifecycle/prepare/architecture`) and Plan
+  (`planner` → `sdlc/procedure/lifecycle/prepare/plan-draft`) each have a
+  focused role.
+
+- The orchestrator starts on the model intake needs and steps down once the
+  PRD is approved, or at once for a todo with no intake
+  (`sdlc/procedure/lifecycle/overview`).
 
 - Reviewers are independently dispatched. Each derived artifact
   (PRD, architecture, plan) is reviewed by a separate reviewer session
@@ -82,7 +89,7 @@ than a fixed state machine:
 
 | Primitive    | Procedure                                       | Role      | Authority gate                          |
 | ------------ | ----------------------------------------------- | --------- | --------------------------------------- |
-| Intake       | `sdlc/procedure/lifecycle/prepare/intake`       | `intaker` | `prd_approved` (human approval gate)    |
+| Intake       | `sdlc/procedure/lifecycle/prepare/intake`       | `todo-orchestrator` | `prd_approved` (human approval gate)    |
 | Architecture | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` | `architecture_review` verdict `approve` |
 | Plan         | `sdlc/procedure/lifecycle/prepare/plan-draft`   | `planner` | `plan_review` verdict `approve`         |
 
@@ -92,12 +99,12 @@ for human approval, or advance to build in the same `<slug>/work` worktree.
 
 ### Intake
 
-The `intaker` interviews the Product Owner — the human — and fills the PRD template
+`todo-orchestrator` interviews the Product Owner — the human — and fills the PRD template
 via elicitation. PRD success
-criteria are outcome-shaped, in PO language. For Category A work the `intaker` also
+criteria are outcome-shaped, in PO language. For Category A work it also
 authors the feature spec snippet's Gherkin acceptance scenarios in `<slug>/work`. When the
-work warrants it, `architecture_skipped` may be recorded with reason. The `intaker`
-writes the PRD and presents it for review and approval. The
+work warrants it, `architecture_skipped` may be recorded with reason. It
+writes the PRD, dispatches its independent review and presents it for approval. The
 human is the sole authority on PRD correctness because only the human owns
 intent.
 

@@ -33,6 +33,14 @@ use crate::evidence::{
     upstream_of,
 };
 
+/// A manual dispatch hold with its required causal reason and person-wait
+/// statement (`dependencies-and-holds`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualHold {
+    pub reason: String,
+    pub needs_human: bool,
+}
+
 /// `instrukt todo create`.
 #[derive(Debug, Clone)]
 pub struct CreateRequest {
@@ -45,8 +53,8 @@ pub struct CreateRequest {
     pub schedule: Option<TaskSchedule>,
     pub catch_up: Option<CatchUp>,
     pub human_involved: Option<bool>,
-    /// A manual dispatch hold committed with the todo, for this reason.
-    pub hold: Option<String>,
+    /// A manual dispatch hold committed with the todo.
+    pub hold: Option<ManualHold>,
 }
 
 /// `instrukt todo update`: every given change, applied together.
@@ -60,7 +68,10 @@ pub struct UpdateRequest {
     pub group: Option<Option<TodoSlug>>,
     /// Replaces the whole prerequisite set; empty clears it.
     pub after: Option<Vec<TodoSlug>>,
-    pub hold: Option<String>,
+    pub hold: Option<ManualHold>,
+    /// Updates `needs_human` on an existing hold in place without releasing or
+    /// re-placing the hold.
+    pub hold_needs_human: Option<bool>,
     pub release: bool,
     pub unclaim: bool,
     /// Permits permanent orphan-artifact handling during a kind migration.
@@ -140,6 +151,10 @@ pub struct RecordedWork {
 #[derive(Debug, Clone)]
 pub struct Listing {
     pub entries: Vec<ListEntry>,
+    /// Whether this computer records a GitHub project board for the listed
+    /// project (presence only, never the board address). Populated for active
+    /// listings so CLI rendering can include the conditional sorting reference.
+    pub has_board: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -180,8 +195,8 @@ impl Work {
         let actor = s.actor()?;
         let hold = request
             .hold
-            .as_deref()
-            .map(|reason| manual_hold(reason, &actor, s.now))
+            .as_ref()
+            .map(|hold| manual_hold(hold, &actor, s.now))
             .transpose()?;
         let after = resolve_refs(&mut s, &request.after)?;
         if request.after.contains(&request.slug) {
@@ -312,7 +327,12 @@ impl Work {
         // writer lock (`state-database`, "Writing"). Withdrawn work past its
         // recovery window is left out; a writing command purges it.
         let store = self.local_store_checked(project)?;
-        let items = store.items()?;
+        let (items, has_board) = match selection {
+            Selection::Active => store.list_snapshot()?,
+            Selection::Iceboxed | Selection::Removed | Selection::Delivered => {
+                (store.items()?, false)
+            }
+        };
         let now = self.now();
         let items: Vec<LocalItem> = items
             .into_iter()
@@ -351,6 +371,7 @@ impl Work {
         }
         Ok(Listing {
             entries: order(entries),
+            has_board,
         })
     }
 
@@ -1135,6 +1156,9 @@ impl Work {
                 record.hold = Some(HoldRecord {
                     source: HoldSource::Automatic,
                     reason: format!("diagnosis unresolved: {reason}"),
+                    needs_human: false,
+                    needs_human_by: actor.clone(),
+                    needs_human_at: now,
                     by: actor.clone(),
                     at: now,
                 });
@@ -1441,11 +1465,15 @@ impl Work {
     }
 }
 
-/// The manual dispatch hold `actor` places at `at` for `reason`, as both
+/// The manual dispatch hold `actor` places at `at`, as both
 /// `instrukt todo create --hold` and `instrukt todo update --hold` record it;
 /// a reason that is blank once trimmed is refused.
-fn manual_hold(reason: &str, actor: &Actor, at: jiff::Timestamp) -> Result<HoldRecord, WorkError> {
-    let reason = reason.trim();
+fn manual_hold(
+    hold: &ManualHold,
+    actor: &Actor,
+    at: jiff::Timestamp,
+) -> Result<HoldRecord, WorkError> {
+    let reason = hold.reason.trim();
     if reason.is_empty() {
         return Err(WorkError::refused(
             "a hold records why the work must wait; the reason is blank",
@@ -1454,6 +1482,9 @@ fn manual_hold(reason: &str, actor: &Actor, at: jiff::Timestamp) -> Result<HoldR
     Ok(HoldRecord {
         source: HoldSource::Manual,
         reason: reason.to_owned(),
+        needs_human: hold.needs_human,
+        needs_human_by: actor.clone(),
+        needs_human_at: at,
         by: actor.clone(),
         at,
     })
@@ -1533,6 +1564,16 @@ fn apply_update(
         None
     };
     let record = &mut s.items[index].record;
+    if request.hold.is_some() && request.hold_needs_human.is_some() {
+        return Err(WorkError::refused(
+            "pass `--needs-human` either with `--hold` to place a hold or by itself to update an existing hold",
+        ));
+    }
+    if request.release && request.hold_needs_human.is_some() {
+        return Err(WorkError::refused(
+            "`--needs-human` cannot be combined with `--release`",
+        ));
+    }
     if request.release {
         let hold = record
             .hold
@@ -1553,8 +1594,8 @@ fn apply_update(
         };
         record_work_gate_release_if_held(record, &meta);
     }
-    if let Some(reason) = &request.hold {
-        let hold = manual_hold(reason, actor, now)?;
+    if let Some(manual) = &request.hold {
+        let hold = manual_hold(manual, actor, now)?;
         if record.status == TodoStatus::StructuralHolder {
             return Err(WorkError::refused(format!(
                 "`{}` is a structural holder; each child carries its own hold",
@@ -1568,6 +1609,17 @@ fn apply_update(
             )));
         }
         record.hold = Some(hold);
+    }
+    if let Some(needs_human) = request.hold_needs_human {
+        let hold = record
+            .hold
+            .as_mut()
+            .ok_or_else(|| WorkError::refused(format!("`{}` is not on hold", record.slug)))?;
+        if hold.needs_human != needs_human {
+            hold.needs_human = needs_human;
+            hold.needs_human_by = actor.clone();
+            hold.needs_human_at = now;
+        }
     }
     if request.unclaim {
         let caller = s.caller_session()?;
@@ -2285,6 +2337,9 @@ pub(super) fn place_work_gate_hold(
             "prepared; work autostart disabled for {} — release hold to start build",
             record.kind
         ),
+        needs_human: true,
+        needs_human_by: meta.actor.clone(),
+        needs_human_at: meta.now,
         by: meta.actor.clone(),
         at: meta.now,
     });
@@ -3136,7 +3191,10 @@ mod tests {
                 schedule: None,
                 catch_up: None,
                 human_involved: None,
-                hold: Some("waiting on vendor reply".into()),
+                hold: Some(ManualHold {
+                    reason: "waiting on vendor reply".into(),
+                    needs_human: true,
+                }),
             },
         )
         .unwrap();
@@ -3431,6 +3489,7 @@ mod tests {
             rec.hold.as_ref().map(|h| &h.source),
             Some(&HoldSource::Automatic)
         );
+        assert_eq!(rec.hold.as_ref().map(|h| h.needs_human), Some(true));
         assert!(matches!(
             rec.stamps.last().map(|s| &s.fact),
             Some(StampFact::WorkGateHeld { plan: Some(_) })
@@ -4017,6 +4076,240 @@ mod tests {
         assert!(
             protected.contains(&writer),
             "direct task-plan writer without a session_bindings row must be protected: {protected:?}"
+        );
+    }
+
+    #[test]
+    fn diagnosis_unresolved_sets_automatic_condition_hold() {
+        let (_dir, work, project, repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
+        );
+        let slug = TodoSlug::parse("bug-unresolved").unwrap();
+        let created = work
+            .create(
+                &project,
+                CreateRequest {
+                    slug: slug.clone(),
+                    content: "Bug intent.".into(),
+                    kind: TodoKind::Bug,
+                    icebox: false,
+                    after: Vec::new(),
+                    group: None,
+                    schedule: None,
+                    catch_up: None,
+                    human_involved: None,
+                    hold: None,
+                },
+            )
+            .unwrap()
+            .value;
+        work.write_artifact(&project, &slug, artifact_names::DIAGNOSIS, "Still open.")
+            .unwrap();
+        work.stamp(
+            &project,
+            &slug,
+            &StampRequest::DiagnosisUnresolved {
+                reason: "waiting on external repro".into(),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let shown = work.show(&project, &TodoAddress::exact(&created)).unwrap();
+        let hold = shown
+            .record
+            .hold
+            .expect("unresolved diagnosis places a hold");
+        assert_eq!(hold.source, HoldSource::Automatic);
+        assert!(!hold.needs_human);
+        assert_eq!(hold.needs_human_by, hold.by);
+        assert_eq!(hold.needs_human_at, hold.at);
+    }
+
+    fn held_todo_with_coordinator(
+        hold: Option<ManualHold>,
+    ) -> (
+        tempfile::TempDir,
+        Work,
+        ProjectRef,
+        TodoSlug,
+        TodoRecord,
+        jiff::Timestamp,
+    ) {
+        struct CoordCaller;
+        impl instrukt_core::interfaces::CallerIdentityLookup for CoordCaller {
+            fn lookup_caller(
+                &self,
+                _env: &instrukt_core::config::Env,
+            ) -> Option<instrukt_core::interfaces::CallerIdentity> {
+                Some(instrukt_core::interfaces::CallerIdentity {
+                    session: instrukt_core::ids::SessionRef::parse("t3:coord-2").unwrap(),
+                    agent: None,
+                })
+            }
+            fn caller_variables(&self) -> &'static [&'static str] {
+                &["T3CODE_THREAD_ID"]
+            }
+        }
+        let (dir, work_a, project, _repo_dir) = work_fixture(
+            "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: true}\n",
+        );
+        let slug = TodoSlug::parse("hold-flip").unwrap();
+        let created = work_a
+            .create(
+                &project,
+                CreateRequest {
+                    slug: slug.clone(),
+                    content: "Wait on upstream release.".into(),
+                    kind: TodoKind::Change,
+                    icebox: false,
+                    after: Vec::new(),
+                    group: None,
+                    schedule: None,
+                    catch_up: None,
+                    human_involved: None,
+                    hold,
+                },
+            )
+            .unwrap()
+            .value;
+        let env_coord = instrukt_core::config::Env::from_pairs([
+            ("T3CODE_THREAD_ID", "coord-2"),
+            ("GIT_AUTHOR_NAME", "Coordinator"),
+        ])
+        .with_caller(&CoordCaller);
+        let later = jiff::Timestamp::from_second(1_800_000_500).unwrap();
+        let work_coord = Work::new(
+            work_a.home().clone(),
+            env_coord,
+            std::sync::Arc::new(move || later),
+            instrukt_runtime::RuntimeRegistry::default(),
+        );
+        (dir, work_coord, project, slug, created, later)
+    }
+
+    #[test]
+    fn updating_hold_needs_human_to_its_current_value_is_a_no_op() {
+        let (_dir, work_coord, project, slug, created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        let original_hold = created.hold.expect("created on hold");
+        let noop = work_coord
+            .update(
+                &project,
+                &slug,
+                UpdateRequest {
+                    hold_needs_human: Some(true),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .value
+            .record;
+        assert_eq!(noop.revision, created.revision);
+        assert_eq!(noop.hold.as_ref(), Some(&original_hold));
+    }
+
+    #[test]
+    fn updating_hold_needs_human_in_place_updates_provenance_without_re_placing_the_hold() {
+        let (_dir, work_coord, project, slug, created, later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        let original_hold = created.hold.expect("created on hold");
+        let flipped = work_coord
+            .update(
+                &project,
+                &slug,
+                UpdateRequest {
+                    hold_needs_human: Some(false),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .value
+            .record;
+        assert_eq!(flipped.revision, created.revision + 1);
+        assert!(flipped.hold_history.is_empty());
+        let hold = flipped.hold.expect("still held");
+        assert_eq!(hold.source, original_hold.source);
+        assert_eq!(hold.reason, original_hold.reason);
+        assert_eq!(hold.by, original_hold.by);
+        assert_eq!(hold.at, original_hold.at);
+        assert!(!hold.needs_human);
+        assert_ne!(hold.needs_human_by, original_hold.by);
+        assert_eq!(hold.needs_human_at, later);
+    }
+
+    #[test]
+    fn updating_hold_needs_human_alongside_release_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        assert!(
+            work_coord
+                .update(
+                    &project,
+                    &slug,
+                    UpdateRequest {
+                        release: true,
+                        hold_needs_human: Some(true),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn updating_hold_needs_human_alongside_hold_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) =
+            held_todo_with_coordinator(Some(ManualHold {
+                reason: "waiting for upstream crate".into(),
+                needs_human: true,
+            }));
+        assert!(
+            work_coord
+                .update(
+                    &project,
+                    &slug,
+                    UpdateRequest {
+                        hold: Some(ManualHold {
+                            reason: "another".into(),
+                            needs_human: true,
+                        }),
+                        hold_needs_human: Some(false),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn updating_hold_needs_human_on_an_unheld_todo_is_refused() {
+        let (_dir, work_coord, project, slug, _created, _later) = held_todo_with_coordinator(None);
+        assert!(
+            work_coord
+                .update(
+                    &project,
+                    &slug,
+                    UpdateRequest {
+                        hold_needs_human: Some(false),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .is_err()
         );
     }
 }

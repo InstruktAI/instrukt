@@ -4,7 +4,6 @@ requires:
   - shared_delegation
 roles:
   - todo-orchestrator
-  - intaker
   - prd-reviewer
   - architect
   - architecture-reviewer

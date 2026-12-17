@@ -5,8 +5,8 @@
 
 use crate::fixtures::conversing::{Company, company_home, slack_settings, wait};
 use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Post};
-use instrukt_company::conversations::{ConnectionState, Status};
-use instrukt_connector_slack::{API_URL_SETTING, WORKING};
+use instrukt_company::conversations::{ConnectionState, Status, WORKING};
+use instrukt_connector_slack::API_URL_SETTING;
 use instrukt_core::ids::ProjectSlug;
 
 /// What `instrukt run` says on standard error as it refuses to start. It
@@ -131,8 +131,7 @@ fn addressed_messages_arrive_over_an_outward_connection_and_refused_tokens_stay_
 
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL2
 #[test]
-fn in_a_channel_only_a_tag_reaches_the_agent_with_the_most_recent_messages_since_the_previous_tag()
-{
+fn in_a_channel_only_a_tag_reaches_the_agent_with_discussion_since_last_post_or_tag() {
     let mut c = Company::new(", context_messages: 2");
     c.run();
     // Before the tag: a message, Slack's own notice of a person joining, and
@@ -195,14 +194,15 @@ fn in_a_channel_only_a_tag_reaches_the_agent_with_the_most_recent_messages_since
         c.runtime.message_count(&session) == 2
     });
     // The untagged messages, the edited one among them, reached the agent
-    // only as what accompanies the tag. Since the previous tag there were
-    // three — the agent's own answer, then both — so the most recent two
-    // accompany it, read across more than one page, and the context says
-    // earlier ones were left out. The notice after them counts for nothing.
+    // only as what accompanies the tag. Since the receiving session's own
+    // answer ("Friday works."), there were two eligible posts, which fit
+    // `context_messages: 2` exactly without setting `left_out`, and the
+    // receiving session's own answer is absent. The notice after them counts
+    // for nothing.
     let delivered = c.delivered(&session, 1);
     assert_eq!(delivered.members, 1);
     assert_eq!(delivered.accompanying, 2);
-    assert!(delivered.left_out);
+    assert!(!delivered.left_out);
     assert_eq!(delivered.empty, 0);
     insta::assert_snapshot!("second-tag-delivered", c.input(&session, 1));
 }
@@ -462,7 +462,7 @@ fn the_agents_answer_is_posted_as_markdown_it_wrote_and_a_long_one_in_parts() {
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL6
 #[test]
 fn a_member_is_answered_when_slack_cannot_read_the_earlier_messages() {
-    use instrukt_connector_slack::{NOTICE, UNAVAILABLE};
+    use instrukt_company::conversations::{NOTICE, UNAVAILABLE};
     let mut c = Company::new("");
     let clock = c.env.path("context-clock");
     std::fs::write(&clock, "2026-11-19T10:00:00Z").unwrap();

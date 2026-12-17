@@ -13,6 +13,9 @@ parameters:
 ## Required reads
 
 - sdlc
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/procedure/blast-radius-discovery](../../blast-radius-discovery.md)
 - [sdlc/policy/quality-predicate-registry](../../../policy/quality-predicate-registry.md)
 - [sdlc/principle/module-depth](../../../principle/module-depth.md)
 - [sdlc/policy/substrate-anchoring](../../../policy/substrate-anchoring.md)

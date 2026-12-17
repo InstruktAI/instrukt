@@ -13,7 +13,7 @@ intent:
 reflection: reflected to GitHub
 issue: #1
 claim: not held
-hold: held from GitHub by maintainer (github, by @maintainer, <time>)
+hold: held from GitHub by maintainer (github, waits on person, by @maintainer, <time>)
 artifacts:
   input (1 version)
     <digest 1> by Test Developer at <time>

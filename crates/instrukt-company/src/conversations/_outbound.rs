@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::RegisteredKind;
 use crate::connector_host::declared_values;
 
+use super::_delivery_identity::create_post_origin;
 use super::_speaker::{
     ConversationBinding, SpeakerError, conversation_binding, resolve_active_turn_within,
     validate_target_conversation,
@@ -265,20 +266,37 @@ fn resolve_reply_origin(
     }
 }
 
+/// Session scope for minting one fresh per-piece authorship marker on ordinary
+/// session posts (`instrukt company reply` and `instrukt company message`).
+#[derive(Clone, Copy)]
+pub(super) struct PostOriginScope<'a> {
+    pub company: &'a str,
+    pub connector: &'a str,
+    pub session: &'a SessionRef,
+}
+
 /// Post ordered text pieces directly through `connector` outside any database
 /// lock, returning each provider receipt in order or failing immediately if any
-/// piece is refused.
+/// piece is refused or local marker creation fails.
 pub(super) fn post_direct_pieces(
     connector: &dyn Connector,
     conversation: &str,
     parts: &[String],
+    origin_scope: Option<PostOriginScope<'_>>,
     now: Timestamp,
 ) -> Result<Vec<AnswerReceipt>, ConversationError> {
     let mut receipts = Vec::with_capacity(parts.len());
     for part in parts {
-        let mut receipt = instrukt_outside::runtime::block_on(connector.answer(conversation, part))
-            .map_err(|err| ConversationError::Refused(err.to_string()))?
-            .map_err(|err| ConversationError::Refused(err.cause))?;
+        let origin = origin_scope
+            .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
+            .transpose()?;
+        let mut receipt = instrukt_outside::runtime::block_on(connector.answer(
+            conversation,
+            part,
+            origin.as_ref(),
+        ))
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .map_err(|err| ConversationError::Refused(err.cause))?;
         receipt.posted_at.get_or_insert(now);
         receipts.push(receipt);
     }
@@ -378,7 +396,13 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         ));
     }
     let reply_id = format!("reply:{}", keyed::request_id()?);
-    let receipts = post_direct_pieces(connector.as_ref(), &target, &parts, now)?;
+    let origin_scope = PostOriginScope {
+        company: binding.company.as_str(),
+        connector: &binding.connector,
+        session: caller,
+    };
+    let receipts =
+        post_direct_pieces(connector.as_ref(), &target, &parts, Some(origin_scope), now)?;
     record_posted_reply(PostedSettlement {
         home,
         binding: &binding,
@@ -489,7 +513,18 @@ pub fn send_outreach(
         ));
     }
     let outreach_id = format!("outreach:{}", keyed::request_id()?);
-    let _receipts = post_direct_pieces(connector.as_ref(), &resolved.conversation, &parts, now)?;
+    let origin_scope = PostOriginScope {
+        company: binding.company.as_str(),
+        connector: &binding.connector,
+        session: caller,
+    };
+    let _receipts = post_direct_pieces(
+        connector.as_ref(),
+        &resolved.conversation,
+        &parts,
+        Some(origin_scope),
+        now,
+    )?;
     let is_direct = resolved.is_direct();
     Ok(PostedOutreach {
         company: binding.company.to_string(),

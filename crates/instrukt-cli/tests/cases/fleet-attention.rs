@@ -314,6 +314,8 @@ fn canonical_main_advance_wakes_fleet_attention_only_with_active_manual_hold() {
         "--hold",
         "--reason",
         "Waits for branch merge on origin/main.",
+        "--needs-human",
+        "false",
     ]);
     // Drain the hold_placed event so we isolate the main_advanced delivery cleanly.
     project.tick();

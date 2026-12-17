@@ -117,17 +117,14 @@ workspace.
 A message that does not tag the agent in a channel never reaches instrukt,
 whether or not the agent already takes part in that thread.
 
-Only a message a person newly wrote starts a turn, with its text and the files
-it carried. This rule decides which messages start a turn; it does not
-filter what accompanies an addressed message. A direct message starts a turn
-when Slack sends it with no subtype or with one of `file_share`, `me_message`
-(written with `/me`) and `thread_broadcast`. A message that carries a file
-starts a turn whether Slack sends it with no subtype or as `file_share`;
-Slack's pages disagree on which of the two it sends. An edit
-(`message_changed`), a deletion (`message_deleted`) and every other record
-that is not a newly written message start nothing. In a channel the tag
-addresses a message whether or not it carried a file, and an edit starts
-nothing.
+Live intake, reconnect scans and earlier-message records use the same test
+for a newly addressed message. A person writes a new message with no subtype
+or with `file_share`, `me_message` or `thread_broadcast`. A direct message
+needs no tag. A channel message needs a tag for this app, whether signalled
+by a mention event or recorded in the message. Files do not change the test.
+An edit, including a message marked as edited, a deletion, an app's own post
+or a bot message does not qualify. An edited message can still contribute its
+text to the discussion.
 
 ### Files a message carried
 
@@ -175,26 +172,14 @@ administrator flag (`is_admin`) comes from that same freshly read `users.info`
 record — `true` when `is_admin`, `is_owner`, or `is_primary_owner` is `true`,
 and `false` otherwise, never cached across messages. `is_direct` is `true` for
 a direct-message (`im`) conversation and `false` for any channel or group
-conversation. Anyone who is not
-one of the company's own (under `admit: members`) gets the fixed reply
-`I only answer members of this workspace.`, in a channel and in a direct
-message alike. Anyone refused under `admit: admins_only` gets the fixed reply
-`I only answer workspace administrators.`, in a channel and in a direct message
-alike.
+conversation. The connector posts the refusal supplied by the conversation
+core in that same place (`project/instrukt/spec/feature/company/conversations`).
 
 ### While the agent works
 
-From the admission of an addressed message until it is complete — its explicit
-reply posted, or its standard error reply posted after retries are exhausted on
-failure or after an idle-without-reply turn — the connector shows Slack's
-status line for it, with the text the message's state gives
-(`project/instrukt/spec/feature/company/conversations`):
-
-| The message's state | Text |
-| --- | --- |
-| its no-work interval is open, the relay-wide failure included (the interval the notice reads) | `is temporarily unavailable — your message is saved` |
-| its turn runs and the agent has published a curated update via `instrukt company status` | the latest curated status text recorded by `instrukt company status` |
-| otherwise, from its admission | `is working on your request` |
+While a message is unfinished the connector displays the status supplied by
+the conversation core (`project/instrukt/spec/feature/company/conversations`)
+on Slack's status line. It clears that line when the core clears the status.
 
 Slack puts the app's name in front of it. Each status pass sets the text that
 matches the state as it then stands, so a change of state shows at the next
@@ -229,30 +214,26 @@ conversation.
 
 ### What accompanies an addressed message
 
-On each delivery (first attempt or JetStream redelivery), the connector reads
-the earlier messages in the Slack thread, or in the channel when the addressed
-message starts a thread, up to `context_messages` most recent eligible messages
-before the addressed message (and after the prior addressed message in that
-thread where applicable), including the omission note when the range holds
-more. A message that was refused can still accompany an admitted message. No
-per-message context-read receipt table is kept in durable storage
-(`sdlc/policy/state-storage`). Slack context is read from newest towards
-oldest, stopping once the eligible selection and whether earlier messages were
-left out are known. An already-seen earlier message within `context_messages`
-can reappear in accompanying context across out-of-order arrivals, retries, or
-runner restarts.
+For a direct message the connector reads that direct-message channel. For a
+reply it reads the thread, including the root. When a tag starts a thread
+it reads preceding channel history as surrounding discussion. Tags in other
+threads do not address this new conversation.
 
-Each accompanying message carries its speaker, canonical email address
-(lowercased) when Slack's user record supplies one (`None` for the agent's own
-posts and entries without a provider email), and time; the agent's own posts
-are marked as its own. The connector caches each user's `(name, email)` from
+The connector supplies the range before the addressed message, newest first,
+to the conversation core and stops when the core has enough
+(`project/instrukt/spec/feature/company/conversations`). It identifies the
+posting app by its bot or user identity and supplies `context_messages` as
+the limit. It excludes Slack notices and private platform messages. On
+ordinary posts by this app it passes any session authorship marker back to
+the core using the same metadata read.
+
+The connector caches each user's `(name, email)` from
 the existing `users.info` reads (`users:read` and `users:read.email`), requiring
 no additional scopes or API calls. A speaker is named as a sender is, and in
 every message the connector supplies, the addressed one included, a mention is
 written as `@` and that person's name; nothing else in a text changes. A name
 Slack cannot give at that moment is written as the Slack id and holds no message
-back. Slack's own notices in a conversation accompany no message and do not
-count toward `context_messages`. A notice is what Slack itself writes about a
+back. A notice is what Slack itself writes about a
 conversation, and Slack marks it with one of these subtypes: the `channel_`
 and `group_` forms of `join`, `leave`, `topic`, `purpose`, `name`, `archive`
 and `unarchive`, `channel_convert_to_private`, `channel_convert_to_public`,
@@ -261,11 +242,8 @@ and `unarchive`, `channel_convert_to_private`, `channel_convert_to_public`,
 it: what a person or an integration wrote, and a form the connector does not
 know.
 
-The question stays saved until the connector can read the earlier messages
-needed for delivery. When Slack cannot supply them, the connector retries and
-shows the fixed unavailable status and notice under the conversation rules.
-It hands the question and its context to the agent once the read succeeds.
-Unresolved names use Slack IDs. Provider errors stay out of Slack.
+If a required Slack read fails, the question stays saved under the conversation
+delivery rules. Provider errors stay out of Slack.
 
 ### Posting
 
@@ -286,11 +264,14 @@ splitting ends, so an answer that is an exact multiple of the limit is
 followed by no empty part. Nothing is inserted, so no part is longer than
 12,000 characters.
 
-The one platform notice of `project/instrukt/spec/feature/company/conversations`
-is attempted once per outage with an ordinary bounded post, worded
-`<@member-id> The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again.`,
-with the waiting person's Slack id. Its failure or lost response is not retried
-or reconciled. Answer posts return Slack's raw `ts`, when present, as the
+The connector prefixes the unavailable notice supplied by the conversation
+core with the waiting person's Slack mention and a space, and makes one
+bounded plain-text post (`project/instrukt/spec/feature/company/conversations`).
+For explicit replies and outreach, the connector carries the core's opaque
+marker in Slack message metadata on each piece. The marker contains no
+session name, runtime identifier, member information or message text.
+It serves only to recognize the writing session during context selection.
+Answer posts return Slack's raw `ts`, when present, as the
 opaque provider message id and its parsed posting time when available. A
 successful response without a timestamp still confirms acceptance. No outbound
 receipt metadata or provider-history receipt search is used. An uncertain post
@@ -431,9 +412,9 @@ lookup, so the total grows linearly with requests for the same pages.
   the resolved `conversation` is a verified Slack user ID (from email
   resolution), Slack routes `chat.postMessage(channel: <user_id>)` to that
   member's 1:1 direct message channel natively without calling
-  `conversations.open`. Because no `instrukt_private` metadata is attached, the
-  outreach post remains visible as conversation context when a member addresses
-  the agent in that direct message or channel (`### What reaches the agent`).
+  `conversations.open`. The app's outreach remains available as context
+  to the other session receiving a member's response
+  (`project/instrukt/spec/feature/company/conversations`).
 
 
 ## Use cases
@@ -454,9 +435,10 @@ Then that connector's failure is visible and the company's other work continues
 ```gherkin
 Given people talk in a channel thread where the agent has answered before
 When they write messages that do not tag the agent
-Then none of them reaches the agent
+Then none of them starts a turn
 When someone then tags the agent in that thread in a message that carries a file
-Then the agent receives that message's text with the most recent messages written there since the previous message that tagged it
+Then the agent receives the text with the most recent discussion since the later of the receiving session's last post and the previous tag in that thread
+And the receiving session's own posts are absent from that discussion
 ```
 
 ### UC-SL3: Bring the agent into a conversation that is already under way
@@ -517,10 +499,9 @@ Then the finding clears and the files members send can be fetched
 
 ### Conversation display facts
 
-Capture optionally resolves channel name or DM counterpart through existing
-Slack APIs and the name cache. Missing optional scope yields absent facts and
-normal delivery. Company owns formatting of the captured title; provider IDs
-remain opaque to runner. No new required scope is introduced.
+The connector supplies the channel name or direct-message counterpart from
+Slack and its name cache when available. It supplies `Slack thread` as the
+fallback label. Missing optional scope permits normal delivery.
 
 ## Known caveats
 
@@ -539,21 +520,17 @@ remain opaque to runner. No new required scope is introduced.
   or a link. Nothing is repaired.
 - How Slack renders HTML, and its own mention syntax, inside an answer is not
   documented; the connector passes them on unchanged.
-- The agent's earlier answers come back among the accompanying messages as
-  Slack returns their text, which can differ from what the agent wrote.
+- An app post without usable authorship metadata can appear as context even
+  if the receiving session wrote it. Slack's rendering can differ from the
+  original text. The app identity alone cannot distinguish sessions.
 - Multiple named Slack apps may serve one company home when declared under distinct `connectors.<name>` entries with `kind: slack`.
 - Workspace members whose Slack records carry email addresses are distinguished
   by canonical email in conversation envelopes; only entries whose provider
   record carries no email address remain distinguished by display name or Slack
   ID alone.
-- Slack does not promise the order in which it sends messages. A message that
-  reaches instrukt after a later-written one of its conversation still gets its
-  own turn, and may also appear in the accompanying context fetched from Slack
-  for the later message.
-- Accompanying context is fetched from Slack up to `context_messages` with no
-  per-message receipt tracking; an earlier message within that window can
-  reappear in accompanying context across retries, out-of-order arrivals, or
-  runner restarts.
+- Slack can deliver messages out of order. Each addressed message still
+  gets its own turn. The context window follows writing order
+  (`project/instrukt/spec/feature/company/conversations`).
 
 ## See Also
 

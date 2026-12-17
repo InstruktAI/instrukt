@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use instrukt_connector::{Connector, ConnectorError, Incoming};
+use instrukt_connector::{Connector, ConnectorError};
 use instrukt_core::config::{Admitted, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -108,12 +108,6 @@ fn failed(error: impl std::fmt::Display) -> ConnectorError {
     ConnectorError::new(error.to_string())
 }
 
-fn channel(item: &Incoming) -> &str {
-    item.conversation
-        .split_once('/')
-        .map_or(&item.conversation, |(channel, _)| channel)
-}
-
 /// Runs synchronous SQLite/filesystem work off a multi-thread Tokio worker
 /// without panicking if called under a `current_thread` test runtime.
 fn blocking<R>(work: impl FnOnce() -> R) -> R {
@@ -197,7 +191,7 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
             if item.written_at > scan_started {
                 continue;
             }
-            if !seen_in_pass.insert((channel(&item).to_owned(), item.message.clone())) {
+            if !seen_in_pass.insert((item.conversation.clone(), item.message.clone())) {
                 continue;
             }
             if item.written_at >= answer_from {
@@ -271,4 +265,201 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
     }
 
     Ok(Scanned::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use instrukt_connector::{
+        Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+        ContextSelector, Inbox, Incoming, Limits, Place, PostOrigin, ReadBackError, ReadBackPage,
+    };
+    use instrukt_core::config::{Admitted, Env, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::ProjectSlug;
+    use instrukt_runner::interfaces::ConversationPublisher;
+    use jiff::Timestamp;
+    use tokio::sync::watch;
+
+    use super::{ScanArgs, Scanned, scan};
+    use crate::conversations::InboundConversationMessage;
+
+    struct PagedConnector {
+        pages: Vec<Vec<(Incoming, String)>>,
+    }
+
+    #[async_trait]
+    impl Connector for PagedConnector {
+        fn limits(&self) -> Limits {
+            Limits {
+                message_chars: 1_000,
+                working_refresh: None,
+            }
+        }
+        async fn listen(
+            &self,
+            _: Arc<dyn Inbox>,
+            _: watch::Receiver<bool>,
+        ) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn read_back_page(
+            &self,
+            _from: Timestamp,
+            position: Option<String>,
+        ) -> Result<ReadBackPage, ReadBackError> {
+            let idx: usize = position.as_deref().map_or(0, |p| p.parse().unwrap());
+            let items = self.pages.get(idx).cloned().unwrap_or_default();
+            let next = (idx + 1 < self.pages.len()).then(|| (idx + 1).to_string());
+            Ok(ReadBackPage { items, next })
+        }
+        async fn admit(&self, _: &str) -> Admission {
+            Admission::NotOwn
+        }
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
+                display: None,
+                fallback_label: None,
+                text: text.to_owned(),
+                selected_newest_first: Vec::new(),
+            })
+        }
+        async fn answer(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&PostOrigin>,
+        ) -> Result<AnswerReceipt, AnswerError> {
+            Ok(AnswerReceipt::default())
+        }
+        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        fn place(&self, c: &str, m: &str) -> Place {
+            Place(c.into(), m.into())
+        }
+        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+    }
+
+    struct RecordingPublisher {
+        published: Mutex<Vec<(String, InboundConversationMessage)>>,
+    }
+
+    impl ConversationPublisher for RecordingPublisher {
+        fn publish(&self, msg_id: &str, payload: Vec<u8>) -> Result<(), String> {
+            let decoded: InboundConversationMessage =
+                serde_json::from_slice(&payload).map_err(|e| e.to_string())?;
+            self.published
+                .lock()
+                .unwrap()
+                .push((msg_id.to_owned(), decoded));
+            Ok(())
+        }
+    }
+
+    fn incoming(conversation: &str, message: &str, written_at: Timestamp) -> Incoming {
+        Incoming {
+            connector: "teams".into(),
+            conversation: conversation.into(),
+            message: message.into(),
+            sender: "U1".into(),
+            written_at,
+            text: format!("body {conversation}:{message}"),
+            is_direct: false,
+            thread: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn scan_deduplicates_identical_pairs_and_preserves_distinct_prefix_sharing_conversations()
+    {
+        let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(root.path().to_path_buf());
+        instrukt_core::fsx::create_dir_all(home.state_dir()).unwrap();
+        instrukt_core::fsx::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+        )
+        .unwrap();
+        let admitted = Admitted::load(&home).unwrap().generation;
+        let company = ProjectSlug::parse("acme").unwrap();
+        let now: Timestamp = "2026-12-01T12:00:00Z".parse().unwrap();
+        let t1: Timestamp = "2026-12-01T11:00:00Z".parse().unwrap();
+        let t2: Timestamp = "2026-12-01T11:05:00Z".parse().unwrap();
+
+        // Page 0 carries a recovered broadcast duplicate plus a conversation sharing the
+        // `team/` prefix; page 1 repeats the broadcast and carries a second conversation
+        // under the same `team/` prefix with the identical local message id `msg-1`.
+        let connector = PagedConnector {
+            pages: vec![
+                vec![
+                    (
+                        incoming("C1/root-1", "1700.0005", t1),
+                        "https://example.test/p1".into(),
+                    ),
+                    (
+                        incoming("team/alpha", "msg-1", t2),
+                        "https://example.test/p2".into(),
+                    ),
+                ],
+                vec![
+                    (
+                        incoming("C1/root-1", "1700.0005", t1),
+                        "https://example.test/p1".into(),
+                    ),
+                    (
+                        incoming("team/beta", "msg-1", t2),
+                        "https://example.test/p3".into(),
+                    ),
+                ],
+            ],
+        };
+        let publisher = RecordingPublisher {
+            published: Mutex::new(Vec::new()),
+        };
+        let outcome = scan(ScanArgs {
+            home: &home,
+            company: &company,
+            key: "teams",
+            admitted: &admitted,
+            env: &Env::default(),
+            connector: &connector,
+            publisher: &publisher,
+            alert_ports: None,
+            clock: &|| now,
+            quit: &|| false,
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, Scanned::Done);
+
+        let recorded = publisher.published.lock().unwrap();
+        let pairs: Vec<(String, String)> = recorded
+            .iter()
+            .map(|(_, m)| (m.incoming.conversation.clone(), m.incoming.message.clone()))
+            .collect();
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs[0], ("C1/root-1".into(), "1700.0005".into()));
+        assert!(pairs.contains(&("team/alpha".into(), "msg-1".into())));
+        assert!(pairs.contains(&("team/beta".into(), "msg-1".into())));
+    }
 }

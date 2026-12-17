@@ -117,7 +117,7 @@ implementation mechanism, and concrete proof to downstream phases.
    the unresolved findings in those tiers. Then stamp
    `needs_work` or `approve` for `prd_review`. The stamp binds the current PRD
    digest and the current report digest. `todo-orchestrator` reads the updated
-   factual ledger, routes `needs_work` back to `intaker`, and presents a current
+   factual ledger, handles `needs_work` as the PRD's author, and presents a current
    approved PRD for the human's approval.
 
 ## Outputs

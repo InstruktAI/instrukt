@@ -221,6 +221,20 @@ type retired `/instrukt approve` commands). Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
 
+The issue description gives a reader one Markdown link to the conversation
+of the last todo orchestrator to hold the claim. Releasing the claim leaves
+that conversation identifiable through the retained driver binding
+(`project/instrukt/spec/feature/work/dependencies-and-holds`). A new
+orchestrator replaces it. A reservation without a session and a worker's
+assignment never supply a conversation.
+
+For each issue write, reflection takes the orchestrator's session from the
+current record and renders the link supplied by
+`project/instrukt/spec/feature/runtime/adapter`. With no such session or
+no link, the same write proceeds without a link. Reflection stores no link
+or conversation history and never announces the link in a comment or in the
+conversation.
+
 The issue's conversation belongs to the people working on the todo. It holds
 their comments, the orchestrator's answers to comments that addressed it, and
 code's fixed replies and safety-screening escalation notices (Comments
@@ -262,34 +276,37 @@ withdrawn). Its owned cockpit views are:
   column per option).
 - `Needs you`: table layout, filter `needs-you:Yes`.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-Newly created cockpit views default to sorting by GitHub's built-in `Updated`
-field, newest first, when the field is available. Reflection does not enforce
-sorting on existing views; developers can change it in GitHub's view settings.
-<!-- change:hold-records-who-it-waits-on -->
-A newly created `Board` view sorts by `Needs you`, cards that carry the marker
-first, and then by GitHub's built-in `Updated` field, newest first. A newly
-created `Needs you` view sorts by `Updated`, newest first. A sort field GitHub
-does not offer is left out of the new view. Reflection does not enforce
-sorting on existing views; developers can change it in GitHub's view settings.
-<!-- /planned-change:hold-records-who-it-waits-on -->
+In each `Board` column, cards marked `Needs you` come first (`Yes` before
+empty). Within each group, GitHub's built-in `Updated` field puts the newest
+cards first. The `Needs you` view uses `Updated` alone, newest first.
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-The owned single-select `Needs you` field has exactly one option: `Yes`, red,
-with description `Waiting on a person; instrukt will not move it.` An item has
-this option when its record status is held, or a current approval gate waits
-for a human (including an irreversibility sign-off wait once preparation is
-ready for build or after post-build-start classification). A PRD reaches that
-moment only after its current independent review approves its current target
-and report; drafting, revision and review work remain unmarked. Evidence or
-review invalidation returns the work to agents and clears the marker unless
-another person wait remains. Satisfying the gate or releasing the hold clears
-the marker when no other human wait remains. When the effective
-`workflow.irreversible_sign_off` setting changes for a classified todo so its
-`Needs you` state changes, reflection flushes both the board card and the
-issue's body and labels together on the next tick. The marker
-is output, never an inbound command or a workflow fact.
-<!-- change:hold-records-who-it-waits-on -->
+Whenever instrukt creates a view, including a replacement on an existing
+board, it applies the sorts available in the project's REST field list in
+that order. A missing sort field leaves the other sorts in place. Reflection
+preserves the sort settings of views it reuses.
+
+Setup can run unattended. Once this computer has recorded the project's
+board, `instrukt todo list` includes a separate GitHub sorting reference
+below the active work entries, even when the list is empty. This applies
+to both the current project and one selected with `--project`. The
+reference describes the two orders above for new views missing the
+`Updated` sort. It reports no pending work or current view settings.
+
+The reference identifies GitHub's `View` menu beside the search bar.
+`Sort` holds the fields and directions for the
+[board](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/customizing-the-board-layout#sorting-by-field-values)
+or [table](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/customizing-the-table-layout#sorting-by-field-values).
+[`Save changes`](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/managing-your-views#saving-changes-to-a-view)
+in that menu saves the order for that view.
+
+Sorting costs under `sdlc/policy/outside-call-cost` apply per project.
+Idle passes, passes that reuse all views and local listings make no
+sort-related GitHub calls. A setup pass that needs to create a view makes
+one charged REST read per field page, shared by both views. The sort keys
+travel in the existing creation request, one charged write per view
+attempted. Costs grow with the sum of field pages and creation attempts
+across the affected projects, independently of card count.
+
 The owned single-select `Needs you` field has exactly one option: `Yes`, red,
 with description `Waiting on a person; instrukt will not move it.` An item has
 this option when its todo waits on a person: its hold waits on a person
@@ -309,7 +326,6 @@ the marker when no other human wait remains. When the effective
 `Needs you` state changes, reflection flushes both the board card and the
 issue's body and labels together on the next tick. The marker
 is output, never an inbound command or a workflow fact.
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 The board is a display of the records: instrukt does not read back or write
 again what it wrote there. A todo's card is owed when its issue is not yet on
@@ -774,34 +790,20 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
 
 ### UC-GR5: A developer follows their work on a project board
 
-<!-- planned-change:hold-records-who-it-waits-on -->
 ```gherkin
   Given a developer's project reflects its todos to GitHub
   When their todos are reflected without a board already set up
   Then instrukt sets up the project board and its views automatically
   And the Board view uses board layout with columns by Record status and no filter
   And the Needs you view uses table layout filtered by needs-you:Yes
+  And each Board column puts cards marked Needs you ahead of unmarked cards where that sort is available
+  And setup applies Updated newest first within those groups and across the Needs you view where supported
   And each todo appears with its current record status
   And the Needs you field has only the red Yes option with its documented description
-  When an unheld todo is drafting, being revised or awaiting independent review
-  Then its Needs you marker is absent
-  When a todo is held or has reached its current human approval gate
-  Then its Needs you marker is set
-  When that wait ends
-  Then the marker is cleared unless another human wait remains
-  When an owned cockpit field or view is missing or its options, layout, filter or column field drift
-  Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
-  And unrelated user fields, views and built-in project workflows are preserved
-```
-<!-- change:hold-records-who-it-waits-on -->
-```gherkin
-  Given a developer's project reflects its todos to GitHub
-  When their todos are reflected without a board already set up
-  Then instrukt sets up the project board and its views automatically
-  And the Board view uses board layout with columns by Record status and no filter
-  And the Needs you view uses table layout filtered by needs-you:Yes
-  And each todo appears with its current record status
-  And the Needs you field has only the red Yes option with its documented description
+  When the developer lists active work after unattended setup without the Updated sort
+  Then a reference below the work entries identifies Sort and Save changes in GitHub's View menu
+  And it shows the Board order as Needs you ascending (Yes first), then Updated descending (newest first)
+  And it shows only Updated descending (newest first) for the Needs you table
   When an unheld todo is drafting, being revised or awaiting independent review
   Then its Needs you marker is absent
   When a todo is held for something agents resolve without a person
@@ -812,9 +814,9 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   Then the marker is cleared unless another human wait remains
   When an owned cockpit field or view is missing or its options, layout, filter or column field drift
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
+  And views kept through repair retain the developer's chosen sort
   And unrelated user fields, views and built-in project workflows are preserved
 ```
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 ### UC-GR6: A developer whose code is not on GitHub is told todos need it there
 
@@ -944,6 +946,16 @@ And code posts one factual escalation notice as the project App on that issue or
 And a later mention on that issue or pull request does not post a second escalation notice for the same flagged comment
 But when the screening endpoint is temporarily unavailable
 Then handover waits and retries rather than delivering unscreened outside text or dropping the mention
+```
+
+### UC-GR19: Find the orchestrator's conversation from a todo's issue
+
+```gherkin
+Given a developer has access to the conversation of the orchestrator that last claimed a todo
+And the orchestrator has released the claim and its runtime supplies a publishable link
+When the developer reads the updated issue
+Then the description links once to that orchestrator's conversation
+And no comment announces the link
 ```
 
 ## Known caveats

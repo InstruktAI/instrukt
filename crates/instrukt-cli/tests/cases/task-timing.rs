@@ -853,6 +853,8 @@ fn explicit_hold_defers_unscheduled_task_pickup_until_released() {
         "--hold",
         "--reason",
         "waiting on review",
+        "--needs-human",
+        "true",
     ]);
     project.tick_at("2030-01-06T09:04:20Z");
     assert_eq!(project.rt.sent_count(&preparer), 0);

@@ -1,6 +1,6 @@
 ---
-source_sha256: 1a56317bc4c06ddf21b00652b7f73981cd46932f2c138a10958f06685ce4412b
-model: claude-opus-5-5
+source_sha256: c78cdaadea060aa9f4fa7c939e6052be2ee80eb3a9b5d8f9e6538a571f6afea8
+model: gemini-4-neon
 ---
 - goal = autonomous repeatable isolated live verification substrate + initial Layer 1/2 fills, no manual first-run prototyping.
 - preconditions = readable manifests/runtime entrypoints/`docs/project/` snippets; clean adoption/greenfield (`sdlc/procedure/project-analysis` | `sdlc/procedure/greenfield-intake`) one session Steps 1-5 | tracked todo creator authors/reviews/merges Steps 1,4 while held per `sdlc/policy/todo-creation-discipline`, then `planner`/`plan-reviewer` + admitted `builder` Steps 2-3 in `<slug>/work`.
@@ -26,14 +26,14 @@ model: claude-opus-5-5
 - MUST after workflow lands default branch run trusted default-branch ref `workflow_dispatch` with explicit `candidate_ref` / `candidate_sha` and per-todo Layer 3 read-only handoff (`sdlc/procedure/lifecycle/work/verify`).
 - 4. MUST exercise one real E2E flow on every declared surface and verify persisted state afterward.
 - 5. MUST absorb every missing package/browser binary/font/boot step directly into `verification/Dockerfile.verify`, `verification/docker-compose.verify.yml` or `verification/seed/`, rerun clean until one command/CI run boots, seeds, passes.
-- 6. MUST tear down local slot entirely: Compose `docker compose -p verify-<slot> -f verification/docker-compose.verify.yml down -v`; native/temp-home kill process groups/remove temp dirs; confirm zero orphans.
+- 6. MUST tear down each local probe slot through its declared lifecycle: Compose `docker compose -p verify-<slot> -f verification/docker-compose.verify.yml down -v`; native/temp-home kill process groups/remove temp dirs; confirm its processes have ended.
 ## 4. Layer 1/2 fills
 - MUST follow `general/procedure/doc-snippet-authoring`, `general/policy/documentation-discipline`, extension points `sdlc/procedure/lifecycle/work/verify`.
 - 1. MUST author `docs/project/spec/verification-substrate.md` (`project/<project>/spec/verification-substrate`): archetypes, observable surfaces, `execution_host` (`ci` | `local`), isolation, exact invoke/teardown commands, max parallel concurrency, content-hashed build/pull and deterministic seed entrypoints when applicable, org sandbox pool references secret names only, explicit blind spots (non-relocatable runtime home, external paid/legal SaaS lacking emulator and pool credential).
 - 2. MUST author `docs/project/policy/reliability-checklist.md` (`project/<project>/policy/reliability-checklist`) Layer 2 diff-triggered incident catalog, empty initially | only confirmed historical real occurrences with inspectable source addresses (`sdlc/concept/defect-evidence`).
 - 3. MUST lifecycle by route: direct adoption/greenfield (`sdlc/procedure/project-analysis` | `sdlc/procedure/greenfield-intake`) live fills, both IDs under `listed` in `docs/project/index.yaml`, `instrukt docs render`, verify `instrukt docs validate` and `instrukt docs render --check`.
 - tracked todo = creating/filing session writes ahead (`sdlc/policy/todo-creation-discipline`):
-- 3.1 MUST create held `<slug>` via `instrukt todo create <slug> --kind change --hold --reason ...` zero mixed application changes, reason names one-off branch and merge to main.
+- 3.1 MUST create held `<slug>` via `instrukt todo create` (kind `change`, zero mixed application changes), reason names one-off branch and merge to main, hold states whether it waits on person (`sdlc/policy/todo-creation-discipline`).
 - 3.2 MUST in one-off worktree (`general/policy/commits`) author pending fills (`delivered_by: [<slug>]` for new, omit from `docs/project/index.yaml` while pending per `general/spec/snippet-authoring-schema`, `general/procedure/doc-snippet-authoring`; pending markers/sibling companions for delivered fill edits); verify `instrukt docs validate`, `instrukt docs render --check`, commit `instrukt repo commit --todo <slug> --review`.
 - 3.3 MUST obtain independent commit-review `APPROVE` (`sdlc/procedure/lifecycle/work/review-commits`) exact commit SHA, resolve required changes; submit reviewed head to integrator `instrukt repo submit` (`general/policy/commits`).
 - 3.4 MUST after integrator merge main release `instrukt todo update <slug> --release`; runner removes one-off worktree/branches (`general/policy/shared-machine-resources`); orchestrator creates `<slug>/work` from main on start.

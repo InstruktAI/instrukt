@@ -11,6 +11,9 @@ role: diagnosis-driver
 
 - general
 - sdlc
+- [sdlc/policy/testing](../../../policy/testing.md)
+- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
+- [sdlc/procedure/blast-radius-discovery](../../blast-radius-discovery.md)
 - [sdlc/procedure/lifecycle/prepare/diagnose-peer](diagnose-peer.md)
 - [sdlc/policy/process-change-authority](../../../policy/process-change-authority.md)
 - [sdlc/policy/todo-creation-discipline](../../../policy/todo-creation-discipline.md)

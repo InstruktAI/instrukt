@@ -12,7 +12,7 @@ intent:
 reflection: reflected to GitHub
 issue: #1
 claim: not held
-hold: task failed: the sync target refused our credentials (automatic, by instrukt runner, <time>)
+hold: task failed: the sync target refused our credentials (automatic, waits on person, by instrukt runner, <time>)
 schedule: cron:*/15 * * * * (catch up: once)
 sessions:
   task-preparer/1: t3:s1

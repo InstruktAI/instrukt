@@ -178,19 +178,11 @@ project opted in to automatic review
 Fleet attention adds these crossings
 (`project/instrukt/spec/feature/runner/fleet-attention`):
 
-<!-- planned-change:hold-records-who-it-waits-on -->
-| Supplier → customer | Relationship | Contract crossing the boundary |
-| --- | --- | --- |
-| runner → work | Customer / Supplier | The fleet-attention contract, called inside work's transaction for each change it makes on this computer to a todo's status, hold or attempts, with that change's facts; the runner decides the conditions and appends their events |
-| work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an attention episode |
-| workflow → runner | Customer / Supplier | Whether a claimed todo waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
-<!-- change:hold-records-who-it-waits-on -->
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | runner → work | Customer / Supplier | The fleet-attention contract, called inside work's transaction for each change it makes on this computer to a todo's status, hold or attempts, with that change's facts; the runner decides the conditions and appends their events |
 | work → runner | Customer / Supplier | A project's active todos with their status and holds, read when a raise is admitted and when a runner-observed condition opens an attention episode |
 | workflow → runner | Customer / Supplier | Whether a claimed todo is held and whether it waits on a person, carried by the existing assignment and read when a claimed session's input wait is observed |
-<!-- /planned-change:hold-records-who-it-waits-on -->
 
 Maintenance attention adds these crossings
 (`project/instrukt/spec/feature/runner/maintenance-attention`):
@@ -201,6 +193,10 @@ Maintenance attention adds these crossings
 | repository → runner | Customer / Supplier | Each hook's last run in a repository — the outcome of the sync it started and of its graph handoff — through the hook-status query behind `instrukt hooks status` |
 | work → runner | Customer / Supplier | Through its GitHub boundary, the proposal pull-request lookup and opening answer that GitHub cannot be asked apart from a refusal, as the proposal credential's readiness does |
 | runner → workflow | Published language | The project `instrukt.upkeep.*` families wake the project's integrator, a company home's included; they authorize nothing by themselves |
+
+Runtime also supplies work with the publishable conversation address for a
+session reference through `project/instrukt/spec/feature/runtime/adapter`.
+Work selects the session for `project/instrukt/spec/feature/work/github-record`.
 
 The evaluation report across computers adds these crossings
 (`project/instrukt/spec/feature/work/eval-report`). The runner owns the fleet

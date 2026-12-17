@@ -852,19 +852,23 @@ pub enum HoldSource {
     /// An attributable GitHub hold-label action.
     #[serde(rename = "github")]
     GitHub,
-    /// `instrukt todo create <slug> … --hold --reason` or
-    /// `instrukt todo update <slug> --hold --reason`.
+    /// `instrukt todo create <slug> … --hold --reason … --needs-human <true|false>` or
+    /// `instrukt todo update <slug> --hold --reason … --needs-human <true|false>`.
     Manual,
     /// Set by the runner or by a stamp that establishes one.
     Automatic,
 }
 
-/// A dispatch hold with its cause (`dependencies-and-holds`, "Session
-/// bindings, claims and holds").
+/// A dispatch hold with its cause, whether it waits on a person, and the
+/// provenance of both (`dependencies-and-holds`, "Session bindings, claims
+/// and holds").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldRecord {
     pub source: HoldSource,
     pub reason: String,
+    pub needs_human: bool,
+    pub needs_human_by: Actor,
+    pub needs_human_at: Timestamp,
     pub by: Actor,
     pub at: Timestamp,
 }

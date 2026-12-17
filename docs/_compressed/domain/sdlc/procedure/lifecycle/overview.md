@@ -1,13 +1,13 @@
 ---
-source_sha256: 5515148da2e11cbc9b4f5a1bb3f43d399d051c43d04dc6a1deefcc0ca82db6a6
-model: gpt-6.3-astra
+source_sha256: 7c1692c9ef839492c9a044afd48224584dff5c9cafb8a7ad83ef66e3e8bd558e
+model: gemini-4-neon
 ---
 - goal = end-to-end single `todo-orchestrator`, one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; intelligence routes composable primitives by scope/blast radius/risk, not rigid transition table.
 - code enforces facts and three hard integrity invariants:
 1. no interference = one active writer/child workspace attempt per worktree (`instrukt todo attempt` / `bind`), role completion stamp atomic release.
 2. exact-SHA handoff = `--finalize-ready` to `integrate` only independent reviewer `build_review` `approve` bound to SHA/current `review-findings` + current `pass` | `tier_0_skip` | `hotfix_deferred` bound to SHA/current `verification-findings`; reviewers own verdicts, independent verifiers own `pass`/`fail`/`blocked`; orchestrator/writer approval/pass refused; only standing `integrator` writes `main` for handed-off SHA once green CI.
 3. human gates = human approves PRD before build/finalization for `feature` and any todo carrying `prd`, task plan before its preparer executes `task`, and -- when `workflow.irreversible_sign_off` enabled for project and repository todo classified irreversible -- current preparation before build start and finalize hand-off (never carried; `general/policy/leadership`, `general/principle/trust-and-guardrails`).
-- MUST choose only primitives earning scope/radius; routes reversible, unexpected radius/contract-spec rewrite during fast build -> pause implementation route planner/intaker/doc updates same worktree.
+- MUST choose only primitives earning scope/radius; routes reversible, unexpected radius/contract-spec rewrite during fast build -> pause implementation route planner/own intake/doc updates same worktree.
 
 ## Composable primitives and prose routing
 
@@ -25,13 +25,20 @@ model: gpt-6.3-astra
 3. MUST builder -> independent review/live verification 4b with CI push first -> `fix-review-findings` on `changes_requested`/`FAIL`, substrate/prereq resolution 4b on `BLOCKED` -> deferrer/Escape Ratchet real-occurrence bugs -> exact push/`--finalize-ready`/`--unclaim` -> integrate.
 
 ### Feature (kind: feature)
-1. MUST `intaker` (`sdlc/procedure/lifecycle/prepare/intake`) author `prd` and applicable pending scenarios -> independent `prd-reviewer` (`sdlc/procedure/lifecycle/prepare/review-prd`).
+1. MUST perform intake yourself in this conversation with the human: read `sdlc/procedure/lifecycle/prepare/intake` when taking this route, author `prd` and applicable pending feature-spec material in `<slug>/work` while no workspace attempt is open -> dispatch independent `prd-reviewer` (`sdlc/procedure/lifecycle/prepare/review-prd`), handle its findings as PRD author.
 2. MUST obtain human PRD approval: present reviewed PRD clearly, `instrukt todo update <slug> --unclaim`, stop; runner wakes on approval.
 3. MAY architect + architecture-reviewer if needed, else skip; MUST planner + plan-reviewer.
 4. MUST builder -> independent review/live verification 4b with CI push -> fix-review-findings on changes_requested/FAIL, 4b blocker resolution on BLOCKED -> deferrer -> exact push/finalize-ready/unclaim -> integrate.
 
 ### Task (kind: task)
 - NEVER git worktree; draft `task-plan` directly | delegate `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) worktree-less `instrukt todo attempt` / `bind` sans `--worktree`, `--branch`, `--base`, complete `--role-complete`; keep child's plan as written; present plan, unclaim/wait human approval. Writer MAY settle, keeps execution; NEVER start executor. Runner occurrence addressed to you as writer -> MUST read `sdlc/procedure/lifecycle/task/run-task` and follow here, NEVER restart preparation.
+
+## Starting model and step-down
+
+- start = model intake needs -- feature intake is yours and comes first; orchestrating the rest needs less.
+- MUST keep starting model while feature PRD approval still open (you author/revise PRD then; change request leaves model as is).
+- MUST in every other state step down under `general/procedure/switching-own-model` to `default` entry's candidate as last act of current turn: feature = turn recording human PRD approval; other kinds = first turn.
+- must author/revise PRD after stepping down (e.g. kind correction to `feature`) -> return to own role's candidate same way, author from next turn when human in conversation to start it; no one to start that turn -> author on model you have.
 
 ## Waiting and re-dispatch
 
@@ -62,7 +69,7 @@ model: gpt-6.3-astra
 - MUST read `sdlc/policy/peer-invocation` before invoking peer role or cross-session exchanges (diagnoser/standing coordinator etc).
 1. MUST read facts/claim via `instrukt todo work {slug}` | inspect `instrukt todo show {slug} --json`; deliberate entry outside worktree follow returned native placement/re-enter `--placement-evidence`; resumption after interruption/kickback/approval ledger first.
 2. MUST prerequisites delivered/no hold else preserve state/stop; before deriving/dispatching uncleared `input` (initial, unchanged after unresolved stop e.g. operator confirmation, materially revised) audit per `sdlc/policy/todo-creation-discipline`, human lineage all kinds `feature`, `change`, `bug`, `task` once read-only authorizing conversation `runtime.read_thread`, return origin `runtime.message_peer`.
-- MUST orchestrator decide feature/change at audit + on intaker/planner evidence per `sdlc/policy/todo-creation-discipline`: settled on entry -> plan change | direct build if bounded/local; product decisions -> feature intake, finish through PRD approval after intent development; exclude extra scope, settle disputed premise before dispatch.
+- MUST orchestrator decide feature/change at audit, during own intake + on planner evidence per `sdlc/policy/todo-creation-discipline`: settled on entry -> plan change | direct build if bounded/local; product decisions -> feature intake, finish through PRD approval after intent development; exclude extra scope, settle disputed premise before dispatch.
 - MUST correct either direction before implementation with no worker attempt outstanding, same todo `instrukt todo update`; confirm kind/evidence in ledger, only current approvals count, human gate on any retained PRD; refusal/incompatible evidence -> stop affected work, resolve without force/discard; implementation started -> kind fixed, return intent gap to origin before acting.
 - MUST recheck holds/dependencies/approvals/effective `runner.autostart` for resulting kind + phase before continuing; automatic dispatch + corrected prep pickup disabled -> unclaim, stop for deliberate pickup; respect work-disabled build-entry hold; neither old dispatch nor correction releases hold; resume from ledger.
 - MUST repo work resolve `<default-branch>`/`<canonical-ref>` per `sdlc/procedure/lifecycle/work/verify` (tracking `HEAD` symrefs in `git remote` order then `init.defaultBranch` then `main`; fetch default from `origin` if exists, confirm `git rev-parse --verify "<canonical-ref>^{commit}"`); ancestry `0` ancestor, `1` confirmed nonancestor, other nonzero fatal; fatal ref/history never absent fill/workflow, resolve stopped planner FIRST clean unheld todo, log diagnostic stop/unclaim no dispatch.
@@ -71,7 +78,7 @@ model: gpt-6.3-astra
 - MUST retained worktree fast-track both `ci`/`local`: `git log -1 --format=%H "<canonical-ref>" -- verification/` exit `0`, nonempty `<stack-commit>` -> `git merge-base --is-ancestor "<stack-commit>" HEAD`; `1` -> builder brief fetch/merge accepted canonical into worktree first before bounded implementation commit/`--build-complete`; other than `0`/`1` log fatal stop no dispatch.
 - MUST app delivery `execution_host: ci` per `sdlc/policy/live-verification` missing canonical workflow -> no plan/builder on unbootstrapped repo; confirm early-stopped planner released clean attempt `--role-complete`; reuse linked bootstrap or establish standalone `<bootstrap-slug>` zero app changes, reviewed Layer 1/2 pending fills written ahead and merged main while held per `sdlc/procedure/verification-bootstrap`; read prerequisites `instrukt todo show {slug}`, append preserving edges `instrukt todo update {slug} --after <existing-prereqs>,<bootstrap-slug>` | `--after <bootstrap-slug>` if none; `instrukt todo update {slug} --unclaim` WITHOUT `--hold` for autoeligibility on delivery onto canonical; early wake before delivery just unclaim/stop.
 - MUST canonical workflow present and published fills current -> normal plan-draft -> plan-reviewer | fast builder; trusted CI verification runs CI-host-verified `<default-branch>`, Layer 1/2 per verify: `--target {slug}` candidate parent/companion add/edit/replace/retire, publication-checked canonical reads untouched; no ad hoc prep merge.
-3. MUST reserve each workspace round sharing `<slug>/work` ( `intaker`, `architect`, `planner`, `diagnoser`, `drift-analyzer`, `builder`, `build-reviewer`, `verifier`, `prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `deferrer`, `finalizer`) via `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`; continue retained via `runtime.message_child` | fresh shared-isolation child via `runtime.dispatch` per `sdlc/procedure/orchestration`; one active attempt, atomic completion release; verifier same shared worktree after reviewer release, bound candidate HEAD, no own worktree/branch/thread placement; brief pointers to reviewed artifacts/findings/state only, no design/mechanism/storage/scope, missing design returns owning artifact phase.
+3. MUST reserve each workspace round sharing `<slug>/work` ( `architect`, `planner`, `diagnoser`, `drift-analyzer`, `builder`, `build-reviewer`, `verifier`, `prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `deferrer`, `finalizer`) via `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`; continue retained via `runtime.message_child` | fresh shared-isolation child via `runtime.dispatch` per `sdlc/procedure/orchestration`; one active attempt, atomic completion release; verifier same shared worktree after reviewer release, bound candidate HEAD, no own worktree/branch/thread placement; brief pointers to reviewed artifacts/findings/state only, no design/mechanism/storage/scope, missing design returns owning artifact phase.
 4. MUST verify review substance before verdict actions: artifact exists/all applicable lanes/each finding `Method:` per `sdlc/procedure/lifecycle/review`, clean approval specific target; adversarial both directions, audit method/premises vs governing contract (`sdlc/concept/defect-evidence` for defect) and frozen intent, not mandatory forwarding; `sdlc/procedure/lifecycle/fix-review-findings` contest-first valid fix, invalid/out-of-bounds producer rejects on record; repeated same mechanism/invariant failure -> rederive, prune-before-patch per review: simpler policy-compliant boundary meeting all approved criteria eliminating interaction, no layered defense.
 
 ### 4b. Exact candidate live disposition
@@ -90,7 +97,7 @@ model: gpt-6.3-astra
 - existing substrate in-scope update (CI workflow exists | local): code-only stack/seeder within approved plan/Layer1 no Layer1/2 doc delta -> reserve/bind `builder` (`--role builder --procedure sdlc/procedure/lifecycle/work/build`), update per `sdlc/procedure/verification-bootstrap` if applicable, commit worktree/release `--build-complete`, static review/live verification.
 - Layer1/2 pending contract or plan revision within intent -> reserve/bind planner (`--role planner --procedure sdlc/procedure/lifecycle/prepare/plan-draft`), update fills/`implementation-plan` release `--role-complete`, independent plan-reviewer approval (`sdlc/procedure/lifecycle/prepare/review-plan`), only then builder implementation delta (`sdlc/procedure/lifecycle/work/build`, `--build-complete`), review/verify.
 - beyond frozen scope -> tracked prerequisite substrate todo preserve `--after`, `--unclaim`, no hold.
-- external host tooling | missing private raw-evidence storage for public-repo workflow edit/bootstrap | brand-new external paid/legal third-party credential -> explicit `instrukt todo update {slug} --hold --reason "..."` naming prerequisite/credential-pool request.
+- external host tooling | missing private raw-evidence storage for public-repo workflow edit/bootstrap | brand-new external paid/legal third-party credential -> explicit hold via `instrukt todo update` naming prerequisite/credential-pool request and stating whether hold waits on person (`sdlc/policy/todo-creation-discipline`).
 
 ### 5. Finalize and hand off
 
@@ -112,4 +119,4 @@ model: gpt-6.3-astra
 - MUST child stops unstamped -> inspect state/reconcile clean head, resolve `instrukt todo attempt {slug} --role <role> --attempt <n> --failed ...` | `--not-started` if never started before replacement.
 - MUST integrate red CI/conflict -> reenter worktree, builder round (`--role builder --procedure sdlc/procedure/lifecycle/work/build`, brief returned failure), fresh independent exact-SHA review/live disposition 4b, push/re-stamp `--finalize-ready`.
 - MUST post-finalize co-review `build_review` `changes_requested` revision (clears finalize readiness preserving `plan_review`, runner resumes orchestrator with converged `review-findings`) -> builder round (`sdlc/procedure/lifecycle/fix-review-findings`), fresh independent exact-SHA `build-reviewer` approval + live verification disposition 4b, push/re-stamp `--finalize-ready`.
-- MUST when independent reviewer relays accepted owner product/intent decision from PR co-review -> evaluate and record intent direction here (update preparation artifacts or route to `intaker` | `planner` | `builder` as scope requires); reviewer never modifies todo intent directly.
+- MUST when independent reviewer relays accepted owner product/intent decision from PR co-review -> evaluate and record intent direction here (revise PRD yourself under `sdlc/procedure/lifecycle/prepare/intake`, update other preparation artifacts, or route to `planner` | `builder` as scope requires); reviewer never modifies todo intent directly.

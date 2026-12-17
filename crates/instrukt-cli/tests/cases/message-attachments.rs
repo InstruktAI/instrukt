@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::common::clock::OperatorClock;
 use crate::fixtures::conversing::{Company, TranscriptionStub, patch_global, wait};
 use instrukt_company::conversations::ConnectionState;
-use instrukt_connector_slack::{TURN_AWAY, UNAVAILABLE};
+use instrukt_company::conversations::{TURN_AWAY, UNAVAILABLE};
 use instrukt_core::state_db::rusqlite::Connection;
 use serde_json::json;
 

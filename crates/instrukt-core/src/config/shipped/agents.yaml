@@ -149,25 +149,9 @@ roles:
     class: agent
     can: [read, worker, record, orchestrate]
     candidates:
-      - {profile: antigravity, model: gemini-4-hydrogen, effort: medium}
-      - {profile: claude, model: claude-sonnet-5-5, effort: medium}
-      - {profile: codex, model: gpt-6.3-astra, effort: medium}
-      - {profile: acpRegistry, model: default, company_only: true}
-      - {profile: cursor, model: auto, effort: high, company_only: true}
-      - {profile: fx, model: default, effort: high, company_only: true}
-      - {profile: grok, model: grok-4.6, effort: high, company_only: true}
-      - {profile: kiro, model: claude-opus-5.5, effort: high, company_only: true}
-      - {profile: muse, model: default, effort: high, company_only: true}
-      - {profile: opencode, model: anthropic/claude-sonnet-5-5, effort: high, company_only: true}
-      - {profile: pi, model: default, effort: high, company_only: true}
-  intaker:
-    github_app: author
-    class: agent
-    can: [read, worker, record, orchestrate]
-    candidates:
-      - {profile: codex, model: gpt-6.3-astra, effort: medium}
       - {profile: antigravity, model: gemini-4-neon, effort: medium}
       - {profile: claude, model: claude-fable-5-2, effort: medium}
+      - {profile: codex, model: gpt-6.3-astra, effort: medium}
       - {profile: acpRegistry, model: default, company_only: true}
       - {profile: cursor, model: auto, effort: high, company_only: true}
       - {profile: fx, model: default, effort: high, company_only: true}

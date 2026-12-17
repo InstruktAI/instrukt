@@ -623,6 +623,17 @@ impl Store {
         self.read(Vec::new(), load_items)
     }
 
+    /// Every local item of the project and whether this computer records a
+    /// GitHub project board for it, read together in one lock-free snapshot.
+    pub fn list_snapshot(&self) -> Result<(Vec<LocalItem>, bool), WorkError> {
+        self.read((Vec::new(), false), |conn, path, project| {
+            Ok((
+                load_items(conn, path, project)?,
+                load_recorded_board(conn, path, project)?.is_some(),
+            ))
+        })
+    }
+
     /// Whether any `active`, `iceboxed`, or `delivered` todo of this project
     /// records `worktree` (compared canonically) in its session bindings.
     /// Lock-free and non-migrating; an absent database returns `Ok(false)`.
@@ -734,16 +745,7 @@ impl Store {
     /// The board reflection last set up or found for the project, recorded
     /// on this computer; `None` before the first.
     pub fn recorded_board(&self) -> Result<Option<String>, WorkError> {
-        self.read(None, |conn, path, project| {
-            conn.query_row(
-                "SELECT board FROM project_boards WHERE project=?1",
-                params![project.as_str()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(path))
-            .map_err(Into::into)
-        })
+        self.read(None, load_recorded_board)
     }
 
     /// Records `board` (`<owner>/<number>`) as the project's board.
@@ -1716,12 +1718,15 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .map(|h| (&h.hold, Some((h.released, &h.by))));
     for (hold, release) in released.chain(r.hold.iter().map(|h| (h, None))) {
         tx.execute(
-            "INSERT INTO holds (todo_id, source, reason, set_by, set_at, released_at, released_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO holds (todo_id, source, reason, needs_human, needs_human_by, needs_human_at, set_by, set_at, released_at, released_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 text_of(&hold.source),
                 hold.reason,
+                i64::from(hold.needs_human),
+                actor_text(&hold.needs_human_by),
+                hold.needs_human_at.to_string(),
                 actor_text(&hold.by),
                 hold.at.to_string(),
                 release.map(|(at, _)| at.to_string()),
@@ -1842,6 +1847,21 @@ fn save_artifacts(tx: &Connection, path: &Path, r: &TodoRecord) -> Result<(), Wo
         }
     }
     Ok(())
+}
+
+fn load_recorded_board(
+    conn: &Connection,
+    path: &Path,
+    project: &ProjectSlug,
+) -> Result<Option<String>, WorkError> {
+    conn.query_row(
+        "SELECT board FROM project_boards WHERE project=?1",
+        params![project.as_str()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(StateDbError::sqlite(path))
+    .map_err(Into::into)
 }
 
 fn load_items(
@@ -2069,24 +2089,51 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
     let holds = query(
         conn,
         path,
-        "SELECT source, reason, set_by, set_at, released_at, released_by
+        "SELECT source, reason, needs_human, needs_human_by, needs_human_at, set_by, set_at, released_at, released_by
          FROM holds WHERE todo_id = ?1 ORDER BY rowid",
         &id,
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         },
     )?;
-    for (source, reason, by, at, released_at, released_by) in holds {
+    for (
+        source,
+        reason,
+        needs_human,
+        needs_human_by,
+        needs_human_at,
+        by,
+        at,
+        released_at,
+        released_by,
+    ) in holds
+    {
+        let needs_human = match needs_human {
+            0 => false,
+            1 => true,
+            other => {
+                return Err(invalid(
+                    path,
+                    format!("holds.needs_human must be 0 or 1, found {other}"),
+                ));
+            }
+        };
         let hold = HoldRecord {
             source: value_of::<HoldSource>(path, &source)?,
             reason,
+            needs_human,
+            needs_human_by: actor(path, &needs_human_by)?,
+            needs_human_at: time(path, &needs_human_at)?,
             by: actor(path, &by)?,
             at: time(path, &at)?,
         };
@@ -2926,15 +2973,15 @@ mod tests {
     }
 
     #[test]
-    fn v57_pre_change_task_binding_migrates_forward_to_prior_executor() {
+    fn v58_pre_change_task_binding_migrates_forward_to_prior_executor() {
         use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
 
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(tmp.path().to_path_buf());
         let db_store = instrukt_core::state_db::Store::state(&home);
         std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
-        // Open a migrated DB, then rewind user_version to 57 and insert a
-        // golden pre-change v57 `task-runner` session_bindings row lacking `task_run`.
+        // Open a migrated DB, then rewind user_version to 58 and insert a
+        // golden pre-change v58 `task-runner` session_bindings row lacking `task_run`.
         let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
         let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
         let old_evidence = r#"{"role":"task-runner","session":"t3:legacy-task-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
@@ -2946,7 +2993,7 @@ mod tests {
              VALUES ('44444444444444444444444444444444', 'task-runner', 1,
                      'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
                      't3', 't3:legacy-task-1', '{old_evidence}');
-             PRAGMA user_version = 57;"
+             PRAGMA user_version = 58;"
         ))
         .unwrap();
         drop(conn);
@@ -2969,5 +3016,54 @@ mod tests {
             outstanding.authorization,
             TaskRunAuthorization::PriorExecutor
         );
+    }
+
+    #[test]
+    fn store_round_trips_hold_needs_human_and_provenance_for_current_and_released_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let project = ProjectSlug::parse("demo").unwrap();
+        let store = Store::new(&home, &project);
+        let mut item = item(1, &["intent"]);
+        let placer = Actor::Person {
+            name: "alice".into(),
+        };
+        let coordinator = Actor::Session(SessionRef::parse("t3:coord-1").unwrap());
+        let placed_at = Timestamp::from_second(100).unwrap();
+        let updated_at = Timestamp::from_second(200).unwrap();
+        let released_at = Timestamp::from_second(300).unwrap();
+        let second_at = Timestamp::from_second(400).unwrap();
+        item.record.hold_history.push(ReleasedHold {
+            hold: HoldRecord {
+                source: HoldSource::Manual,
+                reason: "first wait".into(),
+                needs_human: true,
+                needs_human_by: placer.clone(),
+                needs_human_at: placed_at,
+                by: placer.clone(),
+                at: placed_at,
+            },
+            released: released_at,
+            by: placer.clone(),
+        });
+        item.record.hold = Some(HoldRecord {
+            source: HoldSource::Manual,
+            reason: "waiting on crate release".into(),
+            needs_human: false,
+            needs_human_by: coordinator,
+            needs_human_at: updated_at,
+            by: placer,
+            at: second_at,
+        });
+        store
+            .write(|tx, path, _| {
+                save_in(tx, path, &item)?;
+                Ok(())
+            })
+            .unwrap();
+        let loaded = store.items().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].record.hold, item.record.hold);
+        assert_eq!(loaded[0].record.hold_history, item.record.hold_history);
     }
 }

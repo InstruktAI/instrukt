@@ -413,6 +413,27 @@ knowledge and never published.
   marks each file delivered or not delivered with its cause, and bounded
   JetStream retry (`CONVERSATION_MAX_DELIVER`) with exhaustion settlement on
   transient attachment fetch, runtime upload or transcription unavailability.
+- **Conversation context.** The company core owns selection, omission and
+  fixed member-facing text (`project/instrukt/spec/feature/company/conversations`).
+  Connectors supply ordered earlier records with speaker, optional canonical
+  email, time, text, authorship, addressing and whether the record belongs to
+  the conversation or its surrounding discussion. Connectors identify
+  posts by their provider account. They exclude provider notices and
+  private platform messages before offering records. The core tells the
+  connector when it has enough. Reconnect deduplication uses the connector's
+  opaque conversation and message identities.
+- **Session authorship.** The core supplies an opaque per-post marker for
+  each piece of an explicit reply or outreach. A connector carries that
+  marker with the post and returns it as evidence on earlier records from
+  its account. Only the core compares it with the receiving session, within
+  the same company and named connector. A shared account alone establishes
+  no session identity. A marker grants no authority.
+- **Sources of earlier records.** The same transient selection accepts a
+  finite range supplied by a connector or records read in pages. The scope
+  is the actual provider conversation even when sessions are shared. The
+  runner owns retention and retry of the addressed input
+  (`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`).
+
 - **Does not own:** company homes, members, secrets and the `connectors:` map's
   validation, owned by configuration; the vendor-neutral runtime adapter
   boundary and concrete runtime adapters, owned by runtime

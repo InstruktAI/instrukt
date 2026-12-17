@@ -102,12 +102,25 @@ pub(crate) fn record_status(record: &TodoRecord) -> ShownStatus {
     ShownStatus::of(record.status, record.hold.is_some())
 }
 
-/// The issue of `record`.
+/// The issue of `record`, without a runtime conversation link (label callers).
 pub(crate) fn issue(record: &TodoRecord, irreversible_sign_off: bool) -> IssueFields {
+    issue_with_orchestrator_link(record, irreversible_sign_off, None)
+}
+
+/// The issue of `record`, optionally carrying the publishable Markdown link
+/// to the claiming orchestrator's conversation (`github-record`, UC-GR19).
+pub(crate) fn issue_with_orchestrator_link(
+    record: &TodoRecord,
+    irreversible_sign_off: bool,
+    orchestrator_link: Option<&str>,
+) -> IssueFields {
     let mut lines = vec![format!("{ISSUE_MARKER}{}{COMMENT_CLOSE}", record.id)];
     // The record's status, never a workflow phase.
     let status = record_status(record).as_str();
     lines.push(format!("**Kind:** {} · **Status:** {status}", record.kind));
+    if let Some(link) = orchestrator_link {
+        lines.push(format!("**Orchestrator:** [Open conversation]({link})"));
+    }
     if let Some(hold) = &record.hold {
         lines.push(format!("**On hold:** {}", hold.reason));
     }

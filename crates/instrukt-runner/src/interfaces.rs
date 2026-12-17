@@ -936,8 +936,11 @@ pub struct Assignment {
     /// The session holding the todo's execution claim, relayed from work;
     /// `None` while no session holds it.
     pub holder: Option<SessionRef>,
-    /// Whether the todo waits on a person (a hold, or an approval gate
-    /// that waits for a human), as work decides it.
+    /// Whether the todo currently carries any dispatch hold (waiting on a
+    /// person or on a condition), relayed from work.
+    pub held: bool,
+    /// Whether the todo waits on a person (a hold waiting on a person, or an
+    /// approval gate that waits for a human), as work decides it.
     pub waits_on_person: bool,
     /// Whether a role attempt of the todo is live: a workspace or child
     /// attempt neither released nor declared not started. The claim

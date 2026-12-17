@@ -1,6 +1,12 @@
 ---
 source: crates/instrukt-cli/tests/cases/work-dispatch.rs
+assertion_line: 1399
 expression: listing
 ---
 prep-item · change · active
 work-item · change · active
+
+GitHub Projects — sorting reference for new views missing the “Updated” sort
+“Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
+“Needs you” table — “Updated” descending (newest first) only.
+The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.

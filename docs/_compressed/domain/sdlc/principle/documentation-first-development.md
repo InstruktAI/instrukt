@@ -1,6 +1,6 @@
 ---
-source_sha256: b1696510d9ebf81a9bb91e81d45fc1d1b67de75cc190bf224f97380e58b1321a
-model: gpt-6.2-sol
+source_sha256: 06a9aca61ddd1fb5565d741c2676e5c0967950f564e00e3371c840b479626014
+model: claude-fable-5-2
 ---
 - MUST todo author pending docs and implementation in single `<slug>/work` worktree; `--target <slug>` reads pending contract before delivery; integrator folds pending markers into current contract on `main`, clears `binding_reservations` once attached tests present, preserves unrelated current/pending contracts.
 ## 1. Target retrieval

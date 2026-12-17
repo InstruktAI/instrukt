@@ -122,6 +122,34 @@ pub(super) fn route(
         .collect();
     let segs: Vec<&str> = segments.iter().map(String::as_str).collect();
     let input: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if let ("GET", ["orgs", owner, "projectsV2", number, "fields"]) = (method, segs.as_slice()) {
+        let base = state.base.clone();
+        let Some(project) = state
+            .projects
+            .iter()
+            .find(|p| p.owner == *owner && Some(p.number) == number.parse().ok())
+        else {
+            return Ok(Reply::not_found());
+        };
+        let items = project.rest_fields();
+        let effective_query = match project.rest_fields_page_size {
+            Some(cap) => {
+                let requested = query_param(query, "per_page")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(30);
+                let per_page = requested.min(cap).max(1);
+                let mut params: Vec<String> = query
+                    .split('&')
+                    .filter(|p| !p.is_empty() && !p.starts_with("per_page="))
+                    .map(str::to_owned)
+                    .collect();
+                params.push(format!("per_page={per_page}"));
+                params.join("&")
+            }
+            None => query.to_owned(),
+        };
+        return Ok(paginate(&base, path, &effective_query, items));
+    }
     if let ("POST", ["orgs", owner, "projectsV2", number, "views"]) = (method, segs.as_slice()) {
         let id = state.next_id();
         let Some(project) = state
@@ -145,18 +173,31 @@ pub(super) fn route(
         }) {
             return Ok(Reply::invalid("unknown column field"));
         }
-        let Some(sort_by) = input
-            .get("sort_by")
-            .map_or(Some(Vec::new()), |v| v.as_array().cloned())
-        else {
-            return Ok(Reply::invalid("invalid sort configuration"));
+        let sort_by = match input.get("sort_by") {
+            None => Vec::new(),
+            Some(value) => match value.as_array() {
+                Some(items) if !items.is_empty() => items.clone(),
+                _ => return Ok(Reply::invalid("invalid sort configuration")),
+            },
         };
-        if sort_by.iter().any(|sort| {
-            sort.as_array().is_none_or(|pair| pair.len() != 2)
-                || sort[0].as_u64() != Some(project.updated_field_id())
-                || !matches!(sort[1].as_str(), Some("asc" | "desc"))
-        }) {
-            return Ok(Reply::invalid("invalid sort field or direction"));
+        let mut unsupported_ids = Vec::new();
+        for sort in &sort_by {
+            let Some(pair) = sort.as_array().filter(|pair| pair.len() == 2) else {
+                return Ok(Reply::invalid("invalid sort field or direction"));
+            };
+            let (Some(field_id), Some("asc" | "desc")) = (pair[0].as_u64(), pair[1].as_str())
+            else {
+                return Ok(Reply::invalid("invalid sort field or direction"));
+            };
+            if !project.has_rest_field_id(field_id) {
+                unsupported_ids.push(field_id);
+            }
+        }
+        if !unsupported_ids.is_empty() {
+            return Ok(Reply::json(
+                400,
+                json!({"errors": {"unsupported_ids": unsupported_ids}}),
+            ));
         }
         let view = project.add_view(
             id,

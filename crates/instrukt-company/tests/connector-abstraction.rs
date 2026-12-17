@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use instrukt_company::RegisteredKind;
 use instrukt_company::conversations::Ports;
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, Captured, Connector, ConnectorError, Declaration,
-    Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind, Limits, Place, ResolvedTarget,
-    SecretResolver, Status, TargetError, TargetKind, TargetSpec,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
+    ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind,
+    Limits, Place, ResolvedTarget, SecretResolver, TargetError, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConnectorNotify, Current, Env,
@@ -110,24 +110,27 @@ impl Connector for RecordingTeamsConnector {
         _conversation: &str,
         _message: &str,
         text: &str,
-    ) -> Result<Captured, ConnectorError> {
-        Ok(Captured {
+        _selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
+        Ok(CapturedSource {
             display: None,
+            fallback_label: None,
             text: text.to_owned(),
-            accompanying: Default::default(),
+            selected_newest_first: Vec::new(),
         })
     }
 
-    async fn answer(&self, conversation: &str, part: &str) -> Result<AnswerReceipt, AnswerError> {
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        _origin: Option<&instrukt_connector::PostOrigin>,
+    ) -> Result<AnswerReceipt, AnswerError> {
         lock(&RECORDED_ANSWERS).push((conversation.to_owned(), part.to_owned()));
         Ok(AnswerReceipt::default())
     }
 
-    async fn turn_away(
-        &self,
-        _conversation: &str,
-        _reason: instrukt_connector::RefusalReason,
-    ) -> Result<(), ConnectorError> {
+    async fn turn_away(&self, _conversation: &str, _text: &str) -> Result<(), ConnectorError> {
         Ok(())
     }
 
@@ -135,6 +138,7 @@ impl Connector for RecordingTeamsConnector {
         &self,
         _conversation: &str,
         _member: &str,
+        _text: &str,
     ) -> Result<(), ConnectorError> {
         Ok(())
     }
@@ -152,7 +156,7 @@ impl Connector for RecordingTeamsConnector {
         Place(conversation.to_owned(), message.to_owned())
     }
 
-    async fn status(&self, _place: &Place, _state: Option<&Status>) -> Result<(), ConnectorError> {
+    async fn status(&self, _place: &Place, _text: Option<&str>) -> Result<(), ConnectorError> {
         Ok(())
     }
 

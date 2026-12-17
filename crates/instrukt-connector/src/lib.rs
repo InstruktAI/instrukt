@@ -15,12 +15,15 @@ mod _connector;
 mod _declaration;
 mod _values;
 
-pub use _connector::{Connector, Inbox, Kind, SecretResolver};
+pub use _connector::{
+    Connector, ContextSelector, Inbox, Kind, SecretResolver, select_from_candidates,
+};
 pub use _declaration::{Declaration, Declared, Field, Rule};
 pub use _values::{
     Accompanying, Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError,
-    Captured, Clock, ConnectorError, ConversationDisplay, DirectMessageError, DirectMessageReceipt,
-    Earlier, FetchedAttachment, Incoming, Limits, PermissionCheck, Place, ReachableChannel,
-    ReachableMember, ReadBackError, ReadBackPage, RefusalReason, ResolvedTarget, Sender, Status,
-    TargetError, TargetKind, TargetSpec,
+    CapturedSource, Clock, ConnectorError, ContextDecision, ContextScope, ConversationDisplay,
+    DirectMessageError, DirectMessageReceipt, Earlier, EarlierCandidate, EarlierFact,
+    FetchedAttachment, Incoming, Limits, OriginEvidence, OriginMalformed, PermissionCheck, Place,
+    PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RefusalReason,
+    ResolvedTarget, Sender, Status, TargetError, TargetKind, TargetSpec,
 };

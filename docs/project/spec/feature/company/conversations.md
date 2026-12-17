@@ -50,28 +50,20 @@ runtime's internal database.
 
 ### What a connector supplies
 
-A connector is the code for one channel provider. For each message addressed
-to the agent it supplies the company home that declares it, a stable
-conversation identity, the sender's identity on that connector, whether its
-provider knows the sender as one of the company's own people, whether its
-provider knows the sender as a workspace administrator (`is_admin`), whether
-the conversation is a direct message (`is_direct`), the sender's
-name and, where the provider gives one, email address, the time the message
-was written, its text, the conversation's earlier messages its provider
-contract says accompany it, and whether that contract left earlier messages
-out. It posts the agent's answer to a conversation it carries, rendered as its
-provider contract says, and shows there the state of the person's message
-(working on it, or temporarily unavailable with the message saved) where its
-provider has a way to. It also sends a person it carries messages from a
-direct message that instrukt has for them alone, such as a sign-in link
-(`project/instrukt/spec/feature/runner/mcp-access`); that message goes
-nowhere else, starts no turn and accompanies no later message. Which messages
-count as
-addressed, who counts as the company's own, and what accompanies a message is
-each connector's own contract
-(`project/instrukt/spec/feature/company/slack-connector`). Everything else on this
-path is the same for every connector, whichever channel it speaks to
-(`project/instrukt/spec/domain/company`).
+A connector translates one provider's messages. Within its declaring company
+it supplies stable connector, conversation, message and sender identities, time,
+text, direct-message flag, speaker name and available email, and the provider
+facts used for member and administrator admission. Each kind defines how a
+person addresses the agent and how it recognizes its own account
+(`project/instrukt/spec/feature/company/slack-connector`).
+
+The connector supplies earlier messages and its context limit. The conversation
+core decides which messages accompany the request. It also supplies the fixed
+refusals, unavailable notice and status text. The connector renders the
+provider's mention of the waiting person, posts replies and shows status where
+supported. A private platform message such as a sign-in link
+(`project/instrukt/spec/feature/runner/mcp-access`) goes only to its recipient,
+starts no turn and never enters context.
 
 A connector also names the files an addressed message carried and fetches one
 of them when asked; what reaches the agent of a voice message or another file
@@ -93,12 +85,10 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   only unanswered work for ordered delivery. Retained explicit answers keep
   their posting state and identities; posting continues during a runtime
   outage.
-- Optional connector display facts supply a channel name or direct-message
-  counterpart. Company captures the readable title during message capture and
-  freezes it into the generation's request. Slack titles use company plus channel
-  and a shortened first-text preview, company plus DM counterpart, or company
-  plus `Slack thread` when enrichment is absent. Enrichment never controls identity
-  or delivery and requires no new mandatory provider scope.
+- Company freezes the title into the generation's request. It combines the
+  company with the channel and a shortened preview or with the direct-message
+  counterpart. When neither is available it uses the connector's fallback
+  label. Optional display facts affect neither identity nor delivery.
 
 
 - The session works in the company's home
@@ -204,16 +194,33 @@ is `project/instrukt/spec/feature/company/message-attachments`.
 
 ### One addressed message, one turn
 
-On each delivery (first attempt or JetStream redelivery), the connector fetches
-accompanying earlier messages in the provider's thread or channel range up to
-the configured context limit (excluding provider notices and private platform
-messages, and including the omission note when the limit trims the selection),
-with no per-message context-read receipt tracking in durable storage
-(`sdlc/policy/state-storage`). An already-seen earlier message within the
-context limit can reappear as accompanying context across out-of-order
-arrivals, retries, or runner restarts. If the connector cannot read the required
-context, delivery fails back to JetStream for bounded retry and opens the
-in-memory unavailable interval until delivery succeeds.
+For each fresh delivery, the conversation core considers only messages written
+before the addressed message. Within that conversation it starts strictly
+after the later of the previous addressed message and the last post written
+by the session receiving this turn. Either boundary suffices. Addressing is
+independent of admission. With neither boundary the most recent preceding
+discussion is eligible. Surrounding discussion from outside this conversation
+cannot close the window.
+
+The core excludes posts identified as the receiving session's own, even in
+surrounding discussion. Two sessions can post through the same account. A post
+from another session remains eligible, including when a new session receives
+its first request. A session with no prior output has no own-post boundary.
+Only positive evidence tying a post to this session establishes authorship
+(`project/instrukt/spec/domain/company`).
+
+Provider notices and private platform messages are absent before selection.
+The core keeps the most recent eligible messages up to the connector's limit,
+presents them oldest first and reports an omission only if another eligible
+message was trimmed. A boundary, an excluded message or an exact fit alone
+causes no omission note.
+
+The core accepts a finite range of observations as well as paged history.
+An empty available range is valid. A failed required read or inability to
+identify the connector's account leaves the request waiting under the delivery
+failure rules. Fresh attempts can repeat eligible context after a retry,
+restart or out-of-order arrival. There is no record of which messages the
+agent has read (`sdlc/policy/state-storage`).
 
 Each delivery sends through the selected runtime adapter's idempotent send
 boundary (`project/instrukt/spec/feature/runtime/adapter`) using a
@@ -233,13 +240,11 @@ Presence and automatic native succession rules still apply.
 - The input is platform-framed with the company conversation envelopes owned by
   `instrukt-company` (`system/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
-  accompanying earlier messages as data, each
-  with its speaker, canonical email address when the provider supplies one, and
-  time and with the agent's own earlier posts marked as
-  its own, and saying so when the connector left earlier messages out,
-  followed by a member envelope (`[Member (... · boundary)]`) carrying the
-  addressed message's text as the
-  connector supplies it and what the message carried
+  selected messages as data with speaker, available canonical email and time,
+  and the omission note when applicable. A retained post from the connector's
+  account is marked as an agent post without a member email. A member envelope
+  (`[Member (... · boundary)]`) follows with the addressed message's text
+  as the connector supplies it and what the message carried
   (`project/instrukt/spec/feature/company/message-attachments`), with
   connector, conversation, member, canonical email address when the provider
   supplies one, `admin`, `direct`, and time in its opening.
@@ -296,17 +301,13 @@ is delivered and nothing is replied, and the cause shows in
 `instrukt events status`. A message that was admitted is delivered, and a turn
 that has started runs to its end.
 
-Under `admit: members`, a sender who is not one of the company's own gets one
-fixed `'not_own'` reply in that conversation, worded by the connector; under
-`admit: admins_only`, a sender who is not an authenticated workspace
-administrator (whether a non-admin member or not one of the company's own) gets
-one fixed `'not_admin'` reply in that conversation, worded by the connector. In
-both cases no session is started or woken and nothing is delivered. Each fixed
-reply is deduplicated once per `(sender, conversation, refusal reason)` in
-process memory for the running runner lifetime (`sdlc/policy/state-storage`);
-after a runner restart, a refused sender who addresses the agent again receives
-the fixed refusal reply once in the new runner lifetime. Such a person still
-appears in a context envelope as a speaker, by the name the connector gives.
+The core selects the fixed refusal for the admission policy. Members-only
+admission tells outsiders that the agent answers workspace members only.
+Administrator-only admission tells non-administrators that it answers workspace
+administrators only. A refusal starts or wakes no session and delivers no
+turn. The runner attempts each refusal once per sender, conversation and
+reason in its lifetime (`sdlc/policy/state-storage`). The same person's
+other contributions can still appear as context.
 
 ### The answer back
 
@@ -439,13 +440,10 @@ own company and connector with no separate messaging queue or local outbox
   match a full workspace member of that connector, or when a `#channel` or
   conversation target is not reachable by that connector; a refused call posts
   nothing and names the unresolved target.
-- **Ordinary conversation continuity:** Unlike private platform notices such as
-  MCP sign-in links, an outreach message posted via `instrukt company message`
-  is an ordinary post from the company's agent in that direct message or
-  channel, so when a member addresses the agent in that conversation under the
-  connector's addressing rules (any reply in a direct message; a tagged message
-  in a channel), it reaches the agent as a normal addressed turn with the
-  outreach message visible as conversation context.
+- **Ordinary conversation continuity.** When a member addresses the agent
+  in response to outreach from another session, the normal turn carries the
+  outreach as context. The same selection rules apply when a single session
+  serves both conversations.
 
 ### What a person experiences
 
@@ -454,10 +452,10 @@ about instrukt's internals:
 
 | Moment | What the person sees |
 | --- | --- |
-| Their message is admitted | The connector's calm working status indication. |
+| Their message is admitted | The calm working status indication. |
 | The agent works on it, however long | The calm working status indication, or a short curated progress update if the agent published one via `instrukt company status`. |
 | A failure shows the agent cannot work on it | The indication that the assistant is temporarily unavailable and the message is saved, from the next status pass after its no-work interval opens. |
-| The agent has been unable to work on it for one minute | One message, worded by the connector, beginning with the person's mention: "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again." One best-effort attempt per person and conversation outage. |
+| The agent has been unable to work on it for one minute | The waiting person's mention followed by the fixed notice that the assistant is temporarily unavailable, the message is saved and no resend is needed. One best-effort attempt per person and conversation outage. |
 | The agent answers | The agent's explicit reply; the person never repeats their message. |
 | The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
 | A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
@@ -497,7 +495,7 @@ code-owned constants declared with the company conversation core
 
 ### After the agent was offline
 
-A connector reads back what was written while it was not connected
+A connector with history reads back what was written while disconnected
 (`project/instrukt/spec/feature/company/slack-connector`), using a minimal
 per-connector reconnect watermark in the primary state database together with
 JetStream native message-ID deduplication (with no separate read-back database,

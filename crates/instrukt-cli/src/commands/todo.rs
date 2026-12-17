@@ -23,8 +23,8 @@ use instrukt_todos::evidence::{
     VerificationDisposition,
 };
 use instrukt_todos::work::{
-    CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, Outcome,
-    ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
+    CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, ManualHold,
+    Outcome, ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
     describe,
 };
 use jiff::{SignedDuration, Timestamp};
@@ -185,12 +185,21 @@ struct CreateArgs {
     /// Set the initial status to iceboxed.
     #[arg(long)]
     icebox: bool,
-    /// Record a dispatch hold with the todo. Requires `--reason`.
-    #[arg(long, requires = "reason", conflicts_with = "icebox")]
+    /// Record a dispatch hold with the todo. Requires `--reason` and `--needs-human`.
+    #[arg(long, requires_all = ["reason", "needs_human"], conflicts_with = "icebox")]
     hold: bool,
     /// The reason recorded for the dispatch hold.
-    #[arg(long, requires = "hold")]
+    #[arg(long, requires_all = ["hold", "needs_human"])]
     reason: Option<String>,
+    /// Whether the dispatch hold waits on a person (`true`) or a condition (`false`).
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolValueParser::new(),
+        value_name = "true|false",
+        requires_all = ["hold", "reason"]
+    )]
+    needs_human: Option<bool>,
     /// Prerequisite todos, as comma-separated slugs.
     #[arg(long, value_name = "SLUGS")]
     after: Option<String>,
@@ -249,12 +258,21 @@ struct UpdateArgs {
     /// Replace its prerequisites (comma-separated slugs); empty clears them.
     #[arg(long, value_name = "SLUGS")]
     after: Option<String>,
-    /// Place a dispatch hold; needs `--reason`.
-    #[arg(long, requires = "reason")]
+    /// Place a dispatch hold; needs `--reason` and `--needs-human`.
+    #[arg(long, requires_all = ["reason", "needs_human"])]
     hold: bool,
     /// Why the work must wait.
     #[arg(long, requires = "hold")]
     reason: Option<String>,
+    /// Whether the dispatch hold waits on a person (`true`) or a condition (`false`);
+    /// required with `--hold`, or standalone to update an existing hold in place.
+    #[arg(
+        long,
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::BoolValueParser::new(),
+        value_name = "true|false"
+    )]
+    needs_human: Option<bool>,
     /// Release the dispatch hold.
     #[arg(long)]
     release: bool,
@@ -623,6 +641,16 @@ impl Session<'_> {
                 for entry in &listing.entries {
                     ctx.out.line(&list_line(entry))?;
                 }
+                // Conditional on recorded board presence so developers can still
+                // read the sorting reference after unattended setup.
+                if matches!(selection, Selection::Active) && listing.has_board {
+                    ctx.out.text(
+                        "\nGitHub Projects — sorting reference for new views missing the “Updated” sort\n\
+                         “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).\n\
+                         “Needs you” table — “Updated” descending (newest first) only.\n\
+                         The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.\n",
+                    )?;
+                }
                 Ok(ExitCode::SUCCESS)
             }
             TodoCommand::Show(args) => {
@@ -823,7 +851,17 @@ impl Session<'_> {
                 CatchUpArg::Skip => CatchUp::Skip,
             }),
             human_involved: args.human_involved,
-            hold: args.hold.then(|| args.reason.unwrap_or_default()),
+            hold: if args.hold {
+                let Some(needs_human) = args.needs_human else {
+                    bail!("`--hold` requires `--needs-human <true|false>`");
+                };
+                Some(ManualHold {
+                    reason: args.reason.unwrap_or_default(),
+                    needs_human,
+                })
+            } else {
+                None
+            },
         };
         if request.kind == TodoKind::Bug {
             bail!("bug records are created by `instrukt bugs report '<description>'`");
@@ -855,6 +893,20 @@ impl Session<'_> {
     }
 
     fn update(&self, args: UpdateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        let (hold, hold_needs_human) = if args.hold {
+            let Some(needs_human) = args.needs_human else {
+                bail!("`--hold` requires `--needs-human <true|false>`");
+            };
+            (
+                Some(ManualHold {
+                    reason: args.reason.unwrap_or_default(),
+                    needs_human,
+                }),
+                None,
+            )
+        } else {
+            (None, args.needs_human)
+        };
         let request = UpdateRequest {
             slug: args.new_slug,
             kind: args.kind,
@@ -879,7 +931,8 @@ impl Session<'_> {
                 })
                 .transpose()?,
             after: args.after.as_deref().map(|v| slugs(Some(v))).transpose()?,
-            hold: args.hold.then(|| args.reason.unwrap_or_default()),
+            hold,
+            hold_needs_human,
             release: args.release,
             unclaim: args.unclaim,
             force: args.force,
@@ -1327,17 +1380,34 @@ fn render_view(
         None => "claim: not held".to_owned(),
     });
     out.push(match &record.hold {
-        Some(hold) => format!(
-            "hold: {} ({}, by {}, {})",
-            hold.reason,
-            match hold.source {
-                HoldSource::Manual => "manual",
-                HoldSource::GitHub => "github",
-                HoldSource::Automatic => "automatic",
-            },
-            actor(&hold.by),
-            time(hold.at)
-        ),
+        Some(hold) => {
+            let waits = if hold.needs_human {
+                "waits on person"
+            } else {
+                "waits on condition"
+            };
+            let wait_provenance =
+                if hold.needs_human_by != hold.by || hold.needs_human_at != hold.at {
+                    format!(
+                        " — stated by {} at {}",
+                        actor(&hold.needs_human_by),
+                        time(hold.needs_human_at)
+                    )
+                } else {
+                    String::new()
+                };
+            format!(
+                "hold: {} ({}, {waits}{wait_provenance}, by {}, {})",
+                hold.reason,
+                match hold.source {
+                    HoldSource::Manual => "manual",
+                    HoldSource::GitHub => "github",
+                    HoldSource::Automatic => "automatic",
+                },
+                actor(&hold.by),
+                time(hold.at)
+            )
+        }
         None => "hold: none".to_owned(),
     });
     if let Some(group) = &record.group {
@@ -1884,5 +1954,86 @@ fn status_word(status: TodoStatus) -> &'static str {
         TodoStatus::StructuralHolder => "structural holder",
         TodoStatus::Delivered => "delivered",
         TodoStatus::Removed => "withdrawn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{TodoArgs, TodoCommand};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        todo: TodoArgs,
+    }
+
+    #[test]
+    fn create_hold_requires_explicit_needs_human_with_no_default() {
+        assert!(
+            Cli::try_parse_from([
+                "todo",
+                "create",
+                "demo",
+                "Intent.",
+                "--kind",
+                "change",
+                "--approved",
+                "--hold",
+                "--reason",
+                "waiting",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "todo",
+                "create",
+                "demo",
+                "Intent.",
+                "--kind",
+                "change",
+                "--approved",
+                "--needs-human",
+                "false",
+            ])
+            .is_err()
+        );
+        let parsed = Cli::try_parse_from([
+            "todo",
+            "create",
+            "demo",
+            "Intent.",
+            "--kind",
+            "change",
+            "--approved",
+            "--hold",
+            "--reason",
+            "waiting",
+            "--needs-human",
+            "false",
+        ])
+        .unwrap();
+        let TodoCommand::Create(args) = parsed.todo.command else {
+            panic!("expected create command");
+        };
+        assert!(args.hold);
+        assert_eq!(args.needs_human, Some(false));
+    }
+
+    #[test]
+    fn update_hold_requires_needs_human_and_standalone_needs_human_parses() {
+        assert!(
+            Cli::try_parse_from(["todo", "update", "demo", "--hold", "--reason", "waiting",])
+                .is_err()
+        );
+        let parsed =
+            Cli::try_parse_from(["todo", "update", "demo", "--needs-human", "false"]).unwrap();
+        let TodoCommand::Update(args) = parsed.todo.command else {
+            panic!("expected update command");
+        };
+        assert!(!args.hold);
+        assert_eq!(args.needs_human, Some(false));
     }
 }

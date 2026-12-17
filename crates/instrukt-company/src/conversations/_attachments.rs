@@ -527,8 +527,8 @@ mod tests {
 
     use async_trait::async_trait;
     use instrukt_connector::{
-        Admission, Attachment, AttachmentFetchError, Captured, Connector, ConnectorError,
-        FetchedAttachment, Inbox, Limits, Place, Status,
+        Admission, Attachment, AttachmentFetchError, CapturedSource, Connector, ConnectorError,
+        ContextSelector, FetchedAttachment, Inbox, Limits, Place,
     };
     use instrukt_core::config::{
         LlmAdmission, LlmEndpointConfig, MediaTypeByteLimit, TurnFileLimits,
@@ -603,34 +603,43 @@ mod tests {
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
         }
-        async fn capture(&self, _: &str, _: &str, text: &str) -> Result<Captured, ConnectorError> {
-            Ok(Captured {
+        async fn capture(
+            &self,
+            _: &str,
+            _: &str,
+            text: &str,
+            _: &mut dyn ContextSelector,
+        ) -> Result<CapturedSource, ConnectorError> {
+            Ok(CapturedSource {
                 display: None,
+                fallback_label: None,
                 text: text.to_owned(),
-                accompanying: Default::default(),
+                selected_newest_first: Vec::new(),
             })
         }
         async fn answer(
             &self,
             _: &str,
             _: &str,
+            _: Option<&instrukt_connector::PostOrigin>,
         ) -> Result<instrukt_connector::AnswerReceipt, instrukt_connector::AnswerError> {
             Ok(Default::default())
         }
-        async fn turn_away(
-            &self,
-            _: &str,
-            _: instrukt_connector::RefusalReason,
-        ) -> Result<(), ConnectorError> {
+        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
             Ok(())
         }
-        async fn unavailable_notice(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn unavailable_notice(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&Status>) -> Result<(), ConnectorError> {
+        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn fetch_attachment(
