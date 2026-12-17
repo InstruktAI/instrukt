@@ -372,6 +372,64 @@ where
     raw_remote(dir, args).map(|(_, output)| output)
 }
 
+/// Environment variables that can redirect Git credentials, proxies, hooks,
+/// templates, or helper commands and must not influence isolated canonical
+/// Git operations.
+const ISOLATED_STRIP_ENV: [&str; 12] = [
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_PROXY_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_TEMPLATE_DIR",
+    "GIT_EXEC_PATH",
+    "GIT_CONFIG_GLOBAL",
+];
+
+/// Runs an explicit `git_bin` executable in `dir` with repository, credential,
+/// proxy, template, and inherited-config environment stripped, under a
+/// supervised process group bounded by `timeout`.
+///
+/// External `git` is required because canonical repository discovery, object
+/// transport, and commit-graph checks speak Git's wire protocol and object
+/// format directly.
+pub fn run_isolated_output<I, S>(
+    git_bin: &Path,
+    dir: &Path,
+    args: I,
+    path_env: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<Output, GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(git_bin);
+    strip_repository_env(&mut command);
+    for var in ISOLATED_STRIP_ENV {
+        command.env_remove(var);
+    }
+    if let Some(path) = path_env {
+        command.env("PATH", path);
+    }
+    command
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("LC_ALL", "C");
+    crate::process::output(&mut command, None, timeout).map_err(|error| GitError::Spawn {
+        dir: dir.to_path_buf(),
+        source: std::io::Error::other(error),
+    })
+}
+
 fn raw_remote<I, S>(dir: &Path, args: I) -> Result<(String, Output), GitError>
 where
     I: IntoIterator<Item = S>,
@@ -452,5 +510,24 @@ branch refs/heads/slug/work
             Path::new("/other"),
             "slug/work"
         ));
+    }
+
+    #[test]
+    fn run_isolated_output_blocks_inherited_global_config_and_enforces_c_locale() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = super::run_isolated_output(
+            Path::new("git"),
+            dir.path(),
+            ["config", "--list", "--show-origin"],
+            None,
+            std::time::Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert!(
+            out.stdout.is_empty(),
+            "isolated git must ignore system and global config: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 }
